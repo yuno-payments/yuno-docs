@@ -1,0 +1,183 @@
+---
+title: "Alterar plano da assinatura"
+openapi: "/openapi/subscriptions/change-subscription-plan.json POST /subscriptions/{subscription_id}/plan"
+description: "Move uma assinatura para um plano, com efeito na próxima renovação."
+---
+
+<Note>
+**A alteração entra em vigor na próxima renovação**
+
+Nenhuma cobrança é feita quando você chama este endpoint, e nada é calculado proporcionalmente nem reembolsado. A
+assinatura continua sendo cobrada no calendário existente; o preço do novo plano se aplica a partir da
+próxima data de renovação.
+</Note>
+
+## Dois comportamentos, um endpoint {#two-behaviors-one-endpoint}
+
+O comportamento que você obtém depende de a assinatura já estar ou não em um plano.
+
+| Assinatura | O que acontece | `id` na resposta |
+|---|---|---|
+| Sem plano | Vinculada ao plano no próprio registro | Inalterado |
+| Já em um plano | Cancelada e substituída por uma nova assinatura no plano de destino | **Novo**: o `id` antigo fica em `previous_subscription_id` |
+
+No caso de substituição, a assinatura original termina como `CANCELED` com
+`cancellation_source` igual a `PLAN_CHANGE`, e a substituta herda os ciclos de cobrança restantes
+da original e a próxima data de renovação dela: `availability.start_at` e
+`billing_cycles.next_at` na substituta são ambos iguais ao `next_at` da original, e o
+`billing_cycles.current` dela recomeça em `1`. Se essa data de renovação já tiver passado (por
+exemplo, em uma assinatura pausada há muito tempo), a substituta começa cerca de um minuto a partir de
+agora e é cobrada imediatamente.
+
+<Note>
+**Promoções quando o plano muda**
+
+Para uma assinatura que já está em um plano, a promoção da original termina com `end_reason` `CANCELED` e não é levada para a substituta. A substituta recebe a promoção `AUTOMATIC` do novo plano, se o plano tiver uma. Uma assinatura que não está em um plano é vinculada no próprio registro, como na tabela acima: nada é substituído nem cancelado, e nenhuma promoção automática é adicionada. Para manter a promoção atual de uma assinatura que já está em um plano, use uma alteração de plano com `promotion_behavior` definido como `KEEP`. Consulte [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription) e [Promoções em planos de assinatura](/pt-br/docs/payment-features/subscriptions/promotions#plan-changes).
+</Note>
+
+<Warning>
+**Armazene o `id` retornado após uma alteração de plano para plano**
+
+A substituta é uma assinatura diferente. Se você mantiver o `id` antigo, as chamadas seguintes
+vão agir sobre uma assinatura cancelada.
+</Warning>
+
+## Webhooks {#webhooks}
+
+Uma alteração de plano para plano emite três eventos:
+
+- `subscription.create` para a substituta.
+- `subscription.cancel` para a original, com `cancellation_source: PLAN_CHANGE`. Não
+  conte esse evento como churn.
+- `subscription.plan_changed` para a substituta, com `previous_subscription_id` preenchido.
+
+O caso de vinculação não emite nenhum deles. Seu único webhook é uma mudança de status, e somente quando a
+escada de fases do plano promove a assinatura para `TRIALING` nesta chamada.
+
+## Pular o período de teste do plano de destino {#skipping-the-target-plans-trial}
+
+Se o plano de destino definir fases de teste ou introdutórias, a assinatura adota toda essa escada por
+padrão, o que significa que um assinante pode trocar de plano no meio do teste e receber um novo período de teste.
+
+Defina `skip_trial` como `true` para evitar isso. A substituta cobra o preço regular do plano de destino
+desde a primeira cobrança, e o status dela continua `ACTIVE` em vez de passar a `TRIALING`.
+
+```json Change plan without granting a new trial
+{
+  "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+  "skip_trial": true
+}
+```
+
+`skip_trial` tem o padrão `false` e se aplica apenas a alterações de plano para plano. Enviar
+`skip_trial: true` em uma assinatura que não está em um plano retorna `400`; `false` e uma
+flag omitida são equivalentes e aceitos em todos os casos. Em um plano sem fases, não faz
+diferença.
+
+<Note>
+**`phases` continua descrevendo o plano**
+
+Com `skip_trial: true`, a resposta ainda lista as `phases` do plano de destino: esse array
+descreve o *plano*, não o que esta assinatura vai pagar. Os sinais no nível da assinatura
+são `status`, que continua `ACTIVE` em vez de passar a `TRIALING`, e a **ausência**
+de `current_phase` e `billing_phases`: as duas chaves são omitidas da resposta em vez de
+retornadas como `null`, então teste a ausência, não `null`. Uma alteração padrão retorna as duas
+preenchidas.
+</Note>
+
+## Manter o mesmo `id` {#keeping-the-same-id-instead}
+
+O objeto `plan_change` em [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription)
+altera o plano de uma assinatura **no próprio registro**: o `id` nunca muda, nada é cancelado
+e nenhum webhook `subscription.cancel` é disparado. Nenhum dos dois mecanismos cobra no momento, e nada é
+calculado proporcionalmente nem reembolsado em nenhum dos casos. Eles diferem no que acontece com o registro da assinatura:
+
+| | Registro | Próxima cobrança |
+|---|---|---|
+| Este endpoint, de plano para plano | Novo `id`; a original fica como `CANCELED` | A próxima renovação da original, pelo preço do novo plano |
+| `plan_change` com `effective: NEXT_BILLING_CYCLE` | Inalterado até a renovação, mesmo `id` | A próxima renovação, pelo preço do novo plano |
+| `plan_change` com `effective: IMMEDIATE` | Movido para o novo plano nesta chamada, mesmo `id` | `billing_cycle_behavior: KEEP` (padrão) mantém a data da próxima cobrança; `RESTART` a reancora para agora mais a frequência do novo plano |
+
+Se você troca de plano em assinaturas que já estão em um plano e quer manter o `id` delas,
+prefira `plan_change` com `effective: IMMEDIATE` a este endpoint.
+
+`plan_change` não é um substituto geral: ele exige uma assinatura que já esteja em um
+plano e esteja `ACTIVE` ou `TRIALING`. Vincular um plano a uma assinatura que não tem nenhum, ou
+trocar de plano a partir de `CREATED` ou `PAUSED`, só é possível por este endpoint.
+
+Os dois diferem no padrão do período de teste, por motivos de compatibilidade com versões anteriores:
+
+| | Padrão |
+|---|---|
+| Este endpoint | Adota as fases do plano de destino (`skip_trial: false`) |
+| `plan_change` em Atualizar assinatura | Pula as fases (`phases_behavior: "START_FROM_REGULAR"`) |
+
+Defina `skip_trial` ou `phases_behavior` explicitamente sempre que o comportamento do período de teste for importante para você.
+
+## Chamadas repetidas {#repeated-calls}
+
+Enquanto a assinatura estiver em um status aceito, reenviar o plano **atual** dela é uma
+operação idempotente sem efeito que retorna `200` com a assinatura inalterada, inclusive quando você
+altera apenas `skip_trial` e inclusive quando esse plano já foi cancelado.
+
+Uma alteração de plano para plano não pode ser repetida no mesmo `subscription_id`. Depois que ela é bem-sucedida, a
+original fica `CANCELED`, então reenviar para esse `id` retorna `400` `INVALID_STATE`
+(`The subscription status CANCELED does not support plan changes.`) em vez de repetir o
+primeiro resultado. Trate esse erro como confirmação de que a alteração já foi aplicada e direcione qualquer
+chamada seguinte para o `id` da substituta.
+
+Se uma chamada expirar, faça a conciliação com `GET /v1/subscriptions/{subscription_id}` em vez de
+tentar de novo às cegas: a original traz `cancellation_source: PLAN_CHANGE` depois que a alteração
+foi aplicada, e a substituta é a assinatura cujo `previous_subscription_id` é esse
+`id`. Uma nova tentativa enviada enquanto a original ainda pode ser alterada é segura: ela é
+deduplicada desde que `skip_trial` não mude. Um valor diferente de `skip_trial` é uma
+operação diferente.
+
+## Requisitos {#requirements}
+
+A assinatura não pode estar `CANCELED` nem `COMPLETED`; esses status retornam `400` `INVALID_STATE`
+(`The subscription status <STATUS> does not support plan changes.`). Este endpoint aceita assinaturas
+`CREATED` e `PAUSED`, o que o objeto `plan_change` em Atualizar assinatura
+não aceita.
+
+Os dois casos exigem que o plano esteja `ACTIVE` e pertença à conta da assinatura, e
+nenhum deles está disponível para assinaturas cobradas com `frequency.execution: MERCHANT`.
+
+**Vincular uma assinatura que não tem plano** exige também que a cadência do plano
+corresponda à da assinatura e que o preço resolvido esteja na moeda da assinatura. A
+assinatura não pode estar em período de teste, não pode já ter fases de cobrança, não pode usar
+um `billing_date` e não pode ter um valor `VARIABLE`.
+
+A assinatura adota a escada de fases do plano de destino a partir do próximo ciclo não cobrado, e essa
+escada precisa caber nos ciclos de cobrança restantes da assinatura. Se a escada começar com uma fase
+`TRIAL` que cobre o ciclo em andamento, uma assinatura `ACTIVE` passa a `TRIALING` nesta
+mesma chamada; assinaturas `CREATED` e `PAUSED` não são promovidas dessa forma. `skip_trial` não pode
+impedir isso, pois é uma flag exclusiva de alterações de plano para plano.
+
+**Trocar de um plano para outro** exige também que a assinatura tenha pelo menos
+um ciclo de cobrança restante e que a janela de disponibilidade dela não termine antes da próxima renovação.
+O plano de destino precisa aceitar o tipo de meio de pagamento da assinatura, se ele restringir
+`allowed_payment_methods`, e a assinatura precisa ter um meio de pagamento armazenado no cofre. A
+cadência e o preço do plano de destino se aplicam conforme definidos nesse plano.
+
+Se a assinatura tinha uma alteração agendada pendente, esta chamada a descarta sem um webhook
+`subscription.plan_change_canceled`; a substituta começa com
+`pending_plan_change: null`.
+
+## Erros {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | O plano de destino não existe ou não está vinculado a esta conta. |
+| `400` | `INVALID_STATE` | O status da assinatura não permite alterações de plano; o plano de destino não está ativo; ou a janela de disponibilidade termina antes da próxima renovação. |
+| `400` | `BAD_REQUEST` | `skip_trial: true` em uma assinatura que não está em um plano; nenhum ciclo de cobrança restante; a assinatura é cobrada com `frequency.execution: MERCHANT`. |
+| `400` | `INCORRECT_PAYMENT_METHOD_TYPE` | O plano de destino restringe `allowed_payment_methods` e o tipo de meio de pagamento da assinatura não está na lista. |
+| `400` | `PAYMENT_METHOD_NOT_FOUND` | A assinatura não tem um meio de pagamento armazenado no cofre. |
+
+</div>
+
+Reenviar o plano atual da assinatura aqui é uma operação `200` sem efeito. A mesma intenção expressa
+pelo objeto `plan_change` em [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription)
+é rejeitada com `422` `SAME_PLAN`.

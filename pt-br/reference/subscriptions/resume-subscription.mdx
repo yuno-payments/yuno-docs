@@ -1,0 +1,73 @@
+---
+title: "Retomar assinatura"
+openapi: "/openapi/subscriptions/resume-subscription.json POST /subscriptions/{subscription_id}/resume"
+description: "Reativa uma assinatura pausada, devolvendo-a ao status em que estava sendo cobrada."
+---
+
+Chamar este endpoint reativa uma assinatura. Ele muda uma assinatura com `status` PAUSED de volta ao status em que estava sendo cobrada: `ACTIVE`, ou `TRIALING` se ela ainda estiver dentro de uma fase de teste.
+
+Você também pode enviar `reason`, uma string opcional de texto livre com no máximo 255 caracteres, armazenada no campo `reason` da assinatura. Ela substitui qualquer `reason` que uma pausa anterior tenha registrado.
+
+<Note>
+**Escolhendo o que acontece com a data de cobrança**
+
+`billing_cycle_behavior` é um campo opcional desta chamada. Ele decide o que acontece com a âncora de cobrança (a data em `billing_cycles.next_at`) quando a assinatura é retomada:
+
+- `KEEP`: a data de cobrança original é preservada. Se ela venceu enquanto a assinatura estava pausada, avança em períodos de cobrança inteiros até ficar no futuro.
+- `RESTART`: o ciclo é reancorado no momento da retomada, mais a frequência da assinatura.
+
+Omitir o campo aplica o `billing_cycle_behavior` que foi armazenado na pausa, definido explicitamente lá ou registrado como `KEEP` por padrão. Um valor explícito nesta chamada sempre prevalece sobre o que a pausa armazenou. Uma assinatura pausada antes de este recurso ser habilitado para a sua organização não tem nada armazenado, e uma retomada sem corpo em uma delas mantém o padrão anterior: uma data de cobrança ainda no futuro fica intacta, e uma que já passou é movida um período de cobrança a partir da retomada.
+
+Nenhuma cobrança é emitida durante a chamada em nenhum desses casos. `billing_cycle_behavior` é **somente escrita**: ele é aceito na requisição e nunca é devolvido em nenhuma resposta.
+</Note>
+
+<Note>
+**Disponibilidade**
+
+`billing_cycle_behavior` está disponível para organizações habilitadas para ele; entre em contato com a Yuno. Para uma organização que ainda não está habilitada, enviar o campo retorna `400`: `"billing_cycle_behavior is not enabled for this organization."`
+</Note>
+
+### KEEP e RESTART comparados {#keep-and-restart-compared}
+
+Uma assinatura com uma âncora de cobrança futura é retomada com cada valor:
+
+<CodeGroup>
+```json KEEP
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged (the anchor already in the future is kept)
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the resume instant plus one month
+// frequency.monthly_billing_day -> stamped to the day of the resume
+```
+</CodeGroup>
+
+Por exemplo, retomar uma assinatura mensal no dia 15 com `RESTART` move `billing_cycles.next_at` um mês à frente e define `frequency.monthly_billing_day` como `15`, tanto na cadeia direta do motor quanto na cadeia do lojista. Uma assinatura que já declara um `monthly_billing_day` o mantém: `RESTART` reancora a data, mas não muda o dia em que ela cai.
+
+<Note>
+**RESTART e o dia de cobrança mensal**
+
+Em uma assinatura mensal criada sem um `frequency.monthly_billing_day` explícito, `RESTART` define esse campo como o dia do reinício, e toda renovação futura o lê. Uma assinatura que já declara um dia de cobrança o mantém: a data não muda para o dia do reinício, apenas o horário é reancorado. `frequency.monthly_billing_day` é retornado no objeto da assinatura, então o valor definido por um reinício pode ser lido de volta em qualquer resposta de assinatura.
+
+A mesma regra se aplica a um `RESTART` em [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription): é uma única regra, nos dois endpoints.
+</Note>
+
+O webhook `subscription.resume` é disparado uma vez, trazendo `resume_reason: MERCHANT` para uma retomada que você mesmo chama.
+
+### Erros {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` não é `KEEP` nem `RESTART`: `"billing_cycle_behavior must be one of KEEP, RESTART."` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` não é `KEEP` nem `RESTART`, detectado no gateway: `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `BAD_REQUEST` | A organização não está habilitada para `billing_cycle_behavior` e ele é enviado: `"billing_cycle_behavior is not enabled for this organization."` |
+| `400` | `INVALID_STATE` | A assinatura não está `PAUSED`. |
+| `400` | `INVALID_DATE` | `availability.finish_at` já passou. |
+
+</div>
