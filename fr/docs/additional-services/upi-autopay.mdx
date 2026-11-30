@@ -1,0 +1,134 @@
+---
+title: "UPI Autopay"
+description: "Configure les prélèvements récurrents UPI avec notifications de pré-prélèvement, mandats et planification des nouvelles tentatives conforme à NPCI"
+---
+
+Ce guide présente la prise en charge par Yuno des paiements récurrents UPI Autopay avec notification de pré-prélèvement (Pre-Debit Notification, PDN).
+
+UPI Autopay utilise un mandat approuvé par le client, c'est-à-dire l'autorisation permanente du client pour des prélèvements récurrents. Une fois le mandat en place, Yuno peut lancer des prélèvements planifiés sans que le client ait à intervenir à chaque fois. Avant chaque prélèvement récurrent, Yuno envoie une notification de pré-prélèvement (PDN) au client à l'avance. Ce délai de préavis laisse au client le temps d'examiner le prochain prélèvement et de l'annuler si nécessaire, et le prélèvement n'est exécuté que si le client ne s'y oppose pas.
+
+Pour en savoir plus sur les transactions initiées par le client (**CIT**), les transactions initiées par le commerçant (**MIT**) et les valeurs d'usage, consultez [Stored credentials](/docs/payment-features/stored-credentials).
+
+Autopay s'intègre directement aux flux de paiement existants de Yuno via le champ `stored_credentials`.
+
+## Comment cela fonctionne {#how-it-works}
+
+* **Premier prélèvement** : le paiement initial est une transaction initiée par le client (CIT), traitée directement avec le prestataire de paiement pour créer le mandat et autoriser les futurs prélèvements.
+* **PDN** : pour les prélèvements récurrents, Yuno envoie une notification de pré-prélèvement (PDN) que le client reçoit par SMS ou par email, attend le délai de préavis requis, puis exécute le prélèvement automatiquement, sauf si le client l'annule.
+* **Messages et opposition** : les PDN indiquent le nom du commerçant, le montant et la date prévue, ainsi qu'un lien d'annulation. Les messages sont localisés (par exemple, anglais, hindi, tamoul, télougou, bengali, marathi). Les modèles d'email sont en marque blanche avec l'image de marque du commerçant.
+* **Annulation par webhook** : si le client clique sur le lien d'annulation, Yuno valide la transaction, annule le prélèvement planifié, met à jour le statut du paiement et en informe le commerçant.
+* **Planification et nouvelles tentatives** : les prélèvements sont planifiés pour s'exécuter après le délai de préavis, dans des fenêtres IST approuvées. Si un prélèvement échoue, Yuno planifie des nouvelles tentatives selon le calendrier et les limites de tentatives configurés.
+* **Statut asynchrone et webhooks** : les mises à jour de l'état du paiement s'exécutent de manière asynchrone et émettent des événements pour le commerçant : PDN envoyée, annulations, réussites, nouvelle tentative planifiée et échec final.
+* **Prise en charge par les prestataires** : Autopay avec PDN est lancé dans un premier temps via Adyen et Billdesk.
+
+```mermaid
+flowchart TB
+  A[Merchant creates payment]
+  B[Yuno payments API]
+  C[Provider]
+
+  A --> B --> C
+
+  C --> D[usage:FIRST]
+  C --> E[usage:USED]
+  C --> F[Scheduler]
+
+  D --> R[Payment results]
+
+  E --> M[Messaging]
+  E --> S[Scheduler 36-48h]
+  F --> S
+
+  M --> CA[Customer action]
+  S --> CA
+
+  CA -->|Yes| CL[Cancel payment link]
+  CA -->|No| PD[Provider debit triggered]
+
+  CL --> R
+  PD --> R
+
+  R --> FS[Final status]
+```
+
+## Flux de paiement {#payment-flows}
+
+Autopay utilise des seuils de montant pour déterminer si un prélèvement peut s'exécuter comme MIT ou doit être traité comme un paiement initié par le client (CIT). Cela garantit la conformité des prélèvements récurrents et définit ce que le client doit faire.
+
+* **En dessous du seuil (≤ INR 50,000)** : Yuno envoie la PDN au client, attend le délai de préavis de 36 à 48 heures, puis exécute le prélèvement MIT dans une fenêtre IST. Si le client annule pendant le délai de préavis, le prélèvement n'est pas exécuté.
+* **Au-dessus du seuil (> INR 50,000)** : Yuno envoie une notification CIT 72 à 48 heures à l'avance, avec un moyen pour le client de finaliser le paiement. Le client doit payer activement ; s'il ne le fait pas, aucun prélèvement MIT n'est exécuté.
+
+## Champs `stored_credentials` {#storedcredentials-fields}
+
+Implémentez Autopay via le champ `stored_credentials`, disponible dans des endpoints comme [Create payment](/fr/reference/payments/create-payment). Le chemin complet pour créer des paiements est `payment_method.detail.bank_transfer.stored_credentials`.
+
+Utilisez `stored_credentials.usage` pour déclarer l'intention :
+
+| Champ   | Valeur   | Comportement |
+| ------- | ------- | ------------------------------------------------------------------------------ |
+| `usage` | `FIRST` | Exécute le prélèvement direct (CIT) et stocke la référence du mandat pour les futurs prélèvements. |
+| `usage` | `USED`  | Envoie la PDN, attend le délai de préavis de 24 heures, puis exécute le prélèvement MIT. |
+
+## Notifications de pré-prélèvement pilotées par l'API {#api-driven-pre-debit-notifications}
+
+Si vous gérez votre propre calendrier de facturation, déclenchez vous-même la notification de pré-prélèvement et référencez-la dans le prélèvement. C'est le flux disponible aujourd'hui via l'API :
+
+1. **Envoyez la notification** avec [Create pre-debit notification](/reference/pre-debit-notifications/create-pre-debit-notification), en transmettant le `vaulted_token` du mandat, le `amount` à venir et le `billing_date`. Conservez le `id` renvoyé et vérifiez que le statut est `SENT`.
+
+```json
+{
+  "account_id": "<ACCOUNT_ID>",
+  "merchant_reference": "subscription-2026-08-INV-00187",
+  "description": "Your subscription renews soon",
+  "amount": { "currency": "INR", "value": "499.00" },
+  "billing_date": "2026-08-01",
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": { "type": "UPI_AUTOPAY", "vaulted_token": "<VAULTED_TOKEN>" },
+  "origin_payment_id": "<MANDATE_PAYMENT_ID>"
+}
+```
+
+2. **Attendez le délai de préavis NPCI** (au moins 24 heures avant le prélèvement).
+
+3. **Créez le prélèvement récurrent** avec [Create payment](/fr/reference/payments/create-payment), en référençant la notification :
+
+```json
+{
+  "amount": { "currency": "INR", "value": "499.00" },
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": {
+    "type": "UPI_AUTOPAY",
+    "vaulted_token": "<VAULTED_TOKEN>",
+    "detail": {
+      "bank_transfer": {
+        "pre_debit_notification_id": "<ID_FROM_STEP_1>"
+      }
+    }
+  }
+}
+```
+
+Yuno valide la notification référencée (elle doit exister, appartenir à votre compte et avoir le statut `SENT`) et transmet la référence de notification du prestataire avec le prélèvement. Si la validation échoue, le paiement est rejeté avec `PRE_DEBIT_NOTIFICATION_NOT_FOUND` ou `PRE_DEBIT_NOTIFICATION_NOT_SENT` (HTTP 422) et aucun prélèvement n'est tenté.
+
+## Relances de paiement et nouvelles tentatives {#dunning-and-retries}
+
+Si un prélèvement MIT échoue, Yuno effectue de nouvelles tentatives au lieu de marquer immédiatement le paiement comme un échec final. Le calendrier des nouvelles tentatives est configurable par compte.
+
+| Tentative    | Message |
+| ---------- | --------------------------------------------------------------------------- |
+| 1er échec   | « Le paiement a échoué. Nous réessaierons demain. Aucune action n'est requise. » |
+| 2e échec   | « Le paiement est toujours en attente. Nouvelle tentative dans 2 jours (`link to update payment method`). » |
+| 3e échec   | « Dernière tentative prévue le `date`. Veuillez vous assurer que les fonds sont disponibles. » |
+| Échec final | « Le paiement n'a pas pu être traité. Contactez `merchant` pour le résoudre. » |
+
+## Conformité réglementaire {#regulatory-compliance}
+
+Yuno respecte les exigences de la National Payments Corporation of India (NPCI) pour UPI Autopay.
+
+* **Fenêtre de préavis** : les PDN doivent être envoyées 36 à 48 heures avant le prélèvement. NPCI autorise un minimum de 24 heures.
+* **Opposition du client** : la PDN comprend un lien webhook envoyé par SMS ou par email. Si le client annule avant le prélèvement prévu, Yuno arrête le prélèvement.
+* **Fenêtres d'exécution (IST)** : les prélèvements ne sont exécutés que dans des fenêtres horaires approuvées : avant 10:00, de 13:00 à 17:00, ou après 21:30.
+* **Seuil de montant MIT** : MIT autopay est autorisé jusqu'à INR 50,000. Tout montant supérieur nécessite un paiement initié par le client (CIT).
+* **Limites de nouvelles tentatives** : NPCI autorise 1 tentative d'exécution plus jusqu'à 3 nouvelles tentatives.
+
+<br />
