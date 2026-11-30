@@ -1,0 +1,162 @@
+---
+title: "Objets que vous recevez"
+sidebarTitle: "Objets que vous recevez"
+description: "Les objets que le SDK renvoie à votre application : Status et OneTimeToken."
+---
+
+Les objets que le SDK renvoie à votre application : le statut final d'une transaction, et le jeton à usage unique lorsque vous créez le paiement depuis votre backend.
+
+<Tabs>
+<Tab title="Status" id="status">
+
+L'objet status indique comment la transaction s'est terminée. Le SDK le transmet via [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status).
+
+## Ce que vous recevez {#what-you-receive}
+
+Le payload contient trois éléments :
+
+- `status` : transmis exactement tel que le backend le renvoie, pour les statuts que cette version du SDK connaît. Sur Web, ce sont (paiements : `CREATED`, `SUCCEEDED`, `PENDING`, `DECLINED`, `REJECTED`, `CANCELED`, `ERROR`, `EXPIRED`, `REFUNDED`, `VERIFIED`, `READY_TO_PAY` ; inscriptions : `ENROLLED`, `ENROLL_IN_PROCESS`, `UNENROLLED`, `UNENROLL_IN_PROCESS`, `READY_TO_ENROLL`, `CREATED`, `PENDING`, `DECLINED`, `REJECTED`, `CANCELED`, `ERROR`, `EXPIRED`). Sur toutes les plateformes, toute autre valeur arrive sous la forme `INTERNAL_ERROR` avec `message.code` égal à `UNSUPPORTED_STATUS` et `message.reason` défini à `unsupported status: <value>`.
+- `substatus` : transmis exactement tel que le backend le renvoie. Sur Web, un substatus vide ou absent arrive sous la forme `null`.
+- `message` : contexte supplémentaire. Sa forme dépend de la source :
+
+| Source | Forme de `message` |
+|---|---|
+| Le backend a renvoyé une réponse `ERROR` / en échec | `{ "source": "backend", "code": <backend error code>, "reason": <backend reason>, "raw": <raw backend payload> }`. Sur Web et iOS, cette forme s'applique lorsque le backend rejette un appel du SDK (statut `INTERNAL_ERROR`), et `code` correspond au statut HTTP lorsque le corps ne contient pas de `code`. |
+| Le paiement s'est terminé en `DECLINED`, `REJECTED`, `EXPIRED`, `CANCELED` ou `ERROR` | `{ "source": "backend", "code": <transaction response_code> }`, ou `null` lorsque le backend n'a envoyé aucun code de réponse. Sur iOS, `reason` contient aussi le `response_message` de la transaction. Les résultats d'inscription sur Web contiennent toujours `null`. |
+| Échec du SDK (échec de rendu, erreur interne du SDK, réseau, exception inattendue) | `{ "source": "sdk", "code": <sdk code>, "reason": <human-readable reason>, "context": <render step / module / call site> }` |
+| Annulation par l'utilisateur | `null` (ce n'est pas une erreur) |
+
+Sur Web, tout autre statut de paiement, ainsi que tout statut d'inscription, contient `message: null`.
+
+Sur React Native, `onStatus` reçoit sans modification le statut du SDK natif sous-jacent : une application qui s'exécute sur iOS reçoit les valeurs iOS de cette page, une application qui s'exécute sur Android reçoit les valeurs Android.
+
+## Statuts émis par le SDK lui-même {#statuses-emitted-by-the-sdk-itself}
+
+Deux statuts ne sont pas relayés depuis le backend, le SDK les émet localement :
+
+- `INTERNAL_ERROR` : déclenché lorsqu'un appel à un service du backend a échoué, ou lorsque quelque chose a échoué à l'intérieur du SDK (chargement, rendu de la vue, réseau, exception inattendue).
+- `USER_CANCEL` : déclenché lorsque l'utilisateur ferme un formulaire ou une vue sans terminer le flux.
+
+Sur Web, `INTERNAL_ERROR` avec `message.code` égal à `FORM_INVALID` n'est pas final. Le SDK le déclenche lorsque vous soumettez un formulaire non valide, avec [`transaction.submit()`](/fr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) ou avec `transaction.start({ paymentMethod })` sur la liste des moyens de paiement. Le formulaire reste monté et l'utilisateur peut le corriger.
+
+Sur Web, les valeurs de `message.code` pour `source: "sdk"` incluent :
+
+- `UNSUPPORTED_STATUS`. Le backend a renvoyé un statut que le SDK ne connaît pas. `message.reason` vaut `unsupported status: <value>`.
+- `FORM_INVALID`. Le formulaire soumis n'est pas valide. Non final.
+- `ELEMENT_NOT_FOUND`. L'élément passé à `paymentMethodList.mount()` n'est pas dans le DOM, ou le conteneur du formulaire a été supprimé pendant le chargement du formulaire. Un `elementSelector` de configuration qui ne correspond à rien fait échouer `start()` avec `elementSelector "<selector>" was not found in the document.` à la place.
+- `COLLECT_FAILED`. En mode manuel (vous passez `createPayment`), le portefeuille Mercado Pago n'a pas pu collecter les données de paiement. `message.reason` commence par `MERCADO_PAGO_`.
+- `UNEXPECTED_ERROR`. Un échec que le SDK ne classe pas. `message.reason` contient le message d'erreur.
+
+Sur iOS, les valeurs de `message.code` pour `source: "sdk"` sont les suivantes. `message.context` indique le point d'appel qui a produit l'erreur.
+
+| Code | Quand | `context` |
+|---|---|---|
+| `UNSUPPORTED_STATUS` | Le backend a renvoyé un statut que le SDK ne connaît pas. `reason` vaut `unsupported status: <value>`. | `status mapping` |
+| `NETWORK_ERROR` | Une requête a expiré (`reason` vaut `request timed out`) ou a échoué au niveau du transport (`reason` est la description du système). | L'appel qui a échoué, par exemple `Transaction.runPayment`, `Transaction.runEnrollment`, `SdkPayments.defaultCreatePayment` ou `MethodsViewImplementation.getPaymentMethods` |
+| `THREEDS_ERROR` | La configuration ou le challenge 3DS natif a échoué. `reason` décrit la cause, par exemple `3DS provider unavailable` ou `3DS challenge timed out`. | `BaseThreeDSSetupSDKAction.execute` ou `PaymentThreeDSChallengeAction.execute` |
+| `CLICK_TO_PAY_FAILED` | Click to Pay a échoué, ou ses paramètres de passkey sont incomplets. | `PaymentFlowClickToPay` ou `PaymentFlowC2PPasskey` |
+| `LOADER_TIMEOUT` | Le loader du SDK est resté à l'écran au-delà de sa limite. `reason` vaut `loader timeout after <seconds>s`. | `LoaderViewController.timeout` |
+| `INVALID_BROWSER_URL` | Une URL de redirection n'a pas pu être ouverte dans le navigateur intégré à l'application. | `YunoViewRouter.showInAppBrowser` |
+| `WEBSOCKET_ERROR` | La connexion de statut d'un paiement asynchrone a échoué. | `Websocket` |
+| `NO_PRESENTATION_ANCHOR` | `start` n'a trouvé aucun view controller depuis lequel présenter. Voir [`viewController`](/fr/docs/yuno-sdk/reference/objects-you-pass#viewcontroller-ios-only). | `Transaction.start` |
+| `REVOLUT_PAY_FAILED` | Revolut Pay n'a pas pu démarrer ou a échoué. Voir [Revolut Pay](/fr/docs/yuno-sdk/features/native-modules#revolut-pay). | `PaymentFlowBase.executePaymentAction` |
+| `INVALID_SPLIT_PAYMENT` | Le tableau passé à `start(paymentsSelected:)` n'est pas valide, ou la transaction ne peut pas exécuter de paiement fractionné. `reason` nomme la carte, par exemple `paymentsSelected[2].transactionData.amount is required`. Voir [Paiement fractionné](/fr/docs/yuno-sdk/features/split-payment#sdk-validations). | `SplitPaymentFlow` |
+| `UNEXPECTED_ERROR` | Un échec que le SDK ne classe pas. `reason` contient la description de l'erreur. | L'appel qui a échoué |
+
+Sur Web, une annulation pendant un challenge 3DS, par exemple en fermant le challenge ou en appuyant sur le bouton retour du navigateur, arrive sous la forme `status: "PENDING"` avec `substatus: "USER_CANCEL"` et `message: null`, car le paiement existe déjà sur le backend. Appeler `transaction.unmount()` sur une transaction démarrée qui n'a pas encore délivré de statut émet aussi `USER_CANCEL`, sauf si un paiement est en cours.
+
+### Échec du backend ou du SDK ? Lisez `message.source` {#backend-failure-or-sdk-failure-read-messagesource}
+
+`INTERNAL_ERROR` couvre les deux cas, donc `status` seul ne vous indique pas d'où vient l'échec. Un rejet du backend (par exemple, une session de paiement invalide ou expirée) arrive ainsi :
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "backend",
+    "code": "INVALID_CHECKOUT_SESSION",
+    "reason": "checkout session expired or already used",
+    "raw": "<raw backend error payload>"
+  }
+}
+```
+
+Un échec côté SDK (réseau, rendu, exception inattendue) arrive ainsi :
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "sdk",
+    "code": "NETWORK_ERROR",
+    "reason": "request timed out",
+    "context": "Transaction.runPayment"
+  }
+}
+```
+
+Sur Web, `reason` correspond à `messages[]`, `message` ou `description` du backend. Pour `INVALID_CHECKOUT_SESSION`, le SDK ajoute une indication précisant qu'une transaction headless nécessite une session créée avec le workflow `SDK_SEAMLESS`.
+
+Lorsque `message.source` vaut `"backend"`, l'API de Yuno a rejeté un appel : `code` et `raw` contiennent l'erreur propre du backend, c'est donc là qu'il faut commencer le débogage (validité de la session, workflow, identifiants). Lorsqu'il vaut `"sdk"`, l'échec provient de l'intérieur du SDK et `context` nomme le module ou le point d'appel qui l'a produit.
+
+## Valeurs de statut du backend {#backend-status-values}
+
+L'ensemble des valeurs possibles de `status` et `substatus` est défini par le backend. Consultez la référence du workflow pour chaque flux :
+
+- [Statuts de paiement et codes de réponse](https://docs.y.uno/reference/payments/status-and-response-codes/payment)
+- [Statut du workflow d'inscription](https://docs.y.uno/reference/customer-sessions-enrollment/enrollment-workflow#enrollment-status)
+- [Statut du workflow de payout](https://docs.y.uno/reference/payouts/payout-workflow#payout-status)
+
+</Tab>
+<Tab title="OneTimeToken" id="one-time-token">
+
+`OneTimeToken` est ce que le SDK livre à votre gestionnaire `createPayment` lorsque vous avez repris la création du paiement. Vous l'envoyez en POST à `/v1/payments` depuis votre backend.
+
+Sur iOS et Android, le jeton est livré sous forme de dictionnaire/map (`[String: Any]` / `Map<String, Any>`) avec exactement les champs que renvoie le backend ; le SDK ne remodèle rien. Sur React Native, c'est un objet simple (`Record<string, unknown>`) avec les champs du jeton natif. Une exception sur iOS : un paiement Click to Pay réalisé avec une passkey ne livre que `token`. Sur Web, c'est un **objet typé** avec les mêmes champs (`token`, `vaulted_token`, `vault_on_success`, `type`, `card_data`, `customer`, `bank_transfer`), où `vaulted_token` vaut `null` lorsqu'aucun jeton de vault n'existe ; la valeur passée à `createPayment` contient en plus `recognitionToken` et `checkout_session`. Le type de conteneur par plateforme est indiqué dans [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+
+Pour la structure et la signification de chaque champ, consultez [Jeton à usage unique](https://docs.y.uno/fr/docs/basic-concepts/tokens#one-time-use-token).
+
+</Tab>
+</Tabs>
+
+## Vérifier la disponibilité d'un moyen de paiement (Web) {#checking-payment-method-availability-web}
+
+Lorsque vous créez une interface personnalisée de sélection du moyen de paiement au lieu d'utiliser `paymentMethodList`, vous pouvez vérifier si un moyen de paiement donné est pris en charge sur l'appareil du client et activé pour la session de paiement en cours avant d'afficher son option.
+
+Appelez `transaction.isPaymentMethodAvailable` :
+
+```javascript
+const isApplePayAvailable = await transaction.isPaymentMethodAvailable({
+  paymentMethodType: 'APPLE_PAY',
+})
+
+if (isApplePayAvailable) {
+  // Render Apple Pay option in your custom payment list
+}
+```
+
+### Paramètres {#parameters}
+
+<ParamField body="paymentMethodType" type="string" required>
+  Le type de moyen de paiement à vérifier (par ex. `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL`, `CARD`).
+</ParamField>
+
+### Valeur de retour {#return-value}
+
+Renvoie une `Promise<boolean>` :
+* Se résout en `true` si le moyen de paiement est activé dans la session de paiement et pris en charge par les capacités de l'appareil/du navigateur (par exemple, en vérifiant que Apple Pay ou Google Pay sont prêts sur l'appareil).
+* Se résout en `false` si le moyen est désactivé dans la session, non pris en charge sur l'appareil/le navigateur du client, ou si la transaction a été remplacée.
+* Ne rejette jamais : les erreurs et les appels réseau interrompus se résolvent en toute sécurité en `false`.
+* Disponible uniquement sur les transactions de paiement. L'appeler sur une transaction d'inscription lève une erreur.
+
+<Note>
+Disponible à partir de Yuno SDK Web 2.1.2.
+</Note>
+
+## Voir aussi {#related}
+
+- [Objets que vous transmettez](/fr/docs/yuno-sdk/reference/objects-you-pass). Ce que votre application remet au SDK.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). L'endroit où `Status` est livré.
+- [Prendre le contrôle du SDK](/fr/docs/yuno-sdk/controllers/create-payment). L'endroit où `OneTimeToken` est livré.

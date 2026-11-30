@@ -1,0 +1,98 @@
+---
+title: "Mode Seamless Lite"
+description: "Migrez les intégrations React Native Seamless Lite (YunoSdk.startPaymentSeamlessLite) vers l'API Transaction unifiée."
+---
+
+Seamless Lite présélectionnait le moyen de paiement de votre côté et laissait le SDK faire le reste : formulaire, tokenisation, création du paiement, 3DS et résultat. `YunoSdk.startPaymentSeamlessLite` se résolvait avec le `YunoStatus` final. Dans l'API unifiée, c'est le **comportement par défaut** de `Transaction.start(paymentSelected)` lorsque le contrôleur n'a pas de `createPayment` : le SDK crée le paiement et signale le résultat via `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Mettez à niveau `@yuno-payments/yuno-sdk-react-native` vers la version 2.0.0 et exécutez `pod install`. Votre clé d'API publique ne change pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Sur Android, `minSdkVersion` vaut désormais 23. Si votre `android/build.gradle` applique le plugin du compilateur Compose au module Yuno (un contournement de la 1.x), supprimez ce bloc : avec la 2.0.0, la compilation échoue avec « The Compose Compiler requires the Compose Runtime to be on the class path ».
+- Créez la session de paiement avec `workflow: "SDK_SEAMLESS"`, comme pour Seamless Lite. C'est ce qui permet au SDK de créer le paiement ; sans cela, la transaction se termine en `INTERNAL_ERROR`. Voir le [champ `workflow`](https://docs.y.uno/fr/reference/checkout-sessions/create-checkout-session#body-workflow).
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Seamless Lite mode
+import { YunoSdk, YunoStatus } from '@yuno-payments/yuno-sdk-react-native';
+
+await YunoSdk.initialize({
+  apiKey: 'your-public-api-key',
+  countryCode: 'CO',
+  yunoConfig: { language: 'en' },
+});
+
+const status = await YunoSdk.startPaymentSeamlessLite({
+  checkoutSession,
+  methodSelected: { paymentMethodType: 'CARD', vaultedToken: savedToken },
+  showPaymentStatus: true,
+  countryCode: 'CO',
+});
+
+if (status === YunoStatus.SUCCEEDED) {
+  console.log('Success');
+}
+```
+
+```tsx After. Unified Transaction
+import { SdkPayments, Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+await SdkPayments.initialize('your-public-api-key');
+
+const transaction = new Transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  language: 'en',
+  showStatusScreen: true,
+  controller: {
+    onStatus: (status) => {
+      if (status.status === 'SUCCEEDED') {
+        console.log('Success');
+      }
+    },
+  },
+});
+
+await transaction.start({ type: 'CARD', vaultedToken: savedToken });
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : sans équivalent hérité. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Seamless Lite | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig, iosConfig, androidConfig })` | `SdkPayments.initialize(apiKey)` | Renommé | Il ne prend plus que la clé. Les autres arguments passent dans `TransactionConfig` ou disparaissent (lignes suivantes). |
+| `countryCode` de `initialize` et de `startPaymentSeamlessLite` | `TransactionConfig.countryCode` | Déplacé | Passez-le une fois par transaction. |
+| `yunoConfig.language`, `yunoConfig.saveCardEnabled` | `TransactionConfig.language`, `TransactionConfig.saveCardEnabled` | Déplacé | Passez-les par transaction au lieu d'une seule fois au démarrage. |
+| `yunoConfig.keepLoader`, `isDynamicViewEnabled`, `cardFormDeployed`, `iosConfig`, `androidConfig`, l'enum `CardFlow` | *(supprimé)* | Supprimé | Supprimez-les. Le SDK conserve son loader sauf si vous implémentez `showLoading`, et il n'a qu'un seul formulaire de carte. |
+| `checkoutSession` de `startPaymentSeamlessLite` | `TransactionConfig.checkoutSession` | Déplacé | L'argument de l'appel devient un champ de configuration. |
+| `showPaymentStatus` de `startPaymentSeamlessLite` | `TransactionConfig.showStatusScreen` | Déplacé | Désactivé par défaut désormais : définissez `showStatusScreen: true` pour conserver l'écran de résultat du SDK. |
+
+### Contrôleur {#controller}
+
+| Seamless Lite | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| Le `YunoStatus` avec lequel `startPaymentSeamlessLite` se résolvait | `onStatus(status)` | Déplacé | Le résultat arrive désormais dans le contrôleur, une fois par transaction. `status` et `substatus` viennent du backend : gérez `DECLINED`, `REJECTED`, `ERROR` et `PENDING` à la place des `FAILED` et `PROCESSING` de la 1.x, et `USER_CANCEL` à la place de `CANCELLED_BY_USER`. Le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| *(aucun)* | `createPayment(token)` | Nouveau | Omettez-le : sans lui, le SDK crée le paiement, ce qui correspond au comportement Seamless. Pour créer le paiement sur votre backend pour certains moyens de paiement seulement, implémentez-le et renvoyez `SdkPayments.defaultCreatePayment(token)` pour les autres. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| *(aucun)* | `showLoading`, `showView` | Nouveau | Facultatif. Affichez votre propre loader, ou intégrez le formulaire du SDK dans votre propre écran. Voir [Take over the SDK](/docs/yuno-sdk/controllers/take-over-the-sdk). |
+
+### Points d'entrée {#entry-points}
+
+| Seamless Lite | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.startPaymentSeamlessLite({ checkoutSession, methodSelected, showPaymentStatus, countryCode })` | `new Transaction(config).start(paymentSelected)` | Renommé | Construisez la configuration, puis appelez `start`. La Promise se résout une fois la transaction démarrée, et non avec le résultat : lisez le résultat dans `onStatus`. |
+| `methodSelected: { paymentMethodType, vaultedToken }` | `PaymentMethodSelected` : `{ type, vaultedToken }` | Renommé | `paymentMethodType` devient `type`. |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | Renommé | Voir [Handle deeplinks](/fr/docs/yuno-sdk/features/handle-deeplinks). |
+
+## Voir aussi {#related}
+
+- [Get Started](/fr/docs/yuno-sdk/get-started). Guide complet de l'API unifiée.
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Pourquoi l'omettre signifie que le SDK crée le paiement.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et substatus.

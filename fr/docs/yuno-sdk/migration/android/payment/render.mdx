@@ -1,0 +1,172 @@
+---
+title: "Mode Render"
+description: "Migrez les intégrations Android Render (Activity.startPaymentRender + YunoPaymentRenderListener) vers l'API Transaction unifiée."
+---
+
+Le mode Render vous permet d'intégrer le formulaire de paiement du SDK dans votre propre mise en page : vous appeliez `startPaymentRender(…)` et receviez un `YunoPaymentFragmentController` ainsi qu'un callback `YunoPaymentRenderListener.showView(fragment)` qui livrait le `Fragment` du SDK. Vous le placiez dans votre mise en page et appeliez `controller.submitForm()` (ou `controller.continuePayment()` pour l'étape 3DS) depuis votre propre bouton.
+
+Dans l'API unifiée, le même schéma s'exprime en surchargeant [`showView`](/fr/docs/yuno-sdk/controllers/show-view). Le SDK vous remet toujours un `Fragment` ; vous le recevez avec un objet de contrôle `TransactionProcess` qui expose `onSubmit()` et `onClose()`. La poursuite (3DS / redirection) n'est plus un appel distinct. Le SDK émet un second `showView` avec `step = ACTION` lorsque c'est nécessaire.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*`, `com.yuno.payments.features.*` et `com.yuno.presentation.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | En Render vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `returnOneTimeToken` implémenté (la variante headless-render) | Surchargez `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Pas de `returnOneTimeToken` | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Render mode
+import androidx.fragment.app.Fragment
+import com.yuno.sdk.payments.render.startPaymentRender
+import com.yuno.sdk.payments.render.YunoPaymentFragmentController
+import com.yuno.sdk.payments.render.YunoPaymentRenderListener
+import com.yuno.payments.features.payment.models.OneTimeTokenModel
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity(), YunoPaymentRenderListener {
+
+    private var controller: YunoPaymentFragmentController? = null
+
+    fun pay(paymentSelected: PaymentSelected) {
+        controller = startPaymentRender(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            submitButton = false,
+            showPaymentStatus = false,
+            coroutineScope = lifecycleScope,
+            paymentSelected = paymentSelected,
+            controller = this,
+        )
+    }
+
+    override fun showView(fragment: Fragment) {
+        // Embed in your layout
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, fragment)
+            .commit()
+    }
+
+    override fun loadingListener(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun returnStatus(resultCode: Int, paymentStatus: String, paymentSubStatus: String?) {
+        // resultCode + paymentStatus
+    }
+
+    override fun returnOneTimeToken(oneTimeToken: String, additionalData: OneTimeTokenModel?) {
+        // (only fires in the headless-render variant)
+    }
+
+    fun onPayButton() {
+        controller?.submitForm()
+    }
+
+    // Called after the merchant's backend returns from 3DS / redirect
+    fun onContinuePayment() {
+        controller?.continuePayment()
+    }
+}
+```
+
+```kotlin After. showView override
+import androidx.fragment.app.Fragment
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.TransactionProcess
+import com.yuno.payments.sdk.api.models.TransactionViewStep
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    private var process: TransactionProcess? = null
+
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+
+    // 1. Embed the delivered fragment (called once per step: FORM, then ACTION for 3DS if applicable)
+    override fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep) {
+        this.process = process
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, view)
+            .commit()
+    }
+
+    // 2. Override showLoading if you want to render your own loader
+    override fun showLoading(isLoading: Boolean) { /* show your own loader */ }
+
+    // 3. Final status arrives through onStatus
+    override fun onStatus(status: TransactionStatus) {
+        // status.status: "SUCCEEDED" / "REJECTED" / ...
+    }
+
+    fun onPayButton() {
+        process?.onSubmit()
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| Arguments `checkoutSession`, `countryCode` de `startPaymentRender` | Les mêmes champs sur `TransactionConfig` | Déplacé | Les arguments de l'appel deviennent des champs de configuration. |
+| Argument `submitButton` de `startPaymentRender` | *(supprimé)* | Supprimé | Supprimez-le : dans l'API unifiée, le bouton de soumission vous appartient entièrement. Le SDK n'en affiche jamais lorsque `showView` est surchargé ; affichez-le dans votre mise en page et appelez `process.onSubmit()` lors du clic (voir Vues). |
+| Argument `showPaymentStatus` de `startPaymentRender` | `TransactionConfig.showStatusScreen` | Déplacé | Même rôle. |
+| Argument `coroutineScope` de `startPaymentRender` | *(supprimé)* | Supprimé | Supprimez-le : le SDK gère son propre scope. |
+
+### Contrôleur {#controller}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoPaymentRenderListener` | `TransactionController` | Renommé | Implémentez la même classe et passez-la dans `TransactionConfig.controller` (c'était l'argument `controller` de `startPaymentRender`). Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `returnStatus(resultCode, paymentStatus, paymentSubStatus)` | `onStatus(status: TransactionStatus)` | Renommé | Toujours l'unique callback de résultat, appelé une fois par transaction, y compris lorsque le SDK affiche son écran de résultat. `resultCode` (les entiers `PAYMENT_RESULT_*`) disparaît : branchez plutôt sur `status.status`. La chaîne de statut est désormais encapsulée dans un objet `TransactionStatus` dont `status` et `substatus` proviennent du backend, tels que le backend les renvoie. Les anciennes chaînes `REJECT`, `FAIL` et `PROCESSING` ne sont plus émises : gérez `DECLINED`, `REJECTED`, `ERROR` et `PENDING` à la place. `CANCELED_BY_USER` devient `USER_CANCEL` ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `returnOneTimeToken(oneTimeToken, additionalData)` | `createPayment(token: Map<String, Any>)` | Renommé | Facultatif. Il n'était appelé que dans la variante headless-render, il ne concerne donc que le chemin headless non seamless. Si vous l'utilisiez, surchargez `createPayment` : `token` est le jeton à usage unique complet sous forme de map. Créez le paiement et retournez. Si le handler lève une exception, le flux s'arrête et `onStatus` n'est pas appelé : affichez donc l'erreur vous-même. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) et [Migration Headless](/fr/docs/yuno-sdk/migration/android/payment/headless). |
+| `loadingListener(isLoading)` | `showLoading(isLoading)` | Renommé | Même sémantique. Render est l'ancien mode où le callback de chargement était réellement appelé : les intégrations Render existantes doivent donc presque certainement migrer ce point. Une fois surchargé, le SDK masque son propre indicateur de chargement et vous signale l'état. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Vues {#views}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoPaymentRenderListener.showView(fragment)` | `showView(view, process, step)` | Renommé | Push, pas pull : vous n'appelez plus rien pour récupérer le fragment, le SDK le remet à votre handler lorsqu'il est prêt. `process` remplace le `YunoPaymentFragmentController`. `showView` peut être appelé plusieurs fois par transaction et `step` indique quelle étape vous recevez : `FORM` pour le formulaire de saisie des données, `ACTION` pour un challenge 3DS ou une redirection externe. Décidez comment intégrer chacune dans votre mise en page. Voir [`showView`](/fr/docs/yuno-sdk/controllers/show-view). |
+| `controller.submitForm()` | `process.onSubmit()` | Renommé | Même rôle. Appelez-le sur le `TransactionProcess` que vous recevez dans `showView`. |
+| `controller.continuePayment()` | *(supprimé)* | Supprimé | Supprimez l'appel. 3DS est géré par le SDK : lorsqu'un challenge ou une redirection 3DS est requis, il déclenche lui-même un second `showView(view, process, step = ACTION)`, et vous pouvez continuer à l'intégrer dans votre mise en page. Vous n'avez rien à appeler. |
+
+### Points d'entrée {#entry-points}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `startPaymentRender(checkoutSession, countryCode, …, paymentSelected, controller)` renvoyant `YunoPaymentFragmentController` | `Transaction(config).start(activity, paymentSelected)` | Renommé | Construisez la configuration, puis appelez `start` : `Transaction` est l'unique point d'entrée et la sélection est passée à `start`. Surchargez `showView` pour garder le formulaire dans votre mise en page (voir Vues). |
+| `PaymentSelected` | `PaymentMethodSelected` | Renommé | Même rôle : la valeur que vous passez à `start`. |
+
+## Voir aussi {#related}
+
+- [`showView`](/fr/docs/yuno-sdk/controllers/show-view). Référence complète du contrôleur et de `TransactionProcess`.
+- [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). Contrôleur de l'état de chargement.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [Migration / Lite](/fr/docs/yuno-sdk/migration/android/payment/lite). Lorsque vous n'avez pas besoin d'intégrer le formulaire vous-même.

@@ -1,0 +1,253 @@
+---
+title: "Mode Headless"
+description: "Migrez les intégrations Android Headless (Yuno.apiClientPayment + generateToken) vers l'API Transaction unifiée."
+---
+
+Headless était un client de pure tokenisation : le commerçant collectait les données de carte dans sa propre interface, appelait `apiClient.generateToken(collectedData, context)`, recevait un jeton, puis effectuait son propre appel backend pour créer le paiement (et, lorsque le backend renvoyait un statut exigeant 3DS, poursuivait le paiement via `apiClient.continueCardPayment(…)`).
+
+Dans l'API unifiée, le même scénario correspond au mode **headless non seamless** : passez les données pré-collectées dans `transactionData` sur le `PaymentMethodSelected`, surchargez [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) pour créer le paiement depuis votre backend, et laissez le SDK orchestrer automatiquement la tokenisation, 3DS et l'interrogation du statut. Le commerçant n'a plus à appeler un endpoint 3DS distinct.
+
+## Utiliser la liste des moyens de paiement avec Headless {#using-payment-methods-list-with-headless}
+
+Headless ne signifie pas que vous ne pouvez pas utiliser les composants du SDK. Vous pouvez combiner [`getPaymentMethodsViews`](/fr/docs/yuno-sdk/features/payment-methods-list) pour la sélection du moyen avec un `start()` headless pour l'exécution du paiement.
+
+* **Répartition des responsabilités :**
+  - **Yuno gère :** l'affichage de la liste des moyens de paiement, des moyens de paiement enregistrés du client, des boutons de wallet express (Google Pay), des challenges 3DS, des redirections et des transferts.
+  - **Le commerçant gère :** l'affichage des champs personnalisés de saisie de carte et de votre propre bouton Payer.
+
+```kotlin
+var selectedPayment: PaymentMethodSelected? = null
+
+// Request the views. The list reports the shopper's choice to your PaymentListController
+val views = transaction.getPaymentMethodsViews(
+    host = this,
+    types = listOf(PaymentMethodType.GooglePay(), PaymentMethodType.PaymentMethodList),
+    controller = this
+)
+
+// In your PaymentListController:
+override fun onPaymentSelected(paymentSelected: PaymentMethodSelected) {
+    selectedPayment = paymentSelected
+}
+
+// When the customer taps your own Pay button:
+selectedPayment?.let { selected ->
+    val paymentSelected = when {
+        selected.vaultedToken != null -> {
+            // Saved card: keep the token from the list and add the CVV from your own input
+            PaymentMethodSelected(
+                type = selected.type,
+                vaultedToken = selected.vaultedToken,
+                transactionData = TransactionData(
+                    card = CardData(securityCode = cvv),
+                ),
+            )
+        }
+        selected.type == "CARD" -> {
+            // New card: send the data collected in your own inputs
+            PaymentMethodSelected(
+                type = "CARD",
+                transactionData = TransactionData(
+                    card = CardData(
+                        number = cardNumber,
+                        securityCode = cvv,
+                        expirationMonth = expMonth,
+                        expirationYear = expYear,
+                        holderName = cardHolder,
+                    ),
+                ),
+            )
+        }
+        // Non-card method (e.g. APM or redirect): pass the selection as it is
+        else -> selected
+    }
+    transaction.start(activity = this, paymentSelected = paymentSelected)
+}
+```
+
+<Warning>
+**L'affichage déplié (Unfolded display) ne peut pas être utilisé avec la saisie de carte headless.** Lorsque **Unfolded display** est activé dans **Checkout Builder → Styling**, la sélection d'un moyen intègre et soumet directement le formulaire prédéfini de Yuno dans la ligne de la liste. Pour collecter les données de carte dans vos propres champs, assurez-vous que l'affichage déplié est désactivé afin que la liste serve uniquement de sélecteur.
+</Warning>
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | En Headless vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Toujours : `generateToken`, puis votre propre appel backend | Surchargez `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Aucun équivalent : Headless ne créait jamais le paiement | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Headless mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.ApiClientPayment
+import com.yuno.sdk.ApiClientPayment.Companion.generateToken
+import com.yuno.sdk.ApiClientPayment.Companion.continueCardPayment
+import com.yuno.sdk.payments.TokenCollectedData
+import com.yuno.sdk.payments.PaymentMethod
+import com.yuno.sdk.payments.CardData
+import com.yuno.sdk.payments.Detail
+
+class CheckoutActivity : ComponentActivity() {
+
+    private lateinit var apiClient: ApiClientPayment
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        // 2. Create the headless client
+        apiClient = Yuno.apiClientPayment(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            context = this,
+        )
+    }
+
+    // 3. Tokenize from your own form, then create the payment on your backend yourself
+    suspend fun pay(number: String, cvv: String, expMonth: Int, expYear: Int, holder: String) {
+        val data = TokenCollectedData(
+            checkoutSession = "session-from-backend",
+            paymentMethod = PaymentMethod(
+                type = "CARD",
+                vaultedToken = null,
+                card = CardData(
+                    save = false,
+                    detail = Detail(
+                        number = number,
+                        securityCode = cvv,
+                        expirationMonth = expMonth,
+                        expirationYear = expYear,
+                        holderName = holder,
+                    ),
+                ),
+            ),
+        )
+
+        val result = apiClient.generateToken(data, context = this)
+        val token = result["token"] as? String ?: return
+
+        createPaymentOnBackend(token)   // your code
+    }
+
+    // 4. Optional: continue the payment if your backend returned a 3DS-required status
+    fun continue3ds() {
+        apiClient.continueCardPayment(
+            activity = this,
+            showPaymentStatus = false,
+        ) { state, subState ->
+            // handle the final state
+        }
+    }
+}
+```
+
+```kotlin After. Non-seamless headless
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+import com.yuno.payments.sdk.api.models.TransactionData
+import com.yuno.payments.sdk.api.models.CardData
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    // 2. Override createPayment. The SDK will wait for this suspend fun to return before
+    //    querying status. Returning normally signals "payment created, please continue."
+    //    Throwing stops the flow (the SDK will not invoke onStatus).
+    override suspend fun createPayment(token: Map<String, Any>) {
+        createPaymentOnBackend(token["token"] as? String ?: "")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // status.status: "SUCCEEDED" / "REJECTED" / ...
+    }
+
+    // 3. Build TransactionData from your own form, then start
+    fun pay(number: String, cvv: String, expMonth: Int, expYear: Int, holder: String) {
+        val paymentSelected = PaymentMethodSelected(
+            type = "CARD",
+            transactionData = TransactionData(
+                card = CardData(
+                    number = number,
+                    securityCode = cvv,
+                    expirationMonth = expMonth,
+                    expirationYear = expYear,
+                    holderName = holder,
+                ),
+            ),
+        )
+
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Renommé | |
+| `TokenCollectedData.checkoutSession` | `TransactionConfig.checkoutSession` | Déplacé | Définissez-le une seule fois dans la configuration, avec le `countryCode` que vous passiez à `apiClientPayment`. |
+| `PaymentMethod.type` | `PaymentMethodSelected.type` | Déplacé | Passe dans l'objet parent. Voir [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected). |
+| `PaymentMethod.vaultedToken` | `PaymentMethodSelected.vaultedToken` | Déplacé | Passe dans l'objet parent. |
+| `PaymentMethod.card` (`CardData` avec `Detail` imbriqué) | `TransactionData.card` (`CardData`) | Déplacé | Mêmes champs, placés sous `transactionData` et à plat : sans enveloppe `detail`. Voir [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). |
+| `PaymentMethod.customer` | `TransactionData.customer` | Déplacé | Placé sous `transactionData`. |
+
+### Contrôleur {#controller}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| *(callbacks libres, pas de contrôleur)* | `TransactionController` | Nouveau | Implémentez-le sur une classe avec `createPayment` et `onStatus` (rien d'autre n'est nécessaire) et passez-la dans `TransactionConfig.controller`. Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| Votre propre appel backend après `generateToken` | `createPayment(token: Map<String, Any>)` | Déplacé | Surchargez-le : le SDK appelle votre handler avec `token`, le jeton à usage unique complet sous forme de map. Créez le paiement sur votre backend et retournez. Le handler est une `suspend fun`, et le retour sert à signaler « paiement créé, poursuivez » : le SDK interroge alors le statut du paiement et termine le flux. S'il lève une exception, le flux s'arrête et `onStatus` n'est pas appelé : affichez donc l'erreur vous-même. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| *(pas de contrôleur de résultat)* | `onStatus(status: TransactionStatus)` | Nouveau | Le SDK pilote désormais tout le cycle de vie et signale ici le statut final, une fois par transaction. `status` et `substatus` proviennent du backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `Yuno.apiClientPayment(checkoutSession, countryCode, context)` | `Transaction(config)` | Renommé | L'objet transaction remplace le client headless : plus d'objets `apiClient*`, un seul `Transaction` couvre tout le cycle de vie. Son `checkoutSession` et son `countryCode` vont dans la configuration. L'argument `Context` disparaît de tous les appels : `SdkPayments.initialize` conserve le contexte de l'application, et `Transaction` / `TransactionConfig` n'en exigent pas. |
+| `apiClient.generateToken(data, context)` (suspend, renvoie `Map<String, Any?>`) | `Transaction(config).start(activity, paymentSelected)` | Renommé | Vous ne tokenisez plus vous-même. Des trois choses que Headless faisait explicitement (tokeniser, créer le paiement sur votre backend, déclencher 3DS), seule la création du paiement reste de votre côté, via `createPayment`. Construisez le `PaymentMethodSelected` avec vos `transactionData` pré-collectées, puis appelez `start` : le SDK tokenise et appelle `createPayment` avec le jeton. |
+| Résultat de `generateToken` (`Map<String, Any?>`) | Argument `token` de `createPayment` (`Map<String, Any>`) | Déplacé | Conceptuellement le *OneTimeToken*, le même payload sur toutes les plateformes. Voir [`OneTimeToken`](/fr/docs/yuno-sdk/reference/objects-you-receive#one-time-token). |
+| `apiClient.continueCardPayment(activity, showPaymentStatus, callbackPaymentState)` | *(supprimé)* | Supprimé | Supprimez l'appel : le SDK exécute 3DS automatiquement dans le cadre de la transaction et affiche la WebView en plein écran ; vous suivez la progression via `showLoading` / `onStatus`. Ce comportement est fixe : surcharger [`showView`](/fr/docs/yuno-sdk/controllers/show-view) ne le change pas, car `showView` n'est appelé que pour les vues d'action hors WebView, comme un code QR, et non pour les challenges ou redirections 3DS. |
+
+## Voir aussi {#related}
+
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Le contrôleur qui reçoit le jeton.
+- [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). La structure des données pré-collectées.
+- [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected). L'endroit où se trouve `transactionData`.
+- [Migration / Lite](/fr/docs/yuno-sdk/migration/android/payment/lite). Pour le cas plus simple où le SDK affiche le formulaire.

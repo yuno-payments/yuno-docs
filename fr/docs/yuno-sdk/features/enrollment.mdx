@@ -1,0 +1,135 @@
+---
+title: "Inscription"
+sidebarTitle: "Enregistrer un moyen de paiement"
+description: "Enregistrez le moyen de paiement d'un client pour un usage futur, sans effectuer de débit."
+---
+
+L'inscription vous permet de tokeniser et d'enregistrer le moyen de paiement d'un client sans traiter de débit. Utilisez-la pour enregistrer une carte ou un autre moyen que le client pourra utiliser dans de futurs paiements.
+
+La même classe `Transaction` gère l'inscription. Seul le type de session change. Sur Web, la transaction d'inscription expose `start()`, `secureFields()` et `unmount()`. Les méthodes réservées au paiement (`getPaymentMethodsViews`, `submit`, `updateCheckoutSession`) et les champs de configuration réservés au paiement ne sont pas disponibles.
+
+<Note>
+Le type de session détermine le mode : passer `checkoutSession` lance un **paiement**, tandis que passer `customerSession` lance une **inscription**. Exactement l'un des deux doit être fourni. Sur iOS, le choix se fait à la compilation : `TransactionConfig` a un initialiseur par type de session, donc une configuration avec les deux ou aucun ne peut pas être écrite. Sur Android et Web, fournir les deux, ou aucun, échoue à la construction avec une erreur de validation. Sur Android, le message est `Exactly one of checkoutSession or customerSession must be provided`. Sur Web, le message est `Provide either checkoutSession or customerSession, not both.` ou `A checkoutSession or customerSession is required.` Sur React Native, `new Transaction(config)` lève l'erreur `Exactly one of checkoutSession or customerSession must be provided`. Consultez [Par où commencer ?](/fr/docs/yuno-sdk/where-do-i-start) pour le guide de décision complet.
+</Note>
+
+## Avant de commencer {#before-you-start}
+
+Votre backend doit créer les ressources nécessaires à l'inscription :
+
+- Créez le client. Consultez [`POST /v1/customers`](https://docs.y.uno/reference/customers/the-customer-object).
+- Créez la session client. Consultez [`POST /v1/customers/sessions`](https://docs.y.uno/reference/customer-sessions-enrollment/create-customer-session).
+- Créez le moyen de paiement. Consultez [`POST /v1/customers/sessions/{customer_session}/payment-methods`](https://docs.y.uno/reference/payment-methods-checkout/enroll-payment-method-checkout). Cet appel exige un en-tête `X-Idempotency-Key` ; sans lui, l'API renvoie `400 INVALID_PARAMETERS`.
+
+## Implémentation {#implementation}
+
+Passez le `customerSession` (au lieu de `checkoutSession`) dans `TransactionConfig` et appelez `start()`. Sur Android, passez le moyen choisi par le client dans `paymentSelected`, comme vous le faites pour un paiement. Sur iOS, `start(paymentSelected:)` prend le même objet, mais le moyen à inscrire est celui que votre backend a créé sur la session client : le SDK le lit dans la session et n'utilise pas `paymentMethodType` pour le sélectionner. Sur Web, `start()` affiche le formulaire du SDK pour le moyen que votre backend a inscrit sur la session client, et `paymentMethod` n'est nécessaire que pour une inscription headless (voir Ignorer le formulaire). Sur React Native, `start(paymentSelected)` se comporte comme le SDK natif de la plateforme. Le SDK transmet le statut final à `onStatus` une fois l'inscription terminée.
+
+Afficher et sélectionner le moyen de paiement à inscrire relève de votre responsabilité. Le SDK ne présente pas de liste de moyens inscriptibles. Pour récupérer les moyens disponibles, appelez [`GET /v1/customers/sessions/{customer_session}/payment-methods`](https://docs.y.uno/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout). Sur iOS et Web, le choix parvient au SDK via la session client, avec l'appel `POST` de la section Avant de commencer.
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'US',
+    language: 'en', // optional, falls back to browser language
+    elementSelector: '#enrollment-form',
+    onStatus: (result) => {
+        console.log('Enrollment status:', result.status)
+    },
+})
+
+await transaction.start()
+// For headless enrollment, call start({ paymentMethod: { type: 'CARD', data } })
+// instead. The config's elementSelector is ignored. See "Skip the form" below.
+```
+
+`elementSelector` est facultatif sur Web. Sans lui, le SDK ajoute son propre conteneur à la fin de `<body>` et y affiche le formulaire.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+let config = SdkPayments.TransactionConfig(
+    customerSession: "session-from-backend",
+    countryCode: "US",
+    language: "en",          // optional, falls back to device language
+    appearance: nil,         // optional
+    controller: self
+)
+
+let paymentSelected = SdkPayments.PaymentMethodSelected(
+    paymentMethodType: "CARD"  // The customer session decides the method to enroll.
+    // transactionData: ...   // optional. See "Skip the form" below.
+)
+
+SdkPayments.Transaction(config: config)
+    .start(paymentSelected: paymentSelected)
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+val config = TransactionConfig(
+    customerSession = "session-from-backend",
+    countryCode = "US",
+    language = "en",          // optional, falls back to device language
+    appearance = null,        // optional
+    controller = this
+)
+
+val paymentSelected = PaymentMethodSelected(
+    type = "CARD",
+    // transactionData = ... // optional. See "Skip the form" below.
+)
+
+Transaction(config)
+    .start(activity = this, paymentSelected = paymentSelected)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```tsx
+const enrollment = new Transaction({
+  customerSession: 'session-from-backend',
+  countryCode: 'US',
+  language: 'en', // optional, falls back to device language
+  controller: {
+    onStatus: (status) => console.log('Enrollment status:', status.status),
+  },
+});
+
+await enrollment.start({
+  type: 'CARD',
+  // transactionData: ... // optional. See "Skip the form" below.
+});
+```
+
+  </Tab>
+</Tabs>
+
+### Ignorer le formulaire {#skip-the-form}
+
+Si vous collectez les données du client dans votre propre interface, transmettez-les via `transactionData` (`data` sur Web) dans le `PaymentMethodSelected`. Le SDK ignorera son formulaire intégré et tokenisera directement : un flux headless, qui ignore le `elementSelector` de la configuration de la transaction (il ne s'applique qu'aux flux avec formulaire). Consultez [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data) pour la structure complète des données.
+
+<Note>
+`vaultedToken` dans `PaymentMethodSelected` est ignoré pendant l'inscription. Le but du flux est de produire un nouveau jeton enregistré, donc il n'y a encore rien de lié à référencer.
+</Note>
+
+## Notes {#notes}
+
+- Un challenge 3DS peut survenir pendant l'inscription.
+- `createPayment` ne s'applique pas, car il n'y a aucun paiement à créer. Sur Web, la configuration d'inscription ne l'accepte pas (TypeScript rejette la propriété). Sur iOS, Android et React Native, il n'est pas invoqué.
+- Lorsque l'inscription réussit, `onStatus` transmet le statut final, avec la même structure de payload que dans les flux de paiement (`status`, `substatus`, `message`). Le jeton enregistré n'est pas exposé au client : récupérez-le depuis l'endpoint de liste des moyens de paiement du client de votre backend une fois le statut de réussite reçu, et stockez-le avec votre client pour l'utiliser dans de futurs paiements.
+
+## Voir aussi {#related}
+
+- [Sessions](/fr/docs/basic-concepts/sessions). Sessions de paiement et sessions client.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Reçoit le statut final.
