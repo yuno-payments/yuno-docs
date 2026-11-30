@@ -1,0 +1,346 @@
+---
+title: "Condições de roteamento"
+description: "Uma condição é avaliada contra um atributo do pagamento recebido."
+---
+
+Uma condição é avaliada contra um atributo do pagamento recebido.
+
+```jsonc
+{
+  "condition_type": "<ENUM>",
+  "conditional":    "<OPERATOR>",
+  "values":         ["..."],
+
+  // Required only on specific condition_types — see "Special cases" below
+  "key":      "<string>",   // METADATA, ADDITIONAL_FIELD and ORDER_ITEMS_AMOUNT only
+  "currency": "<ISO 4217>", // AMOUNT, ORDER_ITEMS_AMOUNT, and VOLUME_PAYMENTS_LIMIT with limit_by = VOLUME; not sent on CURRENCY
+  "item_values": ["..."],   // ORDER_ITEMS_AMOUNT only
+
+  // TIME_PERIOD and VOLUME_PAYMENTS_LIMIT only — see "Schedules" and "Volume and count limits" below
+  "time_period_repeat_amount":    1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days":  ["MONDAY", "FRIDAY"],
+  "time_period_start_time":       "09:00:00",
+  "time_period_end_time":         "18:00:00",
+  "timezone":                     "-03:00",
+  "limit_by":                     "VOLUME",
+  "payments_count":               "ALL"
+}
+```
+
+As condições dentro do mesmo `condition_sets[].conditions[]` são combinadas com **AND lógico**. Para a semântica de OR, divida-as em vários conjuntos de condições ordenados por `sort_number`.
+
+#### Catálogo de `condition_type` {#conditiontype-catalog}
+
+| `condition_type` | É comparado com | Formato do valor | `conditional`s aplicáveis | Só para cartão? |
+|---|---|---|---|---|
+| `COUNTRY` | País da transação: o campo `country` de nível superior que você envia em `POST /v1/payments` (nunca o do cartão) | ISO 3166-1 alpha-2 (ex.: `"US"`, `"BR"`) | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | não |
+| `CARD_ISSUER_COUNTRY` | País do banco emissor do cartão, resolvido pela consulta de BIN da Yuno no momento do processamento | ISO 3166-1 alpha-2 | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | sim |
+| `AMOUNT` | Valor da transação. Enviado como `AMOUNT` com um campo irmão `currency`; a Yuno o armazena internamente como `CURRENCY_AND_AMOUNT`. Com `currency` e um `values` **vazio**, corresponde a qualquer valor nessa moeda (veja [Casos especiais](#special-cases)); para corresponder a uma moeda com outro operador ou a várias moedas, use `CURRENCY` | Decimal como **string** (ex.: `"100.00"`); exige o campo irmão `currency` | `EQUAL`, `GREATER_THAN`, `LESS_THAN`, `BETWEEN`; apenas `EQUAL` quando `values` está vazio | não |
+| `CURRENCY` | Moeda da transação, seja qual for o valor (veja [Casos especiais](#special-cases)) | Códigos ISO 4217 em maiúsculas (ex.: `"USD"`, `"EUR"`); sem campo irmão `currency` | `EQUAL`, `NOT_EQUAL` (exatamente 1 valor), `ONE_OF`, `NOT_ONE_OF` (1 ou mais valores) | não |
+| `CARD_TYPE` | Origem dos fundos do cartão | `CREDIT`, `DEBIT`, `PREPAID` | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | sim |
+| `CARD_BRAND` | Bandeira do cartão | Um dos valores em [Bandeiras de cartão](#card-brands) | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | sim |
+| `CARD_BIN` | Primeiros 6 a 8 dígitos do PAN | String numérica de 6 a 8 dígitos | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `BETWEEN` (veja [Casos especiais](#special-cases)) | sim |
+| `TRANSACTION_TYPE` | Tipo de intenção de pagamento | `PURCHASE`, `AUTHORIZATION`, `RECURRING`, `MIT`, `CIT` | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | não |
+| `METADATA` | `payment.metadata[<key>]` | Qualquer string definida pelo lojista; exige o campo irmão `key` | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `IS`, `IS_NOT`, `GREATER_THAN`, `LESS_THAN`, `BETWEEN`, `CONTAINS` | não |
+| `ADDITIONAL_FIELD` | Um campo da requisição de pagamento indicado por `key`: dados do cliente, do endereço, do pedido, da companhia aérea ou do cartão. Veja [Campos adicionais](#additional-fields-additional_field) | Qualquer string; exige o campo irmão `key` da lista de campos suportados | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `CONTAINS` | não |
+| `ORDER_ITEMS_AMOUNT` | Soma de `quantity × unit_amount` dos itens do pedido cujo campo `key` está em `item_values`. Veja [Valor dos itens do pedido](#order-items-amount-order_items_amount) | Decimal como **string**: um limite, dois para `BETWEEN`; exige os campos irmãos `currency` e `item_values` | `GREATER_THAN`, `LESS_THAN`, `GREATER_OR_EQUAL_THAN`, `BETWEEN` | não |
+| `TIME_PERIOD` | O momento em que o pagamento é criado, comparado com uma programação. Veja [Programações](#schedules-time_period) | Uma ou duas datas e horas ISO-8601 **com offset**: o início e, opcionalmente, o fim | `EQUAL` | não |
+| `VOLUME_PAYMENTS_LIMIT` | O volume acumulado ou a contagem de pagamentos da conta no período atual, incluindo este pagamento. Veja [Limites de volume e de contagem](#volume-and-count-limits-volume_payments_limit) | Exatamente um número positivo como **string**: o limite | `LESS_OR_EQUAL_THAN` | não |
+| `SUBSCRIPTION_RETRY` | Se o pagamento é uma nova tentativa automática programada de uma assinatura gerenciada pela Yuno (`subscription_context.retry_count > 0`); definido pela Yuno a cada tentativa, nunca enviado por você | `"true"` ou `"false"` | `EQUAL` | não |
+| `SUBSCRIPTION_RETRY_COUNT` | Posição da tentativa na sequência de novas tentativas da assinatura: `0` na primeira tentativa de um ciclo de cobrança, `1..n` em cada nova tentativa programada | Inteiro não negativo como **string** (ex.: `"3"`) | `EQUAL`, `GREATER_THAN`, `GREATER_OR_EQUAL_THAN`, `LESS_THAN`, `LESS_OR_EQUAL_THAN`, `BETWEEN`, `ONE_OF` | não |
+
+<Warning>
+`INSTALLMENTS` **não** é um valor válido de `condition_type` por si só. Enviá-lo faz com que todo o roteamento seja rejeitado com `400 INVALID_ROUTE_CONFIGURATION`.
+</Warning>
+
+#### Operadores de `conditional` {#conditional-operators}
+
+| Operador | Cardinalidade de `values[]` | Semântica | Rejeitado ao salvar |
+|---|---|---|---|
+| `EQUAL` | exatamente 1 | `attribute == values[0]` | não |
+| `NOT_EQUAL` | exatamente 1 | `attribute != values[0]` | não |
+| `ONE_OF` | ≥ 1 | `attribute ∈ values` | não |
+| `NOT_ONE_OF` | ≥ 1 | `attribute ∉ values` | não |
+| `GREATER_THAN` | exatamente 1 | `attribute > values[0]` numérico | sim |
+| `LESS_THAN` | exatamente 1 | `attribute < values[0]` numérico | não |
+| `LESS_OR_EQUAL_THAN` | exatamente 1 | `VOLUME_PAYMENTS_LIMIT`: o total do período incluindo este pagamento é `<= values[0]`; `SUBSCRIPTION_RETRY_COUNT`: `attribute <= values[0]` numérico | sim |
+| `GREATER_OR_EQUAL_THAN` | exatamente 1 | `attribute >= values[0]` numérico | sim |
+| `BETWEEN` | exatamente 2 | inclusivo nas duas extremidades | sim |
+| `CONTAINS` | exatamente 1 | `attribute` contém `values[0]` como substring | sim |
+
+<Warning>
+Não existe o operador `NOT_BETWEEN`. Ele não faz parte do enum `conditional`, então enviá-lo
+faz com que todo o roteamento seja rejeitado na desserialização. Em vez disso, use `BETWEEN` nos intervalos complementares.
+</Warning>
+
+`LESS_OR_EQUAL_THAN` é o operador de `VOLUME_PAYMENTS_LIMIT`, onde carrega a semântica de limite própria
+desse tipo (o total da conta em um período, veja abaixo) em vez de uma comparação genérica de
+um atributo, e é um `<=` numérico simples para `SUBSCRIPTION_RETRY_COUNT`. Ele não é destinado aos outros
+tipos da tabela.
+
+`SUBSCRIPTION_RETRY` e `SUBSCRIPTION_RETRY_COUNT` leem `subscription_context.retry_count`, que a Yuno
+anexa aos pagamentos criados pelo seu mecanismo de assinaturas. Quando ele está ausente (pagamentos avulsos, ou
+novas tentativas que você mesmo dispara com `POST /v1/payments`), `SUBSCRIPTION_RETRY EQUAL "false"` **corresponde**
+(o pagamento conta como primeira tentativa), enquanto nenhum operador positivo de `SUBSCRIPTION_RETRY_COUNT`
+corresponde. Mantenha o ramo de nova tentativa (`SUBSCRIPTION_RETRY EQUAL "true"`) acima da sua rota padrão e deixe as
+primeiras tentativas caírem na rota padrão; um conjunto `EQUAL "false"` acima da rota padrão também captura todo pagamento
+avulso da conta. Uma nova tentativa que você força com `POST /v1/subscriptions/{code}/retry` carrega a última
+contagem armazenada, que é `0` até que uma nova tentativa programada tenha sido executada. As regras que usam esses tipos são avaliadas
+apenas no momento do pagamento: as listagens do checkout e de parcelas ignoram um conjunto que contém apenas esses tipos, e
+qualquer conjunto desse tipo desativa a resolução de parcelas com vários provedores para essa conta e esse meio de pagamento; o
+simulador de roteamento sempre os avalia como primeira tentativa.
+
+`CONTAINS` é um teste de substring para `METADATA`. Para `ADDITIONAL_FIELD`, ele compara por igualdade com
+os valores que o campo resolve: em um campo com vários valores, como `order_fee_item_sku_code`, ele corresponde
+quando **qualquer** item é igual a `values[0]`, que é como você testa "o pedido contém este SKU".
+
+A coluna **Rejeitado ao salvar** se refere apenas à quantidade de valores. Um `yes` significa que
+`POST`/`PUT` retorna `400` quando a quantidade não confere, indicando o tipo de condição e o operador.
+Um `no` significa que a quantidade não é verificada ao salvar, e o efeito de uma quantidade errada na avaliação
+depende do operador: não presuma que seja inofensivo. `TIME_PERIOD` (um ou dois valores),
+`VOLUME_PAYMENTS_LIMIT` (exatamente um) e `CURRENCY` (exatamente um com `EQUAL` ou `NOT_EQUAL`, um ou
+mais com `ONE_OF` ou `NOT_ONE_OF`) são sempre verificados, seja qual for o operador.
+
+Onde a verificação se aplica, ela é **exata**, não um mínimo: um valor a mais é rejeitado da mesma forma que um
+valor a menos. `BETWEEN` com `["0", "60", "EUR"]` é um `400`, não um intervalo truncado silenciosamente.
+
+<Note>
+Uma quantidade de valores já armazenada em uma versão do roteamento é mantida. Se uma versão contém uma condição cuja
+quantidade é anterior a esta verificação, salvar essa versão novamente não falha por causa dela; apenas uma quantidade
+errada introduzida agora é rejeitada. Isso também vale para uma versão duplicada de uma origem assim.
+</Note>
+
+#### Bandeiras de cartão {#card-brands}
+
+`CARD_BRAND` aceita os valores abaixo. Um valor fora da lista é rejeitado ao salvar com
+`400 INVALID_CARD_BRAND`, que indica o valor inválido. A lista é validada contra duas fontes
+internas ao salvar, então uma bandeira recém-suportada pode ser aceita antes de aparecer aqui.
+
+```
+ALELO                 AMERICAN_EXPRESS      ARGENCARD             ATM_CARD
+AURA                  BANKCARD_INACTIVE     BELKART               BP_FUEL_CARD
+CABAL                 CARNET                CARTES_BANCAIRES      CHINA_UNION_PAY
+CHJONES_FUEL_CARD     CIRRUS                CMI                   CODENSA
+DANKORT               DINACARD              DINERS                DISCOVER
+DUET                  EBT                   EDENRED               EFTPOS
+ELO                   EUROSHELL_FUEL_CARD   FUEL_CARD             GE_CAPITAL
+GLOBAL_BC             HIPERCARD             HRG_STORE_CARD        HUMOCARD
+JCB                   LOCAL_BRAND           LOYALTY_CARD          LUKOIL_FUEL_CARD
+MAESTRO               MASTERCARD            MEEZA                 NEWDAY
+NSPK_MIR              OUROCARD              PAGOBANCOMAT          PAYPAK
+PAYPAL                PHH_FUEL_CARD         PRIVADAS              PRIVATE_LABEL
+PROSTIR               RBS_GIFT_CARD         RED_FUEL_CARD         RED_LIQUID_FUEL_CARD
+RUPAY                 SBERCARD              SODEXO                STAR_REWARDS
+TARJETA_CENCOSUD      TARJETA_NARANJA       TROY                  UATP
+UK_FUEL_CARD          UZCARD                VERVE                 VISA
+VOYAGER               VPAY                  VR_VALE_REFEICAO      WEXCARD
+YUNO                  YUNO_TEST
+```
+
+<Warning>
+Estes valores não existem na lista acima, então uma regra que contenha algum deles nunca corresponde a um pagamento:
+
+| Valor inválido | Use em vez disso |
+|---|---|
+| `AMEX` | `AMERICAN_EXPRESS` |
+| `AMERICAN EXPRESS` (com espaço) | `AMERICAN_EXPRESS` |
+| `UNIONPAY` | `CHINA_UNION_PAY` |
+| `CB` | `CARTES_BANCAIRES` |
+| `DINERS_CLUB` | `DINERS` |
+| `DINERS CLUB INTERNATIONAL` | `DINERS` |
+
+`AMEX`, `UNIONPAY` e `CB` apareceram em versões anteriores desta página. Os outros são valores que
+foram enviados à API e aceitos antes de existir a validação ao salvar.
+
+As regras existentes que contêm algum deles **não** são rejeitadas em um salvamento posterior (elas são mantidas como
+estão), mas nunca vão corresponder a um pagamento, então corrija-as.
+</Warning>
+
+#### Programações: `TIME_PERIOD` {#schedules-timeperiod}
+
+`TIME_PERIOD` corresponde quando o pagamento é criado dentro de uma programação. `values[0]` é quando a programação começa, o `values[1]` opcional é quando ela termina, e os campos de recorrência a restringem:
+
+```json
+{
+  "condition_type": "TIME_PERIOD",
+  "conditional": "EQUAL",
+  "values": ["2026-10-01T00:00:00-03:00"],
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+  "time_period_start_time": "09:00:00",
+  "time_period_end_time": "18:00:00",
+  "timezone": "-03:00"
+}
+```
+
+Este conjunto corresponde a pagamentos criados em dias úteis entre 09:00 e 18:00 (UTC−3), a partir de 1º de outubro de 2026.
+
+<div className="code-nowrap-table dense-table">
+
+| Campo | Tipo | Obrigatório | Significado |
+|---|---|---|---|
+| `values` | string[] | sim | Uma ou duas datas e horas ISO-8601 **com offset** (`2026-10-01T00:00:00-03:00`, `2026-12-31T23:59:59Z`): o início e, opcionalmente, o fim. Um pagamento antes do início ou depois do fim nunca corresponde. |
+| `timezone` | string | não | Offset UTC, como `-03:00` ou `+00:00`, usado para ler o horário do pagamento e a janela de horário. O padrão é o offset de `values[0]`. Fusos nomeados (`America/Bogota`) são rejeitados. |
+| `time_period_repeat_frequency` | enum | com `time_period_repeat_amount` | `DAILY`, `WEEKLY`, `MONTHLY`, `QUARTERLY`, `YEARLY`. A unidade de recorrência. |
+| `time_period_repeat_amount` | int | com `time_period_repeat_frequency` | A cada quantas unidades, a partir da data de início: `2` com `WEEKLY` corresponde a semanas alternadas. Deve ser maior que zero. |
+| `time_period_repetition_days` | enum[] | não | Dias da semana (`MONDAY` … `SUNDAY`). Apenas com uma frequência. |
+| `time_period_start_time`, `time_period_end_time` | `HH:mm:ss` | juntos | Janela de horário dentro de cada dia correspondente, inclusiva nas duas extremidades, lida em `timezone`. Apenas com uma frequência. |
+
+</div>
+
+Sem campos de recorrência, a condição é um intervalo de datas simples: ela corresponde a todo pagamento entre o início e o fim. Com uma frequência, um pagamento corresponde quando as unidades completas decorridas desde o início são um múltiplo de `time_period_repeat_amount`, seu dia da semana está em `time_period_repetition_days` (quando definido) e seu horário está dentro da janela (quando definida). `YEARLY` exige, além disso, o mesmo mês e dia do início.
+
+Regras verificadas ao salvar, cada uma um `400` que indica o campo: um valor que não é uma data e hora ISO-8601 com offset, três ou mais valores, uma frequência sem quantidade ou o inverso, uma quantidade zero, um horário de início posterior ao horário de fim, uma data de início posterior à data de fim, uma extremidade da janela de horário sem a outra, dias de repetição ou uma janela de horário sem frequência, um `timezone` que não é um offset, e `limit_by` ou `payments_count` em uma programação. Um valor fora de um enum ou uma quantidade zero é detectado na borda da API como `INVALID_PARAMETERS`; o restante é `INVALID_ROUTE_CONFIGURATION`.
+
+#### Limites de volume e de contagem: `VOLUME_PAYMENTS_LIMIT` {#volume-and-count-limits-volumepaymentslimit}
+
+`VOLUME_PAYMENTS_LIMIT` corresponde enquanto a conta permanece **abaixo de um limite** em um período, contando o pagamento que está sendo roteado. Use-o para enviar os primeiros N pagamentos, ou os primeiros X de volume, de um dia ou de um mês por uma rota e o restante por outra:
+
+```json
+{
+  "condition_type": "VOLUME_PAYMENTS_LIMIT",
+  "conditional": "LESS_OR_EQUAL_THAN",
+  "values": ["50000"],
+  "currency": "USD",
+  "limit_by": "VOLUME",
+  "payments_count": "ALL",
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "MONTHLY",
+  "timezone": "-03:00"
+}
+```
+
+Este conjunto corresponde enquanto os pagamentos da conta no mês-calendário atual, em USD e incluindo o atual, somam 50,000 ou menos.
+
+<div className="code-nowrap-table dense-table">
+
+| Campo | Tipo | Obrigatório | Significado |
+|---|---|---|---|
+| `values` | string[] | sim | Exatamente um número positivo: o limite, em unidades de `currency` para `VOLUME` ou em pagamentos para `PAYMENTS`. |
+| `conditional` | enum | sim | `LESS_OR_EQUAL_THAN`: o total do período **incluindo o pagamento atual** deve ser menor ou igual ao limite. |
+| `limit_by` | enum | não | `PAYMENTS` (conta pagamentos, padrão) ou `VOLUME` (soma valores). |
+| `payments_count` | enum | não | Quais pagamentos contam: `ALL` (padrão) ou apenas `SUCCEEDED`. |
+| `currency` | ISO 4217 | com `limit_by = VOLUME` | Apenas os pagamentos nesta moeda são somados, e um pagamento em outra moeda soma zero. Obrigatório e validado para `VOLUME`. |
+| `time_period_repeat_frequency` | enum | não | `DAILY` (padrão), `MONTHLY` ou `QUARTERLY`. |
+| `time_period_repeat_amount` | int | não | Com `DAILY`, a duração da janela em dias, de `1` a `90`; a janela cobre essa quantidade de dias terminando hoje, a partir do início do primeiro dia. Deve ser `1` com `MONTHLY` e `QUARTERLY`, que cobrem o mês-calendário ou o trimestre atual. O padrão é `1`. |
+| `timezone` | string | não | Offset UTC em horas inteiras (`-03:00`, `+00:00`) que define onde começam os dias, os meses e os trimestres. O padrão é `+00:00`. |
+
+</div>
+
+Regras verificadas ao salvar: exatamente um valor numérico maior que zero; nenhum `time_period_repetition_days`, `time_period_start_time` ou `time_period_end_time`; uma moeda válida quando `limit_by` é `VOLUME` (`400 INVALID_VOLUME_LIMIT_CURRENCY`); um período suportado (`400 INVALID_VOLUME_LIMIT_PERIOD`); um `timezone` em horas inteiras (`400 UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`).
+
+<Note>
+Coloque o conjunto do limite antes da rota que deve receber o excedente. Quando o limite é atingido, o conjunto deixa de corresponder, então os conjuntos seguintes e a `default_route` recebem os pagamentos restantes do período.
+</Note>
+
+#### Campos adicionais: `ADDITIONAL_FIELD` {#additional-fields-additionalfield}
+
+`ADDITIONAL_FIELD` corresponde a um campo da requisição de pagamento que não tem um tipo de condição próprio. `key` indica o campo e é validado ao salvar; uma chave desconhecida é rejeitada com `400 INVALID_ROUTE_CONFIGURATION`.
+
+```json
+{ "condition_type": "ADDITIONAL_FIELD", "key": "installments", "conditional": "ONE_OF", "values": ["3", "6", "12"] }
+```
+
+<div className="code-nowrap-table dense-table">
+
+| Área | Valores de `key` |
+|---|---|
+| Parcelas | `installments`, `installments_source` |
+| Cliente | `customer_first_name`, `customer_last_name`, `email`, `gender`, `customer_date_of_birth`, `customer_nationality`, `customer_document_type`, `customer_document_number`, `phone_number`, `phone_country_code` |
+| Endereço de cobrança | `billing_address_line_1`, `billing_address_line_2`, `billing_address_country`, `billing_address_state`, `billing_address_city`, `billing_address_zip_code` |
+| Endereço de entrega | `shipping_address_line_1`, `shipping_address_line_2`, `shipping_address_country`, `shipping_address_state`, `shipping_address_city`, `shipping_address_zip_code` |
+| Pedido | `order_shipping_amount`, `order_fee_amount` e, por item, `order_fee_item_id`, `order_fee_item_name`, `order_fee_item_quantity`, `order_fee_item_unit_amount`, `order_fee_item_category`, `order_fee_item_brand`, `order_fee_item_sku_code`, `order_fee_item_manufacture_part_number` |
+| Companhia aérea | `airline_pnr` e, por trecho, `airline_departure_airport`, `airline_departure_datetime`, `airline_departure_airport_timezone`, `airline_arrival_airport`, `airline_carrier_code`, `airline_flight_number`, `airline_fare_basis_code`, `airline_fare_class_code`, `airline_base_fare`, `airline_base_fare_currency`, `airline_stopover_code` |
+| Passageiros da companhia aérea | `passenger_first_name`, `passenger_last_name`, `passenger_middle_name`, `passenger_type`, `passenger_date_of_birth`, `passenger_nationality`, `passenger_loyalty_number`, `passenger_loyalty_tier`, `passenger_document_number`, `passenger_document_type`, `passenger_country` |
+| Passagem aérea | `airline_ticket_number`, `airline_ticket_restricted`, `airline_ticket_total_fee_amount`, `airline_ticker_total_tax_amount` (escrito com `ticker`, que é a chave que o avaliador espera), `airline_ticket_total_fare_amount`, `airline_ticket_e_ticket` |
+| Cartão | `card_scheme`, `card_issuer_name`, `card_type`, `card_category`, `card_points_mode` |
+
+</div>
+
+Todos os valores são comparados como strings; `email` é comparado sem diferenciar maiúsculas de minúsculas. Em um campo com vários valores (itens do pedido, trechos aéreos, passageiros), todo item deve satisfazer o operador, exceto com `CONTAINS`, que corresponde quando qualquer item é igual a `values[0]`. Um campo ausente do pagamento nunca corresponde, com uma exceção: as chaves numéricas (`installments`, os valores e as quantidades) resolvem para a string `"null"` quando ausentes, então um `NOT_EQUAL` ou `NOT_ONE_OF` sobre elas corresponde a pagamentos que não trazem o campo.
+
+#### Valor dos itens do pedido: `ORDER_ITEMS_AMOUNT` {#order-items-amount-orderitemsamount}
+
+`ORDER_ITEMS_AMOUNT` soma `quantity × unit_amount` dos itens em `additional_data.order.items[]` cujo campo `key` está em `item_values` e compara o total com `values` em `currency`. Use-o para rotear de acordo com quanto do carrinho pertence a uma lista de produtos:
+
+```json
+{
+  "condition_type": "ORDER_ITEMS_AMOUNT",
+  "key": "sku_code",
+  "item_values": ["GC-50", "GC-100", "GC-200"],
+  "currency": "BRL",
+  "conditional": "GREATER_THAN",
+  "values": ["500"]
+}
+```
+
+Esta condição corresponde a um pagamento em BRL cujos itens com SKU `GC-50`, `GC-100` ou `GC-200` somam mais de 500. Um carrinho com `GC-50` ×1 (50), `GC-100` ×1 (100), `GC-200` ×2 (valor unitário 200) e um item de 1,950 com outro SKU totaliza 550 e corresponde; um carrinho com aquele item de 1,950 e `GC-50` totaliza 50 e não corresponde.
+
+<div className="code-nowrap-table dense-table">
+
+| Campo | Tipo | Obrigatório | Significado |
+|---|---|---|---|
+| `key` | string | não | O campo do item comparado com `item_values`: `sku_code` (padrão), `category` ou `brand`. Outro valor é rejeitado. |
+| `item_values` | string[] | sim | Um ou mais valores desse campo. A correspondência é exata e diferencia maiúsculas de minúsculas. Enviar `item_values` em qualquer outro `condition_type` é rejeitado. |
+| `currency` | ISO 4217 | sim | Moeda do limite. Um pagamento em outra moeda, ou sem moeda, nunca corresponde. |
+| `conditional` | enum | sim | `GREATER_THAN`, `LESS_THAN`, `GREATER_OR_EQUAL_THAN` ou `BETWEEN`. |
+| `values` | string[] | sim | O limite numérico: exatamente um valor, dois para `BETWEEN`. |
+
+</div>
+
+`unit_amount` é lido como o preço de uma unidade na moeda do pagamento; o total é arredondado para 2 casas decimais. Um pagamento sem itens no pedido, sem nenhum item da lista ou cujos itens não trazem o campo `key` totaliza `0`, então `LESS_THAN` e `GREATER_OR_EQUAL_THAN 0` correspondem a esse pagamento. As respostas retornam a condição no mesmo formato, sempre com `key` definido, para que ela possa ser reenviada sem alterações em uma atualização.
+
+Regras verificadas ao salvar, cada uma um `400 INVALID_ROUTE_CONFIGURATION`: um `currency` ausente ou que não é ISO 4217, um `item_values` ausente ou vazio, um `key` não suportado, outro operador, uma quantidade de valores diferente da indicada acima, um valor não numérico e campos de programação ou de limite.
+
+A condição é avaliada apenas no momento do pagamento: os itens do pedido não são conhecidos quando o checkout lista os meios de pagamento, então essa listagem e a listagem de parcelas a ignoram, e o pagamento a avalia.
+
+#### Casos especiais {#special-cases}
+
+- **`AMOUNT` exige `currency`.** As comparações não consideram câmbio; apenas os pagamentos cuja moeda corresponde ao `currency` da regra são avaliados.
+- **`AMOUNT` com uma lista `values` vazia é uma condição apenas de moeda**: `{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "BRL" }` corresponde a todo pagamento em BRL, seja qual for o valor. Apenas `EQUAL` é aceito nesse formato; outro operador é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`. As respostas o retornam nesse mesmo formato. Para excluir uma moeda ou corresponder a várias, use `CURRENCY`.
+- **`CURRENCY` corresponde apenas à moeda do pagamento**: `{ "condition_type": "CURRENCY", "conditional": "NOT_EQUAL", "values": ["USD"] }` corresponde a todo pagamento que não está em USD, e `{ "condition_type": "CURRENCY", "conditional": "ONE_OF", "values": ["EUR", "GBP"] }` a todo pagamento em EUR ou GBP. As moedas vão em `values`: `EQUAL` e `NOT_EQUAL` aceitam exatamente 1, `ONE_OF` e `NOT_ONE_OF` 1 ou mais. Cada valor é um código ISO 4217 em maiúsculas diferente de `XXX`, e nenhum código pode se repetir; não envie `currency` nem `key` neste tipo. Assim como `AMOUNT`, ele é válido para todo meio de pagamento. Qualquer outra coisa é rejeitada com `400 INVALID_ROUTE_CONFIGURATION`. As respostas retornam `NOT_EQUAL`, `ONE_OF` e `NOT_ONE_OF` exatamente como foram enviados, para que a condição consultada possa ser reenviada sem alterações em uma atualização. `CURRENCY` com `EQUAL` é armazenado como o `AMOUNT` apenas de moeda acima e volta nesse formato, `{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "USD" }`; os dois formatos são aceitos na criação e na atualização.
+- **`METADATA` exige `key`.** Compara `payment.metadata[key]`. Se a chave estiver ausente no pagamento (ou se o pagamento não tiver `metadata`), a condição **não** corresponde, seja qual for o operador. Isso inclui os operadores negativos: um pagamento sem a chave também **não** corresponde a `NOT_EQUAL` nem a `NOT_ONE_OF`. Veja a nota abaixo para saber como rotear pagamentos que não trazem a chave.
+- **`ADDITIONAL_FIELD` exige `key`** da [lista de campos suportados](#additional-fields-additional_field); as chaves de `METADATA` são livres, as de `ADDITIONAL_FIELD` não.
+- **`ORDER_ITEMS_AMOUNT` exige `currency` e um `item_values` não vazio**, e `item_values` não é aceito em nenhum outro `condition_type`. Veja [Valor dos itens do pedido](#order-items-amount-order_items_amount).
+- **Os tipos de condição só para cartão** (`CARD_ISSUER_COUNTRY`, `CARD_TYPE`, `CARD_BRAND`, `CARD_BIN`) só são válidos quando `payment_method = "CARD"`.
+- **`COUNTRY` vs `CARD_ISSUER_COUNTRY`.** Os dois têm origens independentes: `COUNTRY` corresponde ao país da transação que o seu backend envia na requisição de pagamento, enquanto `CARD_ISSUER_COUNTRY` corresponde ao país do emissor que a própria consulta de BIN da Yuno obtém a partir do número do cartão. O mesmo pagamento pode ser `COUNTRY = US` e `CARD_ISSUER_COUNTRY = GB` ao mesmo tempo. A consulta de BIN é executada antes da seleção de um provedor, é idêntica em sandbox e em produção, e reflete os dados reais do registro de BINs, nunca a visão que o processador tem do cartão.
+- **Não confunda com Communications Campaigns.** Esse produto tem o seu próprio mecanismo de regras, em que `AMOUNT_AND_CURRENCY` com `BETWEEN` aceita três valores `["min", "max", "currency"]`. O `AMOUNT` do roteamento aceita **dois** valores mais um campo irmão `currency`, e um terceiro valor é rejeitado.
+- **`CARD_BIN` com `BETWEEN`** expressa um intervalo de emissor e é validado de forma mais rígida que a regra genérica de dois valores: exatamente dois valores, ambos com o mesmo comprimento, esse comprimento sendo 6 ou 8, só dígitos, e o primeiro menor ou igual ao segundo. Qualquer outra coisa é `400 INVALID_ROUTE_CONFIGURATION`, então `["411111", "41111111"]` (comprimentos diferentes) e `["500000", "400000"]` (ordem decrescente) são ambos rejeitados. Diferentemente de todos os outros tipos de condição, um `CARD_BIN BETWEEN` armazenado **não** é mantido por regra de transição: uma versão que contém um malformado é rejeitada em todo salvamento seguinte até ser corrigida.
+- **Os campos de programação e de limite pertencem apenas a `TIME_PERIOD` e `VOLUME_PAYMENTS_LIMIT`.** Qualquer um deles em outro `condition_type` é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`.
+- **Os valores numéricos são enviados como strings** para seguir o schema `values: string[]`. A Yuno os interpreta de acordo com o `condition_type`.
+
+<Note>
+**Roteamento de pagamentos que não trazem uma chave de metadata**
+
+Como uma chave ausente nunca corresponde, uma regra como `METADATA` `QA` `NOT_EQUAL` `"true"` ignora todo pagamento que não tem a chave `QA`. Para dividir o tráfego pela presença de uma chave, faça a correspondência com os pagamentos que **trazem** a chave e deixe todo o restante seguir adiante:
+
+1. Coloque primeiro um conjunto de condições com `METADATA` `QA` `EQUAL` `"true"` (`sort_number` menor).
+2. Coloque depois dele o conjunto de condições para todos os outros pagamentos, **sem** uma condição `METADATA` sobre `QA`.
+
+Os pagamentos com `QA = "true"` correspondem ao primeiro conjunto; os pagamentos sem a chave, ou com qualquer outro valor, chegam ao segundo.
+</Note>
+
+#### Testar regras de `CARD_ISSUER_COUNTRY` em sandbox {#testing-cardissuercountry-rules-in-sandbox}
+
+<Warning>
+**Os países dos cartões de teste dos provedores são metadados de simulador**
+
+O "país" que um provedor de pagamento documenta para os seus cartões de teste só existe dentro do próprio ambiente de testes desse provedor: são metadados de simulador vinculados ao PAN, não uma propriedade do número em si. A consulta de BIN da Yuno resolve a entrada real do registro, então o país documentado de um cartão de teste e o `card_data.country_code` resolvido na Yuno geralmente diferem.
+</Warning>
+
+Dois exemplos com os cartões de teste da Stripe:
+
+| Cartão de teste | Documentado pelo provedor como | Resolvido na Yuno como | Por quê |
+|---|---|---|---|
+| `4242 4242 4242 4242` | US | `GB` (emissor: Stripe Payments UK) | O BIN `424242` está registrado para a Stripe Payments UK Ltd no registro real da Visa |
+| `4000 0019 6000 0008` | Chipre | `US` | Qualquer cartão de teste da Stripe `4000 00...` resolve o mesmo registro `400000`, que é uma faixa registrada nos EUA, independentemente do país que os últimos dígitos codificam |
+
+Para verificar uma regra de `CARD_ISSUER_COUNTRY` de ponta a ponta hoje, trabalhe com os valores resolvidos em vez dos documentados; a consulta é determinística:
+
+1. Execute um pagamento em sandbox com um cartão de teste candidato.
+2. Leia `card_data.country_code` no pagamento (detalhes do pagamento no dashboard, ou a resposta de [Consultar pagamento](/reference/payments/retrieve-payment-by-id)).
+3. Monte a regra com base nesse valor. Por exemplo, `4242 4242 4242 4242` é um cartão `GB` confiável de ponta a ponta.
+
+A mesma ressalva se aplica a toda condição derivada do BIN (`CARD_TYPE`, `CARD_BRAND`), embora o país seja onde a documentação de cartões de teste dos provedores diverge com mais frequência.
