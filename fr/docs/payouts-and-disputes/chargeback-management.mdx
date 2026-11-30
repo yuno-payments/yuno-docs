@@ -1,0 +1,190 @@
+---
+title: "Gestion des rétrofacturations"
+description: "Explique les états des rétrofacturations et des litiges, l'envoi de preuves et la gestion de la déviation des prélitiges chez les prestataires"
+---
+
+Yuno propose une solution unifiée et automatisée pour gérer les litiges, ce qui vous permet de gérer les rétrofacturations de tous les prestataires depuis un seul dashboard. La plateforme Yuno automatise les workflows, vous aide à récupérer des revenus et vous garde prêt pour les audits.
+
+## Qu'est-ce qu'une rétrofacturation ? {#what-is-a-chargeback}
+
+Une rétrofacturation est une réclamation initiée par un client auprès de sa banque émettrice à cause d'une transaction qu'il juge problématique. Les motifs courants sont les paiements non autorisés, les montants incorrects ou les litiges avec le commerçant.
+
+Dans Yuno, une **rétrofacturation** et un **litige** sont techniquement la même chose : ils représentent tous deux une transaction contestée.\
+La différence conceptuelle tient à la réponse du commerçant : lorsqu'un commerçant fournit des documents pour contester la rétrofacturation, elle devient un **litige actif**. Cependant, la transaction reste la même, et seul son état évolue en fonction des actions effectuées.
+
+## Workflow de rétrofacturation {#chargeback-workflow}
+
+<iframe
+  src="https://yuno-diagrams-public.pages.dev/diagrams/payouts-and-disputes/chargeback-management/chargeback-workflow.html"
+  style={{ width: "100%", aspectRatio: "1540 / 874" }}
+  frameBorder="0"
+  allow="fullscreen"
+  allowFullScreen
+/>
+
+1. **Création de la rétrofacturation**
+   * Le client déclenche une réclamation auprès de sa banque émettrice
+   * La banque en informe le prestataire de paiement
+   * Le prestataire informe Yuno de la réclamation
+   * Yuno enregistre la rétrofacturation, et son état initial de transaction est `CREATED`
+
+2. **Notification du commerçant**
+   * Yuno informe le commerçant de la rétrofacturation et met à jour le statut du paiement
+
+3. **Actions du commerçant**
+   * Le commerçant peut :
+     * **Envoyer des preuves** : fournir des documents qui justifient la validité de la transaction, ce qui transforme la rétrofacturation en litige actif
+     * **Accepter la rétrofacturation** : reconnaître la réclamation sans la contester et perdre les fonds (`LOST`)
+
+4. **Examen des preuves**
+   * Si des preuves sont envoyées, la banque émettrice examine les documents et rend une décision finale (`PENDING_REVIEW`)
+
+5. **Résolution de la rétrofacturation/du litige**
+   * **Litige gagné** (`WON`) : la réclamation du client est rejetée, et la transaction reste valide
+   * **Litige perdu** (`LOST`) : la réclamation du client est acceptée, ce qui entraîne un remboursement au client
+
+## États des rétrofacturations {#chargeback-states}
+
+Les états des rétrofacturations dans Yuno représentent les différentes étapes du processus :
+
+<Frame><img src="/images/reference/chargeback-management/image2.png" /></Frame>
+
+| **État**         | **Description**                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `CREATED`        | Une rétrofacturation a été reçue ; le commerçant peut agir ou envoyer des preuves si le prestataire le permet. |
+| `PENDING_REVIEW` | Des preuves ont été envoyées et sont en cours d'examen par la banque émettrice.                              |
+| `WON`            | Le litige a été résolu en faveur du commerçant.                                                              |
+| `LOST`           | La réclamation a été acceptée, ce qui entraîne un remboursement au client.                                   |
+
+<br />
+
+<div className="code-nowrap-table dense-table">
+
+| **Statut du paiement** | **Sous-statut du paiement** | **Type de transaction** | **Statut de la transaction** | **Description**                                                                                            |
+| ------------------ | --------------------- | -------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | APPROVED              | Rétrofacturation     | Gagné                  | Litige de rétrofacturation gagné                                                                           |
+| `IN_DISPUTE`       | RECEIVED              | Rétrofacturation     | Créé                   | Rétrofacturation ou demande d'information reçue. Une décision ou des documents doivent être fournis pour ouvrir un litige. |
+|                    | PENDING\_REVIEW       | Rétrofacturation     | En attente d'examen    | Litige en cours d'examen par le prestataire                                                                |
+| `CHARGEBACK`       | LOST                  | Rétrofacturation     | Perdu                  | Expiré/Clôturé/Review\_lost                                                                                |
+
+</div>
+
+## Prélitiges (déviations) {#predisputes-deflections}
+
+Lorsqu'un prestataire ou un réseau signale explicitement une déviation de prélitige, Yuno :
+
+* Crée une transaction `CHARGEBACK` avec `status = PREVENTED` afin que vous puissiez vérifier qu'une rétrofacturation a été évitée
+* Définit le paiement avec `status = CHARGEBACK` et `sub_status = LOST` pour refléter le résultat financier
+* Émet uniquement le webhook de rétrofacturation pour la transaction `CHARGEBACK / PREVENTED` (pas de webhook de remboursement distinct)
+* Applique l'idempotence pour éviter les transactions et les notifications en double
+
+Détails supplémentaires :
+
+* Aucune preuve requise : les déviations de prélitige ne nécessitent pas d'envoi de preuves
+* Correspondance de l'ID de litige : l'ID de litige est égal à l'ID de la transaction de rétrofacturation
+* Champs facultatifs : les webhooks de rétrofacturation peuvent inclure `provider_dispute_id` et `is_pre_dispute` pour indiquer les cas issus d'un prélitige
+
+`PREVENTED` est utilisé uniquement pour les transactions de type `CHARGEBACK`. Ce n'est pas un état final : si l'émetteur annule ensuite le résultat et que le prestataire signale le litige comme gagné, la transaction passe à `WON` et le paiement revient à `status = SUCCEEDED`.
+
+### Exemple de prélitige {#example-predispute}
+
+```json
+{
+  "transaction": {
+    "id": "tx_cb_001",
+    "type": "CHARGEBACK",
+    "status": "PREVENTED",
+    "category": "CARD",
+    "amount": 19700,
+    "provider_id": "STRIPE",
+    "provider_dispute_id": "du_1S2umUCXdfp1jQhWSW3lALH2"
+  },
+  "payment": {
+    "id": "pay_123",
+    "status": "CHARGEBACK",
+    "sub_status": "LOST",
+    "amount": { "currency": "USD", "value": 19700, "refunded": 0, "captured": 19700 }
+  }
+}
+```
+
+## Principaux avantages de la gestion des rétrofacturations avec Yuno {#key-benefits-of-managing-chargebacks-with-yuno}
+
+Yuno simplifie et optimise votre gestion des rétrofacturations grâce à plusieurs avantages clés :
+
+### Tous vos litiges dans un workflow intégré {#all-your-disputes-in-one-integrated-workflow}
+
+Regroupez les données de rétrofacturation de tous vos prestataires de paiement dans un seul dashboard. Qu'il s'agisse de Visa, de Mastercard ou d'un acquéreur local, vous pouvez suivre, répondre et gérer les litiges de manière centralisée.
+
+### Réponse simplifiée aux rétrofacturations {#streamlined-chargeback-response}
+
+Automatisez les réponses aux rétrofacturations avec les justificatifs adéquats pour que chaque litige soit traité rapidement et efficacement.
+
+### Garantir la conformité {#ensure-compliance}
+
+Chaque rétrofacturation, chaque réponse, chaque mise à jour est consignée et accessible. Grâce aux pistes d'audit intégrées et aux enregistrements exportables, la conformité et les revues internes sont plus rapides et plus simples.
+
+## Comprendre le code de motif {#understand-the-reason-code}
+
+Comprendre le code de motif de chaque rétrofacturation est essentiel, car il explique pourquoi le client a initié le litige. Connaître ces codes vous permet d'adapter votre réponse plus efficacement et de rassembler les informations nécessaires pour chaque cas. Dans la [section Codes de réponse de rétrofacturation](/fr/docs/payouts-and-disputes/reason-codes), vous trouverez une liste complète de tous les codes possibles fournis par les acquéreurs. Dans chaque transaction de rétrofacturation, vous trouverez le code de motif dans le champ `response_code`.
+
+## Gestion des preuves {#evidence-management}
+
+Pour contester une rétrofacturation, le commerçant doit envoyer des preuves à l'appui de sa position. Dans le contexte des services de résolution des litiges, une preuve désigne toute information ou tout document qui étaye votre position dans un désaccord ou une réclamation. Fournir des preuves convaincantes est essentiel pour obtenir une issue favorable. Voici des exemples de preuves :
+
+* *Preuve de livraison* : documents confirmant qu'un produit a été expédié et reçu par le client, comme des numéros de suivi ou des confirmations de livraison
+* *Communications avec le client* : traces d'e-mails, de SMS ou de tout échange qui démontre des accords ou des clarifications convenus avec le client
+* *Politiques de remboursement et de retour* : copies des politiques que le client a acceptées au moment de l'achat, qui décrivent les conditions de retour ou de remboursement
+* *Preuve d'authenticité* : documents qui vérifient la légitimité d'une transaction, comme des reçus signés ou des traces d'authentification
+
+Il est essentiel que les preuves présentées soient claires, pertinentes et directement liées au problème en cause. Par ailleurs, organiser et présenter les preuves de façon professionnelle et concise facilitera leur évaluation par les parties qui participent à la résolution du litige.
+
+<Note>
+**Exigences relatives aux preuves**
+
+Les fichiers importés doivent respecter les critères suivants :
+
+* *Format* : le fichier doit être au format PDF, encodé en base64
+* *Taille* : le fichier ne doit pas dépasser 1 Mo
+* *Langue* : le litige doit être rédigé en anglais ou dans la langue locale du pays
+</Note>
+
+### Exemple de requête pour envoyer des preuves {#example-request-to-submit-evidence}
+
+```json
+POST https://api-sandbox.y.uno/v1/payments/:payment_id/transactions/:transaction_id/dispute
+
+Headers:
+  X-Idempotency-Key: <unique-key>
+  X-Public-Api-Key: <api-key>
+  X-Private-Secret-Key: <secret-key>
+
+Body:
+{
+  "account_id":"<Your Yuno account_id>",
+  "evidence": [
+    {
+      "file_name": "signed_receipt.pdf",
+      "content_type": "application/pdf",
+      "content_category": "RECEIPT",
+      "content": "JVBERi0xLjMKJcTl8uXrp/Og0MT..."
+    }
+  ]
+}
+```
+
+L'endpoint renvoie une structure de réponse de paiement standard qui contient les informations de paiement mises à jour, y compris le statut de la rétrofacturation/du litige.
+
+### Mise à jour des preuves d'un litige {#updating-dispute-evidence}
+
+Si vous devez ajouter des preuves supplémentaires à un litige existant, vous pouvez utiliser l'endpoint [Update Dispute](/reference/payments/update-dispute). Cela vous permet de fournir des documents complémentaires après l'envoi initial du litige.
+
+<Info>
+**Remarques importantes**
+
+* **Statut inchangé** : l'ajout de preuves supplémentaires ne modifie pas le statut de la rétrofacturation. Le statut reste le même quelles que soient les mises à jour.
+* **Prise en charge par le prestataire** : tous les prestataires ne prennent pas en charge la mise à jour des litiges. Si un prestataire ne la prend pas en charge, vous recevrez une réponse d'erreur contrôlée, et le statut de la rétrofacturation restera inchangé.
+* **Consultation des informations d'un litige** : utilisez l'endpoint [Retrieve Payment by ID](/reference/payments/retrieve-payment-by-id) pour vérifier le statut actuel d'une rétrofacturation/d'un litige. La réponse inclut les détails de la transaction avec les informations de rétrofacturation.
+</Info>
+
+Consultez les sections de référence [Disputes API](/reference/payments/disputes) et [Update Dispute API](/reference/payments/update-dispute) pour plus d'informations.

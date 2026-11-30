@@ -1,0 +1,100 @@
+---
+title: "Capturer des paiements"
+description: "Explique comment capturer manuellement une autorisation en attente avec l'endpoint Capture Payment."
+---
+
+Ce guide présente, étape par étape, comment capturer manuellement un paiement créé précédemment chez Yuno.
+
+<Note>
+**Capture différée automatique**
+
+Si vous préférez que Yuno capture automatiquement les paiements après un délai défini, vous pouvez configurer `delayed_capture_settings` lors de la création du paiement. Pour en savoir plus, consultez le guide [Cancel and Capture Flow](/docs/payment-features/Cancel-and-capture-flow).
+</Note>
+
+<Warning>
+**Quels paiements pouvez-vous capturer**
+
+Seuls les paiements au statut **PENDING** peuvent être capturés. Consultez la page [Statut du paiement](/fr/docs/basic-concepts/payments-1) pour plus de détails sur les statuts de paiement possibles.
+
+Si le paiement est déjà **SUCCEEDED**, il est déjà capturé et il n'y a plus rien à capturer. C'est le cas des achats (`capture: true`) et des autorisations (`capture: false`) envoyées à un prestataire qui ne prend en charge que la capture immédiate. Dans ce second cas, Yuno crée la transaction de capture pour vous et renvoie le paiement avec `SUCCEEDED` et `sub_status = CAPTURED`, vous pouvez donc ignorer l'appel de capture.
+</Warning>
+
+## Prérequis {#requirements}
+
+Pour capturer un paiement, vous devez :
+
+* Accéder à vos [identifiants API](/fr/docs/using-yuno/settings/developers-credentials) dans le Dashboard de Yuno, qui se composent de :
+  * `public-api-key`
+  * `private-secret-key`
+* Disposer des données d'identification du paiement reçues après sa création avec l'[endpoint Create Payment](/fr/reference/payments/create-payment) :
+  * `id` : l'identifiant unique du paiement, obtenu à partir du paramètre `id` après la création du paiement.
+  * `transaction_id` : l'identifiant unique de la transaction, obtenu à partir du paramètre `transaction.id` après la création du paiement.
+
+<Note>
+**Découvrir les collections Postman de Yuno**
+
+Yuno fournit des [collections Postman](/reference/getting-started/postman-collections) que vous pouvez utiliser pour reproduire les cas d'usage en local.
+</Note>
+
+<Info>
+**Options de capture**
+
+Ce guide traite de la **capture manuelle** avec l'endpoint de l'API. Pour les autres options de capture, notamment :
+
+* **Capture en temps réel** (achat immédiat)
+* **Capture différée** (capture automatique après un délai)
+
+Consultez le guide [Cancel and Capture Flow](/docs/payment-features/Cancel-and-capture-flow).
+</Info>
+
+## Capturer un paiement {#capture-a-payment}
+
+Vous ne pouvez capturer un paiement que s'il a le statut PENDING. Utilisez l'[endpoint Capture Payment](/reference/payments/capture-authorization) pour capturer le paiement. Pour identifier le paiement à capturer, vous devez fournir son `id` et le `transaction_id`. En outre, vous devez indiquer le montant à capturer avec l'objet `amount` dans le corps de la requête :
+
+* Capture complète : laissez le montant vide.
+* Capture partielle : indiquez la valeur à capturer avec le paramètre `amount`.
+
+<Note>
+**Paiements avec une promotion Yuno**
+
+Le montant autorisé correspond à ce que le client paie, `amount.value` moins `discount_amount`, donc une capture complète prend ce montant. Voir [Promotions](/docs/payment-features/promotions#refunds-captures-and-cancellations).
+</Note>
+
+<Note>
+**Paiements partiellement approuvés**
+
+Si vous avez envoyé le paiement avec `payment_method.detail.card.partial_approval: true` et que le prestataire a approuvé moins que le montant demandé, le montant autorisé est `amount.authorized`. Une capture complète prend `amount.authorized`, et une capture partielle ne doit pas le dépasser : une capture supérieure à `amount.authorized` est rejetée avec `400 INVALID_PARAMETERS`. Pour tous les autres paiements, une capture supérieure à l'autorisation est transmise au prestataire, qui décide de l'accepter ou non.
+</Note>
+
+Pour confirmer que vous avez bien capturé le paiement, vérifiez que les paramètres de la réponse de l'endpoint [Capture Payment](/reference/payments/capture-authorization) contiennent les valeurs suivantes :
+
+* `type = CAPTURE`
+* `status = SUCCEEDED`
+* `payment.status = SUCCEEDED`
+* `payment.sub_status = CAPTURED/PARTIALLY_CAPTURED`
+
+Si la réponse contient les valeurs ci-dessus, la capture a réussi.
+
+### Paiement déjà dans un état final {#payment-already-in-a-final-state}
+
+Si vous appelez l'endpoint de capture sur un paiement qui n'est plus `PENDING` (par exemple, il a déjà été capturé, remboursé ou annulé), l'endpoint renvoie un HTTP 400 avec le code `INVALID_STATUS` :
+
+```json
+{
+  "code": "INVALID_STATUS",
+  "messages": ["Invalid transaction status."]
+}
+```
+
+Interprétez ce code comme « aucune autre opération ne s'applique à ce paiement » et ne retentez pas la capture. Pour connaître l'état actuel du paiement, utilisez l'endpoint [Retrieve payment](/reference/payments/retrieve-payment-by-id).
+
+### Vérifier le statut du paiement {#check-the-payment-status}
+
+Si, pour une raison quelconque, vous devez confirmer la capture du paiement :
+
+* Utilisez [Retrieve Payment by ID](/reference/payments/retrieve-payment-by-id) ou [Retrieve Payment by merchant\_order\_id](/reference/payments/retrieve-payment-by-merchant-order-id) pour obtenir des informations détaillées sur le paiement.
+* Vous pouvez aussi configurer des webhooks pour recevoir des notifications à chaque événement. Consultez le guide [Webhooks](/fr/docs/webhooks/configure-webhooks) pour savoir comment configurer les webhooks chez Yuno.
+
+## Voir aussi {#see-also}
+
+* [Annuler des paiements](/fr/docs/direct-integration-use-cases/cancel-payments)
