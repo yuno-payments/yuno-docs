@@ -106,14 +106,15 @@ When integrating Fast Payments—especially in custom or headless setups—it is
   * Render the payment method selector and list items (cards, account money, and other merchant payment methods).
   * Render installment choices using the exact data provided by Mercado Pago (amounts, interest rate labels).
   * Manage button states: disable or lock submission buttons during wallet initialization, authentication, or token creation to avoid duplicate clicks.
-  * Trigger Yuno's loading indicator via `showLoading` during payment execution and handle errors gracefully.
+  * Handle loaders gracefully: Yuno displays its default loading indicator automatically. The `showLoading` configuration hook allows you to render a custom loader or track loading state; it is not a method you invoke to trigger Yuno's loader.
+  * Localize checkout content: The Mercado Pago SDK's `locale` parameter configures language only for Mercado Pago's own hosted elements (CVV iframe, OTP/biometric challenge modals, and privacy policy link). You must localize your own checkout labels, method titles, and currency formatting.
 * **Mercado Pago SDK responsibilities:**
   * Host and render the CVV / security code input iframe (`wallet.mountSecurityCode()`) when required for saved credit/debit cards.
   * Render biometric or multi-factor authentication modals (OTP / FIDO challenges).
   * Provide the official localized privacy policy URL (`wallet.privacyPolicyUrl`).
 * **Branding and asset requirements:**
   * **Logo asset:** Use the official Mercado Pago logo (`https://icons.prod.y.uno/mercadopago_logosimbolo.png`) alongside the section title or method entry.
-  * **Placement:** Display Mercado Pago prominently at the top of the payment options to maximize conversion for logged-in shoppers.
+  * **Placement:** Display Mercado Pago prominently at the top of the payment options with a dedicated section title to maximize conversion for logged-in shoppers, followed by a separate heading for other checkout payment methods.
   * **Privacy policy:** Whenever showing Mercado Pago methods, display a link to Mercado Pago's privacy notice using `wallet.privacyPolicyUrl` (e.g., *"Learn how we protect your privacy"*).
 
 ## Integration
@@ -396,9 +397,12 @@ Render the installment breakdown directly from `installmentAmount`, `totalAmount
 
 ```javascript
 // Example: formatting an installment option
+// Note: installmentAmount and totalAmount are decimal strings; parse with parseFloat() or Number() before formatting
 function renderInstallmentOption(installment) {
+  const amount = Number(installment.installmentAmount).toFixed(2);
+  const total = Number(installment.totalAmount).toFixed(2);
   const interestText = installment.installmentRate === 0 ? 'without interest' : 'with interest';
-  return `${installment.installments}x $${installment.installmentAmount.toFixed(2)} (${interestText} - Total: $${installment.totalAmount.toFixed(2)})`;
+  return `${installment.installments}x $${amount} (${interestText} - Total: $${total})`;
 }
 ```
 
@@ -476,12 +480,55 @@ When any of the three `wallet` fields is missing, the SDK creates no token and `
 
 Both payment creation modes work. Without `createPayment` the SDK creates the payment. With `createPayment` you create it from your backend with the one-time token, as for any other method.
 
-#### 4. Complete runnable headless example
+#### 4. Updating the wallet on dynamic checkouts
+
+For single-page checkouts where the customer updates their email address, applies promo codes, or changes shipping options (modifying the total amount) without reloading the page, tear down and reset the previous state before calling `mp.wallet()` again:
+
+1. Reset selected payment state: Set `selectedPayment = null` and `selectedInstallment = null`.
+2. Disable the Pay button to prevent premature submission while the wallet recreates.
+3. Clear mounted CVV containers and remove existing detail elements from the DOM.
+4. Call `wallet.destroy()` and set `wallet = null` before requesting a new wallet instance.
+
+```javascript
+async function updateCheckoutAmountOrEmail({ amount, email }) {
+  const payButton = document.querySelector('#pay-button');
+  payButton.disabled = true;
+
+  // 1. Reset state
+  selectedPayment = null;
+  selectedInstallment = null;
+
+  // 2. Clear any mounted CVV iframes or open detail boxes
+  document.querySelectorAll('.method-details').forEach((el) => {
+    el.style.display = 'none';
+    el.innerHTML = '';
+  });
+
+  // 3. Destroy existing wallet session
+  if (wallet) {
+    wallet.destroy();
+    wallet = null;
+  }
+
+  // 4. Request fresh wallet instance
+  try {
+    wallet = await mp.wallet({ amount, payer: { email } });
+    renderPaymentOptions();
+  } catch (err) {
+    console.error('Failed to recreate Mercado Pago wallet:', err);
+    renderPaymentOptions();
+  }
+}
+```
+
+#### 5. Complete runnable headless example
 
 The following example shows:
 * Loading the compatible **Yuno SDK v2.7.1+** and the Mercado Pago SDK.
 * Initializing and tearing down the wallet lifecycle (`wallet.destroy()`).
-* Showing saved Mercado Pago methods (with `thumbnail`, `name`, last digits, and full `installments`) alongside a standard merchant credit card option.
+* Structuring payment methods under an official **Mercado Pago** section with brand logo, followed by an **Other payment methods** section with a standard card placeholder.
+* Rendering saved Mercado Pago methods without duplicate card digits.
+* Safely parsing decimal strings for `installmentAmount` and `totalAmount` when rendering installment options.
 * Switching between methods with and without CVV (`wallet.mountSecurityCode()`).
 * Rendering the privacy policy link using `wallet.privacyPolicyUrl`.
 
@@ -495,12 +542,17 @@ The following example shows:
   <script src="https://sdk-web.y.uno/v2/main.js"></script>
   <script src="https://sdk.mercadopago.com/js/v2"></script>
   <style>
+    .payment-section { margin-bottom: 24px; }
+    .section-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+    .section-header img { height: 22px; }
+    .section-header h3 { margin: 0; font-size: 16px; color: #333; }
     .payment-option { border: 1px solid #ddd; padding: 12px; margin-bottom: 8px; border-radius: 6px; }
     .payment-option.selected { border-color: #009ee3; background-color: #f6fbfe; }
     .method-header { display: flex; align-items: center; gap: 8px; font-weight: bold; }
     .method-icon { height: 24px; }
     .cvv-container { margin-top: 10px; padding: 8px; background: #fff; border: 1px dashed #ccc; }
     .privacy-notice { font-size: 12px; color: #666; margin-top: 12px; }
+    .placeholder-note { font-size: 12px; color: #777; margin-top: 4px; font-weight: normal; }
   </style>
 </head>
 <body>
@@ -540,7 +592,7 @@ The following example shows:
         },
       });
 
-      // 2. Initialize Mercado Pago SDK
+      // 2. Initialize Mercado Pago SDK (locale affects MP hosted elements: CVV iframe, auth modals, privacy link)
       mp = new MercadoPago('YOUR_MERCADO_PAGO_PUBLIC_KEY', { locale: 'es-AR' });
 
       await loadWallet({
@@ -550,11 +602,14 @@ The following example shows:
     }
 
     async function loadWallet({ amount, email }) {
-      // Clean up existing wallet if email or amount changes
+      // Clean up existing wallet and state before recreating
       if (wallet) {
         wallet.destroy();
         wallet = null;
       }
+      selectedPayment = null;
+      selectedInstallment = null;
+      document.querySelector('#pay-button').disabled = true;
 
       try {
         wallet = await mp.wallet({
@@ -575,26 +630,42 @@ The following example shows:
 
       // A. Render Mercado Pago Saved Methods (if available)
       if (wallet && wallet.available && wallet.paymentMethods.length > 0) {
+        const mpSection = document.createElement('div');
+        mpSection.className = 'payment-section';
+
+        const mpHeader = document.createElement('div');
+        mpHeader.className = 'section-header';
+        mpHeader.innerHTML = `
+          <img src="https://icons.prod.y.uno/mercadopago_logosimbolo.png" alt="Mercado Pago Logo">
+          <h3>Mercado Pago</h3>
+        `;
+        mpSection.appendChild(mpHeader);
+
         wallet.paymentMethods.forEach((method) => {
           const div = document.createElement('div');
           div.className = 'payment-option';
           div.dataset.token = method.token; // Use token as unique selection key
 
-          const lastDigits = method.lastFourDigits ? ` •••• ${method.lastFourDigits}` : '';
+          // method.name may already include brand and digits; avoid duplicating last digits
+          const hasDigits = method.lastFourDigits && method.name.includes(method.lastFourDigits);
+          const lastDigitsText = (method.lastFourDigits && !hasDigits) ? ` •••• ${method.lastFourDigits}` : '';
+
           div.innerHTML = `
             <div class="method-header">
               <input type="radio" name="checkout-method" value="${method.token}" id="mp-${method.token}">
               <img class="method-icon" src="${method.thumbnail}" alt="${method.name}">
-              <label for="mp-${method.token}">${method.name}${lastDigits}</label>
+              <label for="mp-${method.token}">${method.name}${lastDigitsText}</label>
             </div>
             <div class="method-details" id="details-${method.token}" style="display:none; margin-top:8px;"></div>
           `;
 
           div.querySelector('input').addEventListener('change', () => selectMercadoPagoMethod(method));
-          container.appendChild(div);
+          mpSection.appendChild(div);
         });
 
-        // Display privacy policy
+        container.appendChild(mpSection);
+
+        // Display privacy policy link
         if (wallet.privacyPolicyUrl) {
           const privacyContainer = document.querySelector('#privacy-container');
           const privacyLink = document.querySelector('#privacy-link');
@@ -603,17 +674,28 @@ The following example shows:
         }
       }
 
-      // B. Render Standard Merchant Card Option
+      // B. Render Other Payment Methods (Standard Merchant Options)
+      const otherSection = document.createElement('div');
+      otherSection.className = 'payment-section';
+
+      const otherHeader = document.createElement('div');
+      otherHeader.className = 'section-header';
+      otherHeader.innerHTML = `<h3>Other payment methods</h3>`;
+      otherSection.appendChild(otherHeader);
+
       const cardDiv = document.createElement('div');
       cardDiv.className = 'payment-option';
       cardDiv.innerHTML = `
         <div class="method-header">
           <input type="radio" name="checkout-method" value="standard-card" id="standard-card">
-          <label for="standard-card">Credit or Debit Card (Standard)</label>
+          <label for="standard-card">Credit or Debit Card (Standard checkout)</label>
         </div>
+        <div class="placeholder-note">Placeholder: connect your existing card form or component here.</div>
       `;
       cardDiv.querySelector('input').addEventListener('change', selectStandardCard);
-      container.appendChild(cardDiv);
+      otherSection.appendChild(cardDiv);
+
+      container.appendChild(otherSection);
     }
 
     function selectMercadoPagoMethod(method) {
@@ -630,13 +712,15 @@ The following example shows:
       detailsContainer.style.display = 'block';
 
       // 1. Render installments if credit card
+      // Note: installmentAmount and totalAmount are decimal strings; parse with Number() before calling .toFixed()
       if (method.type === 'credit_card' && method.installments && method.installments.length > 0) {
         const select = document.createElement('select');
         method.installments.forEach((inst) => {
           const opt = document.createElement('option');
           opt.value = inst.installments;
+          const instAmount = Number(inst.installmentAmount).toFixed(2);
           const interest = inst.installmentRate === 0 ? 'without interest' : 'with interest';
-          opt.textContent = `${inst.installments}x $${inst.installmentAmount.toFixed(2)} (${interest})`;
+          opt.textContent = `${inst.installments}x $${instAmount} (${interest})`;
           select.appendChild(opt);
         });
         selectedInstallment = method.installments[0];
@@ -661,6 +745,7 @@ The following example shows:
     }
 
     function selectStandardCard() {
+      // Placeholder option: in production, mount or display your custom card form
       selectedPayment = { type: 'CARD' };
       selectedInstallment = null;
       document.querySelector('#pay-button').disabled = false;
@@ -702,8 +787,9 @@ The following example shows:
             },
           });
         } else {
-          // Standard card flow
-          console.log('Proceeding with standard card payment');
+          // Standard card flow: replace with your integration logic (e.g. sdkPayments or backend API)
+          console.log('Proceeding with standard card payment placeholder');
+          alert('Standard card payment selected. Connect your existing card component or payment flow here.');
         }
       } catch (err) {
         console.error('Payment error:', err);
