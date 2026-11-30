@@ -1,0 +1,174 @@
+---
+title: "Google Pay avec PIX"
+description: "Explique comment Google Pay présente PIX comme option de paiement asynchrone au Brésil."
+---
+
+Au Brésil, Yuno prend en charge Google Pay™ comme interface pour les paiements PIX. Les clients sélectionnent Google Pay au moment du paiement, et le paiement est traité via PIX, le système de paiement instantané du Brésil. Cela associe la praticité des moyens de paiement enregistrés dans Google Pay au règlement en temps réel de PIX.
+
+<Note>
+  Google Pay avec PIX est disponible uniquement au Brésil, pour les transactions en BRL (réal brésilien).
+</Note>
+
+## Qu’est-ce que Google Pay PIX {#what-is-google-pay-pix}
+
+Google Pay PIX utilise **Open Finance** pour permettre les paiements PIX via le portefeuille Google Pay. Au lieu d’ouvrir leur application bancaire pour effectuer un virement PIX, les clients peuvent payer directement depuis leur Google Wallet, ce qui rend l’expérience de paiement plus rapide et plus pratique.
+
+Pour payer avec Google Pay PIX, le client final doit d’abord configurer un compte bancaire pour les paiements PIX dans son Google Wallet. Google fournit des instructions de configuration sur [Configurer PIX dans Google Wallet](https://support.google.com/wallet/answer/14600929?hl=pt-BR).
+
+## Fonctionnement {#how-it-works}
+
+Du point de vue du commerçant, un paiement Google Pay + PIX se comporte comme un paiement PIX asynchrone standard, même si le client commence dans Google Pay.
+
+1. Le client sélectionne Google Pay au moment du paiement.
+2. Google Pay présente PIX comme option de paiement dans la feuille de paiement Google Pay.
+3. Le client sélectionne une banque ou un identifiant capable d’initier un virement PIX et autorise le paiement.
+4. Yuno crée le paiement avec le statut `PENDING` et renvoie les artefacts PIX standard (code QR, code copier-coller ou deeplink) selon le prestataire et la configuration. Consultez les [champs de réponse PIX](/reference/payments/payment-examples/bank-transfer#pix) pour connaître les noms exacts des champs.
+5. Le client effectue le virement PIX via sa banque.
+6. La banque confirme le virement au prestataire, qui en informe Yuno.
+7. Yuno met à jour le statut du paiement en `SUCCEEDED` et déclenche un webhook.
+
+```mermaid
+sequenceDiagram
+    participant Customer
+    participant GooglePay as Google Pay
+    participant Merchant
+    participant Yuno
+    participant Provider
+    participant Bank
+
+    Customer->>GooglePay: Selects Google Pay
+    GooglePay->>Customer: Shows PIX option
+    Customer->>GooglePay: Authorizes PIX payment
+    GooglePay->>Merchant: Returns payment data
+    Merchant->>Yuno: Creates payment
+    Yuno->>Provider: Routes PIX payment
+    Provider-->>Yuno: Returns PIX artifacts
+    Yuno-->>Merchant: Payment PENDING + PIX artifacts
+    Merchant-->>Customer: Displays QR code / instructions
+    Customer->>Bank: Completes PIX transfer
+    Bank->>Provider: Confirms transfer
+    Provider->>Yuno: Payment confirmed
+    Yuno->>Merchant: Webhook: SUCCEEDED
+```
+
+## Prestataires pris en charge {#supported-providers}
+
+Google Pay PIX est actuellement disponible via les prestataires suivants :
+
+* **Adyen**
+* **Santander**
+* **Itau**
+
+Pour les autres prestataires, contactez votre responsable de compte Yuno afin de discuter de la disponibilité et de prioriser l’intégration.
+
+## Prérequis {#requirements}
+
+* Un compte Yuno avec une connexion à un [prestataire pris en charge](#supported-providers)
+* Les transactions doivent être en **BRL** (réal brésilien)
+* Le client doit avoir un compte bancaire configuré pour PIX dans son [Google Wallet](https://support.google.com/wallet/answer/14600929?hl=pt-BR)
+
+## Intégration {#integration}
+
+Google Pay avec PIX suit les mêmes modèles d’intégration que Google Pay avec les paiements par carte. Choisissez la méthode d’intégration adaptée à votre architecture :
+
+* **[Intégration du SDK](/fr/docs/wallets/google-pay/google-pay-sdk-integration)** : le SDK de Yuno gère le flux complet, y compris la présentation de PIX comme option dans Google Pay.
+* **[Intégration directe](/fr/docs/wallets/google-pay/google-pay-direct-integration)** : vous gérez le frontend Google Pay et transmettez le jeton de paiement PIX à Yuno.
+* **[Intégration via un prestataire](/fr/docs/wallets/google-pay/integration-via-provider-google-pay)** : votre prestataire de paiement gère le flux Google Pay + PIX.
+
+Lors de la création du paiement, définissez `payment_method.type` sur `GOOGLE_PAY_PIX`. Cela indique à Yuno que le paiement est une transaction PIX initiée via Google Pay.
+
+## Requête de paiement {#payment-request}
+
+Créez un paiement avec le type de moyen de paiement `GOOGLE_PAY_PIX`. Définissez le pays sur `BR` et la devise sur `BRL` :
+
+```json
+{
+  "account_id": "your-account-id",
+  "description": "Google Pay PIX payment",
+  "merchant_order_id": "order-456",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 5000
+  },
+  "customer_payer": {
+    "email": "customer@example.com"
+  },
+  "payment_method": {
+    "type": "GOOGLE_PAY_PIX"
+  }
+}
+```
+
+<Note>
+  Pour Google Pay PIX, utilisez `payment_method.type = GOOGLE_PAY_PIX` au lieu de `GOOGLE_PAY`. Cela diffère des paiements par carte via Google Pay, qui utilisent `GOOGLE_PAY`.
+</Note>
+
+## Statuts de paiement {#payment-statuses}
+
+Google Pay avec PIX est **asynchrone**. Contrairement aux paiements par carte via Google Pay, qui se résolvent généralement immédiatement, les paiements PIX passent par un état en attente pendant que le virement bancaire aboutit.
+
+| Statut      | Description                                                       |
+| ----------- | ----------------------------------------------------------------- |
+| `PENDING`   | Paiement créé. Le virement PIX n’a pas encore été effectué.       |
+| `SUCCEEDED` | La banque a confirmé le virement PIX. Les fonds ont été réglés.   |
+| `EXPIRED`   | Le paiement PIX n’a pas été effectué avant la date d’expiration.  |
+| `DECLINED`  | Le paiement a été refusé par le prestataire ou la banque.         |
+
+### Cycle de vie des statuts {#status-lifecycle}
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: Payment created
+    PENDING --> SUCCEEDED: Bank confirms PIX transfer
+    PENDING --> EXPIRED: PIX expiration deadline reached
+    PENDING --> DECLINED: Provider/bank declines
+    SUCCEEDED --> [*]
+    EXPIRED --> [*]
+    DECLINED --> [*]
+```
+
+## Gestion de l’annulation par l’utilisateur {#handling-user-cancellation}
+
+Si le client ferme la feuille Google Pay ou l’écran d’instructions PIX avant d’avoir effectué le virement bancaire :
+
+* Le **frontend/SDK** signale que l’utilisateur a quitté le flux (par exemple, le SDK renvoie un statut d’annulation par l’utilisateur).
+* Le **paiement dans l’API reste `PENDING`**. La référence PIX est toujours valide et le client peut encore effectuer le virement depuis son application bancaire.
+* Le paiement PIX passe à `EXPIRED` uniquement lorsque la date d’expiration est atteinte, et non lorsque l’utilisateur ferme l’interface.
+
+Votre checkout doit gérer ce cas en :
+
+1. **Réaffichant les instructions PIX** si le client revient à la même session, car la référence PIX est toujours valide.
+2. **Laissant le client payer plus tard** si votre UX le permet. Le code PIX reste actif jusqu’à son expiration.
+3. **Interrogeant le statut du paiement** via `GET /v1/payments/{id}` ou en écoutant les webhooks pour détecter la fin du virement.
+
+## Webhooks {#webhooks}
+
+Les webhooks de paiement standard se déclenchent pour toutes les transitions de statut. Le payload du webhook suit la même structure que toute autre notification de paiement Yuno.
+
+Surveillez ces événements :
+
+* **Paiement réussi** : le virement PIX a été effectué. Mettez à jour le statut de votre commande et confirmez au client.
+* **Paiement expiré** : la date limite PIX est passée sans virement. Cessez d’afficher le code QR ou les instructions PIX et invitez le client à lancer un nouveau paiement.
+
+Consultez [Webhooks](/docs/webhooks) pour les détails de configuration.
+
+## Différences avec les paiements par carte {#differences-from-card-payments}
+
+| Aspect                         | Google Pay avec cartes                | Google Pay avec PIX                                    |
+| ------------------------------ | ------------------------------------- | ------------------------------------------------------ |
+| Traitement                     | Généralement synchrone                | Asynchrone (PENDING jusqu’à confirmation de la banque) |
+| Règlement                      | Dépend du prestataire et de l’acquéreur | Instantané (réseau PIX)                              |
+| Devise                         | Plusieurs devises prises en charge    | BRL uniquement                                         |
+| Pays                           | Disponibilité mondiale                | Brésil uniquement                                      |
+| Remboursements                 | Flux de remboursement standard        | Flux de remboursement PIX                              |
+| Paiements récurrents           | Pris en charge via des jetons enregistrés (vaulted) | Non pris en charge                       |
+| Action du client après le paiement | Aucune requise                    | Doit effectuer le virement PIX via sa banque           |
+| Expiration                     | N/A                                   | La référence PIX expire selon les règles du prestataire/de Yuno |
+
+## Documentation associée {#related-documentation}
+
+* [Vue d’ensemble de Google Pay](/docs/google-pay)
+* [Intégration du SDK Google Pay](/fr/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Intégration directe de Google Pay](/fr/docs/wallets/google-pay/google-pay-direct-integration)
+* [Google Pay via un prestataire](/fr/docs/wallets/google-pay/integration-via-provider-google-pay)
