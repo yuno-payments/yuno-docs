@@ -1,0 +1,284 @@
+---
+title: "Payer avec deux cartes"
+description: "Financez un paiement avec exactement deux cartes via la Direct API ou le Web SDK headless : requêtes, réponse, statuts, annulations et opérations."
+---
+
+Un paiement à deux cartes est un seul paiement financé par exactement deux cartes. Chaque carte règle sa part du montant, et les deux parts s'additionnent pour former le montant du paiement. Votre client règle une seule commande, et vous rapprochez un seul paiement.
+
+Utilisez-le lorsqu'un client souhaite répartir une commande entre deux cartes, par exemple parce qu'une carte n'a pas un plafond suffisant pour toute la commande.
+
+## Limites {#limits}
+
+* Exactement deux cartes, toutes deux `type: CARD`.
+* Une seule devise : les montants des deux cartes utilisent la devise du paiement.
+* `split_marketplace`, `external_subscription` et `amount.currency_conversion` ne sont pas autorisés, et les devis de promotion ne sont pas acceptés (voir [Promotions](/docs/payment-features/promotions)).
+* Tout ou rien : les deux cartes aboutissent ou le paiement échoue. Voir [Tout ou rien](#all-or-nothing).
+* `payment_method.capture` est partagé par les deux cartes.
+
+## Activation {#enablement}
+
+En production, les paiements à deux cartes sont activés par organisation. Tant que Yuno ne les a pas activés, `POST /v2/payments` répond :
+
+```json
+{
+  "code": "PRODUCT_NOT_ENABLED",
+  "messages": [
+    "Payments with more than one payment method are enabled per account. Contact your Key Account Manager (KAM) to activate it."
+  ]
+}
+```
+
+avec le statut HTTP `403`. Contactez votre Key Account Manager pour l'activer. En sandbox, les paiements à deux cartes sont activés pour toutes les organisations.
+
+## Créer le paiement {#create-the-payment}
+
+Envoyez `POST /v2/payments` (`https://api-sandbox.y.uno/v2/payments` en sandbox, `https://api.y.uno/v2/payments` en production) avec les mêmes en-têtes `public-api-key` et `private-secret-key` que pour les endpoints v1. L'en-tête `X-Idempotency-Key` est obligatoire pour cette requête et pour chaque opération v2 ; sans lui, la requête est rejetée avec `400` et le message `The header 'x-idempotency-key' is required.`
+
+| Champ | Description |
+| --- | --- |
+| `workflow` | `DIRECT`, `REDIRECT` ou `SDK_CHECKOUT`. |
+| `amount` | Total du paiement. Il doit être égal à la somme des montants des deux cartes. |
+| `payment_method.payment_methods` | `DIRECT` et `REDIRECT` uniquement. Exactement deux éléments, tous deux `type: CARD`. |
+| `payment_method.payment_methods[].amount` | `currency` et `value` de la part réglée par cette carte. `value` supérieur à 0, `currency` identique à `amount.currency`. |
+| `payment_method.payment_methods[].detail.card` | Les données de la carte. Envoyez-les ou envoyez `vaulted_token`. N'envoyez pas `capture` ici. |
+| `payment_method.payment_methods[].vaulted_token` | Le jeton enregistré d'une carte inscrite. |
+| `payment_method.payment_methods[].payment_method_owner` | Facultatif. Le titulaire de la carte, lorsqu'il n'est pas le payeur. |
+| `payment_method.payment_methods[].account_updater` | Facultatif. |
+| `payment_method.token` | `SDK_CHECKOUT` uniquement. Le jeton composite. N'envoyez pas `payment_methods` avec lui. |
+| `checkout.session` | `SDK_CHECKOUT` uniquement. La session de paiement pour laquelle le jeton composite a été créé. |
+| `payment_method.capture` | Partagé par les deux cartes. Vaut `true` par défaut (les deux cartes sont débitées). Envoyez `false` pour autoriser les deux cartes et capturer chacune plus tard. |
+| `customer_payer` | Obligatoire. Le payeur, partagé par les deux cartes. |
+| `callback_url` | Facultatif. L'adresse où un challenge 3DS ou une redirection ramène le client. |
+
+<CodeGroup>
+
+```bash DIRECT: two new cards
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10045",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "DIRECT",
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": {
+      "capture": true,
+      "payment_methods": [
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 200 },
+          "detail": { "card": { "number": "4111111111111111", "expiration_month": 11, "expiration_year": 2029, "security_code": "123", "holder_name": "ANA SOUZA" } }
+        },
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 100 },
+          "detail": { "card": { "number": "5555555555554444", "expiration_month": 3, "expiration_year": 2030, "security_code": "456", "holder_name": "ANA SOUZA" } }
+        }
+      ]
+    }
+  }'
+```
+
+```bash DIRECT: one vaulted card and one new card
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 7a2d3b4c-5e6f-4a71-9b8c-0d1e2f3a4b5c' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10046",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "DIRECT",
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": {
+      "capture": false,
+      "payment_methods": [
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 120 },
+          "vaulted_token": "aad8578e-ac2f-40a0-8065-25b5957f6555"
+        },
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 180 },
+          "detail": { "card": { "number": "4111111111111111", "expiration_month": 11, "expiration_year": 2029, "security_code": "123", "holder_name": "JOAO SOUZA" } },
+          "payment_method_owner": { "first_name": "Joao", "last_name": "Souza", "email": "joao.souza@example.com" }
+        }
+      ]
+    }
+  }'
+```
+
+```bash SDK_CHECKOUT: composite token
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 8b3e4c5d-6f7a-4b82-8c9d-1e2f3a4b5c6d' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10047",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "SDK_CHECKOUT",
+    "checkout": { "session": "<CHECKOUT_SESSION>" },
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": { "token": "<COMPOSITE_TOKEN>", "capture": true },
+    "callback_url": "https://merchant.example.com/checkout/return"
+  }'
+```
+
+</CodeGroup>
+
+Côté SDK, créez le jeton composite avec `generateToken` dans le [Web SDK headless](/docs/sdks/headless-web/payment#split-one-payment-across-two-cards). Le jeton contient les deux cartes et leurs montants. Avec le Yuno SDK, passez un tableau à `start()` : voir [Répartir un paiement sur deux cartes](/fr/docs/yuno-sdk/features/split-payment).
+
+Consultez la référence complète dans [Create Payment (two cards)](/reference/payments/create-payment-v2).
+
+## Lire la réponse {#read-the-response}
+
+La requête de création et [Retrieve Payment (two cards)](/reference/payments/retrieve-payment-two-cards) renvoient la même structure :
+
+```json
+{
+  "id": "7c1b6e2a-5f3d-4a8e-9b21-3e4f5a6b7c8d",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "split_payment_methods": true,
+  "payment_methods_count": 2,
+  "sdk_action_required": false,
+  "amount": { "currency": "BRL", "value": 300 },
+  "payment_method": {
+    "capture": true,
+    "payment_methods": [
+      {
+        "sequence": 1,
+        "type": "CARD",
+        "amount": { "currency": "BRL", "value": 200 },
+        "transactions": [
+          { "id": "d2a4f6b8-1c3e-4a5b-8d7f-9e0a1b2c3d4e", "type": "PURCHASE", "status": "SUCCEEDED", "amount": 200, "response_code": "SUCCEEDED" }
+        ]
+      },
+      {
+        "sequence": 2,
+        "type": "CARD",
+        "amount": { "currency": "BRL", "value": 100 },
+        "transactions": [
+          { "id": "e3b5a7c9-2d4f-4b6c-9e8a-0f1b2c3d4e5f", "type": "PURCHASE", "status": "SUCCEEDED", "amount": 100, "response_code": "SUCCEEDED" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+* `split_payment_methods` vaut `true` et `payment_methods_count` vaut `2`.
+* `payment_method.payment_methods` contient une entrée par carte, avec son `sequence` (`1` ou `2`), son `type`, son `amount` (`currency` et `value`) et ses `transactions`.
+* Une carte n'a pas de statut propre. Lisez le résultat de chaque carte dans ses `transactions` : la dernière transaction de la carte et son `status` indiquent ce qui s'est passé pour cette carte. Une carte passée par 3DS affiche `THREE_D_SECURE` suivi de `PURCHASE` (ou `AUTHORIZE` lorsque `capture` vaut `false`).
+* Lisez le résultat du paiement dans le `status` et le `sub_status` au niveau du paiement. Lorsque `sdk_action_required` vaut `true`, le SDK doit poursuivre le paiement, par exemple pour exécuter un challenge 3DS.
+
+## Statuts {#statuses}
+
+Yuno résume les deux cartes dans le `status` et le `sub_status` du paiement. La première règle qui correspond l'emporte :
+
+| Cartes | `status` | `sub_status` |
+| --- | --- | --- |
+| Une carte refusée par le filtrage antifraude | `DECLINED` | `FRAUD_DECLINED` |
+| Les deux cartes rejetées | `REJECTED` | `REJECTED` |
+| Une carte refusée | `DECLINED` | `DECLINED` |
+| Une carte en erreur | `ERROR` | `ERROR` |
+| Une carte expirée | `EXPIRED` | `EXPIRED` |
+| Une carte en revue antifraude | `PENDING` | `PENDING_FRAUD_REVIEW` |
+| Une carte en attente de 3DS | `PENDING` | `WAITING_ADDITIONAL_STEP` |
+| Les deux cartes autorisées (`capture: false`) | `PENDING` | `AUTHORIZED` |
+| Les deux cartes débitées | `SUCCEEDED` | `APPROVED` |
+| Les deux cartes capturées par vous | `SUCCEEDED` | `CAPTURED` |
+| Une carte capturée, l'autre pas encore | `SUCCEEDED` | `PARTIALLY_CAPTURED` |
+| Une carte remboursée | `SUCCEEDED` | `PARTIALLY_REFUNDED` |
+| Les deux cartes remboursées | `REFUNDED` | `REFUNDED` |
+| Une rétrofacturation ouverte sur une carte | `IN_DISPUTE` | |
+
+Consultez [Statut du paiement](/reference/payments/status-and-response-codes/payment) pour tous les statuts et sous-statuts.
+
+## Tout ou rien {#all-or-nothing}
+
+Les deux cartes aboutissent ou le paiement échoue. Si une carte échoue (refus, erreur ou fraude), Yuno annule l'autre carte **avant de répondre à la requête de création**, de sorte que la réponse indique déjà le résultat final :
+
+* Une carte qui a été débitée (`PURCHASE`, ou capturée) est **remboursée**.
+* Une carte qui n'a été qu'autorisée est **annulée**.
+* Une carte en attente de 3DS est fermée par Yuno, sans appel au prestataire.
+
+Si une annulation échoue, le paiement reste `DECLINED` avec le sous-statut `REFUND_RETRY_IN_PROCESS` ou `CANCEL_RETRY_IN_PROCESS`, et Yuno retente automatiquement l'annulation. Tant que le paiement est dans l'un de ces sous-statuts, la capture et l'annulation sont rejetées.
+
+<Warning>
+Ne demandez pas à votre client de poursuivre avec la carte restante après un échec. Lancez plutôt un nouveau paiement.
+</Warning>
+
+## Filtrage antifraude {#fraud-screening}
+
+* Le rejet d'une carte avant l'autorisation refuse le paiement (`DECLINED / FRAUD_DECLINED`), et Yuno ferme l'autre carte.
+* Un refus après l'autorisation annule **les deux** cartes.
+
+## Opérations {#operations}
+
+La capture, l'annulation et le remboursement se font par carte : envoyez l'`id` de la transaction de la carte, issu de `payment_method.payment_methods[].transactions`. Chaque opération répond `201` avec le paiement dans la même structure v2 et exige un `X-Idempotency-Key`.
+
+| Opération | Requête |
+| --- | --- |
+| Capturer une carte | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/capture`](/reference/payments/capture-authorization-v2) |
+| Annuler une carte | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/cancel`](/reference/payments/cancel-payment-v2) |
+| Rembourser une carte | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/refund`](/reference/payments/refund-payment-v2) |
+| Annuler ou rembourser une carte | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/cancel-or-refund`](/reference/payments/cancel-or-refund-payment-with-transaction-v2) |
+| Annuler ou rembourser le paiement | [`POST /v2/payments/{payment_id}/cancel-or-refund`](/reference/payments/cancel-or-refund-a-payment-v2) |
+
+* Le remboursement d'une carte est plafonné au montant de cette carte moins ce qui a déjà été remboursé dessus.
+* Le `cancel-or-refund` au niveau du paiement accepte un `amount` facultatif. Yuno le répartit entre les cartes, en commençant par la carte dont le montant remboursable est le plus élevé. Un `amount` supérieur au montant total remboursable est rejeté.
+* Tant qu'une carte a une rétrofacturation ouverte, les remboursements sont rejetés avec `INVALID_STATUS`.
+
+## Webhook {#webhook}
+
+Le webhook de paiement a le même payload que pour les paiements v1, avec en plus :
+
+* `split_payment_methods` et `payment_methods_count`.
+* `payment_method.capture`.
+* `payment_method.payment_methods[]`, avec `sequence`, `type`, `amount` et `transactions` pour chaque carte.
+
+Le webhook n'a pas non plus de statut par carte : lisez le résultat de chaque carte dans ses transactions. Voir [Configurer les webhooks](/fr/docs/webhooks/configure-webhooks).
+
+## Erreurs {#errors}
+
+Les erreurs sont des `400 INVALID_PARAMETERS`, sauf indication contraire. Le tableau `messages` énumère chaque problème détecté dans la requête.
+
+| Cas | Message |
+| --- | --- |
+| Clé d'idempotence manquante | `The header 'x-idempotency-key' is required.` |
+| Workflow non autorisé | `The field 'workflow' has an invalid value for /v2/payments, the allowed values are: 'DIRECT', 'REDIRECT', 'SDK_CHECKOUT'.` |
+| `SDK_CHECKOUT` sans `checkout.session` | `The field 'checkout.session' is required for the SDK_CHECKOUT workflow.` |
+| `SDK_CHECKOUT` sans `payment_method.token` | `The field 'payment_method.token' is required for the SDK_CHECKOUT workflow.` |
+| `payment_method.token` n'est pas un UUID | `The field 'payment_method.token' must be a valid UUID.` |
+| `payment_methods` avec `SDK_CHECKOUT` | `The field 'payment_method.payment_methods' is not allowed for the SDK_CHECKOUT workflow, the one-time token carries the payment methods.` |
+| `token` avec `DIRECT` ou `REDIRECT` | `The field 'payment_method.token' is only allowed for the SDK_CHECKOUT workflow, not for DIRECT.` (`not for REDIRECT.` avec `REDIRECT`) |
+| `split_marketplace` avec deux cartes | `The field 'split_marketplace' is not allowed with more than one payment method.` |
+| `external_subscription` avec deux cartes | `The field 'external_subscription' is not allowed with more than one payment method.` |
+| `amount.currency_conversion` avec deux cartes | `The field 'amount.currency_conversion' is not allowed with more than one payment method.` |
+| `capture` dans `detail.card` | `The field 'payment_method.payment_methods[0].detail.card.capture' is not allowed, use 'payment_method.capture' for every payment method.` |
+| Une carte qui n'est pas `CARD` | `The field 'payment_method.payment_methods[1].type' must be 'CARD'.` |
+| Un montant de carte de 0 ou moins | `The field 'payment_method.payment_methods[0].amount.value' must be greater than 0.` |
+| Une devise de carte différente de celle du paiement | `The field 'payment_method.payment_methods[1].amount.currency' must match 'amount.currency'.` |
+| Montants des cartes dont la somme ne correspond pas | `The sum of 'payment_method.payment_methods[].amount.value' must equal 'amount.value'.` |
+| Jeton composite déjà utilisé | Code `INVALID_TOKEN_USED` |
+| Session de paiement non valide pour le jeton | Code `INVALID_CHECKOUT_SESSION` |
+| Jeton composite non valide | Code `INVALID_TOKEN` |
+| Total du jeton différent de `amount` | `Token total does not match the payment amount` |
+| Non activé pour l'organisation | `403 PRODUCT_NOT_ENABLED` |

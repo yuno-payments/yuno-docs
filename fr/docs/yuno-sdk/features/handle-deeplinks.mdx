@@ -1,0 +1,138 @@
+---
+title: "Gérer les deeplinks"
+sidebarTitle: "Gérer les redirections d'application"
+description: "Transmettez les URL entrantes au SDK pour qu'il reprenne une transaction après le retour d'une application ou d'une page externe."
+---
+
+Lorsqu'une transaction redirige l'utilisateur vers une destination externe. Une autre application, un portefeuille, un flux bancaire ou une page hébergée. L'utilisateur finit par revenir dans votre application ou sur votre site. Les SDK iOS, Android et React Native exposent `handleDeeplink` pour que vous puissiez transmettre cette URL entrante et laisser le SDK reprendre la transaction.
+
+Le SDK Web n'a pas de `handleDeeplink`. Lorsque l'acheteur revient sur votre URL de retour, la page se charge à nouveau et le SDK ne conserve aucun état à travers la redirection. Lisez la session de paiement que vous avez stockée, ou celle de votre URL de retour, et appelez `sdkPayments.transactionStatus({ checkoutSession, elementSelector })`. Le SDK affiche le résultat du paiement de cette session dans `elementSelector`. Passez `language` et `countryCode` pour correspondre à la transaction d'origine. L'écran sert uniquement à l'affichage : confirmez le résultat via les webhooks ou l'API des paiements.
+
+## Comportement {#behavior}
+
+`handleDeeplink(url)` accepte n'importe quelle URL. Décidez quand l'appeler en fonction de l'URL elle-même. Par exemple, lorsqu'elle contient des paramètres de requête comme `customer` ou `checkoutSession` qui l'identifient comme appartenant à une transaction Yuno.
+
+La méthode renvoie un booléen indiquant si la transaction a pu être poursuivie. Il ne reflète pas le résultat final de la transaction. Le statut final arrive toujours via `onStatus`.
+
+Sur iOS, le même appel reçoit aussi l'URL de retour d'un paiement Revolut Pay lorsque le [module Revolut Pay](/fr/docs/yuno-sdk/features/native-modules#revolut-pay) est installé.
+
+## Où l'appeler {#where-to-call-it}
+
+Appelez `handleDeeplink` depuis l'endroit où votre application reçoit une URL entrante.
+
+<Tabs>
+  <Tab title="iOS">
+
+Utilisez `AppDelegate` si vous utilisez UIKit, ou le cycle de vie SwiftUI si votre application est basée sur SwiftUI.
+
+**UIKit (`AppDelegate`)**
+
+```swift
+func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey : Any] = [:]
+) -> Bool {
+    if SdkPayments.handleDeeplink(url) {
+        return true
+    }
+    // Handle other URLs here.
+    return false
+}
+```
+
+**SwiftUI (`onOpenURL`)**
+
+```swift
+@main
+struct MyApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .onOpenURL { url in
+                    SdkPayments.handleDeeplink(url)
+                }
+        }
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+`handleDeeplink` est une méthode de `Transaction`. Transmettez l'URI depuis l'Activity qui reçoit l'intent du deeplink, en passant cette Activity comme premier argument, car le SDK démarre à partir d'elle les écrans du flux repris : couvrez à la fois le démarrage à froid (`onCreate`) et le retour à chaud (`onNewIntent`). Une session portée par l'URL prévaut sur celle de `TransactionConfig` ; la session de la configuration sert de repli lorsque l'URL ne porte qu'un jeton.
+
+```kotlin
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        intent?.data?.let(::forwardDeeplink)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.let(::forwardDeeplink)
+    }
+
+    private fun forwardDeeplink(uri: Uri) {
+        val handled = Transaction(
+            TransactionConfig(
+                countryCode = "US",
+                checkoutSession = "session-from-backend",
+                controller = controller,
+            ),
+        ).handleDeeplink(this, uri)
+        if (!handled) {
+            // Handle other URLs here.
+        }
+    }
+}
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+Reliez le schéma d'URL de votre application à `Linking` de React Native (sur iOS, transmettez l'URL depuis votre `AppDelegate` comme le décrit la documentation de React Native), puis donnez chaque URL à la transaction que vous avez démarrée. Lors d'un démarrage à froid, passez l'URL de `Linking.getInitialURL()` de la même manière.
+
+```tsx
+useEffect(() => {
+  const subscription = Linking.addEventListener('url', ({ url }) => {
+    transaction.handleDeeplink(url).then((handled) => {
+      if (!handled) {
+        // Handle other URLs here.
+      }
+    });
+  });
+  return () => subscription.remove();
+}, [transaction]);
+```
+
+`SdkPayments.handleDeeplink(url)` fait de même sans référence à une transaction : il utilise la dernière transaction démarrée.
+
+  </Tab>
+</Tabs>
+
+## Signature {#signature}
+
+```swift
+// iOS
+@discardableResult
+func handleDeeplink(_ url: URL) -> Bool
+```
+
+```kotlin
+// Android: method of Transaction
+fun handleDeeplink(activity: ComponentActivity, uri: Uri): Boolean
+```
+
+```typescript
+// React Native
+transaction.handleDeeplink(url: string): Promise<boolean>
+SdkPayments.handleDeeplink(url: string): Promise<boolean>
+```
+
+## Voir aussi {#related}
+
+- [Transactions](/fr/docs/basic-concepts/transactions). Comment un paiement circule dans Yuno.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Reçoit le statut final de la transaction.

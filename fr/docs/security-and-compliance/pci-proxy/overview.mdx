@@ -1,0 +1,89 @@
+---
+title: "Présentation du PCI Proxy"
+description: "Envoyez des données de carte brutes à n'importe quelle API tierce via l'environnement PCI DSS niveau 1 de Yuno, sans intégrer vos propres systèmes dans le périmètre PCI."
+keywords: ["pci proxy", "forward proxy", "détokenisation", "vaulted_token", "conformité pci"]
+---
+
+Certaines opérations de paiement nécessitent d'envoyer des données de carte brutes à un tiers : un processeur que Yuno n'orchestre pas pour vous, l'API d'un fournisseur de compagnie aérienne ou d'hôtel, un service de fraude ou d'émetteur, ou votre propre connexion d'acquisition. Gérer ces données directement placerait vos systèmes dans le périmètre complet de PCI DSS.
+
+Le PCI Proxy de Yuno permet à vos serveurs d'envoyer des requêtes HTTPS à n'importe quelle API tierce **via l'environnement PCI DSS niveau 1 de Yuno**. Vous envoyez une requête d'API normale qui référence vos cartes stockées par `vaulted_token` ; Yuno remplace ces références par les données réelles de la carte dans son environnement sécurisé, puis transmet la requête à la destination. Le numéro de carte brut ne transite jamais par votre infrastructure, votre périmètre PCI ne change donc pas.
+
+<Note>
+**Prérequis**
+
+Le PCI Proxy fonctionne avec les cartes que vous avez déjà stockées chez Yuno. Les cartes sont stockées lorsqu'un client enregistre un moyen de paiement pendant le checkout, ou lorsque vous en inscrivez un via l'endpoint [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api).
+</Note>
+
+<Warning>
+**Les destinations doivent figurer sur la liste d'autorisation**
+
+Le proxy n'appelle que les hôtes que vous avez enregistrés dans votre liste d'autorisation des destinations. Une requête vers un
+hôte non enregistré est rejetée avec `DESTINATION_NOT_ALLOWED`. L'enregistrement est en libre-service et
+prend effet en quelques minutes : consultez [Liste d'autorisation des destinations](/fr/docs/security-and-compliance/pci-proxy/allowlist).
+</Warning>
+
+## Fonctionnement {#how-it-works}
+
+1. Votre serveur envoie une requête HTTPS à `https://api.y.uno/v1/pci-proxy/forward`, authentifiée avec vos identifiants d'API Yuno habituels.
+2. Vous placez l'URL complète de la destination (avec son chemin et sa chaîne de requête) dans l'en-tête `yuno-proxy-destination-url`, et vous référencez les données de carte dans le corps ou les en-têtes de la requête à l'aide d'expressions telles que `{{vaulted_token.<TOKEN>.number}}`.
+3. Dans l'environnement PCI de Yuno, le proxy résout chaque expression en données de carte réelles, puis transmet votre requête (même méthode, mêmes en-têtes et même corps) à la destination via TLS.
+4. La réponse de la destination vous est renvoyée, accompagnée d'en-têtes de diagnostic qui indiquent ce que le proxy a fait.
+
+Le proxy est un relais (pass-through) : Yuno ne stocke ni votre requête ni la réponse de la destination, et les corps des requêtes et des réponses ne sont jamais écrits dans les journaux.
+
+## Données de carte dans les réponses {#card-data-in-responses}
+
+Si une destination renvoie un numéro de carte complet dans sa réponse, vous le transmettre replacerait vos systèmes dans le périmètre PCI. Pour l'éviter, le proxy analyse chaque réponse à la recherche de numéros de carte : celui qu'il vient d'injecter, ainsi que tout autre numéro de carte valide.
+
+Par défaut, le proxy les **masque**, en ne laissant que les quatre derniers chiffres, et indique leur nombre dans l'en-tête de réponse `yuno-proxy-response-redactions` ; une valeur différente de zéro indique que votre destination renvoie des données de carte que vous ne devriez pas recevoir. Yuno peut éventuellement être configuré, comme paramètre global du service et non par compte, pour **rejeter** à la place toute réponse contenant des données de carte avec `502 RESPONSE_BLOCKED`.
+
+## Données de carte que vous pouvez référencer {#card-data-you-can-reference}
+
+| Expression | Valeur résolue |
+|---|---|
+| `{{vaulted_token.<TOKEN>.number}}` | Le numéro de carte (PAN) |
+| `{{vaulted_token.<TOKEN>.expiration_month}}` | Mois d'expiration à deux chiffres (`MM`) |
+| `{{vaulted_token.<TOKEN>.expiration_year}}` | Année d'expiration à quatre chiffres (`YYYY`) |
+| `{{vaulted_token.<TOKEN>.holder_name}}` | Le nom du titulaire de la carte |
+| `{{vaulted_token.<TOKEN>.network_token_number}}` | Le numéro du jeton réseau (DPAN), lorsque la carte possède un jeton réseau |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_month}}` | Mois d'expiration à deux chiffres du jeton réseau (`MM`) |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_year}}` | Année d'expiration à quatre chiffres du jeton réseau (`YYYY`) |
+| `{{vaulted_token.<TOKEN>.network_transaction_id}}` | L'identifiant de transaction réseau (NTID) : la référence du réseau de cartes pour la transaction initiale de la carte stockée, exigée par de nombreux processeurs pour les transactions initiées par le commerçant |
+
+Le `<TOKEN>` doit être un `vaulted_token` qui appartient à votre organisation. Un jeton qui n'existe pas ou qui appartient à une autre organisation est rejeté avec `EXPRESSION_RESOLUTION_FAILED`, avant toute lecture de données de carte. Un champ dont les données ne sont pas disponibles échoue de la même manière, par exemple un champ `network_token_*` lorsque la carte n'a pas de jeton réseau, ou `network_transaction_id` lorsque la carte n'a pas de NTID. Tous les champs peuvent être combinés dans la même requête.
+
+<Note>
+**Ni jetons de prestataire, ni cryptogrammes**
+
+Ces expressions résolvent un jeton enregistré en données stockées avec lui : la carte (PAN, expiration, nom du titulaire), son jeton réseau (DPAN et son expiration) et son identifiant de transaction réseau. Les jetons de prestataire ne sont pas résolus. Les **cryptogrammes** non plus : un cryptogramme est généré pour chaque transaction, donc si votre destination en exige un, obtenez-le via [Generate Network Token Cryptogram](/reference/network-tokens/generate-network-token-cryptogram) juste avant le transfert et incluez directement la valeur dans le corps de la requête. Si votre organisation n'est pas certifiée PCI, demandez-le avec `include_network_token: false` : la réponse contenant uniquement le cryptogramme ne comporte aucune donnée équivalente au PAN, et l'expression `network_token_number` résout le DPAN au moment du transfert.
+</Note>
+
+<Note>
+**L'expression du code de sécurité (CVV) a une durée de vie limitée**
+
+`{{vaulted_token.<TOKEN>.security_code}}` ne se résout que tant que le code de sécurité est encore disponible, par défaut pendant 3 heures après l'inscription. Il n'est jamais stocké : il est conservé brièvement après sa saisie par votre client, et Yuno cesse de le fournir une fois cette fenêtre fermée. Fournissez-le dans `card.security_code` lorsque vous inscrivez la carte, et vérifiez `card_data.security_code_expires_in` sur le moyen de paiement avant de vous y fier. En dehors de cette fenêtre, incluez vous-même le CVV directement dans le corps de la requête si votre destination l'exige ; le proxy le transmet sans le stocker. Notez que transmettre un code de sécurité brut maintient cette requête dans votre périmètre PCI.
+</Note>
+
+## Votre périmètre PCI {#your-pci-scope}
+
+Lorsque vous utilisez le PCI Proxy avec les SDKs de Yuno pour collecter les cartes, les données de carte brutes n'entrent jamais dans vos systèmes : elles circulent du client vers Yuno, puis de Yuno vers la destination que vous choisissez. La plupart des commerçants qui fonctionnent ainsi remplissent les conditions de l'auto-évaluation **SAQ A**. Consultez [Conformité PCI](/fr/docs/security-and-compliance/pci-compliance) pour une vue complète de la manière dont Yuno réduit votre périmètre PCI.
+
+## Contrôles de sécurité {#security-controls}
+
+* **HTTPS uniquement.** Le proxy se connecte aux destinations via TLS 1.2 ou supérieur, sur le port 443 uniquement. Les destinations doivent être des noms d'hôte DNS publics : les adresses IP et les réseaux internes sont rejetés.
+* **Isolation des identifiants.** Vos identifiants d'API Yuno et tous les en-têtes `yuno-*` sont supprimés avant le transfert de la requête. La destination ne voit que les en-têtes que vous souhaitez lui montrer.
+* **Aucun stockage, aucune journalisation.** Le proxy conserve les données de carte en mémoire uniquement pendant la durée de la requête. Les corps des requêtes et des réponses sont exclus des journaux et des traces.
+* **Piste d'audit complète.** Chaque appel produit un enregistrement d'audit (qui, quand, destination, résultat, jamais de données de carte).
+
+## Limites {#limits}
+
+| Limite | Valeur |
+|---|---|
+| Taille du corps de la requête et de la réponse | 1 Mo |
+| Nombre de jetons enregistrés distincts par requête | 20 |
+| Délai d'expiration de la destination | 30 secondes par défaut, configurable jusqu'à 120 avec l'en-tête `yuno-proxy-timeout` |
+| Méthodes prises en charge | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |
+
+## Pour commencer {#get-started}
+
+Suivez le [guide Forward Proxy](/fr/docs/security-and-compliance/pci-proxy/forward-proxy) pour une intégration pas à pas, ou accédez directement à la [référence de l'API](/reference/pci-proxy/invoke-forward-proxy).

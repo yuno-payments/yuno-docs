@@ -1,0 +1,492 @@
+---
+title: "Flux d'annulation et de capture"
+description: "Configurez la capture et l'annulation en temps réel, manuelles ou différées pour les paiements par carte autorisés"
+---
+
+Ce guide présente toutes les approches disponibles pour les opérations de capture et d'annulation, et explique comment interagir avec nos API dans chaque scénario.
+
+## Dans ce guide {#in-this-guide}
+
+* [**Modes de capture**](#capture-modes)
+  * [Capture en temps réel](#real-time-capture)
+  * [Capture manuelle](#manual-capture)
+  * [Capture différée](#delayed-capture)
+  * [Apple Pay et Google Pay](#apple-pay-and-google-pay)
+* [**Modes d'annulation**](#cancel-modes)
+  * [Annulation manuelle](#manual-cancel)
+  * [Annulation différée](#delayed-cancel)
+* [**Prérequis de configuration**](#configuration-requirements)
+* [**Exemples de requêtes**](#example-requests)
+  * [Exemple 1 : capture en temps réel](#example-1-real-time-capture)
+  * [Exemple 2 : capture manuelle uniquement](#example-2-manual-capture-only)
+  * [Exemple 3 : capture différée](#example-3-delayed-capture)
+  * [Exemple 4 : annulation différée](#example-4-delayed-cancel)
+  * [Exemple 5 : capture et annulation différées combinées](#example-5-combined-delayed-capture-and-cancel-with-enhanced-validation)
+* [**Quand utiliser chaque mode**](#when-to-use-each-mode)
+* [**Référence des champs**](#field-reference)
+
+## Modes de capture {#capture-modes}
+
+Yuno propose trois options pour capturer les paiements, déterminées par le champ `capture` et la configuration facultative `delayed_capture_settings` de l'[API de création de paiement](/fr/reference/payments/create-payment). La disponibilité réelle de la fonctionnalité ou les détails d'implémentation peuvent varier selon le prestataire de paiement par lequel vous routez vos paiements.
+
+### Capture en temps réel {#real-time-capture}
+
+Ce mode traite le paiement et transfère les fonds sans délai, en combinant l'autorisation et la capture en une seule opération d'**achat**. Lorsque `payment_method.detail.card.capture` est défini sur `true`, la transaction est exécutée comme un achat, ce qui signifie que l'autorisation et la capture ont lieu simultanément.
+
+Selon l'API du prestataire de paiement, Yuno peut exécuter ce mode comme une transaction d'achat directe ou comme une autorisation immédiatement suivie d'un appel de capture.
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": true,
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+### Capture manuelle {#manual-capture}
+
+Avec cette configuration, Yuno ne capture pas le paiement tant que vous n'appelez pas l'[API de capture](/reference/payments/capture-authorization) ou que vous ne le capturez pas manuellement dans votre [dashboard Yuno](https://dashboard.y.uno/). Définissez `capture: false` pour autoriser le paiement sans le capturer.
+
+Les captures manuelles offrent une flexibilité maximale, car elles vous donnent le contrôle total du moment où la capture est effectuée. Il est toutefois important de capturer dès que possible, car les prestataires de paiement imposent des délais sur la durée pendant laquelle les autorisations peuvent rester non capturées, et ces limites varient selon le prestataire et la région.
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+<Warning>
+**Capturer un montant différent**
+
+Si vous devez capturer un montant différent de celui initialement autorisé, vous devez utiliser la capture manuelle. Les modes de capture en temps réel et différée captureront toujours le montant initialement autorisé.
+</Warning>
+
+### Blocages de préautorisation (`authorization_type`) {#pre-authorization-holds-authorizationtype}
+
+Lorsque vous autorisez un paiement avec `capture: false`, vous pouvez définir `payment_method.detail.card.authorization_type` pour déclarer le type de blocage souhaité. `STANDARD` (valeur par défaut, également utilisée lorsque le champ est omis) crée une autorisation classique. `PRE_AUTHORIZATION` demande un blocage de préautorisation étendu, que certains prestataires exigent avant de pouvoir augmenter ultérieurement le montant bloqué avec des [autorisations incrémentales](/reference/payments/increment-authorization).
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "capture": false,
+        "authorization_type": "PRE_AUTHORIZATION"
+      }
+    }
+  }
+}
+```
+
+- `authorization_type` ne s'applique que lorsque `capture` vaut `false`. L'envoi de `PRE_AUTHORIZATION` avec `capture: true`, ou sans `capture` (la valeur par défaut étant `true`), renvoie une erreur `400` avec le code `INVALID_PARAMETERS`.
+- Les prestataires sans équivalent de préautorisation traitent le paiement comme une autorisation standard (au mieux).
+- Lorsque vous envoyez le champ, sa valeur est renvoyée dans les réponses de récupération du paiement, sous `payment_method.detail.card.authorization_type` de la transaction. Si vous l'omettez, le paiement est traité comme `STANDARD`, mais aucune valeur n'est stockée : le champ n'apparaît donc pas dans les réponses de récupération.
+
+### Capture différée {#delayed-capture}
+
+Configurez `capture: false` avec `delayed_capture_settings` pour planifier la capture du paiement à un moment ultérieur, indiqué dans le champ `delay`.
+
+<Warning>
+**Captures du montant total uniquement**
+
+La capture différée ne s'applique que lorsque vous capturez le **montant total** de l'autorisation. Si vous devez capturer un montant partiel, vous devez utiliser la [capture manuelle](/fr/docs/direct-integration-use-cases/capture-payments). Pour un paiement par carte envoyé avec `partial_approval: true` et approuvé pour un montant inférieur à celui demandé, le montant total de l'autorisation est `amount.authorized`.
+</Warning>
+
+<Note>
+**`simplified_mode`**
+
+Définir `simplified_mode` sur `true` fera réessayer l'opération de capture par Yuno si une erreur survient lors de la tentative de capture planifiée.
+</Note>
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P7D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+Le champ `delay` est obligatoire pour les opérations de capture différée et doit suivre la <a label="norme ISO 8601" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">norme ISO 8601</a>. Par exemple :
+
+* `"PT3H"` pour 3 heures
+* `"P7D"` pour 7 jours
+* `"P1M"` pour 1 mois
+
+Si vous appelez l'[API de capture](/reference/payments/capture-authorization) avant l'heure planifiée, votre appel remplacera le délai et exécutera la capture immédiatement. **Cette action annule automatiquement le déclencheur Yuno planifié**. Vous pouvez aussi capturer le paiement manuellement via votre [dashboard Yuno](https://dashboard.y.uno/).
+
+### Apple Pay et Google Pay {#apple-pay-and-google-pay}
+
+Les modes de capture ci-dessus s'appliquent aussi aux paiements Apple Pay et Google Pay que Yuno déchiffre et traite comme des paiements par carte, ce qui correspond au fonctionnement des intégrations directes [Apple Pay](/fr/docs/wallets/apple-pay/apple-pay-direct-integration) et [Google Pay](/fr/docs/wallets/google-pay/google-pay-direct-integration) et des intégrations SDK des deux portefeuilles. L'endroit où vous envoyez le champ `capture` dépend de la manière dont vous créez le paiement :
+
+* **Intégration API directe** (`workflow: "DIRECT"` avec le jeton du portefeuille dans `payment_method.detail.wallet.payment_token`) : envoyez `capture` dans `payment_method.detail.wallet`, à côté du jeton.
+* **Intégration SDK** (paiement créé avec le jeton à usage unique renvoyé par le SDK dans `payment_method.token`) : envoyez `capture` dans `payment_method.detail.card`, exactement comme pour un paiement par carte. Dans ce flux, `payment_method.detail.card.capture` a priorité sur une valeur de `capture` envoyée au niveau du portefeuille.
+
+```json
+{
+  "workflow": "DIRECT",
+  "payment_method": {
+    "type": "APPLE_PAY",
+    "detail": {
+      "wallet": {
+        "payment_token": "{...}",
+        "capture": false
+      }
+    }
+  }
+}
+```
+
+L'autorisation est ensuite capturée ou annulée avec les mêmes endpoints et les mêmes actions du dashboard qu'une autorisation par carte. Comme pour les cartes, la prise en charge des autorisations pour les paiements par portefeuille, et leur durée, dépendent du prestataire.
+
+## Modes d'annulation {#cancel-modes}
+
+Lorsque vous autorisez un paiement sans le capturer immédiatement, ces fonds sont temporairement bloqués sur le moyen de paiement du client. Si vous décidez de ne pas capturer le paiement, il est important d'annuler l'autorisation pour libérer les fonds bloqués et offrir une meilleure expérience client. Les modes d'annulation vous donnent le contrôle du moment et de la manière dont ces autorisations sont annulées.
+
+### Annulation manuelle {#manual-cancel}
+
+Avec le mode d'annulation manuelle, les paiements autorisés restent actifs jusqu'à ce que vous les annuliez explicitement. Yuno n'annulera pas automatiquement ces autorisations, ce qui vous laisse le contrôle total du moment où libérer les fonds. Vous pouvez annuler des autorisations avec l'[API d'annulation](/reference/payments/cancel-or-refund-a-payment) ou via l'interface de votre dashboard Yuno.
+
+Il est essentiel d'annuler dès que possible les autorisations que vous ne capturerez pas afin de libérer les fonds bloqués. L'expérience client est fortement affectée lorsque les autorisations ne sont pas annulées, car les fonds peuvent rester réservés pendant des durées variables selon la région du client et le réseau de la carte.
+
+### Annulation différée {#delayed-cancel}
+
+Configurez `delayed_cancel_settings` pour définir un délai avant l'annulation des autorisations non capturées, de la même manière que pour les captures différées. Cette fonctionnalité automatise la libération des fonds du client si vous décidez de ne pas les capturer dans un délai donné, ce qui améliore nettement l'expérience client en évitant des blocages indéfinis sur ses moyens de paiement.
+
+Le champ `delay` est obligatoire pour les opérations d'annulation différée et doit suivre la <a label="norme ISO 8601" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">norme ISO 8601</a>. Par exemple :
+
+* `"PT3H"` pour 3 heures
+* `"P7D"` pour 7 jours
+* `"P30D"` pour 30 jours
+
+<Note>
+**`simplified_mode`**
+
+Définir `simplified_mode` sur `true` fera réessayer l'opération d'annulation par Yuno si une erreur survient lors de la tentative d'annulation planifiée.
+</Note>
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_cancel_settings": {
+          "delay": "P30D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+Si vous appelez l'[API de capture](/reference/payments/capture-authorization) ou l'[API d'annulation](/reference/payments/cancel-or-refund-a-payment) avant l'heure planifiée, votre appel remplacera le délai et exécutera l'action immédiatement. **Cette action annule automatiquement le déclencheur Yuno planifié**. Vous pouvez aussi capturer ou annuler le paiement manuellement via votre dashboard Yuno.
+
+<Info>
+**Paramètres de capture et d'annulation différées**
+
+Yuno recommande de ne pas utiliser **à la fois** `delayed_capture_settings` et `delayed_cancel_settings` afin d'éviter des comportements inattendus. Utilisez-en un seul à la fois selon vos besoins.
+</Info>
+
+## Prérequis de configuration {#configuration-requirements}
+
+* `delayed_capture_settings` et `delayed_cancel_settings` ne sont valides que lorsque `capture = false`
+* Si `capture = true`, ces objets doivent être omis ou définis sur `null`
+* Les opérations manuelles peuvent être effectuées via les endpoints de l'API ou via votre dashboard Yuno
+
+## Exemples de requêtes {#example-requests}
+
+### Exemple 1 : capture en temps réel {#example-1-real-time-capture}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": true,
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Real-time capture payment",
+  "merchant_order_id": "000023"
+}
+```
+
+### Exemple 2 : capture manuelle uniquement {#example-2-manual-capture-only}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization only - manual capture",
+  "merchant_order_id": "000024"
+}
+```
+
+### Exemple 3 : capture différée {#example-3-delayed-capture}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P7D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization with delayed capture",
+  "merchant_order_id": "000025"
+}
+```
+
+### Exemple 4 : annulation différée {#example-4-delayed-cancel}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_cancel_settings": {
+          "delay": "P30D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization with delayed cancel",
+  "merchant_order_id": "000026"
+}
+```
+
+### Exemple 5 : capture et annulation différées combinées avec validation renforcée {#example-5-combined-delayed-capture-and-cancel-with-enhanced-validation}
+
+Cet exemple montre une requête de paiement complète avec des paramètres de capture et d'annulation différées, ainsi que des champs de validation renforcée du client :
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "merchant_customer_validations": {
+      "account_is_verified": true,
+      "email_is_verified": true,
+      "phone_is_verified": true
+    },
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P20D",
+          "simplified_mode": true
+        },
+        "delayed_cancel_settings": {
+          "delay": "P40D",
+          "simplified_mode": true
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        },
+        "verify": false
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Payment with card details",
+  "merchant_order_id": "000023"
+}
+```
+
+<Info>
+**Remarque**
+
+Bien que cet exemple montre `delayed_capture_settings` et `delayed_cancel_settings` configurés ensemble, Yuno recommande d'en utiliser un seul à la fois afin d'éviter des comportements inattendus.
+</Info>
+
+## Vérifier un paiement avant de le capturer {#review-a-payment-before-you-capture-it}
+
+La capture manuelle est aussi le moyen d'approuver chaque paiement vous-même avant que l'argent ne soit déplacé. Le principe :
+
+1. Autorisez avec `capture: false`. Les fonds du client sont réservés, pas prélevés.
+2. Effectuez vos propres contrôles : stock, adresse de livraison, un service interne de lutte contre la fraude ou un appel à votre prestataire de risque. Si vous préférez que Yuno retienne pour vous les paiements suspects, placez [une liste de vérification ou une règle avec le résultat Review](/fr/docs/using-yuno/dashboard-overview/risk-conditions#review-lists) sur la route ; ces paiements sont retenus avant d'atteindre le prestataire, et vous les approuvez ou les refusez depuis l'onglet **Held payments** de Risk Conditions.
+3. Appelez [Capture Authorization](/reference/payments/capture-authorization) pour prélever les fonds, ou [Cancel](/reference/payments/cancel-payment) pour les libérer. Ajoutez `delayed_cancel_settings` au paiement afin qu'une autorisation sur laquelle vous ne statuez jamais soit libérée automatiquement.
+
+Le client n'est jamais débité pour un paiement que vous rejetez, et aucun remboursement n'est nécessaire.
+
+## Quand utiliser chaque mode {#when-to-use-each-mode}
+
+### Utilisez la capture en temps réel lorsque : {#use-real-time-capture-when}
+
+* Vous fournissez des biens ou des services immédiatement
+* Vous n'avez pas besoin de valider le stock ou de contrôler la fraude après l'autorisation
+* Vous voulez le flux de paiement le plus simple
+
+### Utilisez la capture manuelle lorsque : {#use-manual-capture-when}
+
+* Vous devez vérifier le stock avant de finaliser le paiement
+* Vous voulez capturer un montant différent de celui autorisé
+* Vous avez une logique métier complexe qui détermine s'il faut capturer ou annuler
+* Vous voulez approuver chaque paiement vous-même avant que le client ne soit débité
+* Vous avez besoin d'un contrôle maximal sur le moment de la capture
+
+### Utilisez la capture différée lorsque : {#use-delayed-capture-when}
+
+* Vous voulez une capture automatique après une période donnée
+* Vous avez un processus de traitement des commandes prévisible
+* Vous voulez réduire les interventions manuelles tout en gardant le contrôle
+
+### Utilisez l'annulation différée lorsque : {#use-delayed-cancel-when}
+
+* Vous voulez libérer automatiquement les fonds du client si vous ne capturez pas dans un délai donné
+* Vous voulez améliorer l'expérience client en ne bloquant pas les fonds indéfiniment
+* Vous avez une limite de temps maximale pour votre processus de traitement des commandes
+
+## Référence des champs {#field-reference}
+
+| Field                                      | Type      | Description                                                                                                                                                                                                                                          |
+| ------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capture`                                  | `boolean` | Détermine si le paiement par carte est capturé immédiatement (`true`, achat) ou seulement autorisé (`false`, nécessite une capture ou une annulation).                                                                                              |
+| `authorization_type`                       | `string`  | Facultatif, ne s'applique que lorsque `capture` vaut `false`. `STANDARD` (par défaut) crée une autorisation classique ; `PRE_AUTHORIZATION` demande un blocage de préautorisation étendu pour des [autorisations incrémentales](/reference/payments/increment-authorization) ultérieures. `PRE_AUTHORIZATION` avec `capture: true` (ou `capture` omis, ce qui vaut `true` par défaut) renvoie une erreur `400` (`INVALID_PARAMETERS`). |
+| `delayed_capture_settings.delay`           | `string`  | Délai avant que Yuno ne capture le paiement. Doit suivre le <a label="format de durée ISO 8601" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">format de durée ISO 8601</a> (par ex., "P7D" pour 7 jours, "PT3H" pour 3 heures). |
+| `delayed_capture_settings.simplified_mode` | `boolean` | Si `true`, Yuno réessaie la capture en cas d'échec.                                                                                                                                                                                                  |
+| `delayed_cancel_settings.delay`            | `string`  | Délai avant que Yuno n'annule l'autorisation. Doit suivre le <a label="format de durée ISO 8601" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">format de durée ISO 8601</a> (par ex., "P30D" pour 30 jours).              |
+| `delayed_cancel_settings.simplified_mode`  | `boolean` | Si `true`, Yuno réessaie l'annulation en cas d'échec.                                                                                                                                                                                                |

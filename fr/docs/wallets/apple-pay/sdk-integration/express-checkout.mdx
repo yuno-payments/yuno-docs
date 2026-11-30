@@ -1,0 +1,350 @@
+---
+title: "Express checkout"
+description: "Affichez le détail de la commande, proposez des modes de livraison et réagissez aux changements d'adresse de livraison sur la feuille Apple Pay avec le SDK iOS ou Web."
+---
+
+Disponible à partir de Yuno iOS SDK 2.24.0 et de Yuno Web SDK 1.10.8.
+
+Le détail de la commande, les mises à jour de l'adresse de livraison et un sélecteur de mode de livraison transforment la feuille Apple Pay en express checkout :
+
+- **Détail de la commande** : affichez le sous-total, la livraison, les taxes et les remises au lieu d'un seul total.
+- **Mises à jour de l'adresse de livraison** : recalculez la commande lorsque le client choisit ou modifie son adresse de livraison, sans quitter la feuille.
+- **Sélecteur de mode de livraison** : laissez le client choisir Standard, Express ou Same-day sur la feuille, avec une mise à jour instantanée des prix.
+
+Chaque fonctionnalité est optionnelle. Si vous ne les utilisez pas, votre intégration Apple Pay fonctionne exactement comme avant.
+
+## Prérequis {#requirements}
+
+| Prérequis | Valeur |
+|---|---|
+| Yuno iOS SDK | 2.24.0 ou version ultérieure |
+| Yuno Web SDK | 1.10.8 ou version ultérieure |
+| Apple Pay | [Configuré](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration) dans votre application et activé sur votre compte Yuno |
+| Adresse de livraison sur la feuille | Demandée automatiquement dès que la session contient `shipping_methods` ou que votre application enregistre le handler, sur les deux plateformes. Vous n'avez pas besoin de l'activer dans le Checkout Builder. |
+
+## Fonctionnement {#how-it-works}
+
+1. Votre backend ajoute `summary_items` et/ou `shipping_methods` lorsqu'il crée la session de paiement.
+2. Votre application enregistre `onShippingAddressChanged` : sur iOS, sur le delegate qu'elle transmet déjà au flux de paiement ; sur le Web, dans `externalButtons` au démarrage du checkout.
+3. Sur la feuille Apple Pay, le changement de mode de livraison met à jour le prix instantanément sans appeler votre application. Le choix ou la modification de l'adresse de livraison appelle votre handler, afin que vous puissiez renvoyer de nouveaux totaux, de nouveaux modes de livraison ou une erreur.
+4. Une fois que le client a donné son autorisation, le jeton à usage unique inclut un objet `shipping` avec le mode de livraison sélectionné et l'adresse complète.
+
+Deux règles s'appliquent partout :
+
+- Chaque liste `summary_items` doit se terminer par le total général. Son `amount` est le total affiché sur la feuille, et son `label` est affiché à côté sous forme de ligne du bénéficiaire (nous recommandons le nom de votre boutique).
+- Tous les montants doivent utiliser la devise de la session. Une devise différente conduit le SDK à ignorer ce détail ou cette réponse.
+
+## Étape 1 : afficher le détail de la commande (backend uniquement) {#step-1-show-an-order-breakdown-backend-only}
+
+Ajoutez `summary_items` lorsque vous [créez la session de paiement](/fr/reference/checkout-sessions/create-checkout-session) :
+
+```json
+{
+  "amount": { "currency": "USD", "value": 108.00 },
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "summary_items": [
+    { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+    { "id": "tax", "label": "Tax", "amount": { "currency": "USD", "value": 8.00 } },
+    { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 108.00 } }
+  ]
+}
+```
+
+La feuille affiche désormais le détail avec le total libellé « ACME Inc. ». Aucun code d'application n'est nécessaire.
+
+- La dernière entrée est affichée comme total général et son libellé comme ligne du bénéficiaire.
+- Les remises peuvent être négatives, par exemple `-5.00`.
+- Lorsque vous envoyez aussi `shipping_methods` (étape 2), la feuille s'ouvre avec le détail du premier mode de livraison et cette liste est ignorée.
+- Sans `summary_items` et sans `shipping_methods`, la feuille affiche une seule ligne avec le montant de la session.
+
+## Étape 2 : proposer des modes de livraison sur la feuille {#step-2-offer-shipping-methods-on-the-sheet}
+
+Ajoutez `shipping_methods` à la session de paiement. Chaque mode de livraison a ses propres `summary_items`, de sorte que la feuille peut mettre à jour le prix dès que le client change de mode :
+
+```json
+"shipping_methods": [
+  {
+    "id": "standard",
+    "label": "Standard shipping",
+    "detail": "Arrives in 3-5 business days",
+    "amount": { "currency": "USD", "value": 5.00 },
+    "delivery_estimate": { "from": "2026-10-12", "to": "2026-10-14" },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 5.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 105.00 } }
+    ]
+  },
+  {
+    "id": "express",
+    "label": "Express shipping",
+    "detail": "Arrives in 1-2 business days",
+    "amount": { "currency": "USD", "value": 12.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 12.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 112.00 } }
+    ]
+  }
+]
+```
+
+- Le premier mode de livraison est présélectionné et son détail est celui avec lequel la feuille s'ouvre.
+- `label` est le nom de l'option et `detail` sa description. Apple Pay affiche le prix à côté de l'option.
+- Le changement de mode de livraison n'appelle jamais votre application ni votre backend. Le total provient des `summary_items` de ce mode. Un mode de livraison sans détail conserve les totaux déjà présents sur la feuille.
+- `delivery_estimate` est une paire `from` et `to` de dates au format `YYYY-MM-DD`. Elle est affichée sous forme de plage de dates à côté de l'option sur iOS 15 et versions ultérieures, et sur le Web dans les navigateurs qui prennent en charge Apple Pay JS version 12 (Safari 15 et versions ultérieures). Une plage inversée ou mal formée n'est pas affichée.
+- La feuille accepte jusqu'à 100 modes de livraison, 100 summary items et 100 éléments par mode de livraison. Au-delà, le SDK iOS ouvre la feuille sans modes de livraison, et le SDK Web n'ouvre pas la feuille et signale une erreur.
+
+## Étape 3 : réagir aux changements d'adresse de livraison {#step-3-react-to-shipping-address-changes}
+
+Enregistrez `onShippingAddressChanged` au démarrage du flux. Votre handler reçoit l'adresse expurgée et répond avec de nouveaux totaux, de nouveaux modes de livraison, une erreur, ou rien pour conserver la feuille telle quelle.
+
+<Tabs>
+<Tab title="iOS">
+
+Faites en sorte que le delegate que vous transmettez déjà au flux de paiement se conforme à `YunoShippingDelegate` et implémentez `onShippingAddressChanged`. Cela fonctionne avec tous les flux qui prennent un `YunoPaymentDelegate` : `startCheckout`, `startPaymentLite` et la liste des moyens de paiement du mode Full.
+
+```swift
+import YunoSDK
+
+final class CheckoutDelegate: YunoShippingDelegate {
+
+    // ... your YunoPaymentDelegate implementation (checkoutSession, countryCode, yunoPaymentResult, ...)
+
+    func onShippingAddressChanged(
+        _ paymentMethodType: String,
+        shippingInfo: YunoShippingInfo
+    ) async -> YunoShippingUpdate? {
+        // paymentMethodType is "APPLE_PAY"
+        await myShippingService.quote(shippingInfo.shippingAddress) // a YunoShippingUpdate, or nil to keep the current values
+    }
+}
+```
+
+Si vous n'utilisez pas `async`, ou si vous intégrez depuis Objective-C, implémentez à la place la variante basée sur completion que `YunoPaymentDelegate` déclare comme optionnelle :
+
+```swift
+func onShippingAddressChanged(
+    paymentMethodType: String,
+    shippingInfo: YunoShippingInfo,
+    completion: @escaping (YunoShippingUpdate?) -> Void
+) {
+    myShippingService.quote(shippingInfo.shippingAddress) { quote in
+        completion(quote)
+    }
+}
+```
+
+Implémentez l'une des deux. Lorsque les deux existent, le SDK appelle la variante `async`.
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session,
+  countryCode: 'US',
+  yunoCreatePayment: (oneTimeToken) => { /* create the payment on your server */ },
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      // paymentMethodType is "APPLE_PAY"
+      return await myShippingService.quote(shippingInfo.shippingAddress) // a ShippingUpdate, or null to keep the current values
+    },
+  },
+})
+```
+
+La même option `externalButtons.onShippingAddressChanged` existe dans `startSeamlessCheckout`. Le handler est partagé avec Google Pay sur le Web : lorsque le client paie avec Google Pay, il est appelé avec `paymentMethodType: "GOOGLE_PAY"`, donc faites un branchement sur cette valeur si vous établissez des tarifs différents selon le wallet.
+
+</Tab>
+</Tabs>
+
+### Ce que vous recevez : ShippingInfo {#what-you-receive-shippinginfo}
+
+Avant l'autorisation, Apple Pay ne partage qu'une partie de l'adresse, ce qui suffit pour calculer la livraison et les taxes :
+
+| Champ | Type | Exemple |
+|---|---|---|
+| `shippingAddress.city` | `String?` | `"Cupertino"` |
+| `shippingAddress.state` | `String?` | `"CA"` |
+| `shippingAddress.postalCode` | `String?` | `"95014"` (peut être raccourci dans certains pays) |
+| `shippingAddress.countryCode` | `String?` | `"US"` |
+
+Chaque champ peut être absent : `nil` sur iOS, non défini sur le Web. L'adresse complète arrive dans le jeton à usage unique (étape 4).
+
+### Ce que vous renvoyez : ShippingUpdate {#what-you-return-shippingupdate}
+
+Renvoyez n'importe quelle combinaison de ces éléments, ou `nil` (`null` sur le Web) pour conserver la feuille telle quelle.
+
+<Tabs>
+<Tab title="iOS">
+
+```swift
+// A) New totals for this address
+YunoShippingUpdate(
+    summaryItems: [
+        YunoSummaryItem(id: "subtotal", label: "Subtotal", amount: YunoShippingAmount(currency: "USD", value: 100.00)),
+        YunoSummaryItem(id: "tax", label: "Tax", amount: YunoShippingAmount(currency: "USD", value: 10.00)),
+        YunoSummaryItem(id: "total", label: "ACME Inc.", amount: YunoShippingAmount(currency: "USD", value: 110.00)) // must be last
+    ]
+)
+```
+
+```swift
+// B) New shipping methods for this address
+YunoShippingUpdate(
+    shippingMethods: [
+        YunoShippingMethod(
+            id: "same-day", label: "Same-day delivery", detail: "Today before 9pm",
+            amount: YunoShippingAmount(currency: "USD", value: 15.00),
+            deliveryEstimate: YunoShippingDeliveryEstimate(from: "2026-10-10", to: "2026-10-10"),
+            summaryItems: [
+                YunoSummaryItem(id: "subtotal", label: "Subtotal", amount: YunoShippingAmount(currency: "USD", value: 100.00)),
+                YunoSummaryItem(id: "shipping", label: "Shipping", amount: YunoShippingAmount(currency: "USD", value: 15.00)),
+                YunoSummaryItem(id: "total", label: "ACME Inc.", amount: YunoShippingAmount(currency: "USD", value: 115.00))
+            ]
+        )
+    ]
+)
+```
+
+```swift
+// C) An address you can't serve
+YunoShippingUpdate(
+    errors: [
+        YunoShippingError(code: "CITY_NOT_SUPPORTED", message: "We don't ship to this city yet") // shown to the customer
+    ]
+)
+```
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+// A) New totals for this address
+return {
+  summaryItems: [
+    { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+    { id: 'tax', label: 'Tax', amount: { currency: 'USD', value: 10.00 } },
+    { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 110.00 } }, // must be last
+  ],
+}
+```
+
+```javascript
+// B) New shipping methods for this address
+return {
+  shippingMethods: [
+    {
+      id: 'same-day', label: 'Same-day delivery', detail: 'Today before 9pm',
+      amount: { currency: 'USD', value: 15.00 },
+      deliveryEstimate: { from: '2026-10-10', to: '2026-10-10' },
+      summaryItems: [
+        { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+        { id: 'shipping', label: 'Shipping', amount: { currency: 'USD', value: 15.00 } },
+        { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 115.00 } },
+      ],
+    },
+  ],
+}
+```
+
+```javascript
+// C) An address you can't serve
+return {
+  errors: [
+    { code: 'CITY_NOT_SUPPORTED', message: "We don't ship to this city yet" }, // shown to the customer
+  ],
+}
+```
+
+</Tab>
+</Tabs>
+
+### Règles {#rules}
+
+| Situation | Ce qui se passe |
+|---|---|
+| Vous renvoyez `nil` (ou rien sur le Web) | Les valeurs actuelles sont conservées. |
+| Vous répondez en retard | Le SDK ne fixe aucun délai propre : la feuille reste ouverte pendant que vous répondez. Si la limite de temps d'Apple est atteinte en premier, Apple ferme la feuille et le SDK signale `CANCELED_BY_USER`. Répondez aussi vite que possible. |
+| Une devise diffère de celle de la session, ou un montant n'est pas un nombre | La réponse entière est ignorée. |
+| Vous envoyez `summaryItems` | La liste doit se terminer par le total général, qui devient le total de la feuille. Elle s'applique au mode de livraison actuellement sélectionné ; le passage à un autre mode de livraison rétablit le détail propre à ce mode. |
+| Vous envoyez `shippingMethods` | Ils remplacent les options et le premier est présélectionné. Incluez `summaryItems` dans chaque mode de livraison, sinon le total ne change pas lorsque le client change de mode. |
+| Vous envoyez `errors` | Apple Pay affiche le message sur la feuille et bloque le paiement jusqu'à ce que le client choisisse une autre adresse. `CITY_NOT_SUPPORTED`, `STATE_NOT_SUPPORTED`, `COUNTRY_NOT_SUPPORTED` et `POSTAL_CODE_INVALID` désignent ce champ de l'adresse ; sur le Web, `ADDRESS_NOT_SUPPORTED` marque l'adresse entière comme non desservie. Tout autre code est affiché comme une erreur générique « impossible de livrer à cette adresse ». |
+| Plus de 100 entrées | La réponse entière est ignorée. |
+| Votre handler lève une exception (ou rejette la promesse sur le Web) | Les valeurs actuelles sont conservées. |
+| La feuille s'ouvre | Apple Pay appelle immédiatement votre handler avec l'adresse par défaut du client. Faites en sorte que votre handler puisse être appelé plusieurs fois sans risque, et ne dépendez pas de ce premier appel. Si vous renvoyez des modes de livraison lors de cet appel, ils remplacent ceux de la session ; renvoyez `nil` pour les conserver. |
+| Le client change à nouveau l'adresse pendant que vous répondez encore | L'appel précédent est annulé et seule la réponse à la dernière adresse est appliquée. |
+
+<Note>
+  Contrairement à Google Pay, une erreur sur la feuille Apple Pay bloque bien le paiement : le client doit choisir une autre adresse avant de payer. Validez tout de même l'adresse sur votre serveur lorsque vous créez le paiement.
+</Note>
+
+## Étape 4 : lire le résultat dans le jeton à usage unique {#step-4-read-the-result-in-the-one-time-token}
+
+Une fois que le client a donné son autorisation, le jeton à usage unique que vous recevez dans `yunoCreatePayment` inclut un objet `shipping` avec le mode de livraison sélectionné et l'adresse complète :
+
+```json
+"shipping": {
+  "method": {
+    "id": "express",
+    "label": "Express shipping",
+    "amount": { "currency": "USD", "value": 12.00 }
+  },
+  "address": {
+    "address_line_1": "1 Apple Park Way",
+    "address_line_2": "",
+    "city": "Cupertino",
+    "state": "CA",
+    "zip_code": "95014",
+    "country": "US"
+  }
+}
+```
+
+- `method` est celui sélectionné sur la feuille, ou le premier si le client ne l'a pas modifié.
+- Les `summary_items` ne sont pas renvoyés.
+- L'objet est inclus dès que la feuille a collecté un mode de livraison ou une adresse, avec ou sans handler. Les paiements sans l'un ni l'autre n'incluent pas `shipping`.
+
+Utilisez cet objet sur votre serveur pour débiter le montant final, valider l'adresse et expédier la commande.
+
+## Ce qui se passe dans chaque cas {#what-happens-in-each-case}
+
+| Handler implémenté | `summary_items` dans la session | `shipping_methods` dans la session | Feuille Apple Pay |
+|---|---|---|---|
+| Non | Non | Non | Comme avant (total unique) |
+| Non | Oui | Non | Détail, sans mises à jour de l'adresse |
+| Non | Indifférent | Oui | Sélecteur avec changements instantanés de mode de livraison. La feuille demande l'adresse, mais votre application n'est pas appelée |
+| Oui | Non | Non | Mises à jour de l'adresse ; les totaux changent selon vos réponses. Pas de sélecteur sauf si vous renvoyez des modes de livraison |
+| Oui | Oui | Non | Détail d'abord ; vos réponses peuvent le mettre à jour |
+| Oui | Indifférent | Oui | Expérience complète : sélecteur, changements instantanés de mode de livraison et mises à jour de l'adresse |
+
+## À savoir {#good-to-know}
+
+- Sur iOS, Apple Pay n'est pas pris en charge dans le simulateur iOS. Testez sur un appareil physique. Sur le Web, testez dans Safari sur un appareil où Apple Pay est configuré.
+- Apple Pay expurge l'adresse tant que le paiement n'est pas autorisé, donc votre handler ne voit jamais les lignes de rue.
+- Le mode de livraison sélectionné reste sélectionné lorsque le client change l'adresse, sauf si vous renvoyez de nouveaux modes de livraison.
+- **Confidentialité :** le SDK ne journalise jamais les adresses, les e-mails ni les données de paiement.
+
+## Dépannage {#troubleshooting}
+
+| Symptôme | Cause probable |
+|---|---|
+| Le sélecteur n'apparaît pas | La session n'a pas de `shipping_methods` valides, une devise diffère de celle de la session, ou la session dépasse 100 modes de livraison, summary items ou éléments par mode de livraison (sur le Web, la feuille ne s'ouvre alors pas du tout). |
+| Le détail n'apparaît pas | `summary_items` n'est pas valide (pas de total, libellé vide, devises mélangées). |
+| La feuille ne demande pas d'adresse de livraison | La session n'a pas de `shipping_methods` et votre application n'implémente pas le handler. Ajoutez l'un des deux, ou activez l'adresse de livraison comme champ obligatoire dans le Checkout Builder. |
+| Mon handler n'est jamais appelé | Sur iOS, votre delegate ne se conforme pas à `YunoShippingDelegate` et n'implémente pas non plus la variante basée sur completion. Sur le Web, `externalButtons.onShippingAddressChanged` n'a pas été transmis à `startCheckout` ou `startSeamlessCheckout`. |
+| Mes modes de livraison ont remplacé ceux de la session à l'ouverture de la feuille | Apple Pay appelle votre handler à l'ouverture de la feuille, et votre réponse est appliquée. Renvoyez `nil` lors de cet appel pour conserver les modes de livraison de la session. |
+| Le changement de mode de livraison ne modifie pas le total | Les modes de livraison n'ont pas de `summaryItems`. Envoyez un détail pour chaque mode de livraison. |
+| La feuille conserve les anciens totaux après ma réponse | Une devise diffère de celle de la session, la réponse comporte plus de 100 entrées, ou le client a de nouveau changé l'adresse avant que vous ne répondiez. |
+| Les dates de livraison ne s'affichent pas | L'appareil exécute iOS 14 ou une version antérieure, le navigateur ne prend pas en charge Apple Pay JS version 12, ou `from` est postérieur à `to`. |
+| La feuille s'est fermée toute seule et j'ai reçu `CANCELED_BY_USER` | Votre handler a pris plus de temps que la limite d'Apple. Répondez plus vite, ou renvoyez `nil` et établissez le tarif sur votre serveur lorsque vous créez le paiement. |
+
+## Documentation associée {#related-documentation}
+
+- [Configuration et paiements uniques](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Express checkout Google Pay sur Android](/fr/docs/wallets/google-pay/sdk-integration/express-checkout)
+- [Fast Checkout Shipping](/fr/docs/payment-features/fast-checkout-shipping). Les mêmes champs de session et le même nœud `shipping` pour les wallets qui choisissent l'adresse dans le widget.
+- [Changelog du SDK iOS](/changelog/ios) et [changelog du SDK Web](/changelog/web#v1-10-8)

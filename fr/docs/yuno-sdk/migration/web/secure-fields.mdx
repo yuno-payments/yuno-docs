@@ -1,0 +1,119 @@
+---
+title: "Secure Fields"
+description: "Migrez les intégrations Web Secure Fields (yuno.secureFields) vers l'API Transaction unifiée."
+---
+
+Secure Fields collectait les données de carte dans des iframes conformes PCI, afin que votre code ne touche jamais le PAN brut. Vous créiez chaque champ (`pan`, `expiration`, `cvv`), le placiez dans votre mise en page, génériez un jeton, l'envoyiez par POST depuis votre backend, puis appeliez `yuno.continuePayment()` pour terminer.
+
+Dans l'API unifiée, **le code de vos champs reste presque inchangé** : mêmes noms de champs, mêmes options, même `onChange`. Un seul renommage : montez un champ avec `.mount('#sel')` au lieu de `.render('#sel')`. Ce qui change autour est plus important : les champs proviennent de la `Transaction` (plus de second jeu d'arguments), et la finalisation en trois étapes (`generateTokenWithInformation` → POST backend → `continuePayment()`) se réduit à un seul `start()` répétable.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que crée votre backend ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Secure Fields vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Toujours : `generateTokenWithInformation`, puis votre propre appel backend | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Aucun équivalent : Secure Fields ne créait jamais le paiement | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Secure Fields
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+const secureFields = await yuno.secureFields({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    installmentEnable: true,
+})
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).render('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).render('#exp')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).render('#cvv')
+
+document.getElementById('pay').addEventListener('click', async () => {
+    const ott = await secureFields.generateTokenWithInformation({
+        cardHolderName: 'John Doe',
+    })
+    await myBackend.pay({ oneTimeToken: ott.token, checkoutSession: ott.checkout_session })
+    yuno.continuePayment()
+})
+```
+
+```typescript After. Unified Transaction
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    createPayment: async (token) => {
+        await myBackend.pay({ oneTimeToken: token.token, checkoutSession: token.checkout_session })
+    },
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields({ installmentEnable: true })
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#exp')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+document.getElementById('pay').addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: 'John Doe' } } },
+    })
+})
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Secure Fields | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| Argument `checkoutSession` / `customerSession` de `yuno.secureFields()` | Le même champ dans la configuration de la transaction | Déplacé | Paiement ou inscription reste implicite selon la session que vous passez. Chaque argument de `yuno.secureFields()` sauf `installmentEnable` passe dans la configuration de la transaction : les champs héritent du contexte de la transaction au lieu de le dupliquer. |
+| Arguments `countryCode`, `language`, `deviceFingerprints` de `yuno.secureFields()` | Les mêmes champs dans la configuration de la transaction | Déplacé | `deviceFingerprints` ne se déplace que pour les transactions de paiement. Une configuration d'inscription (`customerSession`) ne l'accepte pas. |
+| Argument `installmentEnable` de `yuno.secureFields()` | `transaction.secureFields({ installmentEnable })` | Déplacé | Le seul réglage que la transaction ne peut pas déduire. |
+| Arguments `enableV2`, `enableMultiplesCard` de `yuno.secureFields()` | *(supprimé)* | Supprimé | Inutilisés en v1 : déclarés, jamais lus. |
+
+### Callbacks {#callbacks}
+
+| Secure Fields | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| Votre propre POST backend après `generateTokenWithInformation` | `createPayment(token)` dans la configuration de la transaction | Déplacé | Facultatif. Si vous gérez le POST du paiement, utilisez le mode manuel (`createPayment` + `start()`) : vous gardez l'appel backend, le SDK gère le 3DS et le résultat. Omettez-le pour laisser le SDK créer le paiement à votre place (mode géré). Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) et [`OneTimeToken`](/fr/docs/yuno-sdk/reference/objects-you-receive#one-time-token). |
+| `continuePayment({ paymentResult })` pour le résultat | `onStatus(result)` dans la configuration de la transaction | Déplacé | En v1, vous n'obteniez un statut qu'en pensant à `continuePayment({ paymentResult })`, un oubli facile. Dans l'API unifiée, `onStatus` fait partie de la configuration de la transaction. En mode manuel (vous passez `createPayment`), il reçoit aussi un résultat `DECLINED` ou `ERROR` réessayable, pour que vous sachiez réactiver votre bouton Payer pendant que les champs restent montés (voir `start()` sous Points d'entrée). En mode géré, le SDK réessaie sur place et `onStatus` n'est appelé que pour le résultat final. Voir [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). |
+
+### Vues {#views}
+
+| Secure Fields | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `secureFields.create({ name, options }).render('#sel')` | `secureFields.create({ name, options }).mount('#sel')` | Renommé | Le seul changement dans le code de vos champs. Les noms (`pan`, `expiration`, `cvv`, `cardLoadPreview`, `cardPin`), les options et les payloads de `onChange` restent tous inchangés. |
+
+### Points d'entrée {#entry-points}
+
+| Secure Fields | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `yuno.secureFields({ checkoutSession, countryCode, language, ... })` | `sdkPayments.transaction({ checkoutSession, countryCode, language, ... }).secureFields()` | Renommé | Les champs proviennent de la `Transaction`, sans second jeu d'arguments en dehors de `installmentEnable` (voir Initialisation et configuration). L'instance typée n'expose que `create`, `getElement` et `unmountSync`. |
+| `secureFields.generateTokenWithInformation(...)` + POST backend + `yuno.continuePayment()` | `transaction.start({ paymentMethod: { type: 'CARD', data: { card: { holderName } } } })` | Renommé | Tokenisation, création et 3DS en un seul appel. `holderName` et les autres informations non PCI transitent par `paymentMethod.data` au lieu des arguments de `generateTokenWithInformation`. Les paiements refusés sont réessayables sur place : comme en v1, le SDK fait tourner la session de paiement et affiche les erreurs des champs après un refus. Nouveau : `start()` est **répétable**, l'appel suivant tokenise sur la session renouvelée. En v1, cette boucle imposait de relancer à la main votre séquence jeton → POST → `continuePayment`. |
+| `generateToken*` / `generateVaultedToken*` | *(supprimé)* | Supprimé | La tokenisation brute n'est plus publique : toute la tokenisation s'exécute dans `start()`. |
+| `yuno.continuePayment()` | *(supprimé)* | Supprimé | Supprimez l'appel. En v1, l'oublier ignorait silencieusement le 3DS et le résultat ; `start()` exécute automatiquement toute la chaîne. Un paiement créé en dehors de `start()` ne pouvait jamais exécuter le 3DS ni signaler un statut. |
+| `yuno.updateCheckoutSession(checkoutSession)` | `transaction.updateCheckoutSession(checkoutSession)` | Déplacé | Même appel, désormais sur la transaction qui possède les champs. Transactions de paiement uniquement. |
+
+## Voir aussi {#related}
+
+- [Secure Fields](/fr/docs/yuno-sdk/features/secure-fields). La référence complète de la fonctionnalité : champs, options, méthodes, nouvelle tentative.
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Prendre en charge la création du paiement (mode manuel).
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Recevoir le résultat final.
+- [`OneTimeToken`](/fr/docs/yuno-sdk/reference/objects-you-receive#one-time-token). Payload du jeton envoyé à votre backend.

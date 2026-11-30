@@ -1,0 +1,163 @@
+---
+title: "Créer un paiement"
+description: "Créez un paiement avec Yuno. Prend en charge divers moyens de paiement, la mise en coffre des cartes (vault) et les configurations 3DS."
+keywords: ["browser_info", "payment_method", "vault", "checkout"]
+openapi: "/openapi/fr/payments/create-payment.json POST /payments"
+---
+
+Cette requête crée un paiement. Une session de paiement est requise lorsque le workflow est `SDK_CHECKOUT` (valeur par défaut), créez-la donc en premier. Elle n’est pas nécessaire pour les workflows `DIRECT` ou `REDIRECT`.
+
+<Danger>
+**Important**
+
+Bien que certains objets ne soient pas obligatoires lors de la création d’un **Payment**, l’expérience de paiement de l’utilisateur peut être améliorée si vous fournissez ces informations.
+</Danger>
+
+<Note>
+**Paiements 3DS**
+
+Consultez la page [3D Secure](/fr/docs/security-and-compliance/3d-secure) pour savoir comment créer des paiements avec 3DS sur Yuno.
+
+</Note>
+
+<Note>
+**Promotions**
+
+Pour facturer le prix d’une promotion, envoyez le `amount` d’origine et une ligne de remise dans `additional_data.order.discounts` avec `type: YUNO_PROMOTION` et le `quote_id` d’un devis de promotion. Yuno facture le prix remisé, conserve `amount` tel que vous l’avez envoyé et renvoie `discount_amount`. Pour utiliser un code promotionnel au lieu d’un devis, envoyez `{ "code": "<code>" }` sur la ligne de remise. Un dry run n’accepte aucun code (voir [Dry run](#dry-run)). Consultez [Codes promotionnels](#promotion-codes) et [Promotions](/docs/payment-features/promotions). L’exemple de devis de promotion nécessite que Promotions soit activé pour votre organisation : tant que Yuno ne l’a pas activé, [Create Promotion Quote](/reference/promotions/create-promotion-quote) répond 204 et aucun `quote_id` n’existe.
+</Note>
+
+Pour autoriser un paiement sans le capturer immédiatement (le client n’est pas débité), envoyez `capture: false` dans le détail du moyen de paiement, sous l’objet qui correspond au type de moyen de paiement : `payment_method.detail.card.capture` pour les cartes et `payment_method.detail.wallet.capture` pour les portefeuilles qui prennent en charge l’autorisation (par exemple PayPal avec un accord de facturation en vault). Yuno ne lit l’indicateur que sous l’objet qui correspond au type de moyen de paiement : `capture: false` sous `card` est donc ignoré pour un paiement par portefeuille, et le paiement est capturé immédiatement.
+
+Si vous souhaitez traiter les paiements en une seule étape (autorisation et capture simultanées), envoyez `capture` à `true` sous ce même objet.
+
+<Note>
+**Approbations partielles**
+
+Pour accepter une approbation inférieure à `amount.value` sur un paiement par carte, envoyez `payment_method.detail.card.partial_approval: true`. Cela s’applique aux achats (`capture: true`) et aux autorisations (`capture: false`) et est ignoré lors d’une vérification. Le montant approuvé par le prestataire est renvoyé dans `amount.authorized`, et le paiement conserve le statut d’une approbation complète : il est donc partiellement approuvé lorsque `amount.authorized` est inférieur à `amount.value` moins `discount_amount` (sans promotion, inférieur à `amount.value`). Sans ce champ, ou lorsque le prestataire ne prend pas en charge les approbations partielles, le paiement est traité comme un paiement par carte ordinaire.
+</Note>
+
+Pour tester tous les résultats de transaction possibles dans Yuno en **Sandbox**, consultez la [documentation des données de test](/fr/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway).
+
+<Warning>
+**Métadonnées et logique de routage**
+
+Les règles de routage lisent les métadonnées du paiement, fusionnées avec celles de son [client](/reference/customers/create-customer). Si vous utilisez des métadonnées pour piloter la logique de routage, définissez-les sur le paiement ou sur le client. Les métadonnées définies uniquement sur la [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) n’atteignent pas le routage du paiement. Les métadonnées de la session de paiement ne déterminent que les moyens de paiement et les paiements échelonnés listés par la session lorsqu’une règle de routage a une condition sur les métadonnées : définissez donc les mêmes métadonnées des deux côtés si vous avez besoin des deux.
+</Warning>
+
+<Warning>
+**`vaulted_token` remplace le device fingerprint**
+
+Si `payment_method.vaulted_token` est fourni avec `payment_method.token`, le `vaulted_token` remplace toutes les données de paiement, y compris le device fingerprint (`third_party_session_id`). Si vous avez besoin d’un contrôle anti-fraude avec un device fingerprint, n’envoyez pas les deux champs ensemble.
+</Warning>
+
+Pour les paiements en deux étapes (autorisation puis capture), envoyez `capture` à `false` comme décrit ci-dessus, puis utilisez l’endpoint [Capture Authorization](/reference/payments/capture-authorization).
+
+Cette requête exige un `X-Idempotency-Key`. Consultez [Authentication](/reference/getting-started/authentication#idempotency) pour plus de détails.
+
+## Codes promotionnels {#promotion-codes}
+
+<Note>
+**Promotions est activé par organisation**
+
+Un paiement qui porte un code ne fonctionne qu’après l’activation de Promotions pour votre organisation par Yuno. Jusque-là, il est refusé avec `422 PROMOTION_NOT_APPLICABLE` et la raison `PROMOTIONS_NOT_ENABLED`, et aucun paiement n’est créé. Consultez [Promotions](/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Note>
+
+Pour facturer le prix d’un code promotionnel, placez le code sur une ligne de remise de `additional_data.order.discounts` à la place d’un `quote_id`. Envoyez le `amount` d’origine, jamais le montant remisé.
+
+```json Request
+{
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "country": "US",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "code": "SUMMER10" }]
+        }
+    }
+}
+```
+
+Voici la partie de la requête qui compte ici ; le reste est le corps que vous envoyez déjà. Yuno échange le code contre un devis avant de créer le paiement, et le paiement se poursuit comme un paiement avec devis. La réponse est celle décrite dans [Ce que porte le paiement](/docs/payment-features/promotions#what-the-payment-carries). Créez la promotion avec [Create Promotion](/reference/promotions/create-promotion). [Codes promotionnels](/docs/payment-features/promotion-codes) décrit le flux complet.
+
+La ligne de remise suit ces règles. Une ligne qui enfreint l’une d’elles est refusée avec `400 INVALID_PARAMETERS` avant toute autre étape, et aucun paiement n’est créé.
+
+| Règle | Message en cas d’infraction |
+| --- | --- |
+| `code` compte de 3 à 32 caractères : lettres, chiffres, `-` et `_`. Yuno supprime les espaces autour. | `The field 'additional_data.order.discounts[0].code' must have 3 to 32 characters, letters, digits, hyphens and underscores only.` |
+| `code` n’est pas vide. | `The field 'additional_data.order.discounts[0].code' must not be blank.` |
+| La ligne n’a pas de `quote_id`. Une ligne porte un code ou un identifiant de devis, jamais les deux. | `The fields 'additional_data.order.discounts[0].code' and 'additional_data.order.discounts[0].quote_id' must not be sent together.` |
+| `type` est omis ou vaut `YUNO_PROMOTION`. Une ligne avec un `code`, sans `type`, et sans `id` ni `name` est lue comme `YUNO_PROMOTION`. | Un code sur une ligne `MERCHANT` est ignoré, sans erreur. Consultez la note après ce tableau. |
+| La ligne n’a pas de `unit_amount`, et une ligne avec `type: YUNO_PROMOTION` n’a pas de `id` ni de `name`. Yuno les renseigne après avoir appliqué la promotion. | `The field 'additional_data.order.discounts[0].id' must not be sent on a YUNO_PROMOTION discount line.` (idem pour `name` et `unit_amount`) |
+| Le paiement ne comporte qu’une seule ligne de promotion : un code, ou un identifiant de devis. | `Only one YUNO_PROMOTION discount line is permitted per payment.` |
+
+**Un code sur une ligne `MERCHANT` est ignoré.** Yuno lit une ligne comme `MERCHANT` lorsque son `type` est `MERCHANT`, ou lorsqu’elle n’a pas de `type` et porte un `id` ou un `name`. Yuno supprime le `code` d’une telle ligne sans erreur : aucune promotion n’est appliquée, et le paiement se poursuit sans cette remise. Pour utiliser un code, envoyez-le sur une ligne sans `id`, `name` ni `unit_amount`, avec `type` omis ou défini à `YUNO_PROMOTION`.
+
+Aucune réponse ne répète votre code. Lorsque le service de promotions le cite dans un message, Yuno le remplace par `***`.
+
+`payment_method.type` n’est pas requis pour un code. Un code s’applique à l’ensemble du paiement, quel que soit le moyen de paiement. Yuno n’envoie le type au service de promotions que si votre paiement en a un.
+
+### Clé d’idempotence et utilisations {#idempotency-key-and-uses}
+
+* **Le `X-Idempotency-Key` est requis.** Create Payment l’exige pour chaque paiement : sans l’en-tête, la réponse est `400 INVALID_PARAMETERS` et `The header 'x-idempotency-key' is required.` Yuno supprime aussi les espaces de la clé avant de compter une utilisation, et une clé vide après cette opération est refusée avec `400 INVALID_PARAMETERS` : `The header 'x-idempotency-key' is required to apply a promotion code.`
+* **Une utilisation est comptée lorsque Yuno accepte le code pour un paiement.** Le comptage a lieu lors de la tentative de paiement, avant que le paiement n’atteigne un prestataire, et il est indexé par le `X-Idempotency-Key` du paiement.
+* **La même clé ne compte pas une seconde utilisation.** Une nouvelle tentative d’un paiement avec la même clé et le même code est tarifée à partir de la première utilisation.
+* **Une clé appartient à un seul code.** La même clé avec un autre code est refusée avec `422 PROMOTION_NOT_APPLICABLE` et la raison `IDEMPOTENCY_KEY_REUSED`.
+* **Un paiement refusé conserve son utilisation.** Yuno ne rend aucune utilisation. Une nouvelle tentative après un refus exige un nouveau `X-Idempotency-Key`, et elle compte une nouvelle utilisation.
+
+### Dry run {#dry-run}
+
+Un dry run n’accepte aucun code promotionnel. Un paiement avec l’en-tête `X-Dry-Run: true` qui porte un `code` sur une ligne `YUNO_PROMOTION` est refusé avec `400 INVALID_PARAMETERS`, et aucun paiement n’est créé :
+
+```json Dry run with a code (400)
+{
+    "code": "INVALID_PARAMETERS",
+    "messages": ["Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment."]
+}
+```
+
+Yuno refuse le paiement avant de demander un devis, de tokeniser une carte ou d’atteindre un prestataire, et ne compte donc aucune utilisation. Le message ne répète jamais votre code. Seule la valeur `true`, quelle que soit la casse, déclenche un dry run. Un dry run sans code, ou avec une ligne `quote_id`, n’est pas affecté. Pour essayer un code promotionnel, utilisez l’environnement sandbox.
+
+### Réponses à un paiement avec un code {#answers-to-a-payment-with-a-code}
+
+Lorsqu’un code ne devient pas un devis, aucun paiement n’est créé et la réponse en donne la raison.
+
+| HTTP | Code | Raison | Quand |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | Aucune promotion du titulaire du compte ne contient ce code, ou la promotion qui le contient n’a pas commencé. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | La promotion est terminée. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | Vous avez désactivé la promotion. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | Le code n’a plus aucune utilisation disponible. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | La clé du paiement a déjà compté une utilisation d’un autre code. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | Le pays ou le montant ne respecte pas les conditions de la promotion. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | La promotion ne liste aucune règle de montant pour la devise du paiement, ou il s’agit d’une remise fixe sans montant dans cette devise. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | La promotion n’accorde aucune remise sur ce montant. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | Le code s’applique et le paiement serait facturé à zéro ou moins. Yuno ne compte aucune utilisation. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | Promotions n’est pas activé pour votre organisation. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | Le code n’a pas pu être vérifié, aucun paiement n’a donc été créé. Deux types de causes partagent cette raison : des causes transitoires, à réessayer plus tard, et une promotion automatique qui laisse un montant à facturer de zéro, ce qu’une nouvelle tentative ne change pas. Consultez la note après ce tableau. |
+
+**`ENGINE_UNAVAILABLE` couvre deux causes, et la réponse n’indique pas laquelle.** Les deux reviennent avec la même `reason` et le même message.
+
+* **Transitoire : réessayez plus tard.** Le service de promotions n’a pas répondu à temps, a répondu par une erreur, ou Promotions est temporairement désactivé par Yuno. Réessayez le même paiement plus tard.
+* **Non transitoire : une nouvelle tentative donne la même réponse.** Une promotion automatique remporte la sélection pour ce paiement et laisserait un montant à facturer de zéro. Envoyez le paiement **sans le code**. Un paiement sans code est facturé en totalité, et la vérification de promotion ne le refuse pas.
+
+Le message indique `Try again.` pour les deux causes, il ne vous dit donc pas laquelle réessayer. Si le même paiement reçoit encore `ENGINE_UNAVAILABLE` après une nouvelle tentative ultérieure, envoyez-le sans le code. Le client paie alors le prix complet et perd la remise de ce code pour ce paiement.
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+`ZERO_CHARGE` concerne un code qui l’emporte. Lorsqu’une promotion automatique remporte la sélection et que son devis facturerait zéro, le paiement n’est pas refusé avec `ZERO_CHARGE` : Yuno le refuse avec `422 PROMOTION_NOT_APPLICABLE` et la raison `ENGINE_UNAVAILABLE`, et aucun paiement n’est créé. C’est la cause non transitoire de `ENGINE_UNAVAILABLE` ci-dessus : envoyez le paiement sans le code.
+
+Un code est aussi refusé pour ces paiements, et aucun paiement n’est créé :
+
+| Paiement | Réponse |
+| --- | --- |
+| Un paiement qui porte un `subscription` | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `YUNO_PROMOTION discount lines are not supported on subscriptions.` |
+| Un paiement qui porte un `external_subscription` ou un `external_invoice` | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `Subscription payments cannot carry a promotion quote.` |
+| Un paiement dont `amount` porte un `currency_conversion` ou un `merchant_currency_conversion` | `422 PROMOTION_CONTEXT_MISMATCH`: `The payment context does not match the promotion quote.` |
+
+[Promotion Error Codes](/reference/promotions/promotion-error-codes) répertorie chaque réponse, avec le texte de chaque message.

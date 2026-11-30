@@ -1,0 +1,370 @@
+---
+title: "Express checkout"
+description: "Affichez le détail de la commande, proposez des modes de livraison et réagissez aux changements d’adresse de livraison sur la feuille Google Pay avec le SDK Android ou Web."
+---
+
+Disponible à partir du SDK Android de Yuno 2.24.0 et du SDK Web de Yuno 1.10.8.
+
+Le détail de la commande, les mises à jour de l’adresse de livraison et le sélecteur de mode de livraison transforment la feuille Google Pay en un express checkout :
+
+- **Détail de la commande** : affichez le sous-total, la livraison, les taxes et les remises au lieu d’un total unique.
+- **Mises à jour de l’adresse de livraison** : recalculez la commande lorsque le client choisit ou modifie son adresse de livraison, sans quitter la feuille.
+- **Sélecteur de mode de livraison** : laissez le client choisir Standard, Express ou le jour même sur la feuille, avec une mise à jour instantanée des prix.
+
+Chaque fonctionnalité est optionnelle. Si vous ne les utilisez pas, votre intégration Google Pay fonctionne exactement comme avant.
+
+## Prérequis {#requirements}
+
+| Prérequis | Valeur |
+|---|---|
+| SDK Android de Yuno | 2.24.0 ou plus récent, avec `minSdkVersion` 23 (Android 6.0) ou supérieur. Aucune modification du manifeste. |
+| SDK Web de Yuno | 1.10.8 ou plus récent |
+| Google Pay | Activé sur votre compte Yuno |
+
+<Warning>
+  **Sur Android, la mise à niveau vers la version 2.24.0 est un changement incompatible.**
+
+  - Définissez `minSdkVersion` sur 23 ou plus. Avec 21 ou 22, la compilation échoue à l’étape de fusion du manifeste.
+  - Si votre application fixe `com.google.android.gms:play-services-wallet` à une version inférieure à `20.0.0`, supprimez cette contrainte ou utilisez `20.0.0` ou supérieur.
+  - Si vous appelez `startCheckout`, `startPayment`, `startPaymentLite`, `startPaymentSeamlessLite` ou `continuePayment` en passant tous les arguments par position, mettez à jour l’appel : un nouveau paramètre optionnel a été ajouté avant le dernier callback. Les appels qui utilisent des arguments nommés ou une lambda finale ne nécessitent aucune modification.
+
+  Consultez le [journal des modifications du SDK Android](/changelog/android#v2-24-0) pour plus de détails.
+</Warning>
+
+Sur le Web, il n’y a aucun changement incompatible ni modification de page : le SDK charge et configure Google Pay pour vous. Si vous chargez une version fixe du SDK (par exemple, avec un hash d’intégrité), assurez-vous qu’elle est 1.10.8 ou plus récente.
+
+## Fonctionnement {#how-it-works}
+
+1. Votre backend ajoute `summary_items` et/ou `shipping_methods` lorsqu’il crée la session de paiement.
+2. Votre application enregistre `onShippingAddressChanged` lorsqu’elle démarre le flux de paiement.
+3. Sur la feuille Google Pay, le changement de mode de livraison met à jour le prix instantanément sans appeler votre application. Le choix ou la modification de l’adresse de livraison appelle votre gestionnaire, qui peut ainsi renvoyer de nouveaux totaux, de nouveaux modes ou une erreur.
+4. Après l’autorisation du client, le jeton à usage unique inclut un objet `shipping` avec le mode sélectionné et l’adresse complète.
+
+Deux règles s’appliquent partout :
+
+- Chaque liste `summary_items` doit se terminer par le total général. Son `amount` est le total affiché sur la feuille, et son `label` est affiché à côté (nous recommandons le nom de votre boutique).
+- Tous les montants doivent utiliser la devise de la session. Une devise différente amène le SDK à ignorer ce détail ou cette réponse.
+
+## Étape 1 : afficher le détail de la commande (backend uniquement) {#step-1-show-an-order-breakdown-backend-only}
+
+Ajoutez `summary_items` lorsque vous [créez la session de paiement](/fr/reference/checkout-sessions/create-checkout-session) :
+
+```json
+{
+  "amount": { "currency": "USD", "value": 108.00 },
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "summary_items": [
+    { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+    { "id": "tax", "label": "Tax", "amount": { "currency": "USD", "value": 8.00 } },
+    { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 108.00 } }
+  ]
+}
+```
+
+La feuille affiche désormais un détail dépliable avec le total intitulé « ACME Inc. ». Aucun code d’application n’est nécessaire.
+
+- Les identifiants `subtotal`, `shipping`, `tax` et `discount` utilisent les types de ligne natifs de Google. Tout autre identifiant s’affiche comme une ligne ordinaire. Le client ne voit que vos libellés.
+- La dernière entrée doit être le total général et doit correspondre au montant de la session (tolérance de 0.001 sur Android, 0.01 sur le Web). Dans le cas contraire, la feuille n’affiche que le total.
+- Les remises peuvent être négatives, par exemple `-5.00`.
+- Envoyez au moins deux entrées : une ligne plus le total général. Si la liste est invalide (moins de deux entrées, libellé ou montant manquant, devises mélangées, pas de total), la feuille n’affiche que le total. Rien ne casse et le client ne voit aucune erreur.
+- Sans détail, le SDK Web intitule le montant « Total » dans la langue du checkout (SDK 1.11.17 ou plus récent).
+- Lorsque vous envoyez aussi `shipping_methods` (étape 2) et enregistrez le gestionnaire, la feuille affiche le détail du premier mode et cette liste est ignorée.
+
+## Étape 2 : proposer des modes de livraison sur la feuille {#step-2-offer-shipping-methods-on-the-sheet}
+
+Ajoutez `shipping_methods` à la session de paiement. Chaque mode a ses propres `summary_items`, ce qui permet à la feuille de mettre à jour le prix dès que le client change de mode :
+
+```json
+"shipping_methods": [
+  {
+    "id": "standard",
+    "label": "Standard shipping",
+    "detail": "Arrives in 3-5 business days",
+    "amount": { "currency": "USD", "value": 5.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 5.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 105.00 } }
+    ]
+  },
+  {
+    "id": "express",
+    "label": "Express shipping",
+    "detail": "Arrives in 1-2 business days",
+    "amount": { "currency": "USD", "value": 12.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 12.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 112.00 } }
+    ]
+  }
+]
+```
+
+Le sélecteur nécessite le gestionnaire de l’étape 3. Sans lui, la feuille ignore les modes et fonctionne comme avant.
+
+- Chaque mode doit avoir un identifiant unique. Si deux modes partagent un identifiant, le sélecteur n’est pas affiché.
+- Le premier mode est présélectionné.
+- Le prix est affiché dans le nom de l’option, par exemple « $5.00: Livraison standard ». `detail` est affiché comme description.
+- Le changement de mode n’appelle jamais votre application ni votre backend. Le total provient des `summary_items` de ce mode.
+- Les `summary_items` de chaque mode doivent se terminer par le total de ce mode, qui peut différer du montant de la session. Envoyez au moins une ligne plus le total. Un mode avec uniquement le total n’affiche aucun détail et utilise le libellé de total par défaut de Google.
+- Si un mode est invalide, le sélecteur n’est pas affiché.
+- `delivery_estimate` (`{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }`) est accepté, mais Google Pay ne l’affiche ni sur Android ni sur le Web.
+
+## Étape 3 : réagir aux changements d’adresse de livraison {#step-3-react-to-shipping-address-changes}
+
+Enregistrez `onShippingAddressChanged` lorsque vous démarrez le flux. Votre gestionnaire reçoit l’adresse expurgée et répond avec de nouveaux totaux, de nouveaux modes, une erreur, ou rien pour laisser la feuille telle quelle.
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+import com.yuno.sdk.payments.shipping.*
+
+activity.startCheckout(
+    checkoutSession = session,
+    countryCode = "US",
+    callbackOTT = { token -> /* create the payment on your server */ },
+    onShippingAddressChanged = { paymentMethodType, shippingInfo, complete ->
+        // paymentMethodType is "GOOGLE_PAY"
+        myShippingService.quoteAsync(shippingInfo.shippingAddress) { quote ->
+            complete(quote) // a ShippingUpdate, or null to keep the current values
+        }
+    },
+)
+```
+
+Le même paramètre optionnel existe dans `startPayment`, `startPaymentLite`, `startPaymentSeamlessLite` et `continuePayment`. Enregistrez-le chaque fois que vous démarrez un flux.
+
+</Tab>
+<Tab title="Web">
+
+Enregistrez `onShippingAddressChanged` à la racine de `externalButtons` lorsque vous démarrez le checkout :
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY)
+
+await yuno.startCheckout({
+  checkoutSession: CHECKOUT_SESSION,
+  elementSelector: '#root',
+  countryCode: 'US',
+  language: 'en',
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      // paymentMethodType is "GOOGLE_PAY"
+      const quote = await myShippingService.quote(shippingInfo.shippingAddress)
+      return quote // a ShippingUpdate, or null to keep the current values
+    },
+  },
+  async createPayment(oneTimeToken) {
+    // create the payment on your server
+  },
+})
+
+await yuno.mountCheckout()
+```
+
+- Le gestionnaire doit être une fonction `async` ou renvoyer une Promise. S’il renvoie un objet simple, le SDK ignore la réponse.
+- Il fonctionne dans tous les flux qui affichent le bouton Google Pay (`mountCheckout`, `mountExternalButtons` et `mountSeamlessExternalButtons`), tant que vous le transmettez à `startCheckout` ou `startSeamlessCheckout`.
+- Enregistrez-le avant l’affichage du bouton Google Pay. Le SDK le vérifie une seule fois, lorsque le bouton apparaît.
+- Le gestionnaire est partagé avec Apple Pay : lorsque le client paie avec Apple Pay, il est appelé avec `paymentMethodType: "APPLE_PAY"`, donc faites un branchement sur cette valeur si vous établissez des devis différents selon le portefeuille.
+
+</Tab>
+</Tabs>
+
+### Ce que vous recevez : ShippingInfo {#what-you-receive-shippinginfo}
+
+Avant l’autorisation, Google ne partage qu’une partie de l’adresse, ce qui suffit pour calculer la livraison et les taxes :
+
+| Champ | Type | Exemple |
+|---|---|---|
+| `shippingAddress.city` | `String?` | `"Mountain View"` |
+| `shippingAddress.state` | `String?` | `"CA"` |
+| `shippingAddress.postalCode` | `String?` | `"94043"` (peut être raccourci dans certains pays) |
+| `shippingAddress.countryCode` | `String?` | `"US"` |
+
+Chaque champ peut être absent : `null` sur Android, omis sur le Web. L’adresse complète arrive dans le jeton à usage unique (étape 4).
+
+### Ce que vous renvoyez : ShippingUpdate {#what-you-return-shippingupdate}
+
+Répondez avec n’importe quelle combinaison de ces éléments, ou avec `null` pour laisser la feuille telle quelle. Sur Android, appelez `complete(...)` ; sur le Web, renvoyez la valeur depuis le gestionnaire.
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+// A) New totals for this address
+complete(ShippingUpdate(
+    summaryItems = listOf(
+        SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+        SummaryItem("tax", "Tax", SummaryAmount("USD", 10.00)),
+        SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 110.00)), // must be last
+    ),
+))
+```
+
+```kotlin
+// B) New shipping methods for this address
+complete(ShippingUpdate(
+    shippingMethods = listOf(
+        ShippingMethod(
+            id = "same-day", label = "Same-day delivery", detail = "Today before 9pm",
+            amount = SummaryAmount("USD", 15.00),
+            summaryItems = listOf(
+                SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+                SummaryItem("shipping", "Shipping", SummaryAmount("USD", 15.00)),
+                SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 115.00)),
+            ),
+        ),
+    ),
+))
+```
+
+```kotlin
+// C) An address you can't serve
+complete(ShippingUpdate(
+    errors = listOf(ShippingError(
+        code = "CITY_NOT_SUPPORTED",
+        message = "We don't ship to this city yet", // shown to the customer
+    )),
+))
+```
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+// A) New totals for this address
+return {
+  summaryItems: [
+    { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+    { id: 'tax', label: 'Tax', amount: { currency: 'USD', value: 10.00 } },
+    { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 110.00 } }, // must be last
+  ],
+}
+```
+
+```javascript
+// B) New shipping methods for this address
+return {
+  shippingMethods: [
+    {
+      id: 'same-day', label: 'Same-day delivery', detail: 'Today before 9pm',
+      amount: { currency: 'USD', value: 15.00 },
+      summaryItems: [
+        { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+        { id: 'shipping', label: 'Shipping', amount: { currency: 'USD', value: 15.00 } },
+        { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 115.00 } },
+      ],
+    },
+  ],
+}
+```
+
+```javascript
+// C) An address you can't serve
+return {
+  errors: [
+    { code: 'CITY_NOT_SUPPORTED', message: "We don't ship to this city yet" }, // shown to the customer
+  ],
+}
+```
+
+</Tab>
+</Tabs>
+
+### Règles {#rules}
+
+| Situation | Ce qui se passe |
+|---|---|
+| Vous renvoyez `null` (ou rien sur le Web) | Les valeurs actuelles sont conservées. |
+| Vous répondez trop tard | Répondez aussi vite que possible. Le SDK ne fixe aucune limite de temps, mais Google en fixe une (environ 30 à 45 secondes sur le Web). Passé ce délai, la feuille affiche un avis de dépassement de délai et conserve les valeurs actuelles. Sur Android, seul le premier `complete(...)` compte. |
+| Une devise diffère de celle de la session | Toute la réponse est ignorée, y compris les erreurs. |
+| Vous envoyez `summaryItems` | La liste doit se terminer par le total général, qui devient le total de la feuille. Il peut différer du montant de la session. Envoyez toujours un libellé. |
+| Vous envoyez `shippingMethods` | Ils remplacent les options et le premier est présélectionné. Son détail définit le total, et tout `summaryItems` de premier niveau dans la même réponse est ignoré. Incluez `summaryItems` dans chaque mode, sinon le total ne change pas lorsque le client change de mode. Ils ne sont affichés que si la session avait déjà des `shipping_methods` valides ; sinon ils sont ignorés et vos `summaryItems` et `errors` s’appliquent quand même. |
+| Un mode est invalide ou deux modes partagent un identifiant | Sur Android, toute la réponse est ignorée. Sur le Web, les modes sont ignorés et les totaux ne changent pas, mais une erreur présente dans la même réponse est quand même affichée. |
+| Vous envoyez `errors` | Google affiche la première erreur sur la feuille. Ces codes désignent le champ d’adresse : `CITY_NOT_SUPPORTED`, `STATE_NOT_SUPPORTED`, `COUNTRY_NOT_SUPPORTED`, `POSTAL_CODE_INVALID`, `ADDRESS_NOT_SUPPORTED`. Tout autre code est affiché comme une erreur générique. Si la même réponse contient aussi des totaux ou des modes, Google affiche l’erreur et les applique. |
+| Votre gestionnaire lève une exception (ou rejette sur le Web) | Les valeurs actuelles sont conservées. La feuille et votre application ne plantent pas. |
+| La feuille s’ouvre | Google appelle généralement votre gestionnaire immédiatement avec l’adresse par défaut. Rendez votre gestionnaire sûr à appeler plusieurs fois, et ne dépendez pas de ce premier appel. Si vous renvoyez des modes lors de cet appel, ils remplacent ceux de la session ; renvoyez `null` pour les conserver. |
+
+Pour modifier les prix pendant que le sélecteur est affiché, renvoyez la liste complète `shippingMethods`, chaque mode avec ses propres `summaryItems`. Si vous ne renvoyez que `summaryItems`, le total change, mais la prochaine fois que le client change de mode, la feuille revient au détail d’origine de ce mode.
+
+<Warning>
+  Une erreur sur la feuille ne bloque pas le paiement. Le client peut quand même payer, et le jeton contient l’adresse que vous avez rejetée. Validez toujours l’adresse sur votre serveur lorsque vous créez le paiement. Si une vente ne doit pas avoir lieu, ne renvoyez aucun mode de livraison disponible pour cette adresse.
+</Warning>
+
+## Étape 4 : lire le résultat dans le jeton à usage unique {#step-4-read-the-result-in-the-one-time-token}
+
+Après l’autorisation du client, le jeton à usage unique que vous recevez dans `callbackOTT` (Android) ou `createPayment` (Web) inclut un objet `shipping` avec l’adresse complète et le mode sélectionné :
+
+```json
+"shipping": {
+  "method": {
+    "id": "express",
+    "label": "Express shipping",
+    "amount": { "currency": "USD", "value": 12.00 }
+  },
+  "address": {
+    "address_line_1": "1600 Amphitheatre Parkway",
+    "address_line_2": "",
+    "city": "Mountain View",
+    "state": "CA",
+    "zip_code": "94043",
+    "country": "US"
+  }
+}
+```
+
+- `method` est celui sélectionné sur la feuille, ou le premier si le client ne l’a pas changé. Son libellé est celui que vous avez envoyé, sans le prix.
+- Les champs d’adresse vides reviennent sous forme de chaînes vides sur Android et sont omis sur le Web.
+- Les `summary_items` ne sont pas renvoyés.
+- Si vous n’enregistrez pas de gestionnaire, le jeton n’inclut pas `shipping`.
+
+Utilisez cet objet sur votre serveur pour débiter le montant final, valider l’adresse et expédier la commande.
+
+## Ce qui se passe dans chaque cas {#what-happens-in-each-case}
+
+| Gestionnaire enregistré | `summary_items` dans la session | `shipping_methods` dans la session | Feuille Google Pay |
+|---|---|---|---|
+| Non | Non | Non | Comme avant (total unique) |
+| Non | Oui | – | Détail, sans mises à jour d’adresse |
+| Non | – | Oui | Les modes sont ignorés sans le gestionnaire. Un `summary_items` valide est quand même affiché |
+| Oui | Non | Non | Mises à jour d’adresse ; les totaux changent selon vos réponses. Pas de sélecteur |
+| Oui | Oui | Non | Détail d’abord ; vos réponses peuvent le mettre à jour |
+| Oui | – | Oui | Expérience complète : sélecteur, changements de mode instantanés et mises à jour d’adresse |
+
+## Bon à savoir {#good-to-know}
+
+- Les adresses appartiennent au compte Google du client. Dans l’environnement TEST de Google Pay, vous ne verrez que les adresses de test de Google ; vous ne pouvez pas ajouter les vôtres.
+- La feuille demande une adresse de livraison dès que le gestionnaire est enregistré. Sans gestionnaire, elle ne la demande que si l’adresse de livraison est activée comme champ obligatoire dans le Checkout Builder.
+- Le mode sélectionné reste sélectionné lorsque le client change l’adresse, sauf si vous renvoyez de nouveaux modes.
+- **Confidentialité :** le SDK n’enregistre jamais dans les journaux les adresses, les e-mails ou les données de paiement.
+- Google Pay Pix (Brésil) n’est pas concerné.
+
+## Dépannage {#troubleshooting}
+
+| Symptôme | Cause probable |
+|---|---|
+| La compilation échoue à la fusion du manifeste après la mise à niveau (Android) | Votre `minSdkVersion` est inférieur à 23. |
+| Le sélecteur n’apparaît pas | Le gestionnaire n’est pas enregistré à ce démarrage de flux (sur le Web, il n’était pas enregistré lors de l’affichage du bouton), deux modes partagent un identifiant, un mode est invalide (chacun nécessite un identifiant, un libellé, un montant et des `summary_items` se terminant par le total), ou une devise diffère de celle de la session. |
+| Le détail n’apparaît pas | `summary_items` est invalide (pas de total, libellé vide, devises mélangées) ou le total diffère du montant de la session. |
+| Mon gestionnaire n’est jamais appelé | Sur le Web, il a été ajouté après l’affichage du bouton, ou `externalButtons` n’a pas été transmis à `startCheckout` ou `startSeamlessCheckout`. Le changement de mode de livraison ne l’appelle jamais ; changez l’adresse pour le tester. |
+| Mon gestionnaire s’exécute mais la feuille ne change pas | Sur le Web, le gestionnaire renvoie un objet simple au lieu d’une Promise ; rendez-le `async`. |
+| Les modes renvoyés par mon gestionnaire n’apparaissent pas, mais les totaux oui | La session n’avait pas de `shipping_methods` valides, donc il n’y a pas de sélecteur à mettre à jour. Envoyez au moins un mode valide dans la session. |
+| Mes modes ont remplacé ceux de la session à l’ouverture de la feuille | Google appelle votre gestionnaire à l’ouverture de la feuille, et votre réponse est appliquée. Renvoyez `null` lors de cet appel pour conserver les modes de la session. |
+| Le changement de mode ne modifie pas le total | Les modes n’ont pas de `summaryItems`. Envoyez un détail pour chaque mode. |
+| Un mode affiche le total mais pas de détail | Ses `summary_items` ne contiennent que le total. Ajoutez au moins une ligne. |
+| Mon nouveau total revient à l’ancien quand le client change de mode | Vous n’avez renvoyé que `summaryItems` alors que le sélecteur était affiché. Renvoyez plutôt la liste complète `shippingMethods`. |
+| Un client a payé avec une adresse que j’avais rejetée | Les erreurs sur la feuille ne bloquent pas le paiement. Validez l’adresse sur votre serveur lorsque vous créez le paiement. |
+| La feuille conserve les anciens totaux après ma réponse | Votre réponse est arrivée après la limite de temps de Google, `complete(...)` a été appelé deux fois (Android), ou une devise diffère de celle de la session. |
+| Les dates de livraison ne s’affichent pas | Google Pay n’affiche pas `delivery_estimate`. |
+
+## Documentation associée {#related-documentation}
+
+* [Vue d’ensemble de Google Pay](/docs/google-pay)
+* [Configuration et paiements uniques](/fr/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Intégration du SDK Apple Pay](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [Référence du SDK Web : `externalButtons`](/docs/sdks/resources/references/web#express-button-styling-externalbuttons)
+* [Journal des modifications Android](/changelog/android#v2-24-0) et [journal des modifications Web](/changelog/web#v1-10-8)

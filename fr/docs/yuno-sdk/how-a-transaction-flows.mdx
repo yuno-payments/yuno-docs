@@ -1,0 +1,117 @@
+---
+title: "Comment circule une transaction"
+sidebarTitle: "Comment circule une transaction"
+description: "Qui fait quoi, et dans quel ordre, lorsqu'un paiement ou une inscription passe par le Yuno SDK."
+---
+
+Toutes les intégrations suivent la même séquence : votre backend crée une session, votre application démarre une `Transaction`, le SDK amène l'acheteur jusqu'à un statut final et le signale à `onStatus`, puis Yuno confirme le résultat à votre backend. Ce qui change d'une intégration à l'autre, c'est qui crée le paiement et quelle session vous transmettez. Les trois flux ci-dessous couvrent tous les cas.
+
+## Le flux par défaut : le SDK crée le paiement {#the-default-flow-the-sdk-creates-the-payment}
+
+Créez la session de paiement avec `workflow: "SDK_SEAMLESS"` et ne remplacez pas `createPayment`. Le SDK gère tout entre `start` et `onStatus`.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  App->>Backend: Start checkout
+  Backend->>Yuno: POST /v1/checkout/sessions (workflow SDK_SEAMLESS)
+  Yuno-->>Backend: checkout session
+  Backend-->>App: checkout session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize (one-time token)
+  SDK->>Yuno: Create the payment
+  SDK->>Shopper: 3DS or payment action, if required
+  SDK->>Yuno: Poll the payment status
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Payment webhook
+```
+
+1. Votre backend crée la session de paiement et transmet son ID à votre application.
+2. Votre application initialise le SDK une seule fois, construit un `TransactionConfig` avec la session et votre contrôleur, puis appelle `start` avec le moyen de paiement choisi par l'acheteur.
+3. Le SDK affiche le formulaire du moyen de paiement, ou l'ignore lorsque vous transmettez `transactionData`, et effectue la tokenisation des informations en un jeton à usage unique.
+4. Le SDK crée le paiement avec ce jeton, exécute 3DS ou toute autre action requise par le moyen de paiement, et interroge le statut jusqu'à ce qu'il soit final.
+5. `onStatus` reçoit le statut final. Sur iOS, les moyens de paiement asynchrones signalent d'abord `PENDING` ; voir [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Si `showStatusScreen` vaut `true`, le SDK affiche aussi son écran de résultat.
+6. Yuno envoie le webhook de paiement à votre backend. Confirmez-y le résultat avant d'honorer la commande.
+
+## Lorsque votre backend crée le paiement {#when-your-backend-creates-the-payment}
+
+Remplacez `createPayment` et conservez le workflow de session par défaut (`SDK_CHECKOUT`). Le SDK s'interrompt après la tokenisation, vous remet le jeton et reprend lorsque votre gestionnaire retourne.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  App->>Backend: Start checkout
+  Backend->>Yuno: POST /v1/checkout/sessions (default workflow)
+  Yuno-->>Backend: checkout session
+  Backend-->>App: checkout session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize (one-time token)
+  SDK-->>App: createPayment(token)
+  App->>Backend: one-time token
+  Backend->>Yuno: POST /v1/payments
+  Backend-->>App: payment created
+  App-->>SDK: return from createPayment
+  SDK->>Shopper: 3DS or payment action, if required
+  SDK->>Yuno: Poll the payment status
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Payment webhook
+```
+
+La différence se situe aux étapes 9 à 13 : le SDK remet le jeton à usage unique à `createPayment`, votre backend crée le paiement, et le retour du gestionnaire relance le flux. Si le gestionnaire lève une exception, le flux s'arrête et `onStatus` n'est pas appelé. Définissez `autoContinuePayment` sur `false` uniquement si vous avez besoin que le SDK s'arrête juste après la création du paiement. Sur Web, il ne s'applique que lorsque vous remplacez `createPayment` ; sur iOS, il s'applique aussi à la création de paiement propre au SDK. Le SDK n'exécute alors aucun 3DS, n'interroge aucun statut et ne signale rien à `onStatus` pour cette tentative. Sur Web, PayPal ignore l'indicateur et continue toujours. Voir [`autoContinuePayment`](/fr/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment).
+
+<Warning>
+Le `workflow` de la session doit correspondre à qui crée le paiement. Une session au workflow par défaut sans remplacement de `createPayment` se termine par `INTERNAL_ERROR` : le backend rejette la création de paiement du SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Inscription : enregistrer un moyen de paiement sans débiter {#enrollment-save-a-method-without-charging}
+
+Transmettez un `customerSession` à la place d'un `checkoutSession`. Il n'y a aucun paiement à créer, donc `createPayment` n'est jamais appelé.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  Backend->>Yuno: POST /v1/customers (once per customer)
+  Backend->>Yuno: POST /v1/customers/sessions
+  Yuno-->>Backend: customer session
+  Backend-->>App: customer session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize and enroll
+  SDK->>Shopper: 3DS, if required
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Enrollment webhook
+  Backend->>Yuno: List the customer's payment methods
+```
+
+Le jeton enregistré n'est jamais remis à l'application. Une fois que `onStatus` signale le succès, votre backend lit le moyen de paiement inscrit auprès de Yuno et utilise son jeton enregistré pour les paiements futurs.
+
+## Où chaque étape est documentée {#where-each-step-is-documented}
+
+| Étape | Page |
+|---|---|
+| Création des sessions et du premier paiement | [Get Started](/fr/docs/yuno-sdk/get-started) |
+| Choisir qui crée le paiement, collecte les données, affiche le formulaire | [Where do I start?](/fr/docs/yuno-sdk/where-do-i-start) |
+| `createPayment` et le workflow de session | [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) |
+| Le statut final et sa confirmation sur votre serveur | [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status) |
+| Inscription avec une session client | [Enrollment](/fr/docs/yuno-sdk/features/enrollment) |
+| Retour depuis une application ou une page externe (iOS) | [Handle deeplinks](/fr/docs/yuno-sdk/features/handle-deeplinks) |

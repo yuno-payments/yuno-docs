@@ -1,0 +1,160 @@
+---
+title: "Montants et devises"
+sidebarTitle: "Montants et devises"
+description: "Comment envoyer amount.value : unités principales, codes de devise ISO 4217 et règle du nombre entier pour les devises sans décimales comme KRW, JPY et CLP."
+keywords: ["montant", "devise", "sans décimales", "KRW", "JPY", "CLP", "PYG", "VND", "INVALID_PARAMETERS", "montant invalide", "arrondi", "unités mineures"]
+---
+
+Chaque montant que vous envoyez à l'API Yuno est un objet avec un `currency` et un `value`. `currency` est un code ISO 4217 alpha-3. `value` est le montant en unités principales de cette devise : envoyez `25` pour 25,00 USD, pas `2500`.
+
+Seize devises n'ont pas d'unités mineures. Pour ces devises, `value` doit être un nombre entier. Yuno n'arrondit ni ne tronque la valeur à votre place : une requête avec un `value` fractionnaire renvoie `400 INVALID_PARAMETERS` avant que Yuno ne crée quoi que ce soit.
+
+```json Request
+"amount": {
+  "currency": "KRW",
+  "value": 11833
+}
+```
+
+## Devises sans décimales {#zero-decimal-currencies}
+
+| Code  | Devise                    |
+| :---- | :------------------------ |
+| `BIF` | Franc burundais           |
+| `CLP` | Peso chilien              |
+| `DJF` | Franc djiboutien          |
+| `GNF` | Franc guinéen             |
+| `ISK` | Couronne islandaise       |
+| `JPY` | Yen japonais              |
+| `KMF` | Franc comorien            |
+| `KRW` | Won sud-coréen            |
+| `PYG` | Guaraní paraguayen        |
+| `RWF` | Franc rwandais            |
+| `UGX` | Shilling ougandais        |
+| `VND` | Dong vietnamien           |
+| `VUV` | Vatu vanuatuan            |
+| `XAF` | Franc CFA d'Afrique centrale |
+| `XOF` | Franc CFA d'Afrique de l'Ouest |
+| `XPF` | Franc CFP                 |
+
+Toutes les autres devises acceptent un `value` décimal. `COP` ne figure pas dans la liste, car l'ISO 4217 attribue deux décimales au peso colombien : `COP 11833.2` est donc accepté, alors que `KRW 11833.2` ne l'est pas. Les décimales de la devise de chaque pays sont listées dans la [référence des pays](/reference/country-reference).
+
+Les zéros finaux ne font pas échouer la vérification : `11833.00` est accepté pour `KRW`, `11833.2` est rejeté.
+
+## Où la règle s'applique {#where-the-rule-applies}
+
+Yuno vérifie chaque champ qui porte un `value` à côté d'un code de devise, sur la requête qui crée l'opération et sur celle qui la met à jour :
+
+* `amount` sur les [sessions de paiement](/fr/reference/checkout-sessions/create-checkout-session), sur les [paiements](/fr/reference/payments/create-payment) et sur les [liens de paiement](/reference/payment-links/create-payment-link).
+* `amount` sur les remboursements : [Rembourser un paiement](/reference/payments/refund-payment), [Annuler ou rembourser un paiement](/reference/payments/cancel-or-refund-a-payment) et [Annuler ou rembourser un paiement avec transaction](/reference/payments/cancel-or-refund-payment-with-transaction). La vérification a lieu avant que Yuno ne recherche le paiement : un remboursement partiel fractionnaire d'un paiement en `KRW` échoue donc avec la même erreur.
+* `currency_conversion.cardholder_amount` par rapport à `cardholder_currency`, et `merchant_amount` par rapport à `merchant_currency`.
+* Les montants des paiements fractionnés et le `fixed_amount` de la configuration de répartition d'un bénéficiaire.
+* Les montants des abonnements, des plans, des compteurs, des modes de livraison et des payouts.
+
+## L'erreur {#the-error}
+
+```json Response
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "The field 'amount.value' has an invalid amount."
+  ]
+}
+```
+
+Le message nomme le champ en échec. Un `cardholder_amount` fractionnaire renvoie `The field 'currency_conversion.cardholder_amount' has an invalid amount.`
+
+## Arrondir une seule fois, à la création de la commande {#round-once-when-you-build-the-order}
+
+Si votre catalogue indique les prix des articles avec deux décimales, arrondissez chaque ligne à l'unité entière quand vous créez la commande, avec la règle d'arrondi que votre tarification exige, et conservez les valeurs arrondies. Envoyez ces mêmes nombres entiers sur la session de paiement, sur le paiement et sur chaque remboursement.
+
+N'arrondissez pas à chaque appel d'API à partir des valeurs à deux décimales. Un total arrondi une fois et un ensemble de lignes arrondies une par une peuvent différer d'une unité, ce qui fait échouer un remboursement partiel ou fait dépasser le montant débité par la somme des remboursements.
+
+Pour un remboursement partiel, calculez le `value` du remboursement à partir des montants de ligne entiers conservés et vérifiez que la somme de tous les remboursements du paiement ne dépasse pas son `amount.value` débité.
+
+## Exemple {#example}
+
+La première requête est rejetée car `value` a une partie fractionnaire. La seconde requête est la même commande avec la valeur arrondie au won.
+
+```bash Rejected
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/checkout/sessions \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "account_id": "{{account-code}}",
+  "customer_id": "{{customer-id}}",
+  "merchant_order_id": "order-kr-0001",
+  "payment_description": "Tickets",
+  "country": "KR",
+  "amount": {
+    "currency": "KRW",
+    "value": 11833.2
+  }
+}
+'
+```
+
+```json Response
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "The field 'amount.value' has an invalid amount."
+  ]
+}
+```
+
+```bash Accepted
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/checkout/sessions \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "account_id": "{{account-code}}",
+  "customer_id": "{{customer-id}}",
+  "merchant_order_id": "order-kr-0001",
+  "payment_description": "Tickets",
+  "country": "KR",
+  "amount": {
+    "currency": "KRW",
+    "value": 11833
+  }
+}
+'
+```
+
+Un remboursement partiel du même paiement suit la même règle :
+
+```bash Partial refund
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments/{{payment-id}}/cancel-or-refund \
+     --header 'X-Idempotency-Key: <Your idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "description": "One ticket refunded",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "order-kr-0001-refund-1",
+  "amount": {
+    "currency": "KRW",
+    "value": 1183
+  }
+}
+'
+```
+
+## Voir aussi {#related}
+
+* **Référence :** [Dépannage](/fr/docs/troubleshooting) liste cette erreur avec les autres réponses courantes.
+* **Référence :** la [référence des pays](/reference/country-reference) donne la devise et ses décimales pour chaque pays.
+* **Guide :** [Rembourser des paiements](/fr/docs/direct-integration-use-cases/refund-payments) couvre les remboursements complets et partiels.
+* **Référence :** [Détails du paiement](/fr/docs/payment-features/payment-amount-details) décompose un total en frais, livraison, pourboires, taxes et remises.

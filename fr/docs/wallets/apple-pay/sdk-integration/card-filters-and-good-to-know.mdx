@@ -1,0 +1,110 @@
+---
+title: "Filtres de cartes et bon à savoir"
+description: "Filtrez les cartes éligibles dans la feuille Apple Pay, lisez le BIN DPAN dans le jeton à usage unique et gérez un flux Apple Pay annulé."
+---
+
+## Filtrer les cartes éligibles {#filter-eligible-cards}
+
+Envoyez `wallet_card_acceptance` lorsque vous créez la session de paiement pour limiter les cartes que le client peut sélectionner dans la feuille de paiement Apple Pay. Les cartes qui ne correspondent pas sont affichées en grisé.
+
+```json
+{
+  "country": "BR",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "payment_description": "Apple Pay one-time payment",
+  "amount": {
+    "currency": "BRL",
+    "value": 100
+  },
+  "wallet_card_acceptance": {
+    "supported_countries": ["BR"],
+    "supported_networks": ["VISA", "MASTERCARD", "ELO"],
+    "supported_funding_types": ["CREDIT"]
+  }
+}
+```
+
+| Champ | Valeurs | Ce qu'il fait |
+|-------|--------|--------------|
+| `supported_countries` | Codes ISO 3166-1 alpha-2 | Seules les cartes émises dans ces pays peuvent être sélectionnées. Le filtre porte sur le pays qui a émis la carte, pas sur la localisation du client : `["BR"]` grise une carte émise aux États-Unis. |
+| `supported_networks` | Réseaux de cartes, par exemple `VISA`, `MASTERCARD`, `AMEX`, `ELO` | Seules les cartes de ces réseaux peuvent être sélectionnées. Il remplace la liste par défaut (`AMEX`, `DISCOVER`, `ELECTRON`, `ELO`, `MASTERCARD`, `VISA`, `MAESTRO`) : `["VISA"]` n'autorise que Visa. |
+| `supported_funding_types` | `CREDIT`, `DEBIT` | Seules les cartes de ces types de financement peuvent être sélectionnées : `["CREDIT"]` n'autorise que les cartes de crédit, `["DEBIT"]` que les cartes de débit, et `["CREDIT", "DEBIT"]` les deux. |
+
+- Chaque champ est optionnel. Un champ que vous n'envoyez pas conserve le comportement par défaut.
+- Les valeurs doivent être en majuscules. Une liste vide est rejetée avec `400 INVALID_PARAMETERS`.
+- L'objet ne peut être défini qu'à la création de la session. La mise à jour de la session ne le modifie pas.
+- Les filtres s'appliquent uniquement à la feuille de paiement Apple Pay. Les cartes saisies dans le formulaire de carte ne sont pas concernées.
+
+<Note>
+  Le bouton Apple Pay reste affiché lorsqu'aucune des cartes du client n'est éligible. Le client voit alors toutes les cartes en grisé dans la feuille de paiement.
+</Note>
+
+<Note>
+  Si votre compte est configuré pour traiter uniquement les cartes de crédit, le `supported_funding_types` envoyé dans la session est prioritaire pour Apple Pay.
+</Note>
+
+| Plateforme | Version minimale |
+|----------|-----------------|
+| Web      | 1.11.17         |
+| iOS      | 2.27.0          |
+
+## Obtenir le BIN DPAN dans la réponse OTT {#obtain-dpan-bin-in-ott-response}
+
+Lorsqu'un paiement est effectué avec Apple Pay, le SDK iOS renvoie la réponse complète du service OTT (jeton à usage unique). Dans cette réponse, l'objet `card_data` contient les informations de carte associées au paiement Apple Pay, y compris le BIN DPAN (les premiers chiffres du DPAN, le Device Primary Account Number utilisé dans la transaction).
+
+Les commerçants peuvent utiliser cet objet pour récupérer des informations de carte telles que la marque, le type, l'émetteur et le champ `iin`, qui représente le BIN DPAN. Vous pouvez l'utiliser pour évaluer les promotions et remises basées sur le BIN, et pour le reporting.
+
+Sur iOS, implémentez `yunoCreatePayment(with:information:)` dans votre `YunoPaymentDelegate` à la place de `yunoCreatePayment(with:)`. Le dictionnaire `information` est cette réponse.
+
+<Note>
+  **Limitation** : l'`iin` reflète la carte par défaut sélectionnée dans la feuille de paiement lors de la création du paiement. Si l'acheteur change de carte dans la feuille de paiement, l'`iin` peut ne pas correspondre à la carte utilisée pour le paiement final. Évitez de présenter des promotions basées sur le BIN comme garanties tant que le paiement n'est pas confirmé.
+</Note>
+
+### Exemple de réponse OTT (SDK iOS) {#example-ott-response-ios-sdk}
+
+L'exemple suivant montre la réponse du SDK contenant l'objet `card_data` avec le champ `iin` :
+
+```json
+{
+  "vault_on_success": false,
+  "country": "US",
+  "card_data": {
+    "category": "CLASSIC",
+    "lfd": "8880",
+    "fingerprint": null,
+    "issuer_name": "BANK",
+    "security_code_length": 0,
+    "brand": "VISA",
+    "issuer_code": null,
+    "type": "CREDIT",
+    "holder_name": "",
+    "country_code": "US",
+    "iin": "49411598",
+    "number_length": 0
+  },
+  "vaulted_token": null,
+  "installment": null,
+  "token": "0ac7f1c8-aba4-4600-b080-f88e9f328c1f",
+  "type": "CARD"
+}
+```
+
+## Flux d'annulation Apple Pay {#apple-pay-cancel-flow}
+
+Lorsqu'un utilisateur annule le flux Apple Pay, le SDK Web signale le statut `CANCELED_BY_USER` et le SDK iOS signale `userCancelled` dans `Yuno.Result`.
+
+### Metadata et paymentCreated (SDK Web) {#metadata-and-paymentcreated-web-sdk}
+
+La méthode `oldClosePaymentFlow` (et les événements d'annulation associés) inclut désormais un paramètre optionnel `metadata` avec le champ `paymentCreated`. Cela permet aux commerçants de savoir si un paiement a déjà été créé sur le backend avant que l'utilisateur n'annule le flux.
+
+- **`paymentCreated: true`** : un paiement a été créé (par exemple, pendant la phase de création de l'OTT). Les commerçants doivent vérifier le statut du paiement et éventuellement déclencher un appel `abandonPayment`.
+- **`paymentCreated: false`** : aucun paiement n'a été créé avant l'annulation.
+
+Le SDK définit automatiquement `paymentCreated = true` pendant la phase `onvalidatemerchant` afin de garantir un suivi correct et l'abandon des paiements en attente.
+
+## Documentation associée {#related-documentation}
+
+- [Configuration et paiements uniques](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Paiements récurrents](/fr/docs/wallets/apple-pay/sdk-integration/recurring-payments)
+- [Express checkout](/fr/docs/wallets/apple-pay/sdk-integration/express-checkout)

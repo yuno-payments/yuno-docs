@@ -1,0 +1,136 @@
+---
+title: "Authentification par jeton réseau"
+description: "Authentifiez les paiements par carte enregistrée avec les passkeys des réseaux pour augmenter les taux d'approbation et transférer la responsabilité en cas de fraude à l'émetteur"
+---
+
+L'authentification par jeton réseau (Network Token Authentication, NTA) est la solution unifiée de Yuno pour authentifier les paiements par carte via les **Network Token Passkeys**, les expériences d'authentification basées sur des passkeys proposées par les réseaux de cartes en complément de leurs services de tokenisation. Elle regroupe l'intégration des passkeys de chaque réseau dans un seul produit Yuno, ce qui offre aux commerçants un flux, un point de configuration et une expérience acheteur cohérents, quel que soit le réseau sous-jacent.
+
+L'objectif de la NTA est simple : permettre aux commerçants de transformer les paiements par carte enregistrée en transactions authentifiées par passkey, sans intégrer de SDK propres à chaque réseau. Yuno gère la cryptographie, les redirections et la mécanique propre à chaque réseau, tandis que le commerçant contrôle, grâce aux règles de routage, quand un paiement suit le flux passkey.
+
+## Ce que le produit résout {#what-the-product-solves}
+
+Les paiements par carte enregistrée reposent traditionnellement sur un PAN stocké et, au mieux, sur une nouvelle saisie du CVC statique. Cela entraîne souvent :
+
+- **Des taux d'approbation faibles** : les émetteurs considèrent une carte enregistrée non authentifiée comme plus risquée.
+- **Beaucoup de friction** : les solutions de repli passent généralement par un défi 3DS complet.
+
+Les Network Token Passkeys répondent à ces deux problèmes. La transaction est soumise sous forme de jeton réseau avec un cryptogramme, et l'acheteur s'authentifie une seule fois auprès du réseau avec une passkey d'appareil (biométrie ou code à usage unique). Il en résulte une transaction à la fois tokenisée et authentifiée, avec un transfert de responsabilité le cas échéant.
+
+## Avantages pour le commerçant {#benefits-for-the-merchant}
+
+- **Taux d'approbation des autorisations plus élevés** : les transactions authentifiées par passkey portent un signal d'authentification forte que les émetteurs valorisent.
+- **Transfert de responsabilité** : la responsabilité en cas de fraude passe à l'émetteur sur les transactions authentifiées, ce qui réduit l'exposition aux rétrofacturations.
+- **Conformité SCA** : satisfait aux exigences d'authentification forte du client (SCA) avec une expérience acheteur plus légère que le 3DS seul.
+- **Expérience d'achat récurrent plus fluide** : une fois la passkey enregistrée, les achats suivants sur le même appareil sont sans friction et plus rapides.
+- **Moins d'abandons dus à la friction** : l'étape passkey est hébergée par le réseau et optimisée pour le mobile, ce qui réduit l'abandon.
+- **Une seule intégration pour tous les réseaux** : les commerçants bénéficient automatiquement des nouvelles intégrations de réseaux au fur et à mesure que Yuno les met en service.
+- **Contrôlé par le commerçant via le routage** : décidez précisément quand appliquer la NTA (par ex., par pays, montant, moyen de paiement, BIN) avec les règles de routage standard de Yuno.
+
+## Marques prises en charge {#supported-brands}
+
+| Marque | Produit passkey | Statut |
+| --- | --- | --- |
+| Mastercard | Secure Card on File (SCOF) | Pris en charge |
+
+D'autres réseaux seront ajoutés à mesure que leurs intégrations passkey seront industrialisées. Le flux côté commerçant reste identique d'une marque à l'autre.
+
+## Fonctionnement chez Yuno {#how-it-works-at-yuno}
+
+L'authentification par jeton réseau est **activée à la demande par commerçant** et pilotée entièrement par la configuration du routage. L'appel de création de paiement ne change pas ; le flux passkey est déclenché selon les règles de routage de cette transaction précise.
+
+### Étapes de configuration {#setup-steps}
+
+Avant de déclencher un flux passkey, effectuez la configuration suivante :
+
+1. **Activer les Network Tokens** : activez votre compte pour les [Network Tokens](/fr/docs/security-and-compliance/network-tokens).
+2. **Créer une connexion Network Token Authentication** : dans le Yuno Dashboard, créez une connexion dédiée de type **Network Token Authentication**.
+3. **Charger les informations 3DS** : vérifiez que la connexion du prestataire de paiement qui traite l'autorisation a ses identifiants et sa configuration 3DS chargés.
+4. **Configurer le routage** : placez la connexion NTA comme une étape exécutée **avant** l'étape du prestataire de paiement dans votre configuration de routage.
+
+### Comportement à l'exécution {#runtime-behavior}
+
+1. Lorsqu'un paiement est créé, Yuno évalue les règles de routage **avant** d'envoyer la transaction à l'acquéreur.
+2. Si la route inclut l'étape Network Token Authentication, Yuno déclenche le flux passkey avec le réseau correspondant.
+3. Sinon, le paiement se poursuit comme une autorisation par carte standard.
+
+Yuno gère l'évaluation du routage, le déclenchement de la passkey, la gestion de la redirection et le renvoi du résultat authentifié.
+
+## Intégration {#integration}
+
+Lorsque la NTA est déclenchée, Yuno la présente comme une action de continuation `REDIRECT_URL` standard. Cela correspond au modèle utilisé par les moyens de paiement alternatifs avec redirection, et ne nécessite aucun code frontend propre à un réseau.
+
+### 1. Initialiser Yuno {#1-initialize-yuno}
+
+```js
+const yuno = await Yuno.initialize(PUBLIC_API_KEY)
+```
+
+### 2. Démarrer le client de paiement {#2-start-the-payment-client}
+
+```js
+const apiClientPayment = await yuno.apiClientPayment({
+  country_code: "US",
+  checkout_session: "<CHECKOUT_SESSION>",
+})
+```
+
+### 3. Générer le jeton à usage unique {#3-generate-the-one-time-token}
+
+```js
+const oneTimeToken = await apiClientPayment.generateToken({
+  checkout_session: "<CHECKOUT_SESSION>",
+  payment_method: {
+    type: "CARD",
+    vaulted_token: "<VAULTED_TOKEN>",
+    card: { detail: { security_code: "123" } },
+  },
+})
+```
+
+### 4. Créer le paiement {#4-create-the-payment}
+
+Depuis votre backend, appelez l'endpoint [Create Payment](https://docs.y.uno/fr/reference/payments/create-payment) de Yuno avec `payment_method.token` défini sur le jeton à usage unique. Si la NTA est déclenchée, la réponse contient `sdk_action_required: true`.
+
+### 5. Obtenir l'action de continuation {#5-get-the-continue-action}
+
+```js
+const data = await apiClientPayment.getContinuePaymentAction({
+  checkoutSession: "<CHECKOUT_SESSION>",
+})
+```
+
+`data.action` vaudra `REDIRECT_URL` et `data.redirect` contient l'URL d'authentification hébergée par le réseau :
+
+```json
+{
+  "action": "REDIRECT_URL",
+  "redirect": {
+    "init_url": "https://...",
+    "success_url": "https://...",
+    "error_url": "https://..."
+  }
+}
+```
+
+### 6. Rediriger l'acheteur {#6-redirect-the-shopper}
+
+Utilisez une redirection du navigateur en pleine page pour envoyer l'acheteur vers `redirect.init_url`.
+
+```js
+if (data.action === "REDIRECT_URL") {
+  window.location.href = data.redirect.init_url
+}
+```
+
+Après l'authentification, le réseau redirige l'acheteur vers votre site. Utilisez les [webhooks Yuno](/fr/docs/webhooks/configure-webhooks) ou [Retrieve Payment by ID](https://docs.y.uno/reference/payments/retrieve-payment-by-id) pour lire le statut final.
+
+## Quand l'authentification est déclenchée {#when-authentication-is-triggered}
+
+La NTA s'exécute **uniquement** lorsque :
+1. Le commerçant est activé dans Network Tokens.
+2. Une connexion NTA existe avec les informations 3DS sur la connexion du prestataire de paiement.
+3. La connexion NTA est correctement placée dans le routage avant l'étape de paiement.
+
+## Gestion du statut final {#handling-the-final-status}
+
+Le flux est asynchrone. Attendez le résultat via un webhook ou interrogez le statut du paiement. Les états terminaux sont des statuts Yuno standard (`SUCCEEDED`, `DECLINED`, `CANCELLED`, `EXPIRED`).

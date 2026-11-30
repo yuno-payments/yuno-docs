@@ -1,0 +1,96 @@
+---
+title: "Inscription Lite"
+description: "Migrez l'inscription React Native (YunoSdk.enrollmentPayment) vers l'API Transaction unifiée."
+---
+
+`YunoSdk.enrollmentPayment` ouvrait le formulaire d'inscription du SDK pour une session de client et signalait le résultat via `onEnrollmentStatus`. Dans l'API unifiée, l'inscription est la même `Transaction` qu'un paiement : transmettez `customerSession` au lieu de `checkoutSession` et appelez `start()`. Le SDK affiche le formulaire, inscrit le moyen de paiement et signale le résultat via `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Mettez à jour `@yuno-payments/yuno-sdk-react-native` vers la version 2.0.0 et exécutez `pod install`. Votre clé d'API publique et les sessions de client que votre backend crée ne changent pas ([Inscription : avant de commencer](/fr/docs/yuno-sdk/features/enrollment#before-you-start)).
+- Sur Android, `minSdkVersion` est désormais 23. Si votre `android/build.gradle` applique le plugin du compilateur Compose au module Yuno (un contournement de la version 1.x), supprimez ce bloc : avec la version 2.0.0, la compilation échoue avec « The Compose Compiler requires the Compose Runtime to be on the class path ».
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas appelé pendant l'inscription.
+
+## Côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Lite enrollment
+import { YunoSdk, YunoStatus } from '@yuno-payments/yuno-sdk-react-native';
+
+const subscription = YunoSdk.onEnrollmentStatus((state) => {
+  if (state.status === YunoStatus.SUCCEEDED) {
+    console.log('Card saved');
+  }
+});
+
+await YunoSdk.enrollmentPayment({
+  customerSession,
+  countryCode: 'CO',
+  showPaymentStatus: true,
+});
+
+// When the screen goes away
+subscription.remove();
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const enrollment = new Transaction({
+  customerSession,
+  countryCode: 'CO',
+  showStatusScreen: true,
+  controller: {
+    onStatus: (status) => {
+      if (status.status === 'ENROLLED') {
+        console.log('Card saved');
+      }
+    },
+  },
+});
+
+await enrollment.start({ type: 'CARD' });
+
+// When the screen goes away
+enrollment.dispose();
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Inscription Lite | Unifié | Changement | Que faire |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | Renommé | Elle ne prend plus que la clé. `countryCode` et `language` passent dans `TransactionConfig`. |
+| `customerSession` de `enrollmentPayment` | `TransactionConfig.customerSession` | Déplacé | Le type de session est ce qui fait de la transaction une inscription. Ne transmettez pas aussi `checkoutSession` : le constructeur lève une erreur. |
+| `countryCode` de `enrollmentPayment` | `TransactionConfig.countryCode` | Déplacé | |
+| `showPaymentStatus` de `enrollmentPayment` | `TransactionConfig.showStatusScreen` | Déplacé | Désactivé par défaut désormais : définissez `showStatusScreen: true` pour conserver l'écran de résultat du SDK. |
+
+### Contrôleur {#controller}
+
+| Inscription Lite | Unifié | Changement | Que faire |
+|---|---|---|---|
+| `YunoSdk.onEnrollmentStatus((state) => …)` | `onStatus(status)` | Renommé | Implémentez-la dans le `controller` de la configuration ; il n'y a aucun abonnement à supprimer. `status` et `substatus` proviennent du backend : une inscription réussie renvoie `ENROLLED` au lieu de `SUCCEEDED` en 1.x, et `USER_CANCEL` remplace `CANCELLED_BY_USER`. Le SDK lui-même n'émet que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| *(aucun)* | `showView(view, process, step)` | Nouveau | Facultatif. Intégrez le formulaire d'inscription dans votre propre écran avec `<YunoView>` et soumettez-le depuis votre propre bouton avec `process.onSubmit()`. Voir [`showView`](/fr/docs/yuno-sdk/controllers/show-view). |
+| *(aucun)* | `showLoading(isLoading)` | Nouveau | Facultatif. Affichez votre propre indicateur de chargement. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Points d'entrée {#entry-points}
+
+| Inscription Lite | Unifié | Changement | Que faire |
+|---|---|---|---|
+| `YunoSdk.enrollmentPayment({ customerSession, countryCode, showPaymentStatus })` | `new Transaction(config).start(paymentSelected)` | Renommé | Construisez la configuration avec la session de client, puis appelez `start` avec le moyen de paiement à inscrire, par exemple `{ type: 'CARD' }`. |
+
+<Note>
+Le jeton enregistré n'est pas renvoyé à l'application. Une fois le statut de réussite reçu, récupérez-le depuis l'endpoint de liste des moyens de paiement du client de votre backend et stockez-le pour votre client.
+</Note>
+
+## Voir aussi {#related}
+
+- [Inscription](/fr/docs/yuno-sdk/features/enrollment). Guide pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Headless](/fr/docs/yuno-sdk/migration/react-native/enrollment/headless). Inscrivez avec des données que vous avez collectées vous-même.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et substatus.
