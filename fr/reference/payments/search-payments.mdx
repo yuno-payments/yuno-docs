@@ -1,0 +1,59 @@
+---
+title: "Rechercher des paiements"
+openapi: "/openapi/payments/search-payments.json GET /payments/search"
+description: "Liste les paiements du compte créés dans une fenêtre d'un jour maximum, avec des filtres et une pagination par curseur."
+---
+
+Cette requête liste les paiements du compte envoyé dans l'en-tête `X-Account-Code`. Utilisez-la pour synchroniser les paiements vers un entrepôt de données ou pour créer un panneau d'administration. Pour consulter un seul paiement, utilisez plutôt [Récupérer un paiement par ID](/fr/reference/payments/retrieve-payment-by-id-v2) ou [Récupérer un paiement par ID de commande du commerçant](/fr/reference/payments/retrieve-payment-by-merchant-order-id).
+
+## Fenêtre de création {#creation-window}
+
+`created_at_from` et `created_at_to` sont des date-times obligatoires au format RFC 3339 avec un décalage de fuseau horaire, par exemple `2026-11-03T00:00:00Z` ou `2026-11-03T00:00:00-03:00`. `created_at_from` est inclusif et `created_at_to` est exclusif, de sorte que des fenêtres consécutives qui partagent une borne ne se chevauchent pas. `created_at_to` doit être postérieur à `created_at_from`, et la fenêtre entre les deux est d'un jour maximum (24 heures). Une fenêtre plus large renvoie `400 DATE_RANGE_TOO_WIDE`. Pour couvrir une période plus longue, envoyez une requête par fenêtre de 24 heures, par exemple des jours UTC consécutifs.
+
+## Filtres {#filters}
+
+Tous les filtres sont facultatifs et se combinent avec AND :
+
+| Paramètre | Correspond à |
+| --- | --- |
+| `updated_at_from`, `updated_at_to` | Paiements mis à jour pour la dernière fois dans cet intervalle (`updated_at_from` inclusif, `updated_at_to` exclusif) |
+| `status` | N'importe lequel des statuts envoyés, séparés par des virgules (`status=SUCCEEDED,DECLINED`) ou répétés (`status=SUCCEEDED&status=DECLINED`) |
+| `customer_id` | Paiements de ce client (UUID) |
+| `country` | Paiements de ce pays (ISO 3166-1 alpha-2, par exemple `US`) |
+| `currency` | Paiements dans cette devise (ISO 4217, par exemple `USD`) |
+| `merchant_order_id` | Paiements avec cet ID de commande du commerçant |
+
+Envoyez chaque paramètre une seule fois, sauf `status`. Un paramètre qui n'est pas listé sur cette page, ou un filtre avec une valeur invalide, renvoie `400 INVALID_PARAMETERS`.
+
+## Pagination {#pagination}
+
+Les lignes sont triées par `created_at` en ordre croissant. `limit` définit la taille de la page, de 1 à 100, et vaut 50 par défaut.
+
+La réponse est un objet avec trois champs :
+
+| Champ | Description |
+| --- | --- |
+| `payments` | Les lignes de la page |
+| `next_cursor` | Curseur de la page suivante, ou `null` sur la dernière page |
+| `has_more` | `true` lorsqu'une autre page existe, `false` sur la dernière page |
+
+Pour lire la page suivante, envoyez `cursor` avec la valeur `next_cursor` inchangée, ainsi que le même `X-Account-Code` et les mêmes filtres que la requête qui l'a renvoyée. Continuez la pagination jusqu'à ce que `has_more` soit `false`. Un curseur modifié, ou envoyé avec un compte ou des filtres différents, renvoie `400 INVALID_CURSOR`. La pagination avance uniquement vers l'avant.
+
+## Lignes {#rows}
+
+Chaque ligne est un résumé du paiement : `id`, `account_id`, `merchant_order_id`, `description`, `country`, `status`, `sub_status`, `amount.value`, `amount.currency`, `payment_method.type`, `customer_payer.id`, `created_at` et `updated_at`.
+
+<Info>
+  Les lignes ne contiennent pas de tableau `transactions`. Récupérez un paiement par son `id` pour obtenir l'objet paiement complet.
+</Info>
+
+## Erreurs {#errors}
+
+Les erreurs utilisent l'enveloppe `code` et `messages`.
+
+| Statut | Code | Cause |
+| --- | --- | --- |
+| 400 | `INVALID_PARAMETERS` | Un paramètre obligatoire est manquant, un paramètre n'est pas pris en charge ou est envoyé plus d'une fois, ou une valeur est invalide : une date qui n'est pas au format RFC 3339 avec un décalage de fuseau horaire, `created_at_to` non postérieur à `created_at_from`, un `status` inconnu, un `customer_id` ou un `X-Account-Code` qui n'est pas un UUID, ou un `limit` en dehors de 1 à 100 |
+| 400 | `DATE_RANGE_TOO_WIDE` | La fenêtre entre `created_at_from` et `created_at_to` est supérieure à 1 jour (24 heures) |
+| 400 | `INVALID_CURSOR` | Le curseur a été modifié, ou a été envoyé avec un compte ou des filtres différents de ceux de la requête qui l'a renvoyé |
+| 400 | `INVALID_ACCOUNT_ID` | `X-Account-Code` n'est pas un compte de votre organisation |

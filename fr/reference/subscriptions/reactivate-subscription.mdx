@@ -1,0 +1,167 @@
+---
+title: "Réactiver un abonnement"
+openapi: "/openapi/subscriptions/reactivate-subscription.json POST /subscriptions/{subscription_id}/reactivate"
+description: "Fait repasser un abonnement annulé ou terminé à ACTIVE, en conservant le même abonnement et son historique."
+---
+
+Utilisez cet endpoint pour les campagnes de reconquête. Son appel fait repasser un abonnement `CANCELED` ou `COMPLETED`
+à `ACTIVE`, ou à `TRIALING` lorsqu'une phase d'essai couvre le cycle réactivé,
+en conservant le même `id` et tout son historique de paiements. Aucun abonnement successeur n'est jamais créé
+et `previous_subscription_id` n'est jamais renseigné par cet appel. Aucun prélèvement n'est effectué lors de l'appel lui-même.
+
+<Note>
+**Organisations autorisées uniquement**
+
+La réactivation est activée par organisation, et cela est vérifié avant le statut de l'abonnement. Si
+vos appels renvoient `409` `"Subscription reactivation is not enabled for this organization."`,
+contactez votre représentant Yuno pour la faire activer.
+</Note>
+
+## Quels abonnements peuvent être réactivés {#which-subscriptions-can-be-reactivated}
+
+| `status` actuel | Résultat |
+| --- | --- |
+| `CANCELED` | Réactivé. |
+| `COMPLETED` | Réactivé, s'il reste des cycles de facturation : consultez [Lorsque les cycles de facturation sont épuisés](#when-the-billing-cycles-are-used-up) ci-dessous. |
+| Tout autre statut | `409` `INVALID_SUBSCRIPTION_STATUS`, avec le statut actuel dans `current_status`. Un abonnement `PAUSED` se reprend plutôt avec [Reprendre un abonnement](/fr/reference/subscriptions/resume-subscription). |
+
+```json 409 — status is not CANCELED or COMPLETED
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "Only a CANCELED or COMPLETED subscription can be reactivated."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+Un abonnement dont `availability.finish_at` est déjà passé est refusé avec `400`
+`INVALID_DATE`, quel que soit son statut :
+
+```json 400 — availability window already closed
+{
+  "code": "INVALID_DATE",
+  "messages": [
+    "The subscription can not be resume due to a conflict with the availability dates. Please update availability dates and try again if you want to keep using the subscription"
+  ]
+}
+```
+
+## Lorsque les cycles de facturation sont épuisés {#when-the-billing-cycles-are-used-up}
+
+Un abonnement `COMPLETED` qui a utilisé tous les cycles de `billing_cycles.total` est refusé avec `409`
+`INVALID_SUBSCRIPTION_STATUS` :
+
+```json 409 — no billing cycles left
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "The subscription exhausted its 1 billing cycles. Send billing_cycles.total greater than 1 in the reactivate body."
+  ],
+  "current_status": "COMPLETED"
+}
+```
+
+Envoyez `billing_cycles.total` avec une valeur supérieure à la valeur actuelle pour relever la limite et
+réactiver dans le même appel. Cela ne crée pas de successeur : cela relève la limite **sur le même
+abonnement**, en conservant son `id` et son historique intacts :
+
+```json Raise the limit and reactivate
+{
+  "billing_cycles": { "total": 24 }
+}
+```
+
+Lors de l'envoi de `billing_cycles.total` :
+
+| Condition | Résultat |
+| --- | --- |
+| Pas supérieur au total actuel | `400` `BAD_REQUEST` : `"billing_cycles.total must be greater than the current total (N)."` |
+| L'abonnement n'a aucune limite de cycles de facturation | `400` `BAD_REQUEST` : `"billing_cycles.total cannot be set on a subscription without a billing cycle limit."` |
+| Pas un entier positif | `400` `BAD_REQUEST` : `"billing_cycles.total must be a positive integer."` |
+
+Envoyer `billing_cycles.total` pour un abonnement qui a encore des cycles restants est accepté de la même
+façon : cela relève la limite, ce n'est pas réservé aux abonnements épuisés. Un
+`billing_cycles.total: null` explicite est traité comme l'omission du champ : le total actuel reste
+inchangé.
+
+## Choisir la prochaine date de facturation {#choosing-the-next-billing-date}
+
+`billing_cycle_behavior` est le même axe que celui utilisé à la reprise et lors des changements de plan.
+
+<CodeGroup>
+```json KEEP (default, or omitted)
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged while it is still in the future,
+// otherwise rolled forward to its next future occurrence
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the reactivation instant plus the subscription's frequency
+// frequency.monthly_billing_day -> stamped to the day of the reactivation,
+// on a monthly subscription that had none
+```
+</CodeGroup>
+
+Aucun prélèvement n'est effectué lors de l'appel dans les deux cas. Une valeur invalide renvoie `400` `BAD_REQUEST` :
+`"billing_cycle_behavior must be one of KEEP, RESTART."` Reactivate n'a pas de validation propre côté gateway :
+le même texte revient inchangé à travers le gateway.
+
+<Note>
+**RESTART et le jour de facturation mensuel**
+
+Sur un abonnement mensuel pour lequel `frequency.monthly_billing_day` n'était pas défini, `RESTART` le fixe au
+jour de la réactivation, selon la même règle que celle appliquée par Mettre à jour un abonnement et Reprendre un abonnement. Un
+abonnement qui déclare déjà un jour de facturation le conserve.
+</Note>
+
+## Le moyen de paiement {#the-payment-method}
+
+Le moyen de paiement enregistré (vaulted) est revalidé avant la réactivation de l'abonnement. S'il n'est
+plus inscrit, l'appel renvoie `400` `PAYMENT_METHOD_STATUS_INVALID` et l'abonnement n'est pas
+modifié : la vérification du moyen de paiement s'exécute avant l'écriture du statut :
+
+```json 400 — payment method no longer enrolled
+{
+  "code": "PAYMENT_METHOD_STATUS_INVALID",
+  "messages": [
+    "The payment method is a state that does not allow payments to be made."
+  ]
+}
+```
+
+## Ce que la réactivation efface {#what-reactivation-clears}
+
+La réactivation d'un abonnement efface :
+
+- `cancellation_time`
+- `cancellation_source`
+- `ending_time`
+- `reason`
+- toute annulation programmée (`cancel_scheduled`)
+- toute pause programmée pour se terminer d'elle-même : un abonnement réactivé ne porte jamais
+  `pause_until`
+
+Le webhook `subscription.reactivate` est émis une seule fois, avec l'abonnement réactivé.
+
+## Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | La réactivation n'est pas activée pour l'organisation. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | Le statut de l'abonnement n'est ni `CANCELED` ni `COMPLETED`. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | L'abonnement a utilisé tous les cycles de facturation de `billing_cycles.total` et la requête ne l'a pas relevé. |
+| `400` | `INVALID_DATE` | `availability.finish_at` est déjà passé. |
+| `400` | `BAD_REQUEST` | `billing_cycles.total` n'est pas supérieur au total actuel, est envoyé sur un abonnement sans limite de cycles, ou n'est pas un entier positif. |
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` n'est ni `KEEP` ni `RESTART`. |
+| `400` | `BAD_REQUEST` | Une clé de premier niveau non reconnue, détectée par la propre liaison JSON du gateway avant que l'appel n'atteigne le moteur : `"Bad request"` |
+| `400` | `BAD_REQUEST` | Une clé autre que `total` dans `billing_cycles`, transmise telle quelle au moteur et refusée par celui-ci : `"Unknown field(s): foo."` |
+| `400` | `PAYMENT_METHOD_STATUS_INVALID` | Le moyen de paiement enregistré (vaulted) n'est plus inscrit. |
+| `400` | `OPERATION_IN_PROCESS` | Une autre écriture sur le même abonnement est encore en cours : `"Operation over the same subscription is already in process. Try again in a few seconds."` |
+
+</div>

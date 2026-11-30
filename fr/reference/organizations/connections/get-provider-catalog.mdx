@@ -1,0 +1,181 @@
+---
+title: "Obtenir le catalogue des prestataires"
+description: "Retourne le schéma à remplir pour créer une connexion avec un prestataire donné."
+openapi: "/openapi/organizations/connections/get-provider-catalog.json GET /connections/catalog/{provider_id}"
+---
+
+Retourne le schéma à remplir pour créer une connexion avec un prestataire donné : les moyens de paiement pris en charge par le prestataire, et la liste récursive des paramètres (identifiants, interrupteurs, choix) qu'il exige.
+
+Il s'agit de l'endpoint de découverte : appelez-le en premier pour savoir ce qu'un prestataire attend, puis utilisez sa réponse comme entrée de [Créer une connexion](/fr/reference/organizations/connections/create-connection).
+
+<Note>
+Cet endpoint est limité au prestataire, pas à la connexion. Il retourne un schéma, pas vos connexions existantes.
+</Note>
+
+### Paramètres de chemin {#path-parameters}
+
+<ParamField path="provider_id" type="string" required>
+  Identifiant du prestataire Yuno (`STRIPE`, `ADYEN`, `CYBERSOURCE`, …). Sensible à la casse, en UPPER_SNAKE_CASE.
+</ParamField>
+
+### Réponse {#response}
+
+<ResponseField name="payment_method_type" type="string[]">
+  Les énumérations de moyens de paiement Yuno que ce prestataire prend en charge. Passez n'importe laquelle de ces valeurs dans `payment_methods[]` de [Créer une connexion](/fr/reference/organizations/connections/create-connection).
+</ResponseField>
+
+<ResponseField name="params" type="object[]">
+  Schéma de paramètres récursif.
+  <Expandable title="élément">
+    <ResponseField name="param_id" type="string">
+      Identifiant à renvoyer dans `POST /v1/connections.params[].param_id`. Respectez la casse **à l'identique**.
+    </ResponseField>
+    <ResponseField name="field_type" type="enum">
+      L'une des valeurs `string`, `boolean`, `array`, `number`.
+    </ResponseField>
+    <ResponseField name="description" type="string | object">
+      Libellé affiché. Peut être une chaîne simple ou un objet de localisation `{ "EN": "...", "ES": "...", "PT": "..." }`.
+    </ResponseField>
+    <ResponseField name="placeholder" type="string | object">
+      Texte indicatif facultatif. Mêmes règles de forme que `description`.
+    </ResponseField>
+    <ResponseField name="tooltip" type="string | null">
+      Texte d'aide facultatif.
+    </ResponseField>
+    <ResponseField name="editable_field" type="boolean">
+      Si `false`, la valeur est fixe et en lecture seule.
+    </ResponseField>
+    <ResponseField name="secret" type="boolean">
+      Si `true`, la valeur est sensible : elle est stockée chiffrée et affichée sous la forme `"***"` lors des lectures suivantes.
+    </ResponseField>
+    <ResponseField name="allow_custom" type="boolean">
+      Pertinent uniquement lorsque `options[]` est présent. Si `true`, vous pouvez soumettre une valeur libre en plus des options du catalogue (comportement de type combobox).
+    </ResponseField>
+    <ResponseField name="optional" type="boolean">
+      Si `false`, vous devez fournir une valeur.
+    </ResponseField>
+    <ResponseField name="is_hidden" type="boolean">
+      Si `true`, le paramètre existe mais ne doit pas être affiché aux utilisateurs finaux.
+    </ResponseField>
+    <ResponseField name="sdk_required" type="boolean">
+      Si `true`, la valeur est aussi requise lors de la configuration du SDK Yuno côté client.
+    </ResponseField>
+    <ResponseField name="options" type="string[] | object[]">
+      Présent lorsque le champ est une énumération contrainte. Avec `field_type = "string"` → sélection unique. Avec `field_type = "array"` → sélection multiple. Chaînes simples ou objets `{value, params}` (ces derniers lorsqu'une option comporte ses propres paramètres imbriqués).
+    </ResponseField>
+    <ResponseField name="params" type="object[]">
+      Enfants imbriqués : activés lorsque la valeur de ce nœud est `true` (parent booléen) ou correspond à l'une des `options` (parent string/array).
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X GET 'https://api.y.uno/v1/connections/catalog/STRIPE' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>'
+```
+
+```json 200 OK — Stripe
+{
+  "payment_method_type": [
+    "CARD",
+    "GOOGLE_PAY",
+    "APPLE_PAY",
+    "ACH",
+    "KLARNA_PAY_NOW",
+    "KLARNA_PAY_LATER",
+    "IDEAL",
+    "GIROPAY",
+    "BANCONTACT",
+    "SEPA_DEBIT"
+  ],
+  "params": [
+    {
+      "param_id": "API_KEY",
+      "field_type": "string",
+      "secret": true,
+      "description": "Stripe Secret API Key",
+      "editable_field": true,
+      "optional": false
+    },
+    {
+      "param_id": "PUBLISHABLE_KEY",
+      "field_type": "string",
+      "description": "Stripe Publishable Key",
+      "editable_field": true,
+      "optional": false
+    },
+    {
+      "param_id": "INTEGRATION_TYPE",
+      "field_type": "string",
+      "description": "Stripe integration variant",
+      "editable_field": true,
+      "optional": false,
+      "options": [
+        "PAYMENT_INTENTS",
+        "CHARGES",
+        "CONNECT_DESTINATION"
+      ]
+    },
+    {
+      "param_id": "3DS_ENABLED",
+      "field_type": "boolean",
+      "description": "Enable 3DS validation flow",
+      "editable_field": true,
+      "optional": true,
+      "params": [
+        {
+          "param_id": "ORIGIN_URL",
+          "field_type": "string",
+          "description": "Your checkout origin URL",
+          "editable_field": true,
+          "optional": true
+        }
+      ]
+    }
+  ]
+}
+```
+
+```json 404 Not Found
+{
+  "type": "not_found",
+  "code": "PROVIDER_NOT_FOUND",
+  "message": "Provider 'NOT_A_PROVIDER' is not in the Yuno provider catalog",
+  "details": { "provider_id": "NOT_A_PROVIDER" }
+}
+```
+
+```json 403 Forbidden
+{
+  "type": "auth_error",
+  "code": "INSUFFICIENT_SCOPE",
+  "message": "API key is missing required scope 'connections:read'",
+  "details": { "required_scope": "connections:read" }
+}
+```
+</CodeGroup>
+
+### Comment lire un nœud {#how-to-read-a-node}
+
+| Ce que vous voyez | Ce que cela signifie |
+|---|---|
+| `field_type: "string"`, sans `options[]` | Champ de texte libre. |
+| `field_type: "string"`, `secret: true` | Mot de passe / clé d'API : écriture seule. Retourné sous la forme `"***"` lors d'un `GET`. |
+| `field_type: "string"`, `options[]` présent | Énumération à choix unique. La valeur soumise doit être l'une des `options[]`. |
+| `field_type: "string"`, `options[]` présent, `allow_custom: true` | Combobox. Soumettez l'une des `options[]` **ou** une valeur libre. |
+| `field_type: "boolean"` | Interrupteur. Le mettre à `true` active les `params[]` imbriqués et rend obligatoires leurs enfants avec `optional: false`. |
+| `field_type: "array"`, `options[]` présent | Sélection multiple. Soumettez un tableau JSON dont les éléments forment un sous-ensemble de `options[]`. |
+| `field_type: "array"`, sans `options[]` | Liste libre de chaînes. |
+
+### Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `404` | `PROVIDER_NOT_FOUND` | Le `provider_id` ne figure pas dans le catalogue de prestataires de Yuno. |
+| `403` | `INSUFFICIENT_SCOPE` | Votre clé d'API n'a pas le scope `connections:read`. |
+
+</div>

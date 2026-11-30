@@ -1,0 +1,50 @@
+---
+title: "Enregistrer un événement de prestataire en dry-run"
+description: "Enregistrez les charges utiles de requête, de réponse ou de webhook d'un prestataire pour une validation avant la production."
+openapi: "/openapi/dry-run/register-dry-run-provider-event.json POST /dry-run/provider-events"
+---
+
+Le dry-run est une surface de validation avant la production. Il reçoit les appels d'API que votre intégration envoie à un prestataire de paiement (charges utiles de requête, de réponse et de webhook). Il les met en correspondance avec l'appel équivalent à l'API publique de Yuno que vous effectuez **en parallèle** avec l'en-tête `X-Dry-Run: true`.
+
+Yuno exécute ensuite un pipeline de validation automatisé qui évalue la qualité de la requête de l'API publique par rapport à la charge utile du prestataire : champs manquants, structures non conformes, valeurs d'enum erronées, métadonnées non mappées et toute autre incohérence qui ferait échouer le vrai paiement ou le ferait se comporter différemment une fois en production.
+
+### Comment fonctionne la paire {#how-the-pair-works}
+
+1. Votre intégration effectue son appel habituel au prestataire (par exemple Stripe, Adyen, dlocal).
+2. Votre intégration appelle aussi l'endpoint concerné de l'API publique de Yuno (par exemple `POST /v1/payments`) avec l'en-tête **`X-Dry-Run: true`**. Yuno accepte la requête, ne la route vers aucun prestataire et la stocke pour comparaison.
+3. Votre intégration appelle `POST /v1/dry-run/provider-events` avec l'échange brut avec le prestataire (requête, réponse, webhook) qu'elle vient d'effectuer, corrélé au même `merchant_reference`.
+4. Yuno associe les deux enregistrements par `merchant_reference` + `account_id` et exécute le pipeline de validation. Les résultats sont disponibles via le dashboard et via `GET /v1/dry-run/provider-events/{id}` (API de lecture, référence distincte).
+
+Le résultat vous indique si la requête de l'API publique que vous construisez aujourd'hui produirait le même comportement chez le prestataire une fois que Yuno commencera à la router, sans toucher à de l'argent réel en production et sans envoyer de transaction réelle au prestataire via Yuno.
+
+### Quand l'utiliser {#when-to-use-it}
+
+- **Avant le lancement** : certifiez votre intégration de l'API publique par rapport au comportement du prestataire que vous avez déjà en place.
+- **Migrations de prestataire** : vérifiez qu'un nouveau prestataire accepte les champs que Yuno transmet avant de basculer le trafic.
+- **Contrôles de régression** : relancez les dry-runs en CI pour détecter les dérives lorsque votre intégration ou le contrat du prestataire change.
+
+<Note>
+Un appel peut contenir jusqu'à **10** entrées d'événement (REQUEST, RESPONSE et/ou WEBHOOK), toutes liées au même paiement via `merchant_reference`. Consultez les [règles de corrélation](#correlation).
+</Note>
+
+<Note>
+Cet endpoint a un complément : `POST /v1/payments` accepte un en-tête de requête `X-Dry-Run: true` qui indique à Yuno de valider au lieu de router. Les deux volets doivent partager le même `merchant_reference` pour que la validation puisse les associer.
+</Note>
+
+<Note>
+Utilisez `X-Idempotency-Key` pour des nouvelles tentatives sûres. La même clé avec la même charge utile renvoie la réponse d'origine ; la même clé avec une charge utile différente renvoie `409`.
+</Note>
+
+<Warning>
+**Périmètre PCI**
+
+`headers` et `body` sont envoyés **encodés en base64**. Yuno décode le base64 à l'ingestion, applique une expurgation déterministe du PAN, du CVV et des jetons d'authentification, et ne conserve que la forme expurgée. Consultez [PCI Compliance](/fr/docs/security-and-compliance/pci-compliance).
+</Warning>
+
+---
+
+## Corrélation {#correlation}
+
+- `merchant_reference` est toujours obligatoire et identifie de façon unique la commande de votre côté. Yuno l'utilise pour associer l'événement à un paiement de façon asynchrone lorsque `payment_id` n'est pas fourni.
+- `payment_id`, s'il est fourni, est résolu immédiatement. Si l'id est inconnu pour votre compte, la requête renvoie `404 PAYMENT_NOT_FOUND`.
+- `provider_id` + `payment_method_type` identifient en option la surface d'intégration que le dry-run exerce (par exemple `stripe` + `CREDIT_CARD`). S'ils sont omis, Yuno utilise les informations du paiement associé.

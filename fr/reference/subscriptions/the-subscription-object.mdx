@@ -1,0 +1,825 @@
+---
+title: "L'objet abonnement"
+description: "Documente les attributs de l'objet abonnement, y compris les cycles de facturation, la fréquence et le moyen de paiement."
+---
+
+## Attributs {#attributes}
+
+Cet objet représente un abonnement pouvant être associé à un client.
+
+<Note>
+**Champs calculés par Yuno**
+
+`billing_cycles.scheduling_date`, `retries.stopped`, `retries.attempts_made`, `retries.outcome` et `retries.next_retry_at` sont calculés par Yuno à partir de l'état propre de l'abonnement. Ils sont en lecture seule : les envoyer est ignoré sur [Créer un abonnement](/fr/reference/subscriptions/create-subscription) et sur [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), et les valeurs que vous relisez sont toujours celles de Yuno.
+</Note>
+
+<ParamField body="id" type="string">
+  L'identifiant unique de l'abonnement (MAX 64 ; MIN 36).
+
+  Exemple : 7304911d-5df9-429e-8488-ad41abea1a4c
+</ParamField>
+
+<ParamField body="name" type="string">
+  Le nom de l'abonnement (MAX 255 ; MIN 3).
+
+  Exemple : sub_001
+</ParamField>
+
+<ParamField body="description" type="string">
+  La description de l'abonnement (MAX 255 ; MIN 3).
+
+  Exemple : Servicio de streaming
+</ParamField>
+
+<ParamField body="account_id" type="string">
+  L'identifiant unique du compte qui disposera du plan d'abonnement (MAX 64 ; MIN 36).
+
+  Exemple : 2404911d-5df9-429e-8488-ad41abea1a4b
+</ParamField>
+
+<ParamField body="merchant_reference" type="string">
+  Identification du plan d'abonnement (MAX 255 ; MIN 3).
+
+  Exemple : 001_marzo_23
+</ParamField>
+
+<ParamField body="soft_descriptor" type="string">
+  Libellé du relevé affiché sur le relevé bancaire du titulaire de la carte (MAX 255). Lorsqu'il est défini, il est propagé à chaque paiement de renouvellement généré par le moteur d'abonnements. Les limites de longueur et de format varient selon le prestataire ; consultez [Libellé du relevé sur les paiements récurrents](/fr/docs/payment-features/subscriptions/soft-descriptor).
+
+  Exemple : ACME SUBSCRIPTION
+</ParamField>
+
+<ParamField body="country" type="string">
+  Le pays de l'abonnement.
+
+  Exemple : CO
+</ParamField>
+
+<ParamField body="status" type="enum">
+  Statut de l'abonnement.
+
+  Valeurs possibles :
+  - `CREATED` = Statut transitoire tant que le paiement initial n'a pas été traité. Se produit uniquement lorsque l'abonnement est créé avec `initial_payment_validation: true` ; il passe à `ACTIVE` dès que le premier paiement réussit (ou à `CANCELED` s'il échoue et que les nouvelles tentatives sont épuisées).
+  - `ACTIVE` = L'abonnement a été créé avec un client associé et est déjà actif.
+  - `TRIALING` = L'abonnement se trouve dans la phase d'essai initiale d'un plan (voir `plan_id`/`current_phase`). Passe automatiquement à `ACTIVE` à la fin de l'essai : ce changement est notifié par webhook comme tout autre changement de statut.
+  - `PAST_DUE` = Un prélèvement récurrent a échoué et l'abonnement attend d'être régularisé. La facturation continue et l'abonnement peut toujours être annulé ; le prochain prélèvement réussi le ramène à `ACTIVE` (ou à `TRIALING` si la phase d'essai est toujours en cours), et chaque transition est notifiée par webhook. Si le statut n'est pas activé pour votre compte, un prélèvement échoué laisse à la place l'abonnement en `ACTIVE` pendant l'exécution des nouvelles tentatives. Consultez [Nouvelles tentatives](/fr/docs/payment-features/subscriptions/retries).
+  - `PAUSED` = L'abonnement a été mis en pause et peut être réactivé.
+  - `COMPLETED` = L'abonnement est terminé, car il a atteint sa date et son heure de fin.
+  - `CANCELED` = Abonnement annulé. Consultez `cancellation_source` pour savoir ce qui l'a déclenché.
+</ParamField>
+
+<ParamField body="cancellation_source" type="enum">
+  Ce qui a causé l'annulation de l'abonnement. Défini uniquement lorsque l'abonnement atteint `CANCELED` ; `null` sinon.
+
+  Valeurs possibles :
+  - `MERCHANT` = Vous avez annulé l'abonnement, via [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription) ou le dashboard.
+  - `SYSTEM` = Yuno a annulé l'abonnement automatiquement. Cela inclut un abonnement créé avec `initial_payment_validation: true` dont le premier paiement n'a pas réussi.
+  - `PLAN_CHANGE` = L'abonnement a été remplacé dans le cadre d'un [changement de plan](/fr/reference/subscriptions/change-subscription-plan). Un nouvel abonnement poursuit la facturation du client sous le nouveau plan.
+  - `RETRIES_EXHAUSTED` = Les nouvelles tentatives d'un cycle de facturation se sont terminées sans paiement réussi alors que l'abonnement avait `retries.cancel_on_exhausted_retries` défini sur `true`. Consultez [Nouvelles tentatives](/fr/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+  <Note>
+  Considérez ce champ comme ouvert. De nouvelles valeurs peuvent être introduites à mesure que Yuno ajoute des comportements d'annulation : gérez donc une valeur non reconnue avec souplesse plutôt que d'utiliser un switch exhaustif sur la liste ci-dessus. `RETRIES_EXHAUSTED` est l'ajout le plus récent.
+  </Note>
+</ParamField>
+
+<ParamField body="plan_id" type="string">
+  L'identifiant unique du [plan](/fr/reference/plans/the-plan-object) à partir duquel cet abonnement a été créé, le cas échéant (MAX 64 ; MIN 36). Présent uniquement lorsque l'abonnement est lié à un plan ; absent (et non `null`) pour les abonnements créés avec un `amount`/`frequency` bruts au lieu d'un `plan_id`.
+
+  Exemple : 00000000-0000-4000-8000-000000000001
+</ParamField>
+
+<ParamField body="plan_assigned_at" type="Timestamp">
+  Lorsque l'abonnement est lié à un plan, le moment où le plan a été associé : à la création à partir d'un plan, lors d'une migration vers un plan ou lors d'un changement de plan. Présent uniquement sur les abonnements liés à un plan.
+</ParamField>
+
+<ParamField body="previous_subscription_id" type="string">
+  Lorsque cet abonnement a été créé par un [changement de plan](/fr/reference/subscriptions/change-subscription-plan) (passage d'un abonnement existant à un autre plan), il s'agit de l'`id` de l'abonnement qu'il a remplacé. Présent uniquement dans ce cas.
+
+  Un `plan_change` programmé avec [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), qu'il se déclenche plus tard au prochain cycle de facturation ou qu'il soit appliqué `IMMEDIATE`ment dans le même appel, est appliqué à ce même abonnement et ne renseigne jamais ce champ. La réactivation d'un abonnement `CANCELED` ou `COMPLETED` ne le renseigne pas non plus : la réactivation remet le même abonnement dans un statut actif au lieu de créer un successeur.
+</ParamField>
+
+<ParamField body="phases" type="array of objects">
+  Les définitions de phases du plan lié, exactement telles que le plan les déclare. Présent uniquement sur les abonnements liés à un plan dont le plan comporte des phases.
+
+  Il s'agit de l'échelle du plan, pas de celle de cet abonné. Contrairement à `billing_phases`, elle inclut la phase terminale `REGULAR`, et elle est lue depuis le plan plutôt que figée à la création, elle reflète donc le plan tel qu'il est aujourd'hui. Sur la ligne `REGULAR`, `duration`, `frequency` et `amount` valent tous `null` : cette phase dure jusqu'à la fin de l'abonnement et son prix est résolu à partir du plan à chaque facturation.
+
+  Utilisez `billing_phases` pour ce qui sera réellement facturé à cet abonnement, et `phases` pour décrire le plan qui le sous-tend.
+
+  <Expandable title="propriétés">
+    <ParamField body="order" type="int" />
+    <ParamField body="name" type="string" />
+    <ParamField body="type" type="enum">
+      `TRIAL` ou `REGULAR`.
+    </ParamField>
+    <ParamField body="duration" type="object">
+      La durée de la phase, sous forme de `type` et `value`. `null` sur la phase `REGULAR`.
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      La fréquence de facturation de la phase, sous forme de `type` et `value`. `null` sur la phase `REGULAR`.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      Le prix de la phase, sous forme de `currency` et `value`. `null` sur la phase `REGULAR`.
+    </ParamField>
+    <ParamField body="total_payments" type="int">
+      Le nombre de prélèvements couverts par la phase. `null` sur la phase `REGULAR`.
+    </ParamField>
+    <ParamField body="country_prices" type="array of objects">
+      Remplacements du prix de la phase par pays, chacun avec un `country` et un `amount`. Vide lorsque la phase n'en a pas.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_phase" type="enum">
+  Dans quelle phase de l'échelle d'essai du plan lié se trouve actuellement l'abonnement. Présent uniquement sur les abonnements liés à un plan. Absent également lorsque l'abonnement a été créé par un [changement de plan](/fr/reference/subscriptions/change-subscription-plan) avec `skip_trial: true` : cet abonnement est lié à un plan et son plan comporte des phases, mais il n'entre jamais dans l'échelle.
+
+  Valeurs possibles : `TRIAL`, `REGULAR`.
+</ParamField>
+
+<ParamField body="current_phase_end" type="Timestamp">
+  Le moment où la phase indiquée par `current_phase` passe à la suivante : pour un abonnement en essai, le moment où il passe au prix normal. C'est la fin de la dernière période de facturation couverte par la phase, donc sur la dernière période d'un essai elle est égale à `current_period_end`.
+
+  `null` sur les abonnements qui ne sont dans aucune phase : ceux sans plan, et ceux liés à un plan qui ont déjà quitté l'échelle et sont au prix normal du plan.
+
+  Exemple : 2023-03-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_phases" type="array of objects">
+  Les phases TRIAL initiales du plan, figées pour le pays de cet abonné au moment de la création. Présent uniquement sur les abonnements liés à un plan dont le plan comporte des phases. Absent également lorsque l'abonnement a été créé par un [changement de plan](/fr/reference/subscriptions/change-subscription-plan) avec `skip_trial: true` : cet abonnement est lié à un plan et son plan comporte des phases, mais il n'entre jamais dans l'échelle.
+
+  <Warning>**La phase terminale REGULAR n'est jamais incluse ici.** Son prix n'est pas figé à la création : il est résolu à partir du plan à chaque facturation, de sorte que les modifications de prix du plan atteignent les abonnements en cours. Lorsque `current_phase` est `REGULAR`, l'échelle est épuisée et l'abonnement est facturé au prix normal du plan ; il n'y a aucune ligne correspondante dans ce tableau pour cette phase.</Warning>
+
+  <Expandable title="propriétés">
+    <ParamField body="order" type="int" />
+    <ParamField body="type" type="enum">
+      Toujours `TRIAL` : voir la note ci-dessus.
+    </ParamField>
+    <ParamField body="name" type="string">
+      Reprend le `name` obligatoire de la phase elle-même.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      <Expandable title="propriétés">
+        <ParamField body="currency" type="string" />
+        <ParamField body="value" type="number" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      <Expandable title="propriétés">
+        <ParamField body="type" type="enum">
+          `DAY`, `WEEK`, `MONTH` ou `YEAR`.
+        </ParamField>
+        <ParamField body="value" type="int" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="start_cycle" type="int" />
+    <ParamField body="end_cycle" type="int" />
+  </Expandable>
+</ParamField>
+
+<ParamField body="amount" type="object">
+  Spécifie l'objet montant de l'abonnement, avec la valeur et la devise.
+
+  <Expandable title="propriétés">
+    <ParamField body="currency" type="enum">
+      La devise utilisée pour effectuer le paiement (MAX 3 ; MIN 3 ; <a href="/reference/country-reference">ISO 4217</a>).
+
+      Valeurs d'énumération possibles : consultez la <a href="/reference/country-reference">Référence des pays</a>.
+    </ParamField>
+
+    <ParamField body="value" type="number">
+      Le montant du paiement (multiple de 0.0001).
+
+      Exemple : 12100.00
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="frequency" type="object">
+  La fréquence définie pour l'abonnement de paiement. Si elle n'est pas définie, les valeurs par défaut sont MONTH pour le type et 1 pour la valeur.
+
+  <Expandable title="propriétés">
+    <ParamField body="type" type="enum">
+      Le type d'intervalle de l'abonnement dans le temps. S'il n'est pas défini, c'est toujours MONTH par défaut.
+
+      Valeurs d'énumération possibles : `DAY`, `WEEK`, `MONTH` ou `YEAR`.
+
+      Sur un abonnement dont le `payment_method.type` est `PIX_AUTOMATIC`, seuls `WEEK`, `MONTH` et `YEAR` avec `value` égal à `1` sont acceptés : toute autre combinaison est rejetée avec `400 INVALID_PARAMETERS`. Consultez [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#accepted-billing-cadences).
+    </ParamField>
+
+    <ParamField body="value" type="int">
+      La valeur entre chaque intervalle de l'abonnement dans le temps. Si elle n'est pas définie, c'est toujours 1 par défaut.
+
+      Exemple : 1
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="billing_cycles" type="object">
+  Spécifie l'objet billing_cycles.
+
+  <Expandable title="propriétés">
+    <ParamField body="total" type="number">
+      Nombre total de cycles de facturation.
+
+      Exemple : 10
+    </ParamField>
+
+    <ParamField body="current" type="number">
+      Le **prochain** cycle de facturation à prélever, et non le cycle actuellement en cours.
+
+      Les abonnements sont facturés à l'avance : le prélèvement d'un cycle est déclenché au début de la période qu'il couvre, et le compteur avance dès que ce prélèvement est envoyé. Tant que l'abonné se trouve dans la période payée par le cycle N, ce champ indique donc déjà `N + 1`. Le cycle en cours est `current - 1`. Une exception : le compteur s'arrête sur le dernier cycle. Dès que `current` atteint `billing_cycles.total` (ou que `availability.finish_at` est dépassé), l'abonnement est marqué `COMPLETED` et `current` reste figé à `total` pendant toute cette dernière période : le cycle en cours est alors `current`, et non `current - 1`.
+
+      Un abonnement créé avec un essai de deux cycles indique `current: 2` pendant toute la première période d'essai, et `current: 3` pendant la seconde : l'essai est toujours en cours même si `current` a dépassé le nombre de cycles d'essai. `current_period_start` et `current_period_end` indiquent *quand* la période en cours se déroule ; ils n'indiquent pas si l'abonnement est encore en essai. Pour situer l'essai, comparez le cycle en cours (`current - 1`) à `trial_period.billing_cycles` : les abonnements `trial_period` hérités restent `ACTIVE` et n'ont pas de `current_phase` pendant l'essai.
+
+      Comme le compteur avance lorsqu'un prélèvement est envoyé et non lorsqu'il réussit, un cycle échoué ne le fait jamais reculer : `current` a déjà avancé avant l'exécution de la première nouvelle tentative, et il y reste que les nouvelles tentatives aboutissent ou non.
+
+      Le premier cycle est l'autre exception : lorsque `initial_payment_validation` est `true`, son compteur n'avance qu'une fois ce premier prélèvement réussi. Tant que le prélèvement est en attente ou fait l'objet de nouvelles tentatives, `current` reste à `1` ; s'il n'est jamais encaissé, l'abonnement est annulé avec `current` toujours à `1`. À partir du deuxième cycle, la règle de l'envoi s'applique.
+
+      Exemple : 2
+    </ParamField>
+
+    <ParamField body="next_at" type="Timestamp">
+      La date du prochain paiement de l'abonnement. Toujours présente. Lorsque `current_period_end` est renvoyé, il s'agit du même instant.
+
+      Exemple : 2023-02-16T20:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="scheduling_date" type="Timestamp">
+      Le moment où l'instruction de débit est transmise au rail Pix : exactement `next_at` moins quatre jours. Présent uniquement sur les abonnements `PIX_AUTOMATIC` exécutés par Yuno, et uniquement pour les organisations pour lesquelles le délai de programmation de quatre jours est activé ; absent (et non `null`) partout ailleurs. Renvoyé par [Récupérer un abonnement](/fr/reference/subscriptions/retrieve-subscription), dans les éléments de [Lister les abonnements](/fr/reference/subscriptions/list-subscriptions) et dans les payloads de webhook d'abonnement. Consultez [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#the-scheduling-date).
+
+      Exemple : 2026-11-27T00:00:00Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_period_start" type="Timestamp">
+  Le début de la période de facturation en cours : une cadence de facturation avant `current_period_end`. Elle est dérivée du calendrier, pas des paiements, de sorte qu'un abonnement indique sa fenêtre dès sa création, avant toute tentative de prélèvement.
+
+  La cadence utilisée est celle qui a programmé la fenêtre. Dans une phase de plan (un essai, un prix d'introduction, toute phase d'un [plan](/fr/reference/plans/the-plan-object)), il s'agit du pas propre à la phase : un essai de 14 jours indique donc des périodes de 14 jours même si le plan facture mensuellement. Lors du premier cycle après la fin d'une phase, la fenêtre mesure encore la cadence de la phase qui l'a programmée.
+
+  Elle ne tombe jamais avant `availability.start_at` : la première période d'un abonnement commence en même temps que l'abonnement.
+
+  Renvoyé par [Récupérer un abonnement](/fr/reference/subscriptions/retrieve-subscription), par [Lister les abonnements](/fr/reference/subscriptions/list-subscriptions) et dans les payloads de webhook d'abonnement.
+
+  Les abonnements terminaux indiquent leur dernière période de facturation au lieu de passer à `null` : un abonnement `CANCELED` ou `COMPLETED` conserve la dernière fenêtre qu'il avait, de la même façon que `PAUSED` fige sa fenêtre au lieu de la faire avancer. `null`, en même temps que `current_period_end`, uniquement lorsque l'abonnement n'a aucune cadence récurrente. Dans les réponses REST, les clés peuvent être omises complètement au lieu d'être envoyées à `null` : considérez null et absent comme équivalents.
+
+  Exemple : 2023-01-16T20:00:00.912480Z
+</ParamField>
+
+<ParamField body="current_period_end" type="Timestamp">
+  La fin de la période de facturation en cours, qui est aussi le moment où le prochain prélèvement est programmé. Toujours égale à `billing_cycles.next_at`.
+
+  Cette paire décrit la période dans laquelle l'abonnement est **programmé**, pas nécessairement une période payée : si le prélèvement d'un cycle a échoué et que ses nouvelles tentatives sont encore en cours, la fenêtre est déjà passée à la période que ce prélèvement devait ouvrir. Un abonnement `PAUSED` conserve la fenêtre dans laquelle il a été mis en pause au lieu d'avancer, et un abonnement `CANCELED` ou `COMPLETED` conserve sa dernière fenêtre au lieu de l'effacer : dans les deux cas, `current_period_end` peut être bien dans le passé, vérifiez donc `status` avant de la lire comme une date à venir.
+
+  `null` dans les mêmes conditions que `current_period_start` ; les deux sont toujours renvoyés ensemble.
+
+  Exemple : 2023-02-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_date" type="object">
+  [Facultatif] Spécifie l'objet billing_date. Mutuellement exclusif avec l'objet frequency.
+
+  <Expandable title="propriétés">
+    <ParamField body="type" type="string">
+      Le type de billing_date de l'abonnement dans le temps. PREPAID, POSTDATE, DAY. S'il n'est pas défini, la date de création du plan est utilisée par défaut.
+
+      Exemple : DAY
+    </ParamField>
+
+    <ParamField body="day" type="number">
+      Le jour du mois où prélever l'abonnement si le type est défini sur DAY. Toujours 1 par défaut.
+
+      Exemple : 2
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="customer_payer" type="object">
+  Spécifie l'objet customer_payer.
+
+  <Expandable title="propriétés">
+    <ParamField body="id*" type="string">
+      L'identifiant unique du client (MAX 255 ; MIN 3).
+
+      Exemple : 3t04911d-5df9-429e-8488-ad41abea1a2c
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="payment_method" type="object">
+  Spécifie l'objet payment_method.
+
+  <Expandable title="propriétés">
+    <ParamField body="type" type="enum">
+      Type du moyen de paiement.
+
+      Valeurs d'énumération possibles : `CARD`, `PAYPAL_ENROLLMENT`, `PIX_AUTOMATIC`
+
+      `PIX_AUTOMATIC` facture un mandat Pix Automático brésilien, est reconnu sans distinction de casse et n'accepte que les cadences que le mandat peut exprimer : consultez [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico).
+    </ParamField>
+
+    <ParamField body="token" type="string">
+      Le jeton à usage unique du moyen de paiement fourni par le Yuno SDK (MAX 64 ; MIN 36).
+
+      Exemple : 9104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="vaulted_token" type="string">
+      Le jeton enregistré du moyen de paiement stocké (MAX : 64 ; MIN : 36).
+
+      Exemple : 6104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="card" type="object">
+      Spécifie l'objet card.
+
+      <Expandable title="propriétés">
+        <ParamField body="verify" type="boolean">
+          Avec amount = 0 et verify = true, vous pouvez vérifier la carte de l'utilisateur sans autoriser de montant réel.
+
+          Valeurs possibles : `true` ou `false`.
+        </ParamField>
+
+        <ParamField body="card_data" type="object">
+          Spécifie l'objet card_data.
+
+          <Expandable title="propriétés">
+            <ParamField body="number" type="string">
+              Numéro de la carte sans aucun séparateur (MAX 19 ; MIN 8) - disponible uniquement pour les commerçants certifiés PCI.
+
+              Exemple : 4507990000000010
+            </ParamField>
+
+            <ParamField body="expiration_month" type="number">
+              Mois d'expiration de la carte - MM (MAX 2 ; MIN 2) - disponible uniquement pour les commerçants certifiés PCI.
+
+              Exemple : 10
+            </ParamField>
+
+            <ParamField body="expiration_year" type="number">
+              Année d'expiration de la carte - YYYY (MAX 4 ; MIN 4) - disponible uniquement pour les commerçants certifiés PCI.
+
+              Exemple : 2025
+            </ParamField>
+
+            <ParamField body="security_code" type="number">
+              Code de sécurité de la carte (MAX 4 ; MIN 3) - disponible uniquement pour les commerçants certifiés PCI.
+
+              Exemple : 123
+            </ParamField>
+
+            <ParamField body="holder_name" type="string">
+              Nom complet du titulaire de la carte tel qu'il figure sur la carte (MAX 26 ; MIN 2) - disponible uniquement pour les commerçants certifiés PCI.
+
+              Exemple : JOHN DOE
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="trial_period" type="object">
+  Spécifie l'objet trial_period.
+
+  <Expandable title="propriétés">
+    <ParamField body="billing_cycles" type="number">
+      Nombre total de cycles de facturation auxquels le free_trial doit s'appliquer.
+
+      Exemple : 1
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Montant à déduire pour la période d'essai.
+
+      <Expandable title="propriétés">
+        <ParamField body="currency" type="string">
+          La devise utilisée pour la période d'essai. (ISO 4217 MAX 3 ; MIN 3).
+
+          Exemple : COP
+        </ParamField>
+
+        <ParamField body="value" type="number">
+          La valeur du montant de la période d'essai (multiple de 0.0001).
+
+          Exemple : 10
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="availability" type="object">
+  Spécifie l'objet availability. Les dates auxquelles l'abonnement sera disponible. Si null, la date de début est le jour de la création et il n'a pas de date de fin.
+
+  <Expandable title="propriétés">
+    <ParamField body="start_at" type="Timestamp">
+      La date de début à partir de laquelle l'abonnement sera disponible.
+
+      Exemple : 2024-01-16T00:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="finish_at" type="Timestamp">
+      La date de fin jusqu'à laquelle l'abonnement sera disponible.
+
+      Exemple : 2024-05-26T20:00:00.786342Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="retries" type="object">
+  Spécifie l'objet retries. Indique si nous devons effectuer de nouvelles tentatives sur les transactions refusées dans Yuno et le montant si nécessaire.
+
+  <Expandable title="propriétés">
+    <ParamField body="retry_on_decline" type="bool">
+      Indique si un paiement doit être retenté ou non après un premier refus. False par défaut.
+
+      Exemple : true
+    </ParamField>
+
+    <ParamField body="amount" type="number">
+      Le nombre de nouvelles tentatives dont disposera le plan d'abonnement jusqu'à son terme. Le maximum est égal à la longueur du calendrier de nouvelles tentatives configuré dans votre environnement (6 en production). Une valeur supérieure au plafond est rejetée avec `400` (`Max retries attempts exceeded`). Max : 6
+
+      Exemple : 4
+    </ParamField>
+
+    <ParamField body="strategy" type="string">
+      Comment le moment de chaque nouvelle tentative est décidé. L'une des valeurs suivantes :
+
+      - `DEFAULT` : le calendrier de nouvelles tentatives fixe.
+      - `SMART` : un calendrier de nouvelles tentatives basé sur le machine learning, appliqué à partir de la deuxième nouvelle tentative. Disponible pour tous les comptes.
+      - `CUSTOM_SCHEDULE` : le tableau `schedule` par tentative que vous fournissez.
+
+      Considérez ce champ comme ouvert. De nouvelles valeurs peuvent être introduites à mesure que Yuno ajoute des comportements de nouvelles tentatives : gérez donc une valeur non reconnue avec souplesse plutôt que d'utiliser un switch exhaustif sur la liste ci-dessus. `SMART` est l'ajout le plus récent.
+
+      Exemple : `SMART`
+    </ParamField>
+
+    <ParamField body="stop_on_hard_decline" type="bool">
+      Lorsque true et qu'un refus définitif est détecté, les nouvelles tentatives s'arrêtent pour le cycle de facturation en cours uniquement. Seul, l'abonnement reste ACTIVE et la facturation passe au cycle suivant. Si `cancel_on_exhausted_retries` est aussi true, l'abonnement est annulé à la place.
+
+      Exemple : true
+    </ParamField>
+
+    <ParamField body="cancel_on_exhausted_retries" type="bool">
+      Lorsque true, l'abonnement est annulé dès que les nouvelles tentatives d'un cycle de facturation se terminent sans paiement réussi, au lieu de passer au cycle suivant. `cancellation_source` est défini sur `RETRIES_EXHAUSTED` et un seul webhook `SUBSCRIPTION.CANCEL` est émis. False par défaut. Création uniquement : il ne peut pas être modifié par la suite, [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription) rejette une valeur différente avec `400`. L'annulation elle-même est définitive : consultez [Nouvelles tentatives](/fr/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+      Exemple : true
+    </ParamField>
+
+    <ParamField body="stopped" type="bool">
+      Indique si les nouvelles tentatives du cycle en cours se sont arrêtées. Présent uniquement tant que l'abonnement est `PAST_DUE` ou a un `cancel_scheduled` en attente ; omis sinon.
+
+      <Note>
+        La question de savoir si ce champ (ainsi que `attempts_made`, `outcome` et `next_retry_at` ci-dessous) continue d'indiquer l'instantané des nouvelles tentatives du dernier cycle une fois l'abonnement `CANCELED`, ou s'il est omis à ce moment, est en attente de confirmation par le produit : vérifiez sur une réponse réelle avant de vous y fier.
+      </Note>
+    </ParamField>
+
+    <ParamField body="attempts_made" type="int">
+      Nouvelles tentatives effectuées jusqu'à présent pour le cycle en cours. Présent uniquement tant que l'abonnement est `PAST_DUE` ou a un `cancel_scheduled` en attente ; omis sinon.
+    </ParamField>
+
+    <ParamField body="outcome" type="enum">
+      Comment les nouvelles tentatives du cycle en cours se sont résolues. L'une des valeurs `RECOVERED`, `EXHAUSTED` ou `ABANDONED` (nouvelles tentatives arrêtées par une annulation avant d'être épuisées d'elles-mêmes). Présent uniquement tant que l'abonnement est `PAST_DUE` ou a un `cancel_scheduled` en attente ; omis sinon.
+    </ParamField>
+
+    <ParamField body="next_retry_at" type="Timestamp">
+      Le moment où la prochaine nouvelle tentative est programmée. Présent uniquement tant que l'abonnement est `PAST_DUE` avec des nouvelles tentatives encore en cours ; omis sinon.
+    </ParamField>
+
+    <ParamField body="profile" type="enum">
+      L'échelle de nouvelles tentatives fixe que l'abonnement suit à la place du calendrier configurable. Toujours `PIX_AUTOMATIC`. Présent uniquement sur les abonnements `PIX_AUTOMATIC` exécutés par Yuno ; absent (et non `null`) pour tous les autres moyens de paiement, ainsi que `max_attempts`, `min_gap_hours` et `until` ci-dessous. Consultez [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder).
+    </ParamField>
+
+    <ParamField body="max_attempts" type="int">
+      Le nombre de nouvelles tentatives exécutées par l'échelle Pix. Toujours `3`, ce qui correspond à l'`amount` indiqué pour ces abonnements.
+    </ParamField>
+
+    <ParamField body="min_gap_hours" type="int">
+      Toujours `24` : l'écart entre les **dates de débit** de l'échelle, et non entre les tentatives d'envoi. Les dates de débit de l'échelle sont `D`, `D+1`, `D+2` et `D+3` ; lorsqu'un débit est refusé de façon synchrone, l'instruction suivante peut être envoyée quelques instants plus tard, comparez donc les dates de débit plutôt que les heures d'envoi.
+    </ParamField>
+
+    <ParamField body="until" type="Timestamp">
+      Le moment où l'échelle s'arrête : `billing_cycles.next_at` plus 7 jours. Elle suit le cycle, elle se déplace donc avec `next_at` à chaque renouvellement.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="cancel_scheduled" type="object">
+  L'annulation programmée pour cet abonnement, ou `null` lorsqu'aucune n'est en attente. Programmez-en une avec le bloc `schedule` sur `POST /v1/subscriptions/{id}/cancel` ; annulez-la avec `"schedule": null`. Consultez [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription).
+
+  <Expandable title="propriétés">
+    <ParamField body="mode" type="enum">
+      `AFTER_CYCLES` ou `AT_DATE`, selon celui de `after_cycles`/`at` qui a été envoyé lors de la création de la programmation.
+    </ParamField>
+
+    <ParamField body="after_cycles" type="int">
+      Le nombre de cycles de facturation demandés, lorsque `mode` est `AFTER_CYCLES`. `null` lorsque `mode` est `AT_DATE`.
+    </ParamField>
+
+    <ParamField body="at" type="Timestamp">
+      La date et l'heure résolues auxquelles l'annulation se déclenchera.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      Le moment où l'annulation a été programmée.
+    </ParamField>
+
+    <ParamField body="past_due_behavior" type="enum">
+      `EXHAUST_RETRIES` (par défaut) ou `SKIP_RETRIES` : ce que fait la programmation si l'abonnement est `PAST_DUE` au moment où elle se déclencherait. Consultez [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running).
+
+      <Note>
+        Cet écho est en attente de confirmation par le produit en tant que contrat externe stable : consultez la note de [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running).
+      </Note>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund_rule" type="object">
+  La règle permanente utilisée pour calculer un remboursement `CUSTOM` à l'annulation lorsque la requête d'annulation ne contient pas de `refund_amount`. Omise (et non `null`) lorsqu'aucune règle n'est configurée. Définissez-la sur [Créer un abonnement](/fr/reference/subscriptions/create-subscription#setting-a-refund-rule) ou [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription#setting-a-refund-rule) ; envoyez `"refund_rule": null` lors de la mise à jour pour l'effacer. Disponible pour les organisations qui l'ont activée ; contactez Yuno. Consultez [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#custom) pour son utilisation.
+
+  <Expandable title="propriétés">
+    <ParamField body="type" type="enum">
+      `PERCENT` ou `FIXED`. Les deux sont exclusifs : une règle `PERCENT` ne contient que `percent`, une règle `FIXED` que `amount`.
+    </ParamField>
+
+    <ParamField body="percent" type="decimal">
+      La part du montant prélevé à rembourser, entre `0` et `100`, lorsque `type` est `PERCENT`. Appliquée à ce que le cycle a réellement prélevé, elle n'a donc pas besoin de devise propre.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Le montant fixe à rembourser lorsque `type` est `FIXED`, sous forme de `value` et `currency`. Sa devise doit être égale à celle de l'abonnement : une requête qui mettrait les deux en désaccord est rejetée avec `REFUND_RULE_CURRENCY_MISMATCH`, y compris une mise à jour qui change la devise de l'abonnement alors qu'une règle `FIXED` dans l'ancienne devise est encore enregistrée.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="pause_until" type="Timestamp">
+  Le moment où un abonnement en pause reprendra de lui-même. Présent uniquement tant que `status` est `PAUSED` et qu'une durée a été indiquée lors de la pause ; omis (et non `null`) pour une pause sans limite et pour tous les autres statuts. Défini avec `pause_cycles` ou `pause_until` sur [Mettre un abonnement en pause](/fr/reference/subscriptions/pause-subscription#pause-for-a-set-time) : une durée donnée en cycles est résolue en un instant une seule fois, au moment de la pause, et indiquée ici à chaque lecture ultérieure.
+</ParamField>
+
+<ParamField body="unpaid_cycle" type="object">
+  Le cycle de facturation en cours, lorsqu'il est `PAST_DUE` et n'a pas été réglé. Omis (et non `null`) pour tous les autres états.
+
+  <Note>
+    La question de savoir si ce champ continue d'indiquer le cycle non réglé une fois l'abonnement `CANCELED`, ou s'il est omis à ce moment, est en attente de confirmation par le produit : vérifiez sur une réponse réelle avant de vous y fier.
+  </Note>
+
+  <Expandable title="propriétés">
+    <ParamField body="cycle_number" type="int">
+      Le cycle de facturation impayé, correspondant à `billing_cycles.current` au moment du calcul.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Le montant dû pour le cycle impayé. Même forme que l'`amount` au niveau de l'abonnement.
+    </ParamField>
+
+    <ParamField body="attempts" type="int">
+      Nombre total de tentatives de prélèvement effectuées jusqu'à présent pour ce cycle, y compris la tentative initiale.
+    </ParamField>
+
+    <ParamField body="last_failure_code" type="string">
+      Le code de refus/échec de la tentative la plus récente. `null` s'il n'est pas disponible.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund" type="object">
+  Le devis de remboursement de la dernière annulation immédiate, ou `null`/omis lorsqu'aucun n'a jamais été
+  calculé. Demandé avec le mode `refund` sur `POST /v1/subscriptions/{id}/cancel` : consultez
+  [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#refund-on-immediate-cancel).
+  Une fois calculé, il persiste et continue d'apparaître à chaque lecture ultérieure de l'abonnement.
+
+  <Expandable title="propriétés">
+    <ParamField body="mode" type="enum">
+      `PRORATED`, `FULL` ou `CUSTOM` : reprend ce qui a été demandé.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Le montant du remboursement calculé (ou repris pour `CUSTOM`). Même forme que l'`amount`
+      au niveau de l'abonnement.
+    </ParamField>
+
+    <ParamField body="unused_days" type="int">
+      Jours du cycle de facturation considérés comme inutilisés. Pour `FULL`, égal à `period_days` : tout le
+      cycle compte comme inutilisé.
+    </ParamField>
+
+    <ParamField body="period_days" type="int">
+      La durée totale du cycle de facturation en jours.
+    </ParamField>
+
+    <ParamField body="basis" type="object">
+      Ce par rapport à quoi le remboursement a été calculé.
+
+      <Expandable title="propriétés">
+        <ParamField body="billing_cycle" type="int">
+          Le cycle de facturation par rapport auquel le remboursement a été calculé.
+        </ParamField>
+
+        <ParamField body="charged_amount" type="object">
+          Le montant réellement prélevé pour ce cycle : le plafond du remboursement.
+        </ParamField>
+
+        <ParamField body="payment_id" type="string">
+          L'id propre du paiement capturé. `null` pour un devis de phase à `$0` sans paiement à
+          référencer.
+        </ParamField>
+
+        <ParamField body="charged_at" type="Timestamp">
+          Le moment où ce paiement a été capturé. `null` pour un devis de phase à `$0` sans paiement à
+          référencer.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+
+    <ParamField body="execution" type="string">
+      Toujours `"MERCHANT"` : Yuno calcule le devis, vous exécutez le remboursement.
+    </ParamField>
+
+    <ParamField body="quoted_at" type="Timestamp">
+      Le moment où ce devis a été calculé.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="initial_payment_validation" type="bool">
+  Indicateur précisant si l'abonnement doit attendre le premier paiement pour continuer. False par défaut.
+
+  Exemple : false
+</ParamField>
+
+<ParamField body="pending_plan_change" type="object">
+  Le changement de plan programmé pour le prochain cycle de facturation, ou `null` lorsqu'aucun n'est en attente. Programmez-en un avec le bloc `plan_change` sur `PATCH /v1/subscriptions/{id}` ; annulez-le avec `"plan_change": null`.
+
+  Un changement programmé est appliqué à ce même abonnement : aucun nouvel abonnement n'est créé, et ni `previous_subscription_id` ni `cancellation_source: PLAN_CHANGE` ne sont renseignés.
+
+  <Expandable title="propriétés">
+    <ParamField body="plan_id" type="string">
+      L'identifiant du plan cible.
+    </ParamField>
+
+    <ParamField body="plan_name" type="string">
+      Le nom du plan cible.
+    </ParamField>
+
+    <ParamField body="direction" type="string">
+      `UPGRADE` ou `DOWNGRADE`. Une fréquence de facturation plus longue est une montée en gamme ; à fréquence égale, un prix résolu plus élevé est une montée en gamme. À titre informatif uniquement.
+    </ParamField>
+
+    <ParamField body="effective" type="string">
+      Quand le changement s'applique. Toujours `NEXT_BILLING_CYCLE` : seuls les changements programmés apparaissent ici. Un changement de plan `IMMEDIATE` (consultez [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription)) est appliqué sur place et ne devient jamais en attente.
+    </ParamField>
+
+    <ParamField body="phases_behavior" type="string">
+      Ce qui se passe lorsque le plan cible comporte des phases. `START_FROM_REGULAR` (par défaut) entre directement dans la phase normale ; `HONOR_PHASES` entre par le calendrier de phases du plan cible, ce qui définit `status` sur `TRIALING`, `current_phase` sur `TRIAL` et repeuple `billing_phases`.
+    </ParamField>
+
+    <ParamField body="applies_at" type="Timestamp">
+      L'événement de facturation à partir duquel le changement prendra effet : la prochaine date de facturation de l'abonnement.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      Le moment où le changement a été programmé.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="metadata" type="array of objects">
+  Spécifie le tableau metadata.
+
+  <Expandable title="propriétés">
+    <ParamField body="key" type="string">
+      Cette valeur sert de nom ou d'identifiant pour les métadonnées. Utilisez un terme descriptif. (MAX 48 ; MIN 1).
+
+      Exemple : sub_ext_id
+    </ParamField>
+
+    <ParamField body="value" type="string">
+      L'information que vous souhaitez stocker dans les métadonnées. (MAX 512 ; MIN 1).
+
+      Exemple : AA001
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="subscription_agreement_id" type="string">
+  Lie cet abonnement au paiement initial créé avec le même ID d'accord. Utilisé pour le suivi, le rapprochement et la gestion des rétrofacturations (MAX 255).
+
+  La valeur doit correspondre exactement au `subscription_agreement_id` envoyé dans `payment_method.detail.card.stored_credentials.subscription_agreement_id` sur le paiement d'origine (`payment_method.detail.wallet.stored_credentials.subscription_agreement_id` lorsque le paiement d'origine est un CIT de portefeuille).
+
+  Exemple : sa_6af2dfcd-44c0-4f16-a331-8bed3ed9c9fa
+</ParamField>
+
+<ParamField body="payments" type="Array of strings">
+  Spécifie le tableau payments.
+
+  <Note>
+    Ce tableau est actuellement toujours vide dans les payloads de webhook. Abonnez-vous aux webhooks `payment.*` pour suivre les prélèvements. Pour l'historique complet des prélèvements de l'abonnement (montants, prestataire, contexte de phase), utilisez [Lister les paiements d'un abonnement](/fr/reference/subscriptions/list-subscription-payments) au lieu de ce champ.
+  </Note>
+
+  Exemple : ["5104911d-5df9-229e-8468-bd41abea1a4s"]
+</ParamField>
+
+<ParamField body="renewal_notification_days" type="int">
+  Nombre de jours avant la prochaine date de facturation auquel le webhook `subscription.close_to_renewal` est envoyé. `null` signifie qu'aucune notification de renouvellement n'est envoyée pour cet abonnement.
+
+  Exemple : 3
+</ParamField>
+
+<ParamField body="reason" type="string">
+  Motif libre du statut actuel de l'abonnement, lorsqu'il a été enregistré. `null` pour les abonnements dont le statut a changé sans motif, 255 caractères au maximum.
+
+  Défini avec le champ `reason` propre à l'abonnement sur [Créer un abonnement](/fr/reference/subscriptions/create-subscription), [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), [Mettre un abonnement en pause](/fr/reference/subscriptions/pause-subscription) et [Reprendre un abonnement](/fr/reference/subscriptions/resume-subscription) : chacun écrit son propre `reason`, un motif ultérieur écrase donc un motif antérieur. La réactivation d'un abonnement `CANCELED` ou `COMPLETED` le remet à `null`.
+
+  Exemple : "merchant request"
+</ParamField>
+
+<ParamField body="cancellation_time" type="Timestamp">
+  Le moment où l'abonnement a été annulé (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Défini uniquement lorsque l'abonnement atteint `CANCELED` ; `null` sinon. Consultez `cancellation_source` pour savoir ce qui l'a déclenchée.
+
+  Exemple : 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="ending_time" type="Timestamp">
+  Le moment où l'abonnement s'est terminé ou a expiré (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Défini uniquement lorsque l'abonnement atteint `COMPLETED` ; `null` sinon.
+
+  Exemple : 2024-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="created_at" type="Timestamp">
+  Date et heure de création de l'abonnement (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27 ; MIN 27).
+
+  Exemple : 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="updated_at" type="Timestamp">
+  Date et heure de la dernière mise à jour de l'abonnement (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27 ; MIN 27).
+
+  Exemple : 2023-12-16T21:00:54.786342Z
+</ParamField>
+
+<ParamField body="additional_data" type="object">
+  Spécifie l'objet additional_data. Cet objet n'est pas obligatoire. Toutefois, si vous envoyez ces informations, l'expérience de paiement de votre utilisateur sera améliorée.
+
+  <Expandable title="propriétés">
+    <ParamField body="order" type="object">
+      Spécifie l'objet order.
+
+      <Expandable title="propriétés">
+        <ParamField body="items" type="array of object">
+          Spécifie l'objet items.
+
+          <Expandable title="propriétés">
+            <ParamField body="id" type="string">
+              L'identifiant unique de l'article (MAX 255 ; MIN 3).
+
+              Exemple : 3214
+            </ParamField>
+
+            <ParamField body="name" type="string">
+              Le nom de l'article (MAX 255 ; MIN 3).
+
+              Exemple : iPhone 12 Pro Max
+            </ParamField>
+
+            <ParamField body="quantity" type="int">
+              La quantité de l'article (MAX 999 ; MIN 1).
+
+              Exemple : 1
+            </ParamField>
+
+            <ParamField body="unit_amount" type="float">
+              Le montant unitaire de l'article (multiple de 0.0001).
+
+              Exemple : 550
+            </ParamField>
+
+            <ParamField body="category" type="string">
+              La catégorie de l'article (MAX 255 ; MIN 3).
+
+              Valeurs possibles : consultez la <a href="/fr/reference/items-category-list">Liste des catégories d'articles</a>.
+            </ParamField>
+
+            <ParamField body="brand" type="string">
+              La marque de l'article (MAX 255 ; MIN 3).
+
+              Exemple : Apple
+            </ParamField>
+
+            <ParamField body="sku_code" type="string">
+              Le code d'unité de gestion de stock (SKU) de l'article (MAX 255 ; MIN 3).
+
+              Exemple : A2342
+            </ParamField>
+
+            <ParamField body="manufacture_part_number" type="string">
+              Le numéro de pièce du fabricant de l'article (MAX 255 ; MIN 3).
+
+              Exemple : 345621234
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>

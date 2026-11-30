@@ -1,0 +1,69 @@
+---
+title: "Statut de l'abonnement"
+description: "Explique les statuts du cycle de vie d'un abonnement : created, active, trialing, past due, paused, completed, canceled et error."
+---
+
+Yuno vous permet de gérer le statut des abonnements directement via l'API, sans site web ni application supplémentaire. Vous pouvez créer, mettre en pause, reprendre et annuler des abonnements.
+
+## Flux de travail {#workflow}
+
+Dans le flux de travail suivant, vous trouverez les différents statuts d'abonnement et la façon dont ils peuvent être mis à jour.
+
+<Frame>
+  <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Cycle de vie de l'abonnement : CREATED vers TRIALING ou ACTIVE, avec PAUSED, PAST_DUE, COMPLETED et CANCELED, plus un état transversal ERROR" />
+</Frame>
+
+Un abonnement en période d'essai se comporte comme un abonnement actif : il peut être mis en pause, il passe à `PAST_DUE` lorsqu'un prélèvement échoue et revient à `TRIALING` lorsqu'un prélèvement ultérieur réussit. Tout statut non terminal peut être annulé, et un abonnement créé avec `initial_payment_validation: true` passe directement de `CREATED` à `CANCELED` si le premier paiement échoue.
+
+## Statut de l'abonnement {#subscription-status}
+
+Les abonnements peuvent avoir les statuts décrits dans le tableau ci-dessous.
+
+| Statut      | Description                                                                                                                                                                                                        |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CREATED`   | Statut transitoire tant que le paiement initial n'a pas été traité. Se produit uniquement lorsque l'abonnement est créé avec `initial_payment_validation: true`.                                                    |
+| `ACTIVE`    | L'abonnement a été créé avec un client associé et est déjà actif.                                                                                                                                                  |
+| `TRIALING`  | L'abonnement se trouve dans la phase d'essai initiale d'un plan. Passe automatiquement à `ACTIVE` à la fin de l'essai.                                                                                            |
+| `PAST_DUE`  | Un prélèvement récurrent a échoué et l'abonnement attend d'être régularisé. La facturation continue : le prochain prélèvement réussi le ramène à `ACTIVE`, ou à `TRIALING` si la phase d'essai est toujours en cours. Consultez [Nouvelles tentatives](/fr/docs/payment-features/subscriptions/retries), ou [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder) pour l'échelle fixe sur laquelle un abonnement `PIX_AUTOMATIC` se régularise à la place. |
+| `PAUSED`    | L'abonnement a été mis en pause et peut être réactivé.                                                                                                                                                             |
+| `COMPLETED` | L'abonnement est terminé, car il a atteint sa date et son heure de fin.                                                                                                                                            |
+| `CANCELED`  | Abonnement annulé. Consultez `cancellation_source` pour savoir ce qui l'a déclenché.                                                                                                                              |
+| `ERROR`     | Une erreur s'est produite pendant le processus.                                                                                                                                                                    |
+
+<Note>
+  Si vos abonnements n'entrent jamais en `PAST_DUE`, le statut n'est pas encore activé pour votre compte : un
+  prélèvement récurrent échoué laisse l'abonnement en `ACTIVE` pendant l'exécution des nouvelles tentatives. Contactez
+  votre représentant Yuno pour le faire activer.
+</Note>
+
+## Matrice des transitions de statut {#status-transition-matrix}
+
+Chaque cellule indique ce qui fait passer un abonnement du statut de la ligne au statut de la colonne. N/A signifie que la transition n'existe pas. La facturation ne quitte jamais `COMPLETED` ou `CANCELED` d'elle-même : la seule façon d'en sortir est un appel explicite à [Réactiver un abonnement](/fr/reference/subscriptions/reactivate-subscription).
+
+|  De \ Vers   | `TRIALING` | `ACTIVE` | `PAST_DUE` | `PAUSED` | `COMPLETED` | `CANCELED` |
+| ------------ | ---------- | -------- | ---------- | -------- | ----------- | ---------- |
+| `CREATED`    | Premier paiement confirmé et le plan commence par une phase d'essai | Premier paiement confirmé | N/A | N/A | N/A | Le premier paiement échoue avec `initial_payment_validation`, ou l'abonnement est annulé |
+| `TRIALING`   | N/A | La phase d'essai se termine | Un prélèvement récurrent échoue¹ | L'abonnement est mis en pause | `billing_cycles.total` est atteint ou la fenêtre de disponibilité se termine | Annulé par vous, par une annulation du plan, ou par `retries.cancel_on_exhausted_retries` |
+| `ACTIVE`     | Un [changement de plan](/fr/reference/subscriptions/change-subscription-plan) intervient pendant une phase d'essai | N/A | Un prélèvement récurrent échoue¹ | L'abonnement est mis en pause | `billing_cycles.total` est atteint ou la fenêtre de disponibilité se termine | Annulé par vous, par une annulation du plan, ou par `retries.cancel_on_exhausted_retries` |
+| `PAST_DUE`   | Un prélèvement ultérieur réussit alors que la phase d'essai est toujours en cours | Un prélèvement ultérieur réussit | N/A | N/A | La fenêtre de disponibilité se termine | Annulé par vous, ou les nouvelles tentatives se terminent sans paiement réussi et `retries.cancel_on_exhausted_retries` est `true` |
+| `PAUSED`     | Repris alors que la phase d'essai est toujours en cours | Repris après la phase d'essai | N/A | N/A | N/A | L'abonnement est annulé |
+| `COMPLETED`  | [Réactivé](/fr/reference/subscriptions/reactivate-subscription) alors qu'une phase d'essai couvre le cycle | [Réactivé](/fr/reference/subscriptions/reactivate-subscription), tant qu'il reste des cycles de facturation | N/A | N/A | N/A | N/A |
+| `CANCELED`   | [Réactivé](/fr/reference/subscriptions/reactivate-subscription) alors qu'une phase d'essai couvre le cycle | [Réactivé](/fr/reference/subscriptions/reactivate-subscription) | N/A | N/A | N/A | N/A |
+
+¹ Uniquement lorsque `PAST_DUE` est activé pour le compte ; sinon l'abonnement reste dans son statut actuel pendant l'exécution des nouvelles tentatives.
+
+<Note>
+  `ERROR` se situe en dehors de ce flux : il est réservé aux échecs de traitement et ne fait pas partie du
+  cycle de vie normal décrit ci-dessus.
+</Note>
+
+## Annuler un abonnement {#canceling-a-subscription}
+
+Vous pouvez annuler un abonnement en `CREATED`, `ACTIVE`, `TRIALING`, `PAST_DUE` et `PAUSED`, à la fois
+via [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription) et depuis le dashboard.
+`COMPLETED` et `CANCELED` ne peuvent pas être annulés : cela renvoie `400 INVALID_STATE`, ce que renvoie aussi
+une deuxième annulation d'un abonnement déjà annulé. L'un comme l'autre peut être remis à
+`ACTIVE` avec [Réactiver un abonnement](/fr/reference/subscriptions/reactivate-subscription).
+
+Le même endpoint peut aussi programmer l'annulation à une date ou un cycle de facturation futur au lieu de
+l'appliquer immédiatement, voir [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead).

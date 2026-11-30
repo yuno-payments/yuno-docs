@@ -1,0 +1,73 @@
+---
+title: "Reprendre un abonnement"
+openapi: "/openapi/subscriptions/resume-subscription.json POST /subscriptions/{subscription_id}/resume"
+description: "Réactive un abonnement en pause, en le remettant dans le statut sous lequel il était facturé."
+---
+
+L'appel de cet endpoint réactive un abonnement. Il fait repasser un abonnement dont le `status` est PAUSED au statut sous lequel il était facturé : `ACTIVE`, ou `TRIALING` s'il se trouve encore dans une phase d'essai.
+
+Vous pouvez aussi envoyer `reason`, une chaîne libre facultative de 255 caractères au maximum, stockée dans le champ `reason` de l'abonnement. Elle écrase le `reason` enregistré par une pause précédente.
+
+<Note>
+**Choisir ce qui arrive à la date de facturation**
+
+`billing_cycle_behavior` est un champ facultatif de cet appel. Il détermine ce qui arrive à l'ancre de facturation, c'est-à-dire la date dans `billing_cycles.next_at`, lorsque l'abonnement reprend :
+
+- `KEEP` : la date de facturation d'origine est conservée. Si elle est arrivée à échéance pendant la pause, elle avance par périodes de facturation entières jusqu'à être dans le futur.
+- `RESTART` : le cycle est ré-ancré au moment de la reprise, plus la fréquence de l'abonnement.
+
+Omettre le champ applique le `billing_cycle_behavior` enregistré lors de la pause, qu'il y ait été défini explicitement ou enregistré comme `KEEP` par défaut. Une valeur explicite dans cet appel l'emporte toujours sur celle enregistrée par la pause. Un abonnement mis en pause avant l'activation de cette fonctionnalité pour votre organisation n'a rien d'enregistré, et une reprise sans corps sur l'un d'eux conserve le comportement par défaut préexistant : une date de facturation encore dans le futur n'est pas modifiée, et une date déjà passée avance d'une période de facturation à partir de la reprise.
+
+Aucun prélèvement n'est émis pendant l'appel, quelle que soit la valeur. `billing_cycle_behavior` est en **écriture seule** : il est accepté dans la requête et n'est jamais renvoyé dans aucune réponse.
+</Note>
+
+<Note>
+**Disponibilité**
+
+`billing_cycle_behavior` est disponible pour les organisations qui y ont accès ; contactez Yuno. Pour une organisation qui n'y a pas encore accès, l'envoi du champ renvoie `400` : `"billing_cycle_behavior is not enabled for this organization."`
+</Note>
+
+### Comparaison de KEEP et RESTART {#keep-and-restart-compared}
+
+Un abonnement avec une ancre de facturation future est repris avec chaque valeur :
+
+<CodeGroup>
+```json KEEP
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged (the anchor already in the future is kept)
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the resume instant plus one month
+// frequency.monthly_billing_day -> stamped to the day of the resume
+```
+</CodeGroup>
+
+Par exemple, reprendre un abonnement mensuel le 15 avec `RESTART` déplace `billing_cycles.next_at` d'un mois et inscrit `frequency.monthly_billing_day` à `15`, à la fois sur la chaîne engine-direct et sur la chaîne commerçant. Un abonnement qui déclare déjà un `monthly_billing_day` le conserve : `RESTART` ré-ancre la date mais ne déplace pas le jour sur lequel elle tombe.
+
+<Note>
+**RESTART et le jour de facturation mensuel**
+
+Sur un abonnement mensuel créé sans `frequency.monthly_billing_day` explicite, `RESTART` définit ce champ au jour du redémarrage, et chaque renouvellement futur le lit. Un abonnement qui déclare déjà un jour de facturation le conserve : la date ne se déplace pas vers le jour du redémarrage, seule l'heure est ré-ancrée. `frequency.monthly_billing_day` est renvoyé dans l'objet abonnement, la valeur sur laquelle un redémarrage s'est fixé peut donc être relue dans n'importe quelle réponse d'abonnement.
+
+La même règle s'applique à un `RESTART` sur [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription) : c'est une seule règle, sur les deux endpoints.
+</Note>
+
+Le webhook `subscription.resume` est émis une seule fois, avec `resume_reason: MERCHANT` pour une reprise que vous appelez vous-même.
+
+### Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` n'est ni `KEEP` ni `RESTART` : `"billing_cycle_behavior must be one of KEEP, RESTART."` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` n'est ni `KEEP` ni `RESTART`, détecté au niveau du gateway : `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `BAD_REQUEST` | L'organisation n'a pas accès à `billing_cycle_behavior` et il est envoyé : `"billing_cycle_behavior is not enabled for this organization."` |
+| `400` | `INVALID_STATE` | L'abonnement n'est pas `PAUSED`. |
+| `400` | `INVALID_DATE` | `availability.finish_at` est déjà passé. |
+
+</div>

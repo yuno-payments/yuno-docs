@@ -1,0 +1,96 @@
+---
+title: "Générer un cryptogramme de jeton réseau"
+openapi: "/openapi/network-tokens/generate-network-token-cryptogram.json POST /network-tokens/cryptograms"
+description: "Génère un nouveau cryptogramme de jeton réseau à usage unique pour une carte enregistrée dans le vault, afin de l'autoriser auprès d'un PSP externe."
+---
+
+Cet endpoint renvoie à la demande un **cryptogramme de jeton réseau** pour une carte enregistrée dans le vault et, par défaut, le jeton réseau actuel de la carte (DPAN). Le jeton réseau d'une carte ne suffit pas à autoriser un paiement. Les schémas de cartes exigent un cryptogramme à usage unique par transaction, et seul Yuno peut le demander, car Yuno détient le Token Requestor ID. Utilisez cet endpoint lorsque vous souhaitez prendre un jeton réseau Yuno et autoriser la transaction auprès de votre propre PSP.
+
+Vous identifiez la carte avec son `vaulted_token`, le même identifiant que vous utilisez dans [Créer un paiement](/fr/reference/payments/create-payment). Yuno résout en interne le jeton réseau actuel de la carte et absorbe la rotation des jetons, de sorte que vous recevez toujours un ensemble `(DPAN, cryptogram, ECI)` cohérent et à jour.
+
+<Warning>
+**Le DPAN exige une certification PCI : le cryptogramme n'en exige pas**
+
+Le jeton réseau complet (DPAN) est une donnée équivalente au PAN, donc la réponse par défaut, qui l'inclut, n'est disponible que pour les commerçants certifiés PCI. Le cryptogramme lui-même n'est pas équivalent au PAN : il est à usage unique, de courte durée et lié à un DPAN précis, il ne peut donc rien autoriser à lui seul.
+
+Si votre organisation n'est pas certifiée PCI, envoyez `include_network_token: false` pour recevoir uniquement le cryptogramme. Consultez [Mode cryptogramme seul](#cryptogram-only-mode) ci-dessous. Pour activer le produit, contactez votre Key Account Manager (KAM).
+</Warning>
+
+<Warning>
+**Soumettez toujours une paire cohérente.** Un cryptogramme est lié à un jeton réseau précis. Soumettez le `network_token.number` (DPAN) renvoyé dans la **même réponse** avec son `cryptogram` et son `eci`. N'associez jamais un cryptogramme renvoyé à un DPAN stocké précédemment. Après une rotation de jeton, un DPAN stocké ne correspondra plus. En [mode cryptogramme seul](#cryptogram-only-mode), la même règle s'applique via le proxy : transmettez immédiatement après avoir demandé le cryptogramme, afin que le DPAN résolu par le proxy soit celui pour lequel le cryptogramme a été généré.
+</Warning>
+
+## Fonctionnement {#how-it-works}
+
+1. Demandez un cryptogramme juste avant d'autoriser. Chaque appel génère un cryptogramme **nouveau et à usage unique** auprès du schéma : il n'y a pas d'idempotence, et les appels en double renvoient de nouveaux cryptogrammes (aucun argent n'est déplacé).
+2. Soumettez `network_token.number` (DPAN), `cryptogram` et `eci` à votre PSP comme une transaction par jeton réseau.
+3. Si l'autorisation est refusée et que vous réessayez, demandez d'abord un **nouveau** cryptogramme. Un cryptogramme utilisé ou périmé ne peut pas être rejoué.
+
+## Mode cryptogramme seul {#cryptogram-only-mode}
+
+Envoyez `include_network_token: false` et la réponse omet entièrement `network_token.number` (le DPAN) et `network_token.token_data`. L'objet `network_token` conserve ses métadonnées non équivalentes au PAN (`network`, `status`, `par`, `network_token_id`), et la réponse contient `cryptogram` et `eci` comme d'habitude. Comme aucune donnée équivalente au PAN n'est renvoyée, ce mode n'exige pas de certification PCI.
+
+Associez-le au [Forward Proxy](/fr/docs/security-and-compliance/pci-proxy/forward-proxy) pour exécuter une transaction par jeton réseau de bout en bout sans qu'aucune donnée équivalente au PAN n'entre dans vos systèmes :
+
+1. Demandez le cryptogramme avec `include_network_token: false`.
+2. Construisez la requête de transfert avec l'expression `{{vaulted_token.<TOKEN>.network_token_number}}` (et les expressions `network_token_expiration_*`) là où la destination attend le DPAN. Incluez directement la valeur `cryptogram` dans le corps, car les cryptogrammes sont générés par transaction et le proxy ne les résout pas comme des expressions.
+3. Envoyez-la via le proxy **immédiatement** : le proxy résout le DPAN actuel de la carte au moment du transfert, et le cryptogramme est lié à un DPAN précis. Demander le cryptogramme juste avant le transfert garde la paire cohérente. Un délai qui chevaucherait une rotation de jeton créerait une incohérence.
+
+La matrice complète des cas :
+
+| Votre organisation | `include_network_token` | Résultat |
+| --- | --- | --- |
+| Certifiée PCI | `true` / omis | Réponse complète (jeton réseau + cryptogramme) |
+| Certifiée PCI | `false` | Réponse avec cryptogramme seul |
+| Non certifiée PCI | `false` | Réponse avec cryptogramme seul |
+| Non certifiée PCI | `true` / omis | `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED` |
+
+La dernière ligne est une erreur explicite voulue : un intégrateur qui s'attend à `network_token` dans la réponse reçoit un rejet clair, jamais une structure de réponse dégradée en silence.
+
+## Prérequis {#requirements}
+
+Pour utiliser cet endpoint, votre organisation doit :
+
+- Avoir le **produit activé** pour votre organisation.
+- Être **intégrée aux jetons réseau** pour la marque de la carte et le `country` demandé.
+- Être un **commerçant certifié PCI** pour recevoir le jeton réseau (DPAN) dans la réponse. Le [mode cryptogramme seul](#cryptogram-only-mode) (`include_network_token: false`) n'exige pas de certification PCI.
+
+La carte référencée par `vaulted_token` doit être une **carte inscrite** de votre organisation qui possède déjà un **jeton réseau actif**.
+
+Réseaux pris en charge : **Visa** et **Mastercard**.
+
+<Note>
+**Quand vous n'avez pas besoin de cet endpoint.** Les transactions récurrentes initiées par le commerçant (MIT) s'autorisent avec le jeton réseau et le `network_transaction_id` stocké et n'exigent **pas** de cryptogramme. Cet endpoint s'adresse aux transactions initiées par le client qui nécessitent un nouveau cryptogramme.
+</Note>
+
+## Durée de vie du cryptogramme {#cryptogram-lifetime}
+
+Le cryptogramme est à usage unique. Demandez-le immédiatement avant d'autoriser et ne le mettez pas en cache.
+
+`expires_at` est le dernier moment auquel le schéma accepte le cryptogramme. C'est la validité du **cryptogramme**, pas celle du jeton réseau ni de la carte.
+
+- **Un timestamp** (aujourd'hui, Mastercard) : considérez-le comme une limite stricte. Un cryptogramme soumis après `expires_at` est refusé.
+- **`null`** (aujourd'hui, Visa) : le réseau ne publie aucune validité pour ce cryptogramme. Cela ne signifie pas qu'il n'expire jamais. Utilisez-le immédiatement.
+
+Dans les deux cas, demandez un nouveau cryptogramme pour chaque tentative d'autorisation, y compris les nouvelles tentatives.
+
+## Erreurs {#errors}
+
+Les erreurs renvoient un `code` et un tableau `messages`. La valeur exacte de `messages` pour chaque `code` :
+
+| HTTP | `code` | `messages` |
+| --- | --- | --- |
+| 404 | `PAYMENT_METHOD_NOT_FOUND` | "Payment method not found." |
+| 400 | `INSTRUMENT_NOT_TOKENIZABLE` | "Payment method is not a card." |
+| 400 | `PAYMENT_METHOD_NOT_ENROLLED` | "Payment method is not enrolled." |
+| 400 | `NETWORK_TOKEN_NOT_FOUND` | "Payment method has no network token." |
+| 400 | `TOKEN_NOT_ACTIVE` | "Network token is not active." |
+| 400 | `NETWORK_NOT_SUPPORTED` | "Network token brand is not supported." |
+| 400 | `COUNTRY_NOT_SUPPORTED` | "Country is not supported for this organization." |
+| 400 | `INVALID_REQUEST` | Le champ invalide précis, par exemple "The field 'vaulted_token' must be a valid uuid v4." |
+| 403 | `PCI_MERCHANT_REQUIRED` | "This endpoint is only available to PCI-certified merchants." |
+| 403 | `NETWORK_TOKEN_RETURN_NOT_ALLOWED` | "Returning the network token requires PCI certification. Send include_network_token: false to receive the cryptogram only, or contact your Key Account Manager (KAM)." |
+| 403 | `PRODUCT_NOT_ENABLED` | "The Network Token Cryptogram API is enabled per organization. Contact your Key Account Manager (KAM) to activate it." |
+| 502 | `PROVIDER_ERROR` | "The network token cryptogram service is temporarily unavailable, please retry." |
+
+Un `vaulted_token` qui n'existe pas et un autre appartenant à une autre organisation renvoient tous deux le même `PAYMENT_METHOD_NOT_FOUND`, il n'y a donc aucune fuite d'existence.

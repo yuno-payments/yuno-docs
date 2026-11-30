@@ -1,0 +1,183 @@
+---
+title: "Changer le plan d'un abonnement"
+openapi: "/openapi/subscriptions/change-subscription-plan.json POST /subscriptions/{subscription_id}/plan"
+description: "Fait passer un abonnement sur un plan, à compter de son prochain renouvellement."
+---
+
+<Note>
+**Le changement prend effet au prochain renouvellement**
+
+Aucun prélèvement n'est effectué lorsque vous appelez cet endpoint, et rien n'est calculé au prorata ni remboursé. L'
+abonnement continue d'être facturé selon son calendrier existant ; le prix du nouveau plan s'applique à partir de la
+date du prochain renouvellement.
+</Note>
+
+## Deux comportements, un seul endpoint {#two-behaviors-one-endpoint}
+
+Le comportement obtenu dépend du fait que l'abonnement est déjà sur un plan ou non.
+
+| Abonnement | Ce qui se passe | `id` dans la réponse |
+|---|---|---|
+| Pas sur un plan | Rattaché au plan sur place | Inchangé |
+| Déjà sur un plan | Annulé et remplacé par un nouvel abonnement sur le plan cible | **Nouveau** : l'ancien `id` figure dans `previous_subscription_id` |
+
+Dans le cas du remplacement, l'abonnement d'origine se retrouve `CANCELED` avec un
+`cancellation_source` de `PLAN_CHANGE`, et le remplaçant hérite des cycles de facturation
+restants de l'original et de sa date de prochain renouvellement : `availability.start_at` et
+`billing_cycles.next_at` du remplaçant sont tous deux égaux au `next_at` de l'original, et son
+`billing_cycles.current` repart à `1`. Si cette date de renouvellement est déjà passée (par
+exemple sur un abonnement en pause depuis longtemps), le remplaçant démarre à la place environ une minute
+après l'appel et est facturé immédiatement.
+
+<Note>
+**Promotions lors du changement de plan**
+
+Pour un abonnement déjà sur un plan, la promotion de l'original se termine avec `end_reason` `CANCELED` et n'est pas reportée sur le remplaçant. Le remplaçant reçoit la promotion `AUTOMATIC` du nouveau plan, si le plan en a une. Un abonnement qui n'est pas sur un plan est rattaché sur place, comme dans le tableau ci-dessus : rien n'est remplacé ni annulé, et aucune promotion automatique n'est ajoutée. Pour conserver la promotion actuelle d'un abonnement déjà sur un plan, utilisez plutôt un changement de plan avec `promotion_behavior` défini à `KEEP`. Consultez [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription) et [Promotions sur les plans d'abonnement](/fr/docs/payment-features/subscriptions/promotions#plan-changes).
+</Note>
+
+<Warning>
+**Enregistrez l'`id` renvoyé après un changement de plan à plan**
+
+Le remplaçant est un abonnement différent. Si vous conservez l'ancien `id`, les appels suivants
+agiront sur un abonnement annulé.
+</Warning>
+
+## Webhooks {#webhooks}
+
+Un changement de plan à plan émet trois événements :
+
+- `subscription.create` pour le remplaçant.
+- `subscription.cancel` pour l'original, avec `cancellation_source: PLAN_CHANGE`. Ne le
+  comptez pas comme un départ de clients (churn).
+- `subscription.plan_changed` pour le remplaçant, avec `previous_subscription_id` renseigné.
+
+Le cas du rattachement n'en émet aucun. Son seul webhook est un changement de statut, et uniquement lorsque l'
+échelle du plan fait passer l'abonnement à `TRIALING` lors de cet appel.
+
+## Ignorer l'essai du plan cible {#skipping-the-target-plans-trial}
+
+Si le plan cible définit des phases d'essai ou d'introduction, l'abonnement adopte par défaut toute cette échelle,
+ce qui signifie qu'un abonné peut changer de plan en plein essai et recevoir un nouvel essai.
+
+Définissez `skip_trial` à `true` pour l'empêcher. Le remplaçant facture le prix normal du plan cible dès
+son premier prélèvement et son statut reste `ACTIVE` au lieu de devenir `TRIALING`.
+
+```json Change plan without granting a new trial
+{
+  "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+  "skip_trial": true
+}
+```
+
+`skip_trial` vaut `false` par défaut et ne s'applique qu'aux changements de plan à plan. Envoyer
+`skip_trial: true` sur un abonnement qui n'est pas sur un plan renvoie `400` : `false` et un
+indicateur omis sont équivalents et sont acceptés partout. Sur un plan sans phases, cela ne change
+rien.
+
+<Note>
+**`phases` décrit toujours le plan**
+
+Avec `skip_trial: true`, la réponse liste toujours les `phases` du plan cible : ce tableau
+décrit le *plan*, pas ce qui sera facturé à cet abonnement. Les signaux au niveau de l'abonnement
+sont `status`, qui reste `ACTIVE` au lieu de devenir `TRIALING`, et l'**absence**
+de `current_phase` et `billing_phases` : les deux clés sont omises de la réponse au lieu d'être
+renvoyées à `null`, testez donc l'absence, pas `null`. Un changement par défaut renvoie les deux
+renseignées.
+</Note>
+
+## Conserver le même `id` {#keeping-the-same-id-instead}
+
+L'objet `plan_change` de [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription)
+change le plan d'un abonnement **sur place** : l'`id` ne change jamais, rien n'est annulé,
+et aucun webhook `subscription.cancel` n'est émis. Aucun des deux mécanismes ne prélève immédiatement, et rien n'est
+calculé au prorata ni remboursé dans les deux cas. Ils diffèrent par ce qui arrive à l'enregistrement de l'abonnement :
+
+| | Enregistrement | Prochain prélèvement |
+|---|---|---|
+| Cet endpoint, de plan à plan | Nouvel `id` ; l'original reste `CANCELED` | Le prochain renouvellement de l'original, au prix du nouveau plan |
+| `plan_change` avec `effective: NEXT_BILLING_CYCLE` | Intact jusqu'au renouvellement, même `id` | Le prochain renouvellement, au prix du nouveau plan |
+| `plan_change` avec `effective: IMMEDIATE` | Basculé sur le nouveau plan dans cet appel, même `id` | `billing_cycle_behavior: KEEP` (par défaut) conserve la date du prochain prélèvement ; `RESTART` la ré-ancre à maintenant plus la fréquence du nouveau plan |
+
+Si vous changez de plan sur des abonnements déjà sur un plan et souhaitez conserver leur `id`,
+préférez `plan_change` avec `effective: IMMEDIATE` à cet endpoint.
+
+`plan_change` n'est pas un substitut général : il exige un abonnement déjà sur un
+plan et `ACTIVE` ou `TRIALING`. Rattacher un plan à un abonnement qui n'en a pas, ou
+changer de plan depuis `CREATED` ou `PAUSED`, n'est possible que via cet endpoint.
+
+Les deux diffèrent par leur comportement d'essai par défaut, pour des raisons de rétrocompatibilité :
+
+| | Par défaut |
+|---|---|
+| Cet endpoint | Adopte les phases du plan cible (`skip_trial: false`) |
+| `plan_change` sur Update Subscription | Les ignore (`phases_behavior: "START_FROM_REGULAR"`) |
+
+Définissez `skip_trial` ou `phases_behavior` explicitement dès que le comportement d'essai compte pour vous.
+
+## Appels répétés {#repeated-calls}
+
+Tant que l'abonnement est dans un statut accepté, renvoyer son plan **actuel** est une opération
+idempotente sans effet qui renvoie `200` avec l'abonnement inchangé, y compris lorsque vous
+ne changez que `skip_trial`, et y compris lorsque ce plan a été annulé entre-temps.
+
+Un changement de plan à plan n'est pas répétable sur le même `subscription_id`. Une fois réussi,
+l'original est `CANCELED`, donc renvoyer vers cet `id` renvoie `400` `INVALID_STATE`
+(`The subscription status CANCELED does not support plan changes.`) au lieu de rejouer le
+premier résultat. Considérez cette erreur comme la confirmation que le changement a déjà eu lieu, et dirigez tout
+appel suivant vers l'`id` du remplaçant.
+
+Si un appel expire, rapprochez avec `GET /v1/subscriptions/{subscription_id}` au lieu de
+réessayer à l'aveugle : l'original porte `cancellation_source: PLAN_CHANGE` une fois le changement
+effectué, et le remplaçant est l'abonnement dont le `previous_subscription_id` est cet
+`id`. Une nouvelle tentative en cours envoyée alors que l'original est encore modifiable est sans risque : elle est
+dédupliquée tant que `skip_trial` est inchangé. Une valeur de `skip_trial` différente est une
+opération différente.
+
+## Prérequis {#requirements}
+
+L'abonnement ne doit pas être `CANCELED` ni `COMPLETED` : ces statuts renvoient `400` `INVALID_STATE`
+(`The subscription status <STATUS> does not support plan changes.`). Cet endpoint accepte les abonnements
+`CREATED` et `PAUSED`, ce que l'objet `plan_change` de Update Subscription
+n'accepte pas.
+
+Dans les deux cas, le plan doit être `ACTIVE` et appartenir au compte de l'abonnement, et
+aucun des deux n'est disponible pour les abonnements facturés avec `frequency.execution: MERCHANT`.
+
+**Rattacher un abonnement qui n'a pas de plan** exige en plus que la cadence du plan
+corresponde à celle de l'abonnement et que le prix résolu soit dans la devise de l'abonnement. L'
+abonnement ne doit pas être en période d'essai, ne doit pas déjà avoir de phases de facturation, ne doit pas utiliser
+de `billing_date`, et ne doit pas avoir un montant `VARIABLE`.
+
+L'abonnement adopte l'échelle de phases du plan cible à partir de son prochain cycle non facturé, et cette
+échelle doit tenir dans les cycles de facturation restants de l'abonnement. Si l'échelle s'ouvre sur une
+phase `TRIAL` couvrant le cycle en cours, un abonnement `ACTIVE` devient `TRIALING` dans ce
+même appel ; les abonnements `CREATED` et `PAUSED` ne sont pas promus de cette façon. `skip_trial` ne peut pas
+l'empêcher : c'est un indicateur réservé aux changements de plan à plan.
+
+**Passer d'un plan à un autre** exige en plus que l'abonnement ait au moins
+un cycle de facturation restant et que sa fenêtre de disponibilité ne se termine pas avant le prochain renouvellement.
+Le plan cible doit accepter le type de moyen de paiement de l'abonnement, s'il restreint
+`allowed_payment_methods`, et l'abonnement doit avoir un moyen de paiement enregistré (vaulted). La
+cadence et le prix du plan cible s'appliquent tels que définis sur ce plan.
+
+Si l'abonnement avait un changement programmé en attente, cet appel l'abandonne sans
+webhook `subscription.plan_change_canceled` ; le remplaçant démarre avec
+`pending_plan_change: null`.
+
+## Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | Le plan cible n'existe pas ou n'est pas lié à ce compte. |
+| `400` | `INVALID_STATE` | Le statut de l'abonnement ne permet pas les changements de plan ; le plan cible n'est pas actif ; ou la fenêtre de disponibilité se termine avant le prochain renouvellement. |
+| `400` | `BAD_REQUEST` | `skip_trial: true` sur un abonnement qui n'est pas sur un plan ; aucun cycle de facturation restant ; l'abonnement est facturé avec `frequency.execution: MERCHANT`. |
+| `400` | `INCORRECT_PAYMENT_METHOD_TYPE` | Le plan cible restreint `allowed_payment_methods` et le type de moyen de paiement de l'abonnement ne figure pas dans la liste. |
+| `400` | `PAYMENT_METHOD_NOT_FOUND` | L'abonnement n'a aucun moyen de paiement enregistré (vaulted). |
+
+</div>
+
+Renvoyer ici le plan actuel de l'abonnement est une opération sans effet qui renvoie `200`. La même intention exprimée
+via l'objet `plan_change` de [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription)
+est rejetée avec `422` `SAME_PLAN`.
