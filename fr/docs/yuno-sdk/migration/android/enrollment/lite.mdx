@@ -1,0 +1,114 @@
+---
+title: "Inscription Lite"
+description: "Migrez l'inscription Android Lite (Activity.startEnrollment) vers l'API Transaction unifiée."
+---
+
+`startEnrollment` exécutait le flux d'inscription de bout en bout : le commerçant choisissait le moyen de paiement, et le SDK affichait le formulaire et l'écran de résultat. L'équivalent unifié est `Transaction.start(activity = this, paymentSelected = PaymentMethodSelected(paymentMethodType = "<type>"))` : pas de `transactionData`, le SDK affiche le formulaire pour ce type. Aucune surcharge du contrôleur au-delà de `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions client que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas invoqué pendant l'inscription, donc le surcharger n'a aucun effet.
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Lite enrollment
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.enrollment.initEnrollment
+import com.yuno.sdk.enrollment.startEnrollment
+
+class EnrollmentActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        initEnrollment { state ->
+            // state: "SUCCEEDED" / "REJECT" / "FAIL" / "PROCESSING" / "INTERNAL_ERROR" / "CANCELED"
+        }
+    }
+
+    fun enroll() {
+        startEnrollment(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            showEnrollmentStatus = true,
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // status.status comes from the backend. See /reference/status.
+    }
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne API. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Renommé | Il conserve le contexte de l'application : aucun appel ultérieur ne prend d'argument `Context`. |
+| Argument `customerSession` de `startEnrollment` | `TransactionConfig.customerSession` | Déplacé | L'argument devient un champ de la configuration. Mutuellement exclusif avec `checkoutSession`. |
+| Argument `countryCode` de `startEnrollment` | `TransactionConfig.countryCode` | Déplacé | L'argument devient un champ de la configuration. |
+| `YunoConfig.styles` / `YunoConfig.language` | `TransactionConfig.appearance` / `TransactionConfig.language` | Déplacé | Transmettez-les à chaque transaction au lieu de le faire une seule fois au démarrage. |
+| Argument `showEnrollmentStatus` de `startEnrollment` | `TransactionConfig.showStatusScreen` | Déplacé | Même rôle. |
+| *(aucun)* | `PaymentMethodSelected` | Nouveau | Construisez-le avec le `type` à inscrire et transmettez-le à `start` : `paymentSelected` n'est jamais nul. |
+
+### Contrôleur {#controller}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| Lambda transmise à `initEnrollment` (`callbackEnrollmentState`) | `TransactionController` | Renommé | La lambda devient une interface : implémentez `TransactionController` et transmettez-la comme `TransactionConfig.controller`. Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `callbackEnrollmentState: (String?) -> Unit` | `onStatus(status: TransactionStatus)` | Renommé | Toujours l'unique callback de résultat, une fois par transaction, y compris lorsque le SDK affiche son écran de résultat. La chaîne d'état brute devient un objet `TransactionStatus` : `status` et `substatus` sont transmis tels quels depuis le backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `initEnrollment(callback)` + `startEnrollment(customerSession, countryCode, showEnrollmentStatus)` | `Transaction(config).start(activity, paymentSelected)` | Renommé | Construisez la configuration, puis appelez `start`. Comme avant, vous choisissez le moyen de paiement : transmettez-le via `paymentMethodType`. Le SDK n'affiche pas de liste des moyens de paiement inscriptibles. |
+
+## Voir aussi {#related}
+
+- [Fonctionnalité d'inscription](/fr/docs/yuno-sdk/features/enrollment). Présentation pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Render](/fr/docs/yuno-sdk/migration/android/enrollment/render). Intégrez le formulaire vous-même.
+- [Inscription Headless](/fr/docs/yuno-sdk/migration/android/enrollment/headless). Collectez les données dans votre propre interface.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs (y compris `customerSession`).

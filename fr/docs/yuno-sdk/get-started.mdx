@@ -1,0 +1,422 @@
+---
+title: "Get Started"
+description: "Acceptez votre premier paiement en sandbox, où aucun argent réel n'est déplacé."
+---
+
+Quatre étapes : installer le SDK, présenter à votre acheteur ses moyens de paiement, encaisser
+le paiement et savoir qu'il a abouti. Yuno gère les formulaires, le routage
+et 3DS entre-temps.
+
+<Steps>
+  <Step title="Installer">
+    Ajoutez le SDK à votre plateforme et initialisez-le avec votre clé d'API publique.
+  </Step>
+  <Step title="Afficher les moyens de paiement">
+    Votre backend crée une session de paiement ; le SDK affiche les moyens de paiement.
+  </Step>
+  <Step title="Encaisser le paiement">
+    Démarrez la transaction. Yuno affiche le formulaire et exécute 3DS.
+  </Step>
+  <Step title="Savoir qu'il a abouti">
+    Le SDK vous indique le résultat ; votre serveur le confirme.
+  </Step>
+</Steps>
+
+## Avant de commencer {#before-you-begin}
+
+Vous avez besoin de :
+
+- Un compte Yuno et votre **clé d'API publique**, disponible dans le [Yuno Dashboard](https://dashboard.y.uno/) sous **Developers** > **Credentials**.
+- Un backend capable d'appeler l'API de Yuno pour créer des sessions de paiement et, éventuellement, des paiements.
+
+## Installer {#install}
+
+Ajoutez le SDK pour votre plateforme, puis initialisez-le une seule fois, au démarrage
+de l'application ou de la page. Le constructeur ne prend que votre clé d'API publique. Toute la
+configuration propre au paiement vient plus tard.
+
+<Tabs>
+  <Tab title="Web">
+
+Chargez le SDK depuis le CDN. Il expose un `SdkPayments` global et envoie un événement `sdk-payments-ready` sur `window` dès qu'il est prêt à l'emploi.
+
+````html
+<script src="https://sdk-web.y.uno/v2/main.js"></script>
+````
+
+`/v2/main.js` sert toujours la dernière version 2.x, de sorte que votre page bénéficie des correctifs et des nouvelles fonctionnalités sans modification de code. Pour rester sur une seule version, utilisez son chemin de version complète, par exemple `https://sdk-web.y.uno/v2.7.2/main.js`. Subresource Integrity (SRI) ne fonctionne pas avec les chemins `sdk-web.y.uno` : pour SRI, chargez l'`url` associée à son hash `integrity` dans [versions-sri.json](https://sdk-web.y.uno/versions-sri.json), avec `crossorigin="anonymous"`. Voir [Subresource Integrity (SRI)](/docs/sdks/resources/references/web#subresource-integrity-sri).
+
+Initialisez ensuite le SDK. Le bundle définit `window.SdkPayments` de façon synchrone et déclenche `sdk-payments-ready` sur `window` **une seule fois**, dès son chargement. Si votre code s'exécute après le chargement du script, cet événement est déjà passé. Vérifiez d'abord la présence du global et ne vous rabattez sur l'événement que tant que le script est en cours de chargement :
+
+````javascript
+async function startYuno() {
+    const sdkPayments = await SdkPayments.initialize('your-public-api-key');
+    // Build a transaction from here (see "Take the payment").
+}
+
+if (window.SdkPayments) {
+    startYuno();
+} else {
+    window.addEventListener('sdk-payments-ready', startYuno);
+}
+````
+
+Cela fonctionne quelle que soit la manière de charger le script : synchrone, `async` ou `defer`. `SdkPayments.initialize` retourne une Promise ; utilisez `await` dessus avant d'utiliser le SDK.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+SdkPayments n'est plus publié sur CocoaPods ; la dernière version CocoaPods est la 3.1.0. Installez-le avec Swift Package Manager :
+
+````swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios", from: "3.2.0")
+]
+````
+
+Ajoutez `SdkPayments` (dynamique) ou `SdkPayments-Static` (statique, ce que distribuait CocoaPods) à la cible de votre application, jamais les deux.
+
+Initialisez ensuite dans votre `AppDelegate` ou votre struct `App`, selon le point d'entrée de votre application :
+
+````swift
+import SdkPayments
+
+SdkPayments.initialize(apiKey: "your-public-api-key")
+````
+
+<Note>
+Une version `async` de `initialize(apiKey:)` est également disponible pour les contextes asynchrones.
+</Note>
+
+  </Tab>
+
+  <Tab title="Android">
+
+**build.gradle**
+
+````groovy
+repositories {
+    maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+}
+
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:3.0.0'
+    // The SDK ships androidx.activity at runtime scope only, so add it to compile ComponentActivity
+    implementation 'androidx.activity:activity-ktx:1.9.3'
+}
+````
+
+Initialisez ensuite depuis votre classe `Application` afin que le SDK soit prêt avant qu'une activité ne l'utilise :
+
+````kotlin
+import com.yuno.payments.sdk.api.SdkPayments
+
+class MyApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        SdkPayments.initialize(this, apiKey = "your-public-api-key")
+    }
+}
+````
+
+  </Tab>
+
+  <Tab title="React Native">
+
+Nécessite React Native 0.75 ou supérieur, Android `minSdkVersion` 23 et iOS 15.1. La version 2.2.0 s'appuie sur le Yuno SDK natif 3.2.0 sur iOS et 3.1.0 sur Android.
+
+````bash
+npm install @yuno-payments/yuno-sdk-react-native
+cd ios && pod install
+````
+
+Sur iOS, définissez `platform :ios, '15.1'` ou supérieur dans `ios/Podfile`. `pod install` ajoute `SdkPayments-Static` au pod du package via Swift Package Manager, de sorte que l'application n'ajoute pas elle-même le Yuno iOS SDK.
+
+Sur Android, ajoutez le dépôt Maven de Yuno à `android/build.gradle`. Votre `MainActivity` doit être une `ReactActivity`, ce qui est le cas par défaut, c'est-à-dire la `ComponentActivity` depuis laquelle le SDK présente ses écrans :
+
+````groovy
+allprojects {
+    repositories {
+        maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+    }
+}
+````
+
+Initialisez ensuite une seule fois, avant de créer une transaction :
+
+````typescript
+import { SdkPayments } from '@yuno-payments/yuno-sdk-react-native';
+
+await SdkPayments.initialize('your-public-api-key');
+````
+
+  </Tab>
+</Tabs>
+
+<Note>
+Le SDK cible l'environnement indiqué par le préfixe de votre clé d'API : les clés `sandbox_` utilisent le sandbox, les clés `prod_` utilisent la production.
+</Note>
+
+## Afficher les moyens de paiement {#show-payment-methods}
+
+Demandez à Yuno quels moyens de paiement cet acheteur peut utiliser, et affichez-les à l'écran. Votre
+backend crée d'abord une **session de paiement** (l'identité du paiement) et
+la transmet à votre application.
+
+### Créer la session de paiement (backend) {#create-the-checkout-session-backend}
+
+Une session de paiement est l'enregistrement par Yuno de ce paiement précis : votre serveur la demande
+à Yuno et transmet l'ID à votre application.
+
+- **Endpoint** : `POST /v1/checkout/sessions`
+- **Authentification** : en-têtes `public-api-key` et `private-secret-key` (depuis le [Dashboard](https://dashboard.y.uno/) sous **Developers** > **Credentials**)
+- **Obligatoire** : `account_id`, `merchant_order_id`, `payment_description`, `country`
+- **Facultatif** : `customer_id` (donne à la session accès aux moyens de paiement inscrits de ce client), `amount`, `workflow`
+- **Retourne** : `checkout_session` (la valeur que vous transmettez comme `checkoutSession`)
+- **Référence** : [`POST /v1/checkout/sessions`](https://docs.y.uno/fr/reference/checkout-sessions/create-checkout-session), avec le détail complet de la requête, de la réponse et de l'authentification
+
+````http
+POST https://api-sandbox.y.uno/v1/checkout/sessions
+public-api-key: <your-public-api-key>
+private-secret-key: <your-private-secret-key>
+
+{
+  "account_id": "your-account-id",
+  "merchant_order_id": "order-123",
+  "payment_description": "Order 123",
+  "country": "US",
+  "customer_id": "customer-123",
+  "amount": { "currency": "USD", "value": 25 },
+  "workflow": "SDK_SEAMLESS"
+}
+````
+
+`amount.value` est exprimé en unités principales de la devise : `25` correspond à 25,00 USD, et non à 25 centimes.
+
+<Warning>
+Créez la session avec `workflow: "SDK_SEAMLESS"`, un champ du corps de création de session ci-dessus, **et non** de `TransactionConfig`. C'est ce qui permet au SDK de créer le paiement pour vous. Sans lui, la transaction se termine par `INTERNAL_ERROR`. Voir le [champ `workflow`](https://docs.y.uno/fr/reference/checkout-sessions/create-checkout-session#body-workflow).
+</Warning>
+
+### Afficher les moyens de paiement à l'écran {#put-the-methods-on-screen}
+
+Le choix de l'acheteur parvient au SDK sous la forme d'un [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected) : seul `paymentMethodType` (`type` sur Web, Android et React Native) est obligatoire ; `vaultedToken` et `transactionData` (`data` sur Web) sont facultatifs. Deux façons de l'obtenir :
+
+- **Utiliser la liste de moyens de paiement prédéfinie du SDK.** Appelez `getPaymentMethodsViews` pour afficher une liste de moyens de paiement. Lorsque l'utilisateur en choisit un, votre contrôleur `onPaymentSelected` reçoit un `PaymentMethodSelected` que vous pouvez transmettre à `start()`. Voir [Payment Methods List](/fr/docs/yuno-sdk/features/payment-methods-list).
+- **Créer votre propre liste.** Récupérez les moyens de paiement disponibles depuis l'API de Yuno et construisez vous-même `PaymentMethodSelected` d'après le choix de l'utilisateur. Voir [`GET /v1/checkout/sessions/{checkout_session}/payment-methods`](https://docs.y.uno/reference/checkout-sessions/retrieve-payment-methods-for-checkout).
+
+## Encaisser le paiement {#take-the-payment}
+
+Lorsque l'acheteur confirme, démarrez le paiement. Yuno affiche le formulaire du moyen de paiement,
+exécute 3DS si la banque le demande, et crée le paiement. Une
+transaction complète comporte trois éléments :
+
+1. Une **session de paiement** créée par votre backend.
+2. Un `TransactionConfig` avec la session, le pays, la langue et les contrôleurs.
+3. Une `Transaction` que vous démarrez avec un `PaymentMethodSelected`.
+
+Les contrôleurs sont le moyen par lequel votre code reçoit les événements du SDK. Au minimum `onStatus`, qui délivre le résultat final de la transaction. Fournissez-les au moyen d'un objet `TransactionController` transmis dans la configuration.
+
+<Tabs>
+  <Tab title="Web">
+
+Sur Web, `TransactionConfig` est un simple objet. Transmettez-le directement à `sdkPayments.transaction(...)`.
+
+````typescript
+// Create the checkout session on your backend, then pass it here.
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'US',
+    language: 'en', // optional, falls back to browser language
+    // elementSelector: the DOM element the form renders into (form payments only).
+    elementSelector: '#payment-form',
+    onStatus: (result) => {
+        console.log('Final status:', result.status)
+    },
+})
+
+// Tell the SDK which method to use ("CARD", "PIX", ...).
+// See "Put the methods on screen" above.
+const paymentMethod = { type: 'CARD' }
+
+await transaction.start({ paymentMethod })
+````
+
+Sur Web, `start()` sans `data` monte le formulaire du moyen de paiement dans `elementSelector` et se résout une fois le formulaire présent sur la page. Le formulaire a son propre bouton Pay. L'acheteur appuie dessus, et le résultat arrive plus tard dans `onStatus`. Pour utiliser votre propre bouton, transmettez `showPayButton: false` dans la configuration et appelez `transaction.submit()` depuis celui-ci. Pour payer avec des informations que vous avez collectées vous-même, transmettez `data` dans `paymentMethod`, et le SDK exécute le paiement sans formulaire.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+Sur iOS, les contrôleurs sont fournis au moyen d'un objet `TransactionController` transmis dans la configuration. L'exemple ci-dessous utilise une classe autonome afin de fonctionner de la même façon dans SwiftUI et UIKit. Conservez une instance `Checkout` là où cela convient à votre application (un `@State` dans une `View`, une propriété dans un `UIViewController`, ou tout autre propriétaire) et appelez `start(...)` depuis votre bouton de paiement.
+
+````swift
+import SdkPayments
+
+final class Checkout: SdkPayments.TransactionController {
+
+    func start() {
+        // Tell the SDK which method to use ("CARD", "PIX", ...).
+        // See "Put the methods on screen" above.
+        let paymentSelected = SdkPayments.PaymentMethodSelected(paymentMethodType: "CARD")
+
+        // Create the checkout session on your backend, then pass it here.
+        let config = SdkPayments.TransactionConfig(
+            checkoutSession: "session-from-backend",
+            countryCode: "US",
+            language: "en",          // optional, falls back to device language
+            controller: self
+        )
+
+        SdkPayments.Transaction(config: config)
+            .start(paymentSelected: paymentSelected)
+    }
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        print("Final status: \(status.status)")
+    }
+}
+````
+
+  </Tab>
+
+  <Tab title="Android">
+
+Sur Android, les contrôleurs sont fournis au moyen d'un objet `TransactionController` transmis dans la configuration.
+
+````kotlin
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onStatus(status: TransactionStatus) {
+        println("Final status: ${status.status}")
+    }
+
+    private fun startCheckout() {
+        // Tell the SDK which method to use ("CARD", "PIX", ...).
+        // See "Put the methods on screen" above.
+        val paymentSelected = PaymentMethodSelected(type = "CARD")
+
+        // Create the checkout session on your backend, then pass it here.
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "US",
+            language = "en",          // optional, falls back to device language
+
+            controller = this
+        )
+
+        Transaction(config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+````
+
+  </Tab>
+
+  <Tab title="React Native">
+
+Sur React Native, le contrôleur est un simple objet transmis dans la configuration. Appelez `startCheckout` depuis votre bouton de paiement. Conservez la transaction retournée, par exemple dans un `useRef`, et appelez `transaction.dispose()` lorsque l'écran qui la détient disparaît.
+
+````typescript
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+async function startCheckout(): Promise<Transaction> {
+    // Create the checkout session on your backend, then pass it here.
+    const transaction = new Transaction({
+        checkoutSession: 'session-from-backend',
+        countryCode: 'US',
+        language: 'en', // optional, falls back to device language
+        controller: {
+            onStatus: (status) => {
+                console.log('Final status:', status.status);
+            },
+        },
+    });
+
+    // Tell the SDK which method to use ("CARD", "PIX", ...).
+    // See "Put the methods on screen" above.
+    await transaction.start({ type: 'CARD' });
+    return transaction;
+}
+````
+
+  </Tab>
+</Tabs>
+
+### Champs de `TransactionConfig` utilisés ici {#transactionconfig-fields-used-here}
+
+| Champ | Obligatoire | Rôle |
+|---|---|---|
+| `checkoutSession` | Oui | ID de session retourné par votre backend. |
+| `countryCode` | Oui | Code pays ISO-3166 alpha-2 (par ex. `US`, `CO`). |
+| `language` | Non | Code ISO-639 (par ex. `en`, `es`). Se rabat sur la langue de l'appareil ou du navigateur. |
+| `controller` | Oui (mobile uniquement) | Objet implémentant `TransactionController`. Absent sur Web, où les événements sont câblés directement dans la configuration. |
+| `elementSelector` | Oui (Web, paiements avec formulaire) | Sélecteur CSS ou `HTMLElement` dans lequel le formulaire s'affiche. Facultatif pour l'inscription, où le SDK ajoute son propre conteneur. Ignoré lorsque vous transmettez `data`. |
+
+Pour la liste complète des champs, voir [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config).
+
+## Savoir qu'il a abouti {#know-it-went-through}
+
+Le SDK présente le formulaire, tokenise la saisie, crée le paiement, gère 3DS si nécessaire et émet le statut final vers `onStatus`. Utilisez-le pour montrer le reçu à l'acheteur. Sur Web, le SDK affiche par défaut son propre écran de résultat. Pour dessiner le reçu vous-même, transmettez `showStatusScreen: false` dans la configuration de la transaction.
+
+<Note>
+`onStatus` pilote votre interface. Pour l'exécution de la commande (expédier des biens, accorder un accès), confirmez le résultat côté serveur via les webhooks ou l'API des paiements ; voir [Confirm on your server](/fr/docs/yuno-sdk/controllers/on-status#confirm-on-your-server).
+</Note>
+
+### Créer le paiement vous-même (facultatif) {#creating-the-payment-yourself-optional}
+
+Par défaut, le SDK crée le paiement pour vous. Vous n'avez pas besoin de cet endpoint.
+
+Si vous remplacez `createPayment` pour prendre le contrôle de la création du paiement, votre backend appelle cet endpoint avec le jeton à usage unique délivré par le SDK.
+
+- **Endpoint** : `POST /v1/payments`
+- **Obligatoire** : jeton à usage unique, session de paiement, `account_id`, `merchant_order_id`, `description`, `country`, `amount` (`value` + `currency`), `customer_payer.id` (le client pour lequel la session a été créée) et un en-tête `X-Idempotency-Key`
+- **Référence** : [`POST /v1/payments`](https://docs.y.uno/fr/reference/payments/create-payment)
+
+````http
+POST https://api-sandbox.y.uno/v1/payments
+public-api-key: <your-public-api-key>
+private-secret-key: <your-private-secret-key>
+X-Idempotency-Key: <unique-key-per-payment>
+
+{
+  "account_id": "your-account-id",
+  "merchant_order_id": "order-123",
+  "description": "Order 123",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 25 },
+  "customer_payer": { "id": "customer-123" },
+  "payment_method": { "token": "one-time-token-from-sdk" },
+  "checkout": { "session": "checkout-session-id" }
+}
+````
+
+Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) pour le flux de remplacement.
+
+## Cartes de test {#test-cards}
+
+<Warning>
+Les cartes de test sont **propres à chaque prestataire**. Les cartes ci-dessous ne fonctionnent que lorsque votre sandbox route les paiements par carte vers la [Yuno Test Payment Gateway](/fr/docs/direct-integration-use-cases/yuno-testing-gateway). Si votre routage pointe vers un autre prestataire (Adyen, Stripe, etc.), ces cartes sont refusées, souvent sans message d'erreur. Dans ce cas, utilisez plutôt les cartes de test de ce prestataire.
+</Warning>
+
+Utilisez-les en sandbox pour tester différents scénarios. Saisissez le tuple complet exactement comme indiqué :
+
+| Numéro de carte | Expiration | CVV | Titulaire de la carte | Résultat |
+|---|---|---|---|---|
+| 4507 9900 0000 0002 | 11/28 | 123 | John Doe | SUCCEEDED |
+| 4507 9900 0000 0028 | 11/28 | 123 | John Doe | DECLINED_BY_BANK |
+| 4507 9900 0000 0010 | 11/28 | 123 | John Doe | INSUFFICIENT_FUNDS |
+
+Pour la liste complète des cartes et des scénarios (Mastercard, Amex, autres codes de refus), voir [Card detail](/fr/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway). Pour les flux 3DS, utilisez les [cartes de test 3DS](/fr/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway).
+
+## Étapes suivantes {#next-steps}
+
+- [Configuration](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète de `TransactionConfig`. Voir aussi [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected) et [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data).
+- [Controllers](/fr/docs/yuno-sdk/controllers/overview). Remplacez `showLoading`, ou `createPayment` pour personnaliser l'affichage, le chargement ou la création du paiement.
+- [Guides](/fr/docs/yuno-sdk/features/payment-methods-list). Payment Methods List, Enrollment, Styling, et plus encore.

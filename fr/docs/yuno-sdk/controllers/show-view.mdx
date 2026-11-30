@@ -1,0 +1,154 @@
+---
+title: "showView"
+sidebarTitle: "Vos propres vues (showView)"
+description: "Invoqué lorsque le SDK a une vue à présenter (formulaire ou action)."
+---
+
+`showView` est invoqué lorsque le SDK a une vue prête à être présentée. Il peut s'agir d'un formulaire pour recueillir la saisie de l'utilisateur, ou d'une vue d'action telle qu'un code QR. Remplacez ce contrôleur pour intégrer la vue dans votre propre mise en page au lieu de laisser le SDK la présenter en plein écran.
+
+<Note>
+Les WebViews : par exemple, les défis 3DS ou les redirections exigés par certains moyens de paiement, sont toujours présentés en plein écran par le SDK. Ils ne passent pas par `showView`, donc le remplacer ne change pas ce comportement. Sur iOS 3.x, le 3DS natif n'est pas encore disponible, donc tous les défis 3DS s'exécutent dans une WebView.
+</Note>
+
+`showView` est disponible sur iOS, Android et React Native. Sur Web, le SDK affiche le formulaire dans l'élément que vous transmettez comme `elementSelector`, il n'y a donc aucune vue à remettre. Pour soumettre ce formulaire depuis votre propre bouton, voir [Web : soumettre depuis votre propre bouton](#web-submit-from-your-own-button).
+
+## Comportement {#behavior}
+
+Si vous ne remplacez pas ce contrôleur, le SDK présente la vue en plein écran avec son propre en-tête et son propre bouton de soumission.
+
+Lorsque vous le remplacez, le SDK remet la vue à votre gestionnaire avec un objet de contrôle `TransactionProcess`. Vous placez la vue où vous le souhaitez dans votre mise en page, et vous appelez `process.onSubmit()` pour indiquer au SDK que l'utilisateur a déclenché la soumission.
+
+Il vous revient de retirer la vue de votre mise en page une fois que la transaction a dépassé cette étape.
+
+Le contrôleur peut être invoqué plusieurs fois par transaction. Le paramètre `step` indique à quelle étape appartient la vue. Par exemple, `FORM` pour le formulaire de saisie des données et `ACTION` pour une vue d'action telle qu'un code QR. Utilisez-le pour différencier la façon dont vous intégrez chaque vue si nécessaire.
+
+Sur iOS, `FORM` contient le formulaire de paiement ou d'inscription, et `ACTION` contient les écrans que le SDK affiche pour un moyen de paiement après le formulaire : instructions de paiement comme un QR ou un code de paiement, et saisie de l'OTP. `view` vaut `nil` lorsque le SDK n'a pas pu construire un écran `ACTION` ; il n'y a alors rien à intégrer, et la transaction signale son résultat via `onStatus`.
+
+Pour rendre une étape au SDK depuis votre remplacement, appelez `SdkPayments.defaultShowView(view:process:step:)`. Par exemple, intégrez le formulaire et laissez le SDK présenter les vues d'action :
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep) {
+    guard step == .FORM, let view else {
+        SdkPayments.defaultShowView(view: view, process: process, step: step)
+        return
+    }
+    // Place `view` in your layout and call process.onSubmit() from your own button.
+}
+```
+
+Sur React Native, appelez `SdkPayments.defaultShowView(view, process, step)` depuis votre remplacement avec les arguments reçus :
+
+```tsx
+showView: (view, process, step) => {
+  if (step !== 'FORM' || !view) {
+    SdkPayments.defaultShowView(view, process, step);
+    return;
+  }
+  setEmbeddedForm({ view, process }); // render <YunoView view={view} /> and call process.onSubmit() from your own button
+},
+```
+
+Sur React Native, les étapes que vous recevez suivent le SDK natif sous-jacent : sur iOS, les vues `FORM` et `ACTION` parviennent toutes deux à `showView` ; sur Android, seule `FORM` y parvient, car le SDK Android présente lui-même les vues d'action.
+
+## Signature {#signature}
+
+<Tabs>
+  <Tab title="iOS">
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+showView?(view: YunoViewHandle | null, process: TransactionProcess, step: TransactionViewStep): void
+```
+
+Affichez la vue avec `<YunoView view={view} />` depuis `@yuno-payments/yuno-sdk-react-native`. Elle s'adapte d'elle-même à la taille du contenu natif.
+
+  </Tab>
+</Tabs>
+
+## TransactionProcess {#transactionprocess}
+
+`TransactionProcess` est l'objet de contrôle que le SDK transmet avec la vue. Il expose une seule méthode :
+
+```
+onSubmit()
+```
+
+Appelez `process.onSubmit()` lorsque l'utilisateur déclenche la soumission depuis votre propre interface (par exemple, lorsqu'il touche votre bouton de soumission personnalisé). Le SDK valide le formulaire et, s'il est valide, poursuit la transaction.
+
+Vous n'avez pas à gérer ici la réussite ou l'échec. Le résultat de la soumission passe par [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) (s'il est remplacé) et [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status).
+
+## TransactionViewStep {#transactionviewstep}
+
+`TransactionViewStep` indique à quelle étape correspond la vue.
+
+| Valeur | Signification |
+|---|---|
+| `FORM` | Formulaire de saisie des données (formulaire de carte, données d'un APM, etc.). |
+| `ACTION` | Vue d'action supplémentaire, telle qu'un code QR. |
+
+## Threading {#threading}
+
+Sur iOS et Android, `showView` est invoqué sur le thread principal. Vous pouvez mettre à jour l'interface directement depuis ce gestionnaire. Sur React Native, il s'exécute sur le thread JavaScript : mettez à jour l'état de votre composant depuis celui-ci.
+
+## Web : soumettre depuis votre propre bouton {#web-submit-from-your-own-button}
+
+Sur Web, masquez le bouton Payer du SDK avec [`showPayButton: false`](/fr/docs/yuno-sdk/reference/objects-you-pass#showpaybutton-web-only) et appelez `transaction.submit()` depuis votre propre bouton. C'est l'équivalent Web de `process.onSubmit()`.
+
+```javascript
+const transaction = sdkPayments.transaction({
+    checkoutSession,
+    countryCode: 'CO',
+    elementSelector: '#payment-form',
+    showPayButton: false,
+    onStatus: (result) => {
+        if (result.message?.code === 'FORM_INVALID') {
+            // Not final: the form stays mounted with its field errors. The user can try again.
+            return
+        }
+        // Final status of the transaction.
+    },
+})
+
+await transaction.start({ paymentMethod: { type: 'CARD' } })
+
+document.querySelector('#my-pay-button').addEventListener('click', () => {
+    transaction.submit()
+})
+```
+
+`submit()` valide le formulaire et, s'il est valide, poursuit la transaction. Si le formulaire n'est pas valide, `onStatus` reçoit `INTERNAL_ERROR` avec le code `FORM_INVALID`. Ce statut n'est pas final : le formulaire reste monté. Le résultat d'une soumission valide passe par [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) (s'il est remplacé) et [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status), comme lorsque l'utilisateur clique sur le bouton Payer du SDK.
+
+| Lorsque vous appelez `submit()` | Ce qui se passe |
+|---|---|
+| Le formulaire est valide | Le formulaire est soumis. |
+| Le formulaire n'est pas valide | Le formulaire affiche ses erreurs de champ et `onStatus` reçoit `INTERNAL_ERROR` avec le code `FORM_INVALID`. L'utilisateur peut corriger le formulaire et vous pouvez rappeler `submit()`. |
+| Un paiement est déjà en cours | Rien. L'appel est ignoré, donc un double clic ne crée pas un second paiement. |
+| Le formulaire n'a pas fini de se charger | `onStatus` reçoit `INTERNAL_ERROR` avec le code `FORM_INVALID`, comme pour un formulaire non valide. L'utilisateur peut appuyer à nouveau sur votre bouton. |
+| Avant l'appel de `start()`, ou après `unmount()` | Une exception est levée. Appelez d'abord `start()`. |
+| Le formulaire monté par `start()` n'est plus sur la page, parce que le SDK l'a remplacé par son écran d'erreur ou l'a démonté | Une exception est levée. Appelez à nouveau `start({ paymentMethod })` pour monter un nouveau formulaire. |
+| Le paiement de cette session de paiement est déjà terminé | Une exception est levée. Créez une nouvelle session de paiement et une nouvelle transaction pour payer à nouveau. |
+| Après un `start()` headless (celui qui transmet `data`) | Une exception est levée. Un `start()` headless ne monte aucun formulaire. |
+| Le moyen de paiement est un portefeuille | Une exception est levée. L'utilisateur paie en touchant le bouton du portefeuille. |
+| La [liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list) du SDK est montée et `start()` n'a monté aucun formulaire | Une exception est levée. Sur la liste, votre bouton appelle `transaction.start({ paymentMethod })` avec le moyen sélectionné. |
+| La transaction est une inscription | Une exception est levée. `submit()` est disponible uniquement pour les transactions de paiement. |
+
+## Connexe {#related}
+
+- [Transactions](/fr/docs/basic-concepts/transactions). Comment un paiement circule dans Yuno.
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Reçoit le jeton après la soumission.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Reçoit le statut final.
