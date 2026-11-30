@@ -1,0 +1,335 @@
+---
+title: "Validateur : migration du Web SDK v1 vers v2"
+sidebarTitle: "Migration du Web SDK v1 vers v2"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de code IA qui liste ce qu'une intégration du Yuno Web SDK 1.11 doit modifier pour passer à la v2, et les flux qui n'ont pas encore d'équivalent v2."
+---
+
+Déposez ce fichier à la racine de votre projet et demandez à votre agent de code :
+
+> List what I must change to move my Yuno Web SDK integration to v2, following this file.
+
+Il fonctionne comme `CLAUDE.md`, `AGENTS.md` ou comme prompt collé, avec Claude Code, Cursor, Codex ou Copilot. Il est
+en lecture seule : il analyse votre code et produit un rapport, et ne modifie rien sauf si vous le demandez.
+
+**La cible.** La v2 est la ligne sdk-web 2.x (« Yuno SDK 2.x », l'API Transaction unifiée). Consultez le
+[changelog du Web SDK](https://docs.y.uno/changelog/yuno-sdk/web) pour connaître la version actuelle. Chargez
+`https://sdk-web.y.uno/v2/main.js` pour rester sur la version 2.x actuelle. Cette URL ne sert que le fichier d'entrée. Le SDK charge ensuite le reste du build depuis le chemin de version exacte intégré dans celui-ci. Figez une version complète, par exemple
+`https://sdk-web.y.uno/v2.7.2/main.js`, pour rester sur une seule version. Les anciennes versions figées telles que `v2.0.0`, `v2.1.0`, `v2.1.2` et `v2.2.0` restent publiées. Un chemin avec mineure seule tel que `/v2.0/` ou `/v2.2/` n'est pas publié et renvoie 404. Subresource Integrity utilise l'URL du bundle statique associée à son hash dans `versions-sri.json`, et non un chemin `sdk-web.y.uno`. Pour la version actuelle, il s'agit de
+`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.7.2/main.js`. Documentation publique : l'onglet « SDK »
+(`docs/yuno-sdk/*`, série de migration dans `docs/yuno-sdk/migration/web/*`). L'onglet « SDKs » correspond à la ligne 1.x.
+La v1.x reste prise en charge en parallèle jusqu'en 2027.
+
+**La source.** La v1.11 (`window.Yuno`, `/v1.11/main.js` glissant), la ligne 1.x actuelle.
+
+```
+v1.11                                              v2
+<script .../v1.11/main.js>                         <script .../v2/main.js>
+yuno = await Yuno.initialize(key)                  sdk = await SdkPayments.initialize(key)
+yuno.startCheckout(cfg)        (or Seamless)       tx = sdk.transaction(cfg)   (session, country, onStatus,
+yuno.mountCheckoutLite({...})                           createPayment present = manual, absent = managed)
+yuno.mountCheckout()                               tx.start({ paymentMethod })          form or headless
+yunoCreatePayment(ott, info, cs)                   tx.getPaymentMethodsViews({...}).paymentMethodList.mount()
+yuno.continuePayment()                             createPayment(token)  -> SDK continues by itself
+yunoPaymentResult(status) / yunoError(...)         onStatus({ status, substatus, message })
+yuno.unmountSdk()                                  await tx.unmount()
+```
+
+## Ce que la v2 conserve (ne pas le signaler comme bloquant) {#what-v2-keeps-do-not-report-these-as-blocking}
+
+- **La v2 ne conserve aucun alias v1.** Elle ne définit que `window.SdkPayments` et ne déclenche que `sdk-payments-ready`. Elle
+  ne définit pas `window.Yuno` et ne déclenche jamais `yuno-sdk-ready`. Chaque utilisation de `window.Yuno` et de `yuno-sdk-ready` doit changer.
+- **La v1.11 expose déjà les noms v2.** Elle définit les deux variables globales et déclenche les deux événements. Ainsi,
+  `window.SdkPayments` et `sdk-payments-ready` dans un dépôt v1.11 sont déjà corrects. Ce renommage peut être livré sur la 1.11
+  d'abord, avant le changement de script.
+- **Inchangé en v2 :** le préfixe CSS `sdk-payments-*` ; les clés d'options de `initialize` (`cookies`, `sdkType`,
+  `apiUrl`, `assetUrl`, `plugin`) ; `clearApiCache()` et `setCanaryMode()` sur l'instance ; `onChange(state)` ;
+  les options `onPromotionQuoteUpdated`, `externalButtons`, `texts`, `issuersFormEnable`, `showPayButton`,
+  `deviceFingerprints`, `paymentListConfig`, `savePaymentMethodEnabled` ; les clés `card` `styles`, `type`
+  (sauf `'step'`), `vaultOnSuccess`, `texts`, `documentEnable`, `isCreditCardProcessingOnly`, `fonts`,
+  `onChange`, `onGetInstallments`, `onInstallmentSelected`.
+- **Clés silencieuses.** La v2 transmet sans aucune erreur les clés de configuration inconnues ou propres à la v1. La plupart ne sont jamais lues : la
+  fonctionnalité qu'elles contrôlaient disparaît simplement. Marquez ces lignes SILENT. Trois clés v1 sont encore lues en 2.2.0 :
+  `onLoading` est toujours appelé quand aucune fonction `showLoading` n'est définie ; `paymentMethodSelected` et
+  `yunoPaymentMethodSelected` se déclenchent encore à chaque sélection dans la liste, donc en conserver une à côté de `onPaymentSelected`
+  donne deux appels par sélection ; `yunoCreatePayment` est fusionné dans `createPayment` dans l'état. Renommez-les quand même.
+- **CSS.** La v2 rend `yuno-container-spinner-content` et `yuno-container-spinner-ring` (le spinner de chargement
+  de chaque montage) et définit `data-yuno-placeholder`. Ce sont des noms v2 : ne signalez jamais de sélecteurs sur ceux-ci.
+
+## Comment l'utiliser {#how-to-use}
+
+1. **Trouvez la surface v1.** Exécutez sur le code source, les templates serveur, les snippets de tag manager et `package.json` :
+
+```
+grep -rnE "window\.Yuno\b|\bYuno\.initialize|yuno-sdk-ready|YunoSDK|sdk-web\.[a-z.]*y\.uno/v[0-9.]+/main\.js|sdk-static-bundles-ms/sdk-web/|loadScript\(|@yuno-payments/sdk-web(-types)?" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "\.(startCheckout|startSeamlessCheckout|mountCheckout|mountCheckoutLite|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|unmountExternalButton|unmountAllExternalButtons|unmountSeamlessExternalButtons?|mountEnrollmentLite|mountFraud|mountStatusPayment|startPayment|continuePayment|submitOneTimeTokenForm|unmountSdk|showLoader|hideLoader|notifyError|apiClientPayment|apiClientEnroll|continueEnrollment|clickToPay|executeFraudCheck|generateToken\w*|getThreeDSecureChallenge|getContinuePaymentAction|isPaymentMethodAvailable|updateCheckoutSession|refreshPromotionQuote)\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "yunoPaymentResult|paymentResult|yunoError|yunoEnrollmentStatus|enrollmentStatus|yunoCreatePayment|createPayment|yunoPaymentMethodSelected|paymentMethodSelected|onLoading|showLoading|showPaymentStatus|renderMode|viewContainer|onlyExpressPaymentMethods|stickyPayButton|__internal|cardSaveEnable|requiredFieldsOrderedEnabled|topLevelDomain|isRetrying|newCheckoutSession|payment_method\.card\.detail|holder_name|enableV2|enableMultiplesCard|\.render\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "'(FAIL|REJECT|PROCESSING|READY)'|\"(FAIL|REJECT|PROCESSING|READY)\"|type:\s*['\"]step['\"]|checkout/sessions|workflow" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+2. **Trouvez toute surface v2 déjà présente :** `grep -rnE "SdkPayments\.initialize|\.transaction\(|\.start\(\{|getPaymentMethodsViews|transactionStatus|\.antifraud\(|onStatus|saveCardEnabled|showStatusScreen|sdk-web\.[a-z.]*y\.uno/v2"`.
+   Un dépôt avec les deux est en cours de migration : signalez les restes de v1 sur chaque page qui charge le script v2. À
+   l'exécution, `typeof sdk.transaction === 'function'` signifie v2 ; une instance v1 a `startCheckout` et pas de `transaction`.
+3. **Classez chaque flux** (Lite, Full, Seamless, Seamless Lite, boutons externes, headless, Secure Fields,
+   inscription, fraude, écran de statut) comme manuel (le commerçant crée le paiement) ou géré (le SDK le crée).
+4. **Faites correspondre chaque occurrence** avec le tableau ci-dessous, exécutez les vérifications M1 à M25, et rédigez le rapport.
+
+## Correspondance {#mapping}
+
+Les sections suivent le tableau de recherche 3.A à 3.H. Type : KEEP, RENAME, MOVE, BEHAVIOUR, NEW REQUIRED,
+REMOVED (sans remplacement), SILENT (la v2 accepte et ignore l'ancienne clé), BLOCKED (écart de parité : signalez « blocked: parity gap, do not migrate this flow yet », et non comme un changement).
+
+### 3.A Initialisation et variables globales {#3a-bootstrap-and-globals}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| `window.Yuno`, `new Yuno`, `YunoSDK` | `window.SdkPayments` | RENAME | Remplacez chaque référence | `src/main.ts` en 1.11 vs 2.2.0 |
+| événement `yuno-sdk-ready` | `sdk-payments-ready` | RENAME | Écoutez le nouvel événement ; vérifiez aussi `window.SdkPayments` d'abord | idem |
+| `<script .../v1.11/main.js>` | `<script .../v2/main.js>` | BEHAVIOUR | Entrée 2.x glissante. Figez `/v2.<m>.<p>/main.js` pour rester sur un seul build. `/v2.0/` et `/v2.2/` ne sont pas publiés | CDN, 2026-11-26 |
+| `loadScript()` npm en 9.x | `@yuno-payments/sdk-web@^10` et `loadScript({ baseUrl: 'https://sdk-web.y.uno/v2' })` | BEHAVIOUR | Sans `baseUrl`, la 10.x charge un seul build 2.x exact. Un `baseUrl` `/v2` charge `/v2/main.js`, le même fichier que la balise script, mais ne peut pas être combiné avec `sri: true`. Supprimez `sri: true` en 9.x : ces hashes correspondent au bundle v1.11 | README du package npm 10.2.0 |
+| `@yuno-payments/sdk-web-types` | aucun publié | REMOVED | Écrivez une déclaration locale à partir des pages publiques de migration v2 | `@yuno-payments/sdk-web-types` déclare `startCheckout`, pas de `transaction` |
+| `await Yuno.initialize(key, appSession?, opts?)` | `await SdkPayments.initialize(...)` | RENAME + BEHAVIOUR | Mêmes arguments ; les mêmes arguments renvoient la même instance, de nouveaux arguments remplacent l'ancienne | `sdk-payments.ts` |
+
+### 3.B Points d'entrée et modes de flux {#3b-entry-points-and-flow-modes}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| `startCheckout(cfg)` + `mountCheckoutLite({paymentMethodType, vaultedToken})` | `sdk.transaction(cfg)` + `tx.start({paymentMethod:{type, vaultedToken}})` | RENAME | Déplacez la configuration vers `transaction()` | docs `migration/web/lite` |
+| `startCheckout(cfg)` + `mountCheckout()` | `transaction(cfg)` + `getPaymentMethodsViews({types:['paymentMethodList'], onPaymentSelected})` + `views.paymentMethodList.mount({elementSelector})` | RENAME + NEW REQUIRED | Votre bouton Pay appelle `tx.start({paymentMethod: selected})` | docs `full` |
+| `startSeamlessCheckout` + `mountSeamlessCheckout()` + `startPayment()` | Flux Full sans `createPayment` ; `startPayment()` devient `start({paymentMethod})` | RENAME | Conservez `workflow: SDK_SEAMLESS` | docs `seamless` |
+| `startSeamlessCheckout` + `mountSeamlessCheckoutLite` + `startPayment()` | `transaction({...showPayButton:false})` + `start({paymentMethod})` + `tx.submit()` | RENAME | | docs `seamless-lite` |
+| `mountSeamlessExternalButtons([{elementSelector, paymentMethodType}])` | `getPaymentMethodsViews({types:[wallets]})` + `views.<wallet>.mount({elementSelector})` | RENAME | Clés `applePay googlePay samsungPay paypal paypalBraintree revolutPay` | docs `seamless` |
+| `apiClientPayment(...).generateToken(card)` + appel backend + `continuePayment()` | `start({paymentMethod:{type:'CARD', data:{card}}})` avec `createPayment` | RENAME | | docs `headless` |
+| `getThreeDSecureChallenge`, `getContinuePaymentAction`, `generateHeadlessToken` | aucun (le 3DS est interne) | REMOVED | Supprimez le code 3DS personnalisé | docs `headless` |
+| `secureFields(args)` | `await tx.secureFields({installmentEnable?})` | MOVE | La session, le pays, la langue et les empreintes vont dans `transaction()` ; supprimez `enableV2`, `enableMultiplesCard` | docs `secure-fields` |
+| `mountEnrollmentLite({customerSession,...})` | `transaction({customerSession,...}).start()` | RENAME | | docs `enrollment` |
+| `apiClientEnroll(...).continueEnrollment(...)` | `transaction({customerSession}).start({paymentMethod:{type, data}})` | RENAME | | docs `enrollment` |
+| `mountStatusPayment({checkoutSession, language, countryCode})` | `await sdk.transactionStatus({checkoutSession, elementSelector, ...})` | RENAME + NEW REQUIRED | `elementSelector` est désormais obligatoire | docs `status` |
+| `executeFraudCheck(args)` | `await sdk.antifraud(args)` | RENAME + BEHAVIOUR | Ne rejette jamais ; branchez sur `result.status` | docs `fraud` |
+| `mountFraud({checkoutSession, language, type, yunoCreatePayment, ...})` : une interface de carte qui crée le paiement | `sdk.transaction({checkoutSession, countryCode, deviceFingerprints?, createPayment?, onStatus})` + `tx.start({paymentMethod:{type:'CARD'}})` | RENAME + BEHAVIOUR | Ne le supprimez pas : c'est un flux de paiement. `yunoCreatePayment(ott, info)` devient `createPayment(token)` ; `yunoError` passe à `onStatus`. La ligne 16 de `docs/NEW_PUBLIC_API.md` du dépôt le fait correspondre à `sdk.antifraud` et diverge ; suivez la page publique | v1 `sdk/fraud/mount-fraud.ts` ; docs `migration/web/fraud.mdx` |
+| `submitOneTimeTokenForm()` | `tx.submit()` | RENAME | Seulement après la résolution de `start()` | docs `lite` |
+| `unmountSdk()` | `await tx.unmount()` | RENAME + BEHAVIOUR | Asynchrone ; peut délivrer `USER_CANCEL` ; les wallets restent | `transaction.ts` |
+| `updateCheckoutSession(cs)` | `tx.updateCheckoutSession(cs)` | MOVE | Paiement uniquement | code source du SDK |
+| `isPaymentMethodAvailable({paymentMethodType, checkoutSession?})` | `tx.isPaymentMethodAvailable({paymentMethodType})` | MOVE | La session provient de la configuration | code source du SDK |
+| `refreshPromotionQuote()` | `tx.refreshPromotionQuote()` | MOVE | @alpha, inerte aujourd'hui | code source du SDK |
+| `continuePayment(options?)` | aucun | REMOVED | Supprimez ; le SDK continue une fois `createPayment` résolu | docs `lite` |
+| `notifyError()` | rejetez la promesse de `createPayment` | RENAME | Listé comme fonctionnalité propre à la v1, mais le rejet la couvre | code source du SDK |
+
+### 3.C Noms des options et des callbacks {#3c-option-and-callback-names}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| `yunoPaymentResult` / `paymentResult(status, subStatus, details)` | `onStatus({status, substatus, message})` | RENAME + SILENT | L'ancienne clé est ignorée : aucun résultat n'arrive jamais | docs `lite` |
+| statuts `'FAIL' 'REJECT' 'PROCESSING' 'READY'` | statuts du backend + `INTERNAL_ERROR` + `USER_CANCEL` | BEHAVIOUR | Réécrivez chaque comparaison | code source du SDK v1 |
+| `details.isRetrying`, `details.newCheckoutSession` | `token.checkout_session` dans `createPayment` | REMOVED | | docs `create-payment` |
+| `yunoError` / `error(message, data)` | `onStatus` `INTERNAL_ERROR` ou un `start()` rejeté | REMOVED + SILENT | | la v2 ne lit pas `yunoError` |
+| `yunoEnrollmentStatus` / `enrollmentStatus({status, vaultedToken})` | `onStatus` ; pas de `vaultedToken` | RENAME + BEHAVIOUR | Récupérez le jeton de coffre côté serveur | docs `enrollment` |
+| `yunoCreatePayment` / `createPayment(ott, info, checkoutSession)` | `createPayment(token)`, renvoie une Promise | RENAME + BEHAVIOUR | `token.token` = ancien `ott` ; `token.checkout_session` = ancien troisième argument. Un `yunoCreatePayment` seul est fusionné dans `createPayment`, mais renommez-le | core `types/handlers.ts` `CreatePaymentCallback` ; `lib/callback-aliases.ts` |
+| `yunoPaymentMethodSelected` / `paymentMethodSelected({type,name})` | `onPaymentSelected` dans `getPaymentMethodsViews` | RENAME + BEHAVIOUR | Stockez-le et passez-le à `start()`. Supprimez l'ancienne clé : elle se déclenche encore sur les sélections de la liste, donc les deux donnent deux appels | docs `full` ; code source du SDK |
+| `onLoading({isLoading, type})` | `showLoading(isLoading)` | RENAME | Pas silencieux : la v2 appelle encore `onLoading` quand aucune fonction `showLoading` n'est définie. Passez à `showLoading`, qui remplace le loader du SDK | docs `show-loading` ; code source du SDK |
+| `showLoading: true/false` | `showLoading` doit être une fonction | BEHAVIOUR | `true` lève une TypeError qui nomme une fonction minifiée, pas `showLoading` ; `false` est traité comme l'absence de gestionnaire et ramène silencieusement le loader du SDK | code source du SDK |
+| `showPaymentStatus` | `showStatusScreen` | RENAME + SILENT | | code source du SDK v2 |
+| `elementSelector` sur `startCheckout` | sur `transaction()`, `string \| HTMLElement` | MOVE | Obligatoire pour un formulaire, ignoré en headless | `view-bridge.ts` |
+| `language`, `countryCode`, `checkoutSession` | mêmes clés sur `transaction()` | MOVE | `countryCode` est obligatoire ; TypeScript exige aussi `language`, `showStatusScreen` | `transaction-config.ts` |
+| aucun | `autoContinuePayment`, `cardFormUnfoldedEnable` | nouveau, optionnel | Aucune action | code source du SDK |
+| `enableRedesign`, `isDynamicViewEnabled`, `enabledRequiredFields` | absents du type public v2 | REMOVED (type) | Supprimez-les pour TypeScript | `PaymentOnlyConfigFields` |
+
+### 3.D Comportement obligatoire ou nouveau {#3d-required-or-new-behaviour}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| aucun | exactement un parmi `checkoutSession` / `customerSession` | NEW REQUIRED | Les deux ou aucun lève une erreur | `transaction.utils.ts` |
+| secure field `.render('#sel')` | `.mount('#sel')` | RENAME | | core 9.4.1 `SecureFieldV2Instance.mount` |
+| `generateTokenWithInformation` + POST + `continuePayment()` | `tx.start({paymentMethod:{type:'CARD', data:{card:{holderName}}}})` | RENAME | Aucune clé PCI dans `data.card` (cela lève une erreur) | `transaction.utils.ts` |
+| `payment_method.card.detail.{holder_name,number,security_code,expiration_month,expiration_year}` | `paymentMethod.data.card.{holderName,number,securityCode,expirationMonth,expirationYear}` | RENAME | Enveloppe en camelCase | docs `headless` |
+| qui crée le paiement : Seamless = SDK, `startCheckout` + `yunoCreatePayment` = commerçant | la présence de `createPayment` décide ; le mode géré exige une session `workflow: "SDK_SEAMLESS"` | NEW REQUIRED | Associez chaque flux au workflow de sa session | docs `create-payment.mdx` |
+| nouveau paiement sur la même session après un résultat final | `The payment on this checkout session already finished...` | BEHAVIOUR | Nouvelle session et nouvelle transaction à chaque nouvelle tentative après un résultat final | `settled-checkout-session.ts` |
+
+### 3.E CSS, DOM et marque blanche {#3e-css-dom-and-white-label}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| préfixe de classe `sdk-payments-*` | `sdk-payments-*` | KEEP | Conservez les sélecteurs ; revérifiez visuellement les surcharges (seules trois classes comparées) | le core du SDK `STYLE_CLASS_PREFIX` |
+| aucune classe `yuno-*` en 1.11 | `yuno-container-spinner-content`, `yuno-container-spinner-ring`, `<style id="yuno-container-spinner-style">`, `data-yuno-placeholder` | KEEP (la v2 les rend) | Ne signalez jamais de sélecteurs sur ceux-ci. Une page en marque blanche en v2 contient toujours ces chaînes `yuno` | code source du SDK |
+| conteneur `HTMLElement` sans `id` | reçoit `yuno-view-<random>` | BEHAVIOUR | Donnez-lui un `id` sur les pages en marque blanche | code source du SDK |
+| `apiUrl`, `assetUrl` | mêmes clés | KEEP | Définissez-les ensemble ; proxy `/sdk-static-bundles-ms/*` | `sdk-payments.ts`, docs marque blanche |
+
+### 3.F Option `card` et configuration imbriquée {#3f-card-option-and-nested-config}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| `card.cardSaveEnable` | `card.saveCardEnabled` | RENAME + SILENT | L'ancienne clé masque la case d'enregistrement de la carte | code source du SDK |
+| `card.requiredFieldsOrderedEnabled` | aucun | REMOVED | Supprimez (non lu dans les deux lignes) | core `CardStore` |
+| `externalButtons.applePay.topLevelDomain` | absent du type public | REMOVED + SILENT | Ignoré : la v2 appelle toujours `setApplePayTopLevelDomain({ option: undefined })` et détecte automatiquement le cadre supérieur. Supprimez-le | `ApplePayButtonConfig` ; code source du SDK |
+
+### 3.G Comportements différents et faciles à manquer {#3g-behaviour-that-differs-and-is-easy-to-miss}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| le premier argument de `createPayment` est une chaîne | c'est un objet ; la chaîne est `token.token` | BEHAVIOUR | Envoyer l'objet comme jeton fait échouer Create Payment (déduit) | core `types/handlers.ts` `CreatePaymentCallback` |
+| la session est le troisième argument de `createPayment` | `token.checkout_session` ; la session de la configuration devient périmée après un refus réessayable | BEHAVIOUR | Lisez la session depuis le jeton | code source du SDK |
+| le callback de résultat se déclenche sur les résultats finaux | `onStatus` se déclenche aussi sur les résultats réessayables non finaux en mode manuel | BEHAVIOUR | Ne redirigez pas à chaque appel | code source du SDK |
+| checkout en modale | formulaire en ligne dans la page hôte | BEHAVIOUR | Dimensionnez le conteneur | code source du SDK |
+| le montage se résout à l'affichage | la résolution de `start()` signifie formulaire monté, pas payé | BEHAVIOUR | N'affichez jamais de succès après `await start()` | `transaction.ts` |
+
+### 3.H Fonctionnalités présentes en v1 et absentes de la v2 (BLOCKED : écart de parité) {#3h-features-in-v1-and-absent-from-v2-blocked-parity-gap}
+
+| v1.11 | v2 | Type | Que faire | Preuve |
+|---|---|---|---|---|
+| `unmountSeamlessExternalButtons()`, `unmountSeamlessExternalButton(t)` | aucun | BLOCKED si le flux nécessite un retrait par wallet | Sinon supprimez ; les wallets restent jusqu'à la suppression du conteneur | docs `seamless` « Removed » |
+| `mountExternalButtons`, `unmountExternalButton`, `unmountAllExternalButtons` | aucun | BLOCKED | Les boutons de wallet non seamless n'ont pas de forme v2 | code source du SDK |
+| `showLoader()`, `hideLoader()` | aucun | BLOCKED si le commerçant pilote le loader à la main | `showLoading(handler)` est le seul point d'accroche | code source du SDK |
+| `clickToPay(args)` autonome | aucun | BLOCKED | Click to Pay dans le formulaire uniquement via la configuration `c2p` | code source du SDK |
+| `renderMode: {type:'modal'\|'element'}` | aucun ; les formulaires s'affichent en ligne à `elementSelector` | SILENT ; BLOCKED si une modale est requise | | code source du SDK |
+| `card.type: 'step'` (formulaire étape par étape) | aucun | BLOCKED | Supprimé ; le core du SDK `CardDisplayMode` n'a que `extends`. Vérifiez à l'exécution ce que rend un `'step'` isolé | type core `CardDisplayMode` |
+| `onlyExpressPaymentMethods` | aucun | BLOCKED | | zéro lecture en v2 |
+| `stickyPayButton`, bouton Yuno Pay unique ou sticky | aucun | BLOCKED | | supprimé de la v2 |
+| `__internal` | aucun | BLOCKED | | code source du SDK |
+| `onChange` sur le formulaire d'inscription par carte, `submit()` pour l'inscription | ne signale jamais ; lève une erreur | BLOCKED | | code source du SDK |
+| gestion du retour de redirection, registre `PaymentStatus` | aucun (`sdk.handleRedirect` a été supprimé avant la publication) | BLOCKED | Vérifiez à l'exécution sur quel appel v1 le commerçant s'appuie | code source du SDK |
+
+## Vérifications {#checks}
+
+Signalez chacune comme PASS / FAIL / N/A avec fichier:ligne, et citez la ligne. Chaque titre se termine par l'id de vérification de la recherche
+et une gravité : B bloquant (pas de paiement ou pas de résultat), H élevée (fonctionnalité perdue silencieusement ou mauvais résultat), M moyenne
+(UX dégradée), L faible (hygiène), P écart de parité (à signaler comme bloqué, jamais comme un changement à faire).
+
+### 1. Variable globale et événement ready (M1, B) {#1-global-and-ready-event-m1-b}
+
+Cherchez : `window.Yuno`, `Yuno.initialize`, `yuno-sdk-ready`. Toujours v1 : toute occurrence. À changer : `window.SdkPayments`, `sdk-payments-ready`, vérifier la variable globale avant d'écouter. Symptôme : `Yuno is not defined`, l'initialisation ne s'exécute jamais.
+
+### 2. URL du script et chargeur (M2, B) {#2-script-url-and-loader-m2-b}
+
+Cherchez : les balises script, `loadScript`, `sdk-static-bundles-ms`. Toujours v1 : `/v1.11/`, `loadScript()` en 9.x sans `baseUrl`, `sri: true` en 9.x. Également incorrect : un chemin avec mineure seule tel que `/v2.0/` ou `/v2.2/`. `/v2/main.js` est l'entrée 2.x actuelle et est valide, y compris sur l'hôte EU. Une URL complète `v2.x.y` fige une version. Les anciennes versions v2 figées comme `v2.0.0` sont valides si l'intégration a été testée avec cette version. Symptôme : `sdk.transaction is not a function`, ou 404.
+
+### 3. Points d'entrée v1 (M3, B) {#3-v1-entry-points-m3-b}
+
+Cherchez : le second grep. Toujours v1 : tout appel. À changer : selon la Correspondance ; les lignes REMOVED indiquent « no replacement ». Symptôme : `yuno.startCheckout is not a function`.
+
+### 4. Mode et workflow de la session (M4, B) {#4-mode-and-session-workflow-m4-b}
+
+Cherchez : le mode v1 (Seamless = géré ; `startCheckout` avec `yunoCreatePayment` = manuel) et le corps du `POST /v1/checkout/sessions` du backend. À changer : le mode géré n'a pas de `createPayment` et utilise `workflow: "SDK_SEAMLESS"` ; le mode manuel a `createPayment` et le workflow par défaut. Symptôme : `onStatus` `INTERNAL_ERROR`.
+
+### 5. Signature de `createPayment` (M5, B) {#5-createpayment-signature-m5-b}
+
+Cherchez : `(yuno)?[cC]reatePayment`, `continuePayment`. Toujours v1 : deux ou trois paramètres, le premier utilisé comme chaîne, la session de la configuration utilisée, `continuePayment()`, `notifyError()`. À changer : un seul `token` ; envoyer `token.token` et `token.checkout_session` ; renvoyer une Promise qui se résout sur chaque chemin ; rejeter en cas d'échec. Renommez `yunoCreatePayment` : le code 2.2.0 conserve un alias, mais la sélection du mode ne lit que `createPayment` (à vérifier à l'exécution). Symptôme : Create Payment 4xx, paiement avec session périmée, formulaire bloqué.
+
+### 6. Callbacks de résultat et statuts (M6, B) {#6-result-callbacks-and-statuses-m6-b}
+
+Cherchez : `yunoPaymentResult`, `paymentResult`, `yunoError`, `enrollmentStatus`, les chaînes de statut v1. À changer : un seul `onStatus(result)` sur les statuts du backend plus `INTERNAL_ERROR` et `USER_CANCEL` ; les codes d'erreur du SDK (`FORM_INVALID`, `MERCHANT_CREATE_PAYMENT_FAILED`, `ELEMENT_NOT_FOUND`) sont dans `message.code` et `substatus` vaut `null`, donc ne branchez jamais sur `substatus` pour ceux-ci ; `FORM_INVALID` et les refus réessayables ne sont pas finaux. Symptôme : aucun résultat géré, la console avertit `...created without an onStatus function...`.
+
+### 7. Modèle de rendu (M7, H) {#7-rendering-model-m7-h}
+
+Cherchez : `renderMode`, `viewContainer`, CSS d'overlay. À changer : un conteneur dimensionné et `elementSelector` sur `transaction()`. Symptôme : formulaire en ligne au lieu d'une modale ; `Wrong element selector`. Bloqué si le commerçant exige une modale.
+
+### 8. Option d'écran de statut (M8, H) {#8-status-screen-option-m8-h}
+
+Cherchez : `showPaymentStatus`. À changer : `showStatusScreen`. Symptôme : l'écran de résultat du SDK s'affiche quand même et `onStatus` attend que l'acheteur le ferme. Le changelog public v2.1.0 indique encore `showPaymentStatus` (écart de documentation).
+
+### 9. Chargement (M9, M) {#9-loading-m9-m}
+
+Cherchez : `onLoading`, `showLoading`, `showLoader`, `hideLoader`. À changer : `showLoading: (isLoading) => void`, supprimez `type` ; un booléen doit disparaître. Symptôme : un `onLoading` conservé s'exécute toujours, donc rien ne casse tant que les deux ne sont pas définis ; `showLoading: true` lève une TypeError minifiée ; `showLoading: false` affiche silencieusement le loader du SDK. Bloqué lorsque le loader est piloté à la main avec `showLoader`/`hideLoader`.
+
+### 10. Sélection dans la liste et Pay (M10, B) {#10-list-selection-and-pay-m10-b}
+
+Cherchez : `paymentMethodSelected`, `startPayment`, `mountCheckout`. À changer : `getPaymentMethodsViews`, stocker `onPaymentSelected`, Pay appelle `start({paymentMethod: selected})`, ignorer `selectionSource: 'auto'`. Symptôme : la liste s'affiche et rien ne paie.
+
+### 11. Boutons externes (M11, H) {#11-external-buttons-m11-h}
+
+Cherchez : `mount(Seamless)?ExternalButtons`, `unmount*ExternalButton*`. À changer : un `mount` de vue par wallet, attendu avec await ou intercepté. Symptôme : wallet manquant, rejet non géré. La famille non seamless est bloquée.
+
+### 12. Clés `card` (M12, H) {#12-card-keys-m12-h}
+
+Cherchez : `cardSaveEnable`, `requiredFieldsOrderedEnabled`, `type: 'step'`. À changer : `saveCardEnabled` ; supprimez l'autre. Symptôme : case d'enregistrement de la carte disparue silencieusement. `'step'` est bloqué.
+
+### 13. Options supprimées (M13, H) {#13-removed-options-m13-h}
+
+Cherchez : `onlyExpressPaymentMethods`, `stickyPayButton`, `__internal`, `renderMode`. À changer : signalez chacune ; décidez avec le commerçant. Symptôme : comportement manquant silencieusement. `onLoading` n'est pas dans cette liste : il est toujours appelé (M9). Les éléments d'écart de parité sont bloqués.
+
+### 14. Secure Fields (M14, B) {#14-secure-fields-m14-b}
+
+Cherchez : `secureFields(`, `.render(`, `generateToken*`, `enableV2`, `enableMultiplesCard`. À changer : `tx.secureFields()`, `.mount`, payer avec `start` et uniquement des clés non PCI dans `data.card` (`holderName`, `type`, `installment`, `customer`, `vaultOnSuccess`) ; conditionner Pay à `!error && isDirty`. Symptôme : `render is not a function`, erreur de clés PCI.
+
+### 15. Headless (M15, B) {#15-headless-m15-b}
+
+Cherchez : `apiClientPayment`, `generateToken`, `getThreeDSecureChallenge`, `payment_method.card.detail`, `holder_name`. À changer : `data.card` en camelCase plus `createPayment` ; supprimer le code 3DS ; un seul `start()` headless par transaction. Symptôme : erreur de tokenisation, champs vides.
+
+### 16. Inscription (M16, B) {#16-enrollment-m16-b}
+
+Cherchez : `mountEnrollmentLite`, `apiClientEnroll`, `continueEnrollment`, `vaultedToken` dans les callbacks. À changer : `transaction({customerSession}).start(...)` ; le succès est `ENROLLED` (interface) ou `CREATED` (headless) ; jeton de coffre obtenu depuis le backend. Symptôme : jeton `undefined` stocké.
+
+### 17. Fraude et écran de statut (M17, H) {#17-fraud-and-status-screen-m17-h}
+
+Cherchez : `executeFraudCheck`, `mountFraud`, `mountStatusPayment`. À changer : `executeFraudCheck` devient `sdk.antifraud`, vérifié sur `status === 'success'` ; `mountFraud` est une interface de paiement par carte, donc il devient une `transaction({...})` normale plus `start({paymentMethod:{type:'CARD'}})` avec son `yunoCreatePayment` déplacé vers `createPayment(token)`, selon la page publique de migration de la fraude ; `transactionStatus` avec `elementSelector`. Symptôme : empreintes indéfinies envoyées ; `not a function` ; supprimer `mountFraud` supprime un flux de paiement.
+
+### 18. Appels utilitaires (M18, H) {#18-utility-calls-m18-h}
+
+Cherchez : `isPaymentMethodAvailable`, `updateCheckoutSession`, `refreshPromotionQuote`, `unmountSdk` sur l'instance. À changer : déplacez-les vers la transaction ; conservez `clearApiCache`, `setCanaryMode`. Symptôme : `... is not a function`.
+
+### 19. Cycle de vie de `initialize` (M19, H) {#19-initialize-lifecycle-m19-h}
+
+Cherchez : où et à quelle fréquence `initialize` s'exécute (corps de rendu, effets, par checkout, `applicationSession` changeante). À changer : une instance par page avec des arguments stables, une transaction par checkout. Symptôme : `This SdkPayments instance is no longer active: a later initialize() replaced it...` et le formulaire disparaît. Deux appels sur une instance remplacée ne lèvent pas d'erreur : `antifraud()` se résout en `{status:'error'}` et `isPaymentMethodAvailable()` se résout en `false`.
+
+### 20. Démontage (M20, M) {#20-unmount-m20-m}
+
+Cherchez : `unmountSdk(`, nettoyages d'effets. À changer : `await tx.unmount()` ; traitez le `USER_CANCEL` qu'il délivre comme un démontage, pas comme un abandon. Symptôme : écran d'erreur à la navigation. Les remontages React StrictMode ne sont pas testés en v2 : vérifiez à l'exécution.
+
+### 21. Nouvelle tentative (M21, H) {#21-retry-m21-h}
+
+Cherchez : `isRetrying`, `newCheckoutSession`, code de nouvelle tentative personnalisé. À changer : le mode manuel conserve le formulaire après un refus réessayable (session dans `token.checkout_session`) ; après un résultat final, nouvelle session et nouvelle transaction. Symptôme : nouvelle tentative cassée ; `The payment on this checkout session already finished...`.
+
+### 22. CSS, DOM, marque blanche (M22, M) {#22-css-dom-white-label-m22-m}
+
+Cherchez : les sélecteurs CSS et JS sur les noms de classes et attributs du SDK. Toujours v1 : un sélecteur sur un nom v1.11 que la v2 ne rend pas. Exemptés : `yuno-container-spinner-content`, `yuno-container-spinner-ring` et `data-yuno-placeholder`, que la v2 rend. À changer : conservez `sdk-payments-` ; revérifiez visuellement chaque surcharge (seules trois classes ont été comparées) ; donnez un `id` à un conteneur `HTMLElement`, sinon la v2 ajoute `yuno-view-<random>`. Une page en marque blanche en v2 contient toujours les noms `yuno` du spinner ; signalez-le comme une note, pas comme un échec. Symptôme : style perdu.
+
+### 23. Types TypeScript (M23, L) {#23-typescript-types-m23-l}
+
+Cherchez : `@yuno-payments/sdk-web-types`, types `YunoSDK`. À changer : une déclaration v2 locale écrite à partir des pages publiques de migration v2. Symptôme : erreurs de compilation ou `any` silencieux.
+
+### 24. Revue des écarts de parité (M24, P) {#24-parity-gap-review-m24-p}
+
+Cherchez : chaque ligne BLOCKED. Signalez le flux comme « blocked: parity gap, do not migrate this flow yet » et conservez-le en v1.11. Demandez à votre contact Yuno la liste actuelle des écarts de parité et recoupez-la.
+
+### 25. Déploiement et retour arrière (M25, M) {#25-rollout-and-rollback-m25-m}
+
+Cherchez : un flag ou un commutateur par environnement pour l'URL du script. À changer : conservez le chemin v1.11, déployez la v2 par flag, testez d'abord en sandbox. Symptôme : aucun moyen de revenir en arrière.
+
+## Format du rapport {#report-format}
+
+```
+PART 1  Migration list (B first, then H, M, L)
+B  M5   src/checkout/pay.ts:41    yunoCreatePayment(ott, info, cs) -> createPayment(token), send token.token
+B  M6   src/checkout/pay.ts:58    yunoPaymentResult -> onStatus; 'FAIL' -> DECLINED/REJECTED/INTERNAL_ERROR
+H  M12  src/checkout/config.ts:9  card.cardSaveEnable -> card.saveCardEnabled
+KEEP    src/index.html:12         window.SdkPayments / sdk-payments-ready already v2-compatible
+
+PART 2  Parity gaps (flows that cannot migrate yet)
+P  M11  src/wallets.ts:20  mountExternalButtons (non-seamless wallets): blocked: parity gap, do not migrate this flow yet
+P  M13  src/cart.ts:77     stickyPayButton: blocked: parity gap, do not migrate this flow yet
+```
+
+Une ligne par constat : gravité, vérification, fichier:ligne, le changement en une ligne. Terminez par les versions de script v1 et v2
+trouvées et par le fait que le dépôt est uniquement v1 ou mixte.
+
+## Diagnostics à collecter {#diagnostics-to-capture}
+
+1. L'URL du script réellement chargé (onglet Network) et la valeur de `typeof sdk.transaction` (`function` uniquement en v2).
+2. L'id de la session de paiement, son `workflow`, et l'heure UTC de la tentative.
+3. Chaque payload `onStatus` reçu (`status`, `substatus`, `message.code`, `message.reason`).
+4. Les lignes de console commençant par `SdkPayments`, et tout message levé par `transaction()`, `start()` ou `mount()`.
+5. La requête `createPayment` envoyée par votre backend (champ du jeton et session, données personnelles retirées).
+
+## À vérifier à l'exécution {#verify-at-runtime}
+
+Ces points n'ont pas pu être confirmés par la lecture du code ; testez-les avant de vous y fier :
+ce que fait un `yunoCreatePayment` seul (signature v1) une fois fusionné dans `createPayment` ; ce que rend
+`card.type: 'step'` ; `transaction.unmount()` sous un remontage React StrictMode ; la liste complète des classes CSS ;
+la disponibilité de `v2.2.0` en EU. Une partie a été lue dans du code v2 non publié, donc certains comportements
+peuvent ne pas encore figurer dans le bundle 2.2.0.
+
+Sources : le code source du Web SDK 1.11.47 et 2.2.0, le rapport d'API v2, le chargeur npm
+`@yuno-payments/sdk-web`, `@yuno-payments/sdk-web-types` et la documentation publique de Yuno (l'onglet « SDK », ses guides de migration
+et son changelog, et la page de marque blanche) ; sondages CDN (point d'entrée glissant `/v2/main.js` vérifié le 2026-11-26). Date de recherche : 2026-10-29.

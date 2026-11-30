@@ -1,0 +1,119 @@
+---
+title: Concurrence dans Swift 6
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Gérez les exigences de concurrence de Swift 6 lors de l'implémentation des protocoles delegate de paiement et d'inscription de Yuno"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Swift 6 introduit des exigences de concurrence plus strictes qui affectent la façon dont vous implémentez les protocoles delegate du SDK (par exemple, `YunoPaymentDelegate`, `YunoEnrollmentDelegate`). Cette section explique les difficultés et propose des solutions pour différents scénarios d'implémentation.
+
+<Info>
+**Comprendre la concurrence dans Swift 6**
+
+La concurrence est la capacité de votre application à gérer plusieurs tâches simultanément. Avec Swift 6, les règles de concurrence sont devenues plus strictes afin d'améliorer la stabilité des applications et d'éviter les plantages.
+</Info>
+
+## Le problème {#the-problem}
+
+Avec Swift 6, les protocoles qui héritent de `Sendable` exigent que toutes leurs implémentations soient thread-safe. Cela génère des avertissements lorsque vous implémentez le delegate dans des classes marquées `@MainActor`.
+
+Thread-safe signifie que votre code peut être appelé en toute sécurité depuis plusieurs threads sans provoquer de plantages ni de comportements inattendus. `@MainActor` garantit que le code s'exécute sur le thread principal (le thread de l'interface utilisateur).
+
+## Décision de conception {#design-decision}
+
+Le SDK ne marque pas les protocoles comme `@MainActor` pour les raisons suivantes :
+
+* Cela obligerait toutes les implémentations à être compatibles avec `MainActor`
+* Cela réduirait la flexibilité pour les commerçants qui n'utilisent pas `MainActor`
+* Chaque implémentation a des besoins de concurrence différents
+
+## Responsabilité du commerçant {#merchants-responsibility}
+
+Il incombe au commerçant de gérer la concurrence en fonction de son implémentation. Voici trois approches différentes que vous pouvez utiliser selon vos besoins.
+
+### Option 1 : propriétés immuables {#option-1-immutable-properties}
+
+Cette approche utilise des propriétés immuables, automatiquement thread-safe, ce qui la rend idéale pour les applications simples dont les valeurs de configuration sont fixes et ne changent pas pendant l'exécution.
+
+```swift
+@MainActor
+class MyViewController: UIViewController, YunoPaymentDelegate {
+
+    private let _countryCode = "CO"
+    private let _language = "EN"
+    private let _checkoutSession = "session_id"
+
+    nonisolated var countryCode: String { _countryCode }
+    nonisolated var language: String? { _language }
+    nonisolated var checkoutSession: String { _checkoutSession }
+
+    nonisolated func yunoPaymentResult(_ result: Yuno.Result) {
+        Task { @MainActor in
+            // Handle result on main thread
+        }
+    }
+}
+```
+
+### Option 2 : propriétés mutables avec `MainActor.assumeIsolated` {#option-2-mutable-properties-with-mainactorassumeisolated}
+
+Cette approche permet d'utiliser des propriétés mutables tout en préservant la sécurité des threads grâce à `MainActor.assumeIsolated`. Elle convient mieux aux applications dont les valeurs de configuration peuvent changer pendant l'exécution, comme les préférences de l'utilisateur.
+
+```swift
+@MainActor
+class MyViewController: UIViewController, YunoPaymentDelegate {
+
+    @Published var configLanguage: String = "EN"
+    @Published var configCountryCode: String = "CO"
+
+    nonisolated var language: String? {
+        MainActor.assumeIsolated { configLanguage }
+    }
+
+    nonisolated var countryCode: String {
+        MainActor.assumeIsolated { configCountryCode }
+    }
+}
+```
+
+### Option 3 : pour les classes non `MainActor` {#option-3-for-non-mainactor-classes}
+
+Cette approche convient aux classes de service qui n'ont pas besoin d'isolation `MainActor`. Elle convient mieux aux services en arrière-plan ou aux classes utilitaires qui n'interagissent pas avec l'interface utilisateur.
+
+```swift
+class MyService: YunoPaymentDelegate {
+
+    let countryCode: String
+    let language: String?
+    let checkoutSession: String
+    let viewController: UIViewController?
+
+    init(countryCode: String, language: String?, checkoutSession: String, viewController: UIViewController?) {
+        self.countryCode = countryCode
+        self.language = language
+        self.checkoutSession = checkoutSession
+        self.viewController = viewController
+    }
+
+    func yunoPaymentResult(_ result: Yuno.Result) {
+        // Handle result
+    }
+}
+```
+
+<Note>
+Les exemples précédents utilisent `YunoPaymentDelegate`, mais les mêmes principes s'appliquent à `YunoEnrollmentDelegate`. Vous devez utiliser `customerSession` au lieu de `checkoutSession` lorsque vous implémentez le delegate d'inscription.
+</Note>
+
+## Points importants à retenir {#important-considerations}
+
+Lorsque vous implémentez la concurrence dans votre delegate, gardez ces points clés à l'esprit :
+
+* `MainActor.assumeIsolated` : utilisez-le uniquement si vous garantissez qu'il est appelé depuis `MainActor`. C'est un mécanisme de sécurité qui indique à Swift « faites-moi confiance, je sais que cela s'exécute sur le thread principal ».
+* `nonisolated` : signifie qu'il est accessible depuis n'importe quel thread, il doit donc être thread-safe. Utilisez-le lorsque vos propriétés ou méthodes ne dépendent pas de l'état de l'interface utilisateur.
+* `viewController` : le protocole delegate déclare cette propriété comme `@MainActor`, car elle doit toujours être accessible depuis le thread principal. Les composants de l'interface utilisateur doivent toujours s'exécuter sur le thread principal pour éviter les plantages.

@@ -1,0 +1,103 @@
+---
+title: "Migrer depuis Stripe Elements"
+description: "Faites correspondre les PaymentIntents, SetupIntents, Elements et webhooks de Stripe avec leurs équivalents Yuno."
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Si votre checkout repose aujourd'hui sur Stripe Elements, passer à Yuno change la couche de checkout, pas votre compte Stripe. Yuno se connecte à Stripe comme l'un des prestataires que vous activez, donc le traitement Stripe existant continue de fonctionner pendant que vous ajoutez le routage, d'autres prestataires et le checkout de Yuno. Cette page associe chaque concept Stripe à ce que vous utilisez sur Yuno.
+
+## Concepts {#concepts}
+
+| Stripe | Yuno | Notes |
+| :--- | :--- | :--- |
+| PaymentIntent | [Session de paiement](/fr/reference/checkout-sessions/create-checkout-session) plus [Créer un paiement](/fr/reference/payments/create-payment) | La session porte le montant, le pays et le client, et charge les moyens de paiement activés sur votre compte. Le paiement est créé sur votre serveur avec le jeton à usage unique que renvoie le SDK. |
+| `client_secret` | `checkout_session` | Créé sur votre serveur avec votre clé privée et transmis au navigateur. Expire après 2,5 heures en production. |
+| SetupIntent | [Inscription](/fr/docs/payment-features/enrollment/enroll-payment-methods), ou un paiement avec `vault_on_success: true` | Une session client plus `mountEnrollmentLite` enregistre la carte sans la débiter. `vault_on_success` l'enregistre lors du premier paiement réussi. Les deux renvoient un `vaulted_token`. |
+| Id de PaymentMethod (`pm_...`) | `vaulted_token` | Débitez-le plus tard en envoyant `payment_method.vaulted_token` avec les [identifiants stockés](/fr/docs/payment-features/stored-credentials). |
+| Customer (`cus_...`) | [Client](/reference/customers/create-customer) | Créez le client avant la session et transmettez son id. |
+| `capture_method: 'manual'` | `payment_method.detail.card.capture: false` | Ensuite, [capturez](/reference/payments/capture-authorization) ou [annulez](/reference/payments/cancel-payment) l'autorisation. Voir [Flux d'annulation et de capture](/fr/docs/payment-features/Cancel-and-capture-flow). |
+| `payment_method.card.fingerprint` | `fingerprint` sur l'objet Payment Method | Stable par numéro de carte au sein de votre organisation. Voir [Card Fingerprint](/fr/docs/security-and-compliance/fingerprint). |
+| Règles Radar et listes de blocage | [Conditions de risque](/fr/docs/using-yuno/dashboard-overview/risk-conditions) | Règles, listes de blocage, listes d'autorisation et listes de vérification appliquées sur vos routes. |
+| Abonnements Stripe Billing | [Abonnements](/fr/docs/payment-features/subscriptions/index) avec [Smart Retries](/fr/docs/payment-features/subscriptions/retries) | Si vous conservez Stripe Billing, voir [Traiter les abonnements Stripe Billing avec Yuno](/fr/docs/payment-features/subscriptions/stripe-billing). |
+| 3D Secure via Stripe | [3D Secure](/fr/docs/security-and-compliance/3d-secure) | Yuno exécute 3DS sur le prestataire routé et renvoie `checkout.sdk_action_required` lorsque l'acheteur doit effectuer un challenge. |
+
+## Composants de checkout {#checkout-components}
+
+| Stripe Elements | SDK Web Yuno | Guide |
+| :--- | :--- | :--- |
+| Payment Element | Seamless SDK | [Seamless SDK (Web)](/fr/docs/sdks/seamless-sdk/web-payments) |
+| Card Element | Composant carte du Lite SDK, ou Secure Fields lorsque vous gérez le formulaire | [Lite SDK (Web)](/fr/docs/sdks/lite-web/payment), [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) |
+| Champs de carte séparés (`cardNumber`, `cardExpiry`, `cardCvc`) | Secure Fields `pan`, `expiration`, `cvv` | [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) |
+| Express Checkout Element | `mountExternalButtons` du Lite SDK (Apple Pay, Google Pay, PayPal) | [Lite SDK (Web)](/fr/docs/sdks/lite-web/payment) |
+| `stripe.confirmPayment` | `yuno.startPayment` et l'appel Create Payment de votre serveur | [React et Next.js](/fr/docs/sdks/web-frameworks/react-and-nextjs) |
+| `stripe.confirmSetup` | `yuno.mountEnrollmentLite` | [Inscription (Web)](/fr/docs/sdks/card-enrollment/web-enrollment) |
+| `elements.update({ amount })` | `yuno.updateCheckoutSession(newSession)` | [Référence Web](/fr/docs/sdks/resources/references/web#updatecheckoutsession) |
+| `@stripe/react-stripe-js` | `@yuno-payments/sdk-web` avec les modèles de la page React | [React et Next.js](/fr/docs/sdks/web-frameworks/react-and-nextjs) |
+| Appearance API | Checkout Builder et style du SDK | [Checkout Builder](/fr/docs/using-yuno/dashboard-overview/checkout-builder), [Style](/fr/docs/sdks/customization/web/styling) |
+
+## Flux de paiement, côte à côte {#payment-flow-side-by-side}
+
+<Tabs>
+  <Tab title="Stripe Elements">
+    1. Le serveur crée un PaymentIntent et renvoie `client_secret`.
+    2. Le navigateur monte le Payment Element avec le secret.
+    3. Le navigateur appelle `stripe.confirmPayment`.
+    4. Stripe redirige ou résout ; votre serveur écoute `payment_intent.succeeded`.
+  </Tab>
+  <Tab title="Yuno (Lite SDK / Secure Fields)">
+    1. Le serveur crée une [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) et renvoie `checkout_session`.
+    2. Le navigateur monte le SDK avec la session et appelle `yuno.startPayment()`.
+    3. Le SDK vous donne un jeton à usage unique dans `createPayment` ; votre serveur appelle [Créer un paiement](/fr/reference/payments/create-payment) avec `payment_method.token` et `checkout.session`.
+    4. Si la réponse contient `checkout.sdk_action_required: true`, le navigateur appelle `yuno.continuePayment()` pour 3DS ou une redirection. Votre serveur écoute le webhook `payment.purchase` pour le statut final.
+  </Tab>
+  <Tab title="Yuno (Seamless SDK)">
+    1. Le serveur crée une [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) et renvoie `checkout_session`.
+    2. Le navigateur monte le Seamless SDK avec la session et appelle `yuno.startPayment()`.
+    3. Le SDK crée le paiement à partir de la session de paiement sur votre compte. Votre serveur écoute le webhook `payment.purchase` pour le statut final.
+    4. Pour 3DS ou une redirection, le SDK gère le challenge automatiquement et renvoie le résultat dans `paymentResult`.
+  </Tab>
+</Tabs>
+
+Une différence structurelle commune aux deux parcours : votre clé privée ne va jamais au navigateur. La session de paiement est créée sur votre serveur et, pour le Lite SDK et Secure Fields, le paiement y est aussi créé.
+
+## Webhooks {#webhooks}
+
+Yuno envoie un type d'événement par objet et transporte le statut dans le payload, donc plusieurs événements Stripe se regroupent en un seul événement Yuno. Voir [Webhooks](/docs/webhooks/index) et [Configurer les webhooks](/fr/docs/webhooks/configure-webhooks).
+
+| Événement Stripe | Événement Yuno | À lire |
+| :--- | :--- | :--- |
+| `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` | `payment.purchase` | `status` (`SUCCEEDED`, `DECLINED`, `PENDING`, `ERROR`) et `sub_status` |
+| `charge.captured` | `payment.capture` | Statut de la transaction |
+| `charge.refunded` | `payment.refund` | Statut de la transaction de remboursement |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | `payment.chargeback` | `status` (`IN_DISPUTE`, `CHARGEBACK`, `SUCCEEDED`) et `sub_status` (`RECEIVED`, `PENDING_REVIEW`, `LOST`, `APPROVED`). Voir [Gestion des rétrofacturations](/fr/docs/payouts-and-disputes/chargeback-management). |
+| `setup_intent.succeeded` | `enrollment.enroll` | `status` `ENROLLED` et le `vaulted_token` |
+| `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed` | `subscription.*` (`active`, `past_due`, `cycle_executed`, `cancel` et autres) | Statut de l'abonnement et résultat du cycle |
+| `review.opened`, `review.closed` | `payment.fraud_screening` | Résultat de l'analyse |
+
+Chaque webhook Yuno contient `data.idempotency_key` et un en-tête `x-hmac-signature` ; vérifiez-le comme décrit dans [Vérifier les signatures des webhooks](/fr/docs/webhooks/verify-webhook-signatures-hmac).
+
+## Cartes enregistrées {#saved-cards}
+
+Les cartes enregistrées dans Stripe peuvent être transférées vers Yuno pour que les clients récurrents n'aient pas à les saisir à nouveau. Yuno prend en charge une migration de jetons de prestataire à prestataire, chiffrée avec PGP, via le [processus de migration de jetons](/fr/docs/security-and-compliance/data-migration-processes/token-migration-process). Les séries récurrentes continuent sans nouvelle authentification, car Yuno stocke l'id de transaction réseau avec chaque jeton vaulted ; voir [Identifiants stockés](/fr/docs/payment-features/stored-credentials).
+
+## Ordre de migration {#migration-order}
+
+<Steps>
+  <Step title="Connecter Stripe sur Yuno">
+    Ajoutez votre compte Stripe comme connexion et placez-le sur une route. Rien ne change encore pour les acheteurs. Voir [Configurer une connexion de paiement](/fr/docs/direct-integration-use-cases/set-up-payment-connection).
+  </Step>
+  <Step title="Remplacer le checkout">
+    Remplacez le Payment Element par le Seamless SDK, ou le Card Element par le Lite SDK ou Secure Fields, en suivant [React et Next.js](/fr/docs/sdks/web-frameworks/react-and-nextjs). Exécutez-le d'abord sur la même connexion Stripe pour comparer les taux d'approbation à périmètre égal.
+  </Step>
+  <Step title="Déplacer les webhooks">
+    Abonnez vos gestionnaires existants aux événements Yuno du tableau ci-dessus et basculez la logique de statut vers les valeurs `status` et `sub_status` de Yuno.
+  </Step>
+  <Step title="Migrer les cartes enregistrées">
+    Exécutez la migration de jetons et basculez les débits de cartes enregistrées vers `vaulted_token`.
+  </Step>
+  <Step title="Ajouter des prestataires et du routage">
+    Une fois le trafic stable, ajoutez d'autres prestataires et laissez le [routage](/fr/docs/using-yuno/dashboard-overview/routing) et les [Monitors](/fr/docs/using-yuno/dashboard-overview/monitors) décider où va chaque paiement.
+  </Step>
+</Steps>
