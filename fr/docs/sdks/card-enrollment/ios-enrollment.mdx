@@ -1,0 +1,256 @@
+---
+title: Inscription iOS
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Inscrivez des moyens de paiement sur iOS avec full-checkout, en utilisant le delegate d'inscription et la gestion des résultats"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Le SDK iOS facilite la mise en place des flux d'inscription pour enregistrer des moyens de paiement dans le compte d'un client.
+
+Incluez la bibliothèque dans votre projet en suivant les mêmes étapes que pour [full-checkout](/docs/sdks/full-checkout/ios-payments#include-the-library-in-your-project).
+
+## Ressources supplémentaires {#additional-resources}
+
+- Consultez [Choisir l'intégration adaptée à vos besoins](/fr/docs/sdks/overview/choose-integration) si vous ne savez pas quel flux suivre.
+- Accédez aux [Notes de version](/changelog/ios) ou au [dépôt du SDK iOS de Yuno](https://github.com/yuno-payments/yuno-sdk-ios) pour vérifier la dernière version du SDK disponible.
+
+- [Inscription full-checkout (iOS)](#full-checkout-enrollment-ios) : inscription automatique avec des composants d'interface prêts à l'emploi
+
+## Prérequis {#requirements}
+
+* [Swift Package Manager](https://www.swift.org/package-manager/)
+* iOS 14.0 ou version ultérieure
+* Compte Yuno actif ; identifiants d'API (à obtenir dans le [Dashboard Yuno](https://dashboard.y.uno/) → **Developers** > **Credentials**)
+* Créez un client avec l'[endpoint Create customer](/reference/customers/create-customer) avant l'inscription
+
+## Paramètres {#parameters}
+
+Pour la liste complète des paramètres, consultez la [référence commune du SDK iOS](/fr/docs/sdks/resources/references/ios).
+
+| Paramètre | Description |
+|-----------|-------------|
+| `customerSession` | ID de la session client issu de l'API Create customer session. Obligatoire. |
+| `countryCode` | Code pays ISO (par exemple, `BR`). Obligatoire. |
+| `language` | Code de langue de l'interface. Facultatif. |
+| `viewController` | UIViewController qui présente le flux d'inscription. Obligatoire pour le delegate. |
+| `yunoEnrollmentResult(_:)` | Delegate : l'inscription est terminée avec un résultat. |
+| `YunoConfig` (initialize) | Facultatif : `appearance`, `saveCardEnabled`. Voir la référence commune. |
+
+## Inscription full-checkout (iOS) {#full-checkout-enrollment-ios}
+
+Le SDK iOS full-checkout de Yuno fournit l'inscription avec une interface prête à l'emploi, l'inscription de cartes, la gestion des statuts et une gestion d'erreurs de base. Consultez la section [Prérequis](#requirements) ci-dessus.
+
+### Étape 1 : créer un client et une session client {#step-1-create-a-customer-and-customer-session}
+
+Créez un client dans le système de Yuno avec l'[endpoint Create customer](/reference/customers/create-customer) avant d'inscrire des moyens de paiement. Cet endpoint renvoie un `customer_id` que vous utiliserez pour associer les moyens de paiement inscrits au client concerné.
+
+Créez ensuite une session client avec l'endpoint [Create Customer Session](/reference/customer-sessions-enrollment/create-customer-session). Les informations de la session serviront lors de l'appel des méthodes d'inscription.
+
+```json
+POST /v1/customer-session
+
+{
+  "country": "BR",
+  "customer_id": "6c85a4e3-0a6c-423d-a12a-10045320ab4a"
+}
+```
+
+La réponse inclut un ID `customer_session` que vous utiliserez à l'étape suivante.
+
+Sur votre serveur, créez aussi un [objet de moyen de paiement d'inscription](/reference/payment-methods-checkout/enroll-payment-method-checkout) pour cette session client afin de définir quel moyen de paiement le client peut inscrire. Conservez vos clés d'API privées sur le serveur.
+
+### Étape 2 : inclure la bibliothèque dans votre projet {#step-2-include-the-library-in-your-project}
+
+L'inclusion de la bibliothèque dans votre projet se fait de la même manière que dans les flux de paiement. Suivez-y les étapes de [Inclure la bibliothèque dans votre projet](/docs/sdks/full-checkout/ios-payments#include-the-library-in-your-project).
+
+#### Swift Package Manager {#swift-package-manager}
+
+YunoSDK n'est plus publié sur CocoaPods ; la dernière version CocoaPods est la 2.30.0.
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+Ajoutez `YunoSDK` (dynamique) ou `YunoSDK-Static` (statique, ce que CocoaPods distribuait) à la cible de votre application, jamais les deux.
+
+Consultez les [Notes de version](/changelog/ios) ou le [dépôt du SDK iOS de Yuno](https://github.com/yuno-payments/yuno-sdk-ios) pour connaître la version actuelle du SDK.
+
+### Étape 3 : initialiser le SDK avec la clé publique {#step-3-initialize-sdk-with-the-public-key}
+
+Initialisez le SDK :
+
+1. Récupérez votre clé d'API publique dans le [Dashboard Yuno](https://dashboard.y.uno/)
+2. Initialisez le SDK en appelant `Yuno.initialize()` avec votre clé d'API :
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY",
+    config: YunoConfig(),
+    callback: { print("Yuno SDK initialized") }
+)
+```
+
+Utilisez la classe de données `YunoConfig` pour personnaliser le comportement du SDK. Incluez cette configuration lors de l'appel de `Yuno.initialize()`. Par exemple :
+
+```swift
+struct YunoConfig {
+    var appearance: Appearance? = nil
+    var saveCardEnabled: Bool = false
+}
+```
+
+### Étape 4 : implémenter le delegate d'inscription {#step-4-implement-the-enrollment-delegate}
+
+Créez une classe qui adopte le protocole `YunoEnrollmentDelegate` :
+
+<Info>
+**Exigences de concurrence de Swift 6**
+
+Si vous utilisez Swift 6, vous devrez implémenter le protocole `YunoEnrollmentDelegate` en tenant compte de contraintes de concurrence spécifiques. Consultez le guide [Swift 6 Concurrency](/fr/docs/sdks/resources/swift-6-concurrency) pour les options d'implémentation détaillées et les bonnes pratiques.
+</Info>
+
+```swift
+protocol YunoEnrollmentDelegate: AnyObject {
+    var customerSession: String { get }
+    var countryCode: String { get }
+    var language: String? { get }
+    var viewController: UIViewController? { get }
+
+    func yunoEnrollmentResult(_ result: Yuno.Result)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoEnrollmentDelegate {
+    var customerSession: String { "cus_ses_123456" }
+    var countryCode: String { "BR" }
+    var language: String? { "en" }
+    var viewController: UIViewController? { self }
+
+    func yunoEnrollmentResult(_ result: Yuno.Result) {
+        switch result.status {
+        case .succeeded:
+            print("Enrollment successful")
+        case .fail:
+            print("Enrollment failed")
+        case .processing:
+            print("Enrollment processing")
+        case .reject:
+            print("Enrollment rejected")
+        case .userCancelled:
+            print("User canceled")
+        case .internalError:
+            print("Internal error")
+        @unknown default:
+            break
+        }
+    }
+}
+```
+
+#### Options {#options}
+
+| Paramètre | Description |
+|-----------|-------------|
+| `customerSession` | L'identifiant unique de la session client. |
+| `countryCode` | Code du pays où l'inscription est effectuée. Consultez [Country Coverage](/fr/docs/sdks/resources/country-coverage) pour les pays pris en charge. |
+| `language` | Code de langue des formulaires d'inscription (par exemple, `"en"`, `"es"`, `"pt"`). Consultez [Supported languages](/fr/docs/sdks/resources/languages-supported). |
+| `viewController` | Le `UIViewController` utilisé pour présenter le flux d'inscription. Obligatoire pour une présentation correcte de l'interface. |
+| `yunoEnrollmentResult(_:)` | Appelée lorsque le processus d'inscription se termine avec le résultat final. |
+
+### Étape 5 : démarrer le processus d'inscription {#step-5-start-the-enrollment-process}
+
+Appelez la méthode `enrollPayment()` pour afficher le flux d'inscription :
+
+```swift
+func startEnrollment() {
+    Yuno.enrollPayment(with: self, showPaymentStatus: true)
+}
+```
+
+Le SDK présente un `UIViewController` en plein écran de façon modale, en utilisant le `viewController` fourni dans votre delegate. Dans SwiftUI, encapsulez un `UIViewController` et renvoyez-le via la propriété `viewController`.
+
+#### Options {#options-1}
+
+| Paramètre | Type | Description |
+|-----------|------|-------------|
+| `delegate` | `YunoEnrollmentDelegate` | L'objet delegate qui gère les callbacks d'inscription. |
+| `showPaymentStatus` | `Bool` | Indique s'il faut afficher les vues de statut pendant le processus d'inscription. Si `true`, le SDK affiche les écrans de statut par défaut. Si `false`, vous gérez l'affichage du statut via les callbacks. |
+
+Dans SwiftUI, encapsulez un `UIViewController` et renvoyez-le depuis la propriété `viewController` afin que le SDK puisse présenter l'interface.
+
+### Étape 6 : gérer le retour du lien profond (facultatif) {#step-6-handle-deep-link-return-optional}
+
+Nécessaire uniquement lorsque le flux d'inscription utilise des liens profonds. Si votre moyen de paiement n'utilise pas de liens profonds, ignorez cette étape. Sinon, gérez le retour dans votre `AppDelegate` :
+
+```swift
+func application(_ app: UIApplication,
+                 open url: URL,
+                 options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+
+    guard url.scheme == "yunoexample" else { return false }
+
+    return Yuno.receiveDeeplink(url)
+}
+```
+
+Assurez-vous que `url.scheme` correspond au `callback_url` utilisé lors de la création du `customer_session`.
+
+### Étape 7 : gérer le résultat de l'inscription {#step-7-handle-enrollment-result}
+
+Le SDK appelle votre méthode de delegate `yunoEnrollmentResult(_:)` avec le statut final :
+
+```swift
+func yunoEnrollmentResult(_ result: Yuno.Result) {
+    switch result.status {
+    case .succeeded:
+        print("Enrollment successful")
+        // Navigate to success screen or update UI
+    case .fail:
+        print("Enrollment failed")
+        // Show error message
+    case .processing:
+        print("Enrollment still processing")
+        // Show processing message
+    case .reject:
+        print("Enrollment rejected")
+        // Show rejection message
+    case .userCancelled:
+        print("User canceled")
+        // Handle cancellation
+    case .internalError:
+        print("Internal error occurred")
+        // Show error message
+    @unknown default:
+        break
+    }
+}
+```
+
+#### États du résultat d'inscription {#enrollment-result-states}
+
+| État | Description | Action requise |
+|-------|-------------|-----------------|
+| `succeeded` | Inscription terminée avec succès | Non |
+| `fail` | Échec de l'inscription en raison de problèmes de validation ou techniques | Oui - Enquêter et réessayer |
+| `processing` | Inscription en cours, en attente d'approbation | Non |
+| `reject` | Inscription rejetée (données invalides, détection de fraude, etc.) | Oui - Informer l'utilisateur et suggérer des actions |
+| `internalError` | Une erreur interne inattendue s'est produite | Oui - Intervention technique requise |
+| `userCancelled` | L'utilisateur a annulé l'inscription | Non |
+
+`Yuno.Result` n'inclut pas de jetons. Outre le `status` de haut niveau, il expose `substatus` et `message` (SDK 2.27.0 et versions ultérieures).
+
+### Fonctionnalités complémentaires {#complementary-features}
+
+Pour le style, les thèmes, les options de formulaire et les configurations supplémentaires, consultez [SDK customizations](/fr/docs/sdks/customization/ios).
+
+## Référence commune {#common-reference}
+
+Pour les détails complets sur les paramètres et la personnalisation, consultez la [référence commune du SDK iOS](/fr/docs/sdks/resources/references/ios).

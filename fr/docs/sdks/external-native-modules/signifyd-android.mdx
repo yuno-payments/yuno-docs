@@ -1,0 +1,190 @@
+---
+title: "Antifraude Signifyd (Android)"
+sidebarTitle: "Antifraude Signifyd (Android)"
+description: "Ajoutez le profilage d'appareil Signifyd aux checkouts Android de Yuno avec le module yuno-sdk-antifraud-signifyd."
+robots: index
+---
+Le module `yuno-sdk-antifraud-signifyd` ajoute le **profilage d'appareil Signifyd** au SDK Android de Yuno. Lorsque Signifyd est un prestataire de filtrage antifraude dans votre route de paiement Yuno, le SDK de Yuno profile l'appareil pendant le checkout avec le SDK Android de Signifyd et envoie l'identifiant de session avec le paiement, pour tout moyen de paiement. Yuno le transmet ensuite à Signifyd avec la commande.
+
+<Note>
+  Le module est **optionnel** : ajoutez-le uniquement si votre compte Yuno utilise Signifyd pour le filtrage antifraude. Son installation ne modifie pas votre code de paiement ou d'inscription.
+</Note>
+
+Contrairement aux autres modules, le SDK Android de Signifyd ne se trouve ni sur Maven Central ni dans le dépôt de Yuno : il n'est disponible que depuis le **registre privé de Signifyd**, et votre build le télécharge avec **votre propre jeton Signifyd**. Yuno n'embarque ni ne redistribue le SDK de Signifyd. L'activation suit les mêmes règles que pour tous les autres modules, voir [Modules natifs externes (Android)](/fr/docs/sdks/external-native-modules/android-overview).
+
+## Prérequis {#requirements}
+
+- Android **6.0 (API 23)** ou supérieur.
+- **android-sdk 2.29.0 ou supérieur** (`com.yuno.payments:android-sdk`).
+- `kotlin-stdlib` **1.9.22** ou supérieur, requis par le SDK de Signifyd.
+- Un **jeton de téléchargement du SDK Signifyd**, délivré par votre solution engineer Signifyd.
+- Signifyd activé comme **prestataire de filtrage antifraude** dans votre route de paiement Yuno.
+
+## Installation {#installation}
+
+<Steps>
+  <Step title="Stocker votre jeton Signifyd">
+    Le jeton permet à Gradle de télécharger le SDK Android de Signifyd (`com.signifyd:profiling:5.1.4`) depuis le registre privé de Signifyd. Il n'est utilisé que lorsque votre build résout les dépendances, jamais à l'exécution : s'il expire, les nouveaux builds échouent et les applications que vous avez déjà publiées continuent de fonctionner.
+
+    - **Votre machine :** ajoutez-le au fichier `gradle.properties` du répertoire utilisateur de Gradle (`~/.gradle/gradle.properties`), et non à votre projet :
+
+      ```properties
+      signifydGithubToken=<your-signifyd-token>
+      ```
+
+    - **CI :** exposez-le depuis votre gestionnaire de secrets sous la forme de la variable d'environnement `ORG_GRADLE_PROJECT_signifydGithubToken`.
+
+    Ne validez jamais le jeton dans votre dépôt.
+  </Step>
+
+  <Step title="Déclarer le registre de Signifyd">
+    Dans votre `settings.gradle` (ou `settings.gradle.kts`), ajoutez le registre de Signifyd dans `dependencyResolutionManagement`, à côté des dépôts que vous déclarez déjà :
+
+    <Tabs>
+      <Tab title="Groovy DSL">
+        ```groovy
+        dependencyResolutionManagement {
+            repositories {
+                exclusiveContent {
+                    forRepository {
+                        maven {
+                            url "https://maven.pkg.github.com/Signifyd-sdks/android-sdk-dist"
+                            credentials {
+                                username = ""
+                                password = providers.gradleProperty("signifydGithubToken").orNull
+                            }
+                        }
+                    }
+                    filter { includeGroup "com.signifyd" }
+                }
+            }
+        }
+        ```
+      </Tab>
+
+      <Tab title="Kotlin DSL">
+        ```kotlin
+        dependencyResolutionManagement {
+            repositories {
+                exclusiveContent {
+                    forRepository {
+                        maven {
+                            url = uri("https://maven.pkg.github.com/Signifyd-sdks/android-sdk-dist")
+                            credentials {
+                                username = ""
+                                password = providers.gradleProperty("signifydGithubToken").orNull
+                            }
+                        }
+                    }
+                    filter { includeGroup("com.signifyd") }
+                }
+            }
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    `exclusiveContent` fait en sorte que Gradle ne cherche les artefacts `com.signifyd` que dans ce registre et n'y envoie votre jeton que là.
+  </Step>
+
+  <Step title="Ajouter le module">
+    Ajoutez le module au fichier de build du module de votre application, à côté de la dépendance du SDK de Yuno :
+
+    <Tabs>
+      <Tab title="Groovy DSL">
+        Dans `build.gradle` :
+
+        ```groovy
+        dependencies {
+            implementation "com.yuno.payments:android-sdk:2.29.0"
+            implementation "com.yuno.payments:yuno-sdk-antifraud-signifyd:1.0.0"
+        }
+        ```
+      </Tab>
+
+      <Tab title="Kotlin DSL">
+        Dans `build.gradle.kts` :
+
+        ```kotlin
+        dependencies {
+            implementation("com.yuno.payments:android-sdk:2.29.0")
+            implementation("com.yuno.payments:yuno-sdk-antifraud-signifyd:1.0.0")
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    Le module embarque déjà le SDK de Signifyd, vous n'ajoutez donc pas `com.signifyd:profiling` vous-même.
+  </Step>
+
+  <Step title="Activer Signifyd dans Yuno">
+    Demandez à votre équipe de compte Yuno d'ajouter Signifyd comme prestataire de filtrage antifraude dans votre route de paiement. Sans cela, le module est installé mais le SDK de Yuno ne l'exécute jamais.
+  </Step>
+</Steps>
+
+## Activer le module {#activating-the-module}
+
+Le module **s'enregistre lui-même** au démarrage du processus de votre application, via [Jetpack App Startup](https://developer.android.com/topic/libraries/app-startup). Aucun code n'est requis, hormis l'ajout de la dépendance, et vous ne définissez aucune clé Signifyd dans votre application : le SDK de Yuno utilise la clé du SDK Signifyd que Yuno fournit pour votre compte pendant le checkout.
+
+Pour confirmer que le module est chargé, filtrez Logcat par son tag juste après le démarrage de l'application et cherchez la ligne `registered` :
+
+```bash
+adb logcat -s SignifydAntifraud
+```
+
+<Tip>
+  Une fois le module installé et Signifyd présent dans votre route de paiement, le SDK de Yuno l'utilise automatiquement à chaque checkout. Vous n'avez à modifier aucun code de paiement ou d'inscription.
+</Tip>
+
+<Accordion title="Si votre application désactive App Startup">
+  Si votre application retire le content provider d'App Startup de son manifeste (`androidx.startup.InitializationProvider` avec `tools:node="remove"`), le module ne peut pas s'enregistrer seul. Exécutez vous-même son initialiseur, une seule fois, avant `Yuno.initialize(...)` :
+
+  ```kotlin
+  import androidx.startup.AppInitializer
+  import com.yuno.antifraud.signifyd.SignifydAntifraudInitializer
+
+  AppInitializer.getInstance(applicationContext)
+      .initializeComponent(SignifydAntifraudInitializer::class.java)
+  ```
+</Accordion>
+
+## Fonctionnement {#how-it-works}
+
+1. Au démarrage de l'application, le module enregistre le prestataire Signifyd auprès du SDK de Yuno.
+2. Pendant le checkout, si Signifyd est un prestataire de filtrage antifraude pour la transaction, le SDK de Yuno exécute le module avec la clé du SDK Signifyd que Yuno fournit pour votre compte.
+3. Le module profile l'appareil avec le SDK Android de Signifyd et renvoie l'identifiant de session Signifyd.
+4. Le SDK de Yuno envoie cet identifiant de session dans `payment_method.device_fingerprints` du paiement, et Yuno le transmet à Signifyd avec la commande.
+
+Si le profilage échoue ou dure plus longtemps que ce que le checkout autorise, le paiement se poursuit sans le fingerprint Signifyd.
+
+## Ce que le module ajoute à votre application {#what-the-module-adds-to-your-app}
+
+- Le SDK de Signifyd embarque `kotlinx-coroutines` 1.8.1 et `kotlinx-serialization-json` 1.6.3, votre application résout donc au moins ces versions.
+- Le module déclare `INTERNET`, et le SDK de Signifyd ajoute la permission normale `com.google.android.providers.gsf.permission.READ_GSERVICES`. Les deux sont fusionnées automatiquement dans votre manifeste et aucune n'affiche de demande à l'utilisateur.
+- Le module ne demande jamais la localisation. Si votre application détient déjà la permission de localisation, le SDK de Signifyd lit la dernière position connue. Reflétez cette collecte de données de l'appareil dans votre formulaire Data safety de Google Play.
+- Les règles R8 / ProGuard du module et du SDK de Signifyd sont livrées comme règles consommateur. Aucune configuration manuelle n'est nécessaire lors de la minification de votre application.
+
+<Accordion title="Migrer depuis l'ancienne dépendance com.yuno.fraud-signifyd:yunosignifyd">
+  Si votre application intégrait Signifyd via l'ancienne dépendance `com.yuno.fraud-signifyd:yunosignifyd`, retirez-la et ajoutez `yuno-sdk-antifraud-signifyd` à la place. N'exécutez pas vous-même le profilage de Signifyd lorsque vous utilisez ce module.
+</Accordion>
+
+## Dépannage {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title="Gradle : 401 Unauthorized ou could not find com.signifyd:profiling">
+    Votre build n'a pas pu télécharger le SDK de Signifyd. Vérifiez que le registre de Signifyd est déclaré comme indiqué dans [Installation](#installation) et que `signifydGithubToken` contient un jeton valide fourni par Signifyd, sur votre machine et dans votre CI. Si le jeton a expiré ou a été révoqué, demandez-en un nouveau à votre solution engineer Signifyd. Les applications que vous avez déjà publiées continuent de fonctionner, car le jeton n'est utilisé qu'au moment du build.
+  </Accordion>
+  <Accordion title="Le module est installé mais les paiements ne portent aucun fingerprint Signifyd">
+    Vérifiez, dans cet ordre :
+
+    1. Signifyd est un prestataire de filtrage antifraude dans votre route de paiement Yuno.
+    2. Le module s'est enregistré au démarrage : filtrez Logcat par `SignifydAntifraud` et cherchez la ligne `registered`.
+    3. Votre application ne retire pas le provider App Startup du manifeste. Si c'est le cas, exécutez l'initialiseur manuellement comme décrit dans [Activer le module](#activating-the-module).
+  </Accordion>
+  <Accordion title="Logcat : Missing API_KEY param; skipping Signifyd profiling">
+    Signifyd est activé pour la session de paiement, mais aucune clé du SDK Signifyd n'est fournie pour votre compte, le paiement se poursuit donc sans fingerprint Signifyd. Contactez votre TAM Yuno.
+  </Accordion>
+  <Accordion title="Plantage à l'exécution avec NoSuchMethodError ou NoSuchFieldError mentionnant com.yuno">
+    Votre `android-sdk` est antérieur à la version 2.29.0. Passez à la version 2.29.0 ou supérieure.
+  </Accordion>
+</AccordionGroup>

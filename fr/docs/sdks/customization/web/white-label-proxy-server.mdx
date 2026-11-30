@@ -1,0 +1,458 @@
+---
+title: Serveur proxy white label
+description: Un harnais Express local qui charge le SDK Web de Yuno depuis une origine autre que Yuno pour vérifier les chemins white label.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Un petit serveur Express qui émule l'origine (ou le sous-chemin) d'un commerçant devant la pile Yuno. Il permet de tester de bout en bout les deux surfaces white label depuis une **origine autre que Yuno** avant de livrer une intégration hébergée par un partenaire :
+
+- **White label du SDK** : le SDK Web de Yuno chargé depuis un hôte étranger, pour vérifier les variables globales, les événements et les jetons DOM renommés.
+- **White label du checkout hébergé (lien de paiement)** : l'application `sdk-checkout` (normalement `checkout.<env>.y.uno`) placée derrière l'origine ou le sous-chemin du commerçant, de sorte que `checkout.y.uno/payment?session=…` puisse être associé à `their.host/<base-path>/payment?session=…`.
+
+<Tip>
+  Cette page complète la page [White Label](/fr/docs/sdks/customization/web/white-label). Lisez-la d'abord pour connaître les surcharges côté SDK que ce harnais sert à vérifier.
+</Tip>
+
+## Pourquoi ce serveur existe {#why-this-server-exists}
+
+Le SDK Web de Yuno expose historiquement une surface préfixée par `yuno-` : `window.Yuno`, l'événement `yuno-sdk-ready` et les classes CSS et attributs de données `yuno-*`. La version white label introduit une surface parallèle :
+
+| Historique | White label |
+| :--- | :--- |
+| `window.Yuno` | `window.SdkPayments` |
+| `yuno-sdk-ready` event | `sdk-payments-ready` event |
+| `yuno-*` DOM tokens | `sdk-payments-*` DOM tokens |
+
+Pour vérifier que le renommage a bien été livré, le SDK doit être chargé depuis un hôte qui n'est **pas** `*.y.uno`. S'il se charge depuis une origine Yuno, les fuites de marque passeraient inaperçues. Ce serveur est le harnais : il sert le SDK depuis `localhost:9090` (ou tout nom d'hôte autre que Yuno que vous lui indiquez) et transmet chaque requête de façon transparente aux véritables serveurs en amont de Yuno.
+
+Le même harnais se place aussi devant le **checkout hébergé par lien de paiement** : il sert les routes SPA de `sdk-checkout` depuis l'origine du proxy, réécrit l'origine des ressources de l'application vers lui-même et transmet en amont le BFF du checkout et le WebSocket de statut. Cela permet de passer le checkout hébergé en white label sur l'origine ou le sous-chemin d'un commerçant, sans qu'aucune requête `*.y.uno` ne parte de la page. Consultez [Hosted checkout white-label (Payment Link)](#hosted-checkout-white-label-payment-link).
+
+## Fonctionnement {#how-it-works}
+
+```text
+┌──────────────────┐     ┌────────────────────────────┐     ┌─────────────────────┐
+│  Partner page    │───▶ │   white-label-proxy        │───▶ │ Yuno upstreams      │
+│  (browser)       │     │   (Express :9090)          │     │  - checkout.*.y.uno │
+│                  │ ◀───│                            │ ◀───│  - sdk-web.*.y.uno  │
+│ <script src=     │     │   Routes by path:          │     │  - sdk-3ds.*.y.uno  │
+│  localhost:9090/ │     │  /payment,/enroll → CHECKOUT│     │  - sdk-web-card.*   │
+│  v1.7/main.js>   │     │  /checkout-bff/*  → BFF     │     │  - sdk.prod.y.uno   │
+│   ─ or ─         │     │    /v1/*         → BACKEND  │     │  - icons.prod.y.uno │
+│  /payment?       │     │    /v<n>/pages    → CARD    │     │  - <env>.y.uno (BFF)│
+│  session=…       │     │    /challenge     → 3DS     │     │  - api[-env].y.uno  │
+│                  │     │  /sdk-static-bundles-ms/*   │     │  - prod.y.uno       │
+│                  │     │                → BUNDLES    │     │   (fonts, fraud JS) │
+│                  │     │    /icons,/css    → STATIC  │     │                     │
+│                  │     │    /flags,/*.png  → ICONS   │     │                     │
+│                  │     │    else           → SDK     │     │                     │
+└──────────────────┘     └────────────────────────────┘     └─────────────────────┘
+```
+
+Trois invariants rendent le harnais utile :
+
+1. **Le navigateur ne communique jamais qu'avec l'origine du proxy.** Aucune requête `*.y.uno` ne part de la page elle-même ; sinon, le SDK n'est pas réellement testé depuis un hôte étranger.
+2. **Tous les domaines en amont sont accessibles depuis le proxy.** Les ressources du SDK, la micro-application du formulaire de carte, la micro-application 3DS, l'API REST et le service WebSocket sont des noms d'hôte distincts qui doivent chacun être configurables.
+3. **Le CORS appartient au proxy, pas au serveur en amont.** Le CORS en amont répondrait avec des origines `api.y.uno` ; le proxy les supprime et écrit les siennes, en reprenant l'origine de l'appelant.
+
+## Architecture {#architecture}
+
+Un seul processus Node.js construit sur trois bibliothèques :
+
+- `express` : routage et middleware pour HTTP.
+- `node-fetch` : HTTP sortant vers les serveurs en amont, pour le streaming des corps et le contrôle des en-têtes.
+- `http-proxy` : mises à niveau WebSocket, car le middleware Express ne voit jamais les requêtes `Upgrade`.
+
+### Cycle de vie de la requête {#request-lifecycle}
+
+0. **La suppression du base path** s'exécute avant tout le reste, et seulement lorsque `BASE_PATH` est défini. Elle réécrit `req.url` / `req.originalUrl` pour retirer le sous-chemin configuré, de sorte que toute la correspondance et le transfert en aval voient des chemins relatifs à la racine. Elle ne fait rien (elle n'est même pas enregistrée) pour un montage à la racine. Consultez [`BASE_PATH`: sub-path mounting](#base_path--sub-path-mounting).
+1. **Le middleware CORS** s'exécute ensuite. Il reprend l'`Origin` de l'appelant, gère la requête préliminaire `OPTIONS` et définit `Access-Control-Allow-Credentials: true`. Le proxy fait autorité en matière de CORS.
+2. **Les routes locales** correspondent avant tout le reste : `/`, `/static/*`, `/whitelabel-info`. Elles ne touchent jamais un serveur en amont.
+3. **Le pass-through du backend** correspond à `/v1/*` et `/v2/*` (la surface REST de Yuno utilisée par le SDK) et transmet via `node-fetch` à `BACKEND_URL`. Les en-têtes hop-by-hop sont supprimés ; les en-têtes `access-control-*` du serveur en amont sont ignorés pour qu'ils ne puissent pas remplacer le CORS propre au proxy. L'en-tête `Cookie` du navigateur est aussi supprimé lors de ces transferts. Les cookies localhost de la page du partenaire (session, analytique, ceux dont la valeur est une URL, …) n'ont rien à faire dans un appel cross-origin vers `api.y.uno` et peuvent déclencher le WAF en amont avec un `403` ; l'API s'authentifie via la clé d'API publique.
+4. **Le pass-through du BFF du checkout** correspond à `/checkout-bff/*` et transmet à `CHECKOUT_BFF_UPSTREAM`, avec le même transmetteur que le backend (corps resérialisé, suppression des en-têtes hop-by-hop, des `access-control-*` et de `Cookie`). L'application `sdk-checkout` appelle son BFF via l'`apiUrl` white label (`host/<base-path>/checkout-bff/v1`) ; après la suppression du base path, le proxy voit donc `/checkout-bff/*` (`GET /checkout-bff/v1/checkout-info/{session}`, `POST /checkout-bff/v1/checkout/payment`). Consultez [Hosted checkout white-label (Payment Link)](#hosted-checkout-white-label-payment-link).
+5. **Les routes SPA du checkout** correspondent à `/payment`, `/payment/status` et `/enroll` (`GET`), enregistrées avant le catch-all du SDK. Chacune récupère `CHECKOUT_UPSTREAM/index.html` et réécrit l'origine absolue des ressources de l'application (`PUBLIC_URL`, par exemple `checkout.<env>.y.uno`) vers `BASE_PATH`, afin que le bundle CRA, le favicon et le manifeste se chargent via le proxy au lieu de fuiter vers l'hôte Yuno. react-router détermine la route réelle côté client à partir de `window.location`.
+6. **Le catch-all SDK/ressources** correspond à tous les `GET`/`HEAD` restants. Un petit répartiteur (`pickSdkUpstream`) choisit le bon serveur en amont selon le chemin, en vérifiant de haut en bas, chaque règle étant ancrée au début du chemin (après le base path), de sorte que les règles checkout/3DS/carte l'emportent en premier :
+   - Ressources de l'application checkout : le bundle CRA (`/static/(js|css|media)/*`) et les fichiers publics à la racine (`/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`) → `CHECKOUT_UPSTREAM`. Vérifié **en premier** pour qu'ils ne tombent pas dans le serveur en amont des icônes du SDK.
+   - Chemins de la micro-application 3DS (`/challenge.html`, `/redirect.html`, `/session-id.html` et `/assets/(challenge|redirect|session-id|validate-url)*`) → `SDK_3DS_UPSTREAM`.
+   - Chemins de la micro-application de carte (`/v<semver>/pages/*`, `/v<semver>/assets/*`) → `SDK_CARD_UPSTREAM`.
+   - Chemins des static-bundles (`/sdk-static-bundles-ms/*`) → `SDK_STATIC_BUNDLES_UPSTREAM` (`prod.y.uno`). Depuis le SDK 1.10.9, le SDK charge sa feuille de style des polices depuis `prod.y.uno/sdk-static-bundles-ms/v1/static/css/…`, et la feuille de style charge ses fichiers `woff2` avec des URL relatives `../fonts/` sous le même préfixe. À partir du SDK 1.11.16, le script Forter et la balise SRI de Riskified sont aussi demandés depuis ce préfixe sur l'hôte white label (les versions antérieures les demandent directement à `prod.y.uno`, en contournant le proxy). Vérifié avant la règle static, car ses chemins contiennent aussi `/static/css/`, `/static/js/` et `/fonts/`.
+   - Chemins des ressources statiques (`/icons/*`, `/css/*`, `/brands/*`, `/c2p/*`, `/wallets/*`, `/fonts/*`) → `SDK_STATIC_UPSTREAM` (`sdk.prod.y.uno`).
+   - Chemins des ressources d'icônes (`/sdk-web/*`, `/flags/*` et les images de marque à la racine comme `/Visa.png`, `/boleto_logosimbolo.png`) → `SDK_ICONS_UPSTREAM` (`icons.prod.y.uno`).
+   - Tout le reste → `SDK_UPSTREAM`.
+
+   Les branches static / icons existent parce que le SDK chargeait auparavant ces ressources directement depuis `icons.prod.y.uno` / `sdk.prod.y.uno`, en contournant l'hôte white label. Les versions récentes du SDK les redirigent vers l'origine du proxy (chemin conservé), le proxy doit donc les retransmettre vers les CDN selon le préfixe du chemin. `sdk.prod.y.uno` et `icons.prod.y.uno` sont identiques dans tous les environnements ; `/sdk-static-bundles-ms/*` pointe par défaut vers `prod.y.uno` (seule la balise SRI de Riskified utilise `staging.y.uno` hors production).
+7. **Les mises à niveau WebSocket** sont gérées sur le `http.Server` sous-jacent, pas dans Express. `/checkout-websocket-notification-ms/ws/{payment,enrollment}` → `BACKEND_WS_URL` (le flux de statut du checkout hébergé) ; tout le reste suit la même répartition SDK / carte / 3DS que pour HTTP.
+
+### Normalisation de version {#version-normalization}
+
+Le bundle principal du SDK est versionné (`/v1.7.4/main.js`). Deux complications :
+
+- Les pages des partenaires peuvent coder en dur une version que le serveur en amont ne publie plus.
+- La version « actuelle » évolue avec le temps.
+
+Le proxy détermine la version canonique une seule fois au démarrage et réécrit chaque requête SDK entrante `/v<x>/*` vers cette version avant de l'envoyer en amont. Les chemins de l'application de carte et de 3DS ne sont **pas** réécrits ; ils ont leurs propres cadences de publication.
+
+## White label du checkout hébergé (lien de paiement) {#hosted-checkout-white-label-payment-link}
+
+Un commerçant passe le checkout hébergé de Yuno en white label en associant `checkout.<env>.y.uno/payment?session=…` à son propre `host/<BASE_PATH>/payment?session=…`. Le harnais émule cela en local avec deux serveurs en amont : `CHECKOUT_UPSTREAM` (le shell de l'application `sdk-checkout`) et `CHECKOUT_BFF_UPSTREAM` (le BFF qu'elle appelle) :
+
+- **Routes SPA** : `/payment`, `/payment/status` et `/enroll` récupèrent chacune `CHECKOUT_UPSTREAM/index.html`. Les liens vers les ressources du HTML servi sont absolus (`PUBLIC_URL` = `checkout.<env>.y.uno`) ; le proxy réécrit donc cette origine vers `BASE_PATH`, ce qui garde le bundle CRA, le favicon et le manifeste sur l'origine du proxy au lieu de fuiter vers l'hôte Yuno. react-router détermine la route réelle côté client à partir de `window.location`.
+- **Appels au BFF** : le `baseURL` d'axios de l'application checkout est l'`apiUrl` white label (`host/<BASE_PATH>/checkout-bff/v1`). Après la suppression du base path, le proxy voit `/checkout-bff/*` et le transmet à `CHECKOUT_BFF_UPSTREAM` (`GET /checkout-bff/v1/checkout-info/{session}`, `POST /checkout-bff/v1/checkout/payment`). Le devis de [promotion](/docs/payment-features/promotions) ne passe pas par le BFF : le SDK à l'intérieur du checkout le demande via le pass-through du backend (`POST /v1/promotions/quote`) ; un proxy qui ne transmet que des routes explicites doit donc aussi transmettre celle-ci, sinon le client voit silencieusement le prix normal.
+- **WebSocket de statut** : `/checkout-websocket-notification-ms/ws/{payment,enrollment}` est transmis à `BACKEND_WS_URL`.
+
+<Note>
+  L'hôte du BFF est directement `<env>.y.uno`, **sans** préfixe `api-` (`sandbox.y.uno`, `prod.y.uno`), contrairement à la surface REST du SDK sur `api[-env].y.uno`. Définissez `CHECKOUT_UPSTREAM` et `CHECKOUT_BFF_UPSTREAM` sur le même environnement que votre session de paiement.
+</Note>
+
+<Warning>
+  L'application `sdk-checkout` contrôle les `apiUrl` / `assetUrl` white label par rapport à une liste d'autorisation (`REACT_APP_WHITE_LABEL_ALLOWED_HOSTS`). Pour tester cela via le proxy, `localhost` doit figurer dans cette liste d'autorisation de l'environnement cible ; sinon, l'application ignore la surcharge et appelle Yuno directement.
+</Warning>
+
+Pour l'essayer, ouvrez `http://localhost:9090<BASE_PATH>/payment?session=<checkout-session>` avec des `CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM` correspondant à l'environnement de la session. Le checkout s'affiche sous l'origine autre que Yuno et rappelle le BFF via le proxy.
+
+## `SDK_MAIN_JS` : fixer la version du SDK {#sdkmainjs--pinning-the-sdk-version}
+
+`SDK_MAIN_JS` détermine quelle build du SDK chaque navigateur charge. Elle fait deux choses liées :
+
+1. **Injection dans le modèle.** Le proxy sert `pages/index.html` en remplaçant le placeholder littéral `__SDK_MAIN_JS__` par ce chemin. Une page partenaire peut écrire `<script src="__SDK_MAIN_JS__">` et obtenir, par exemple, `/v1.9.4/main.js`.
+2. **Cible de la normalisation de version.** Le proxy extrait le segment `/v<x>/` de `SDK_MAIN_JS` et réécrit toute requête entrante `/v<other>/main.js` (ainsi que les `/v<other>/*.js` et `/v<other>/*.css` adjacents) vers cette même version. Ainsi, si `SDK_MAIN_JS=/v1.9.4/main.js`, une requête pour `/v1.5.0/main.js` est silencieusement récupérée comme `/v1.9.4/main.js` depuis `SDK_UPSTREAM`.
+
+### Ordre de résolution au démarrage {#resolution-order-at-boot}
+
+```text
+1. process.env.SDK_MAIN_JS                          (if set, used as-is, no upstream call)
+2. <SDK_UPSTREAM>/versions.json → latest.version    (auto-detect, 5s timeout)
+3. /v1.7/main.js                                    (hard-coded fallback)
+```
+
+Si les étapes 1 et 2 échouent toutes les deux, vous obtenez la valeur de repli et un avertissement est consigné. Définir explicitement `SDK_MAIN_JS` est le seul moyen d'éviter complètement la récupération en amont. C'est utile lorsque `versions.json` est inaccessible, que vous voulez un démarrage déterministe, ou que le `latest` du serveur en amont n'est pas ce que vous voulez tester.
+
+### Format {#format}
+
+```bash
+SDK_MAIN_JS=/v<semver>/main.js
+```
+
+`<semver>` correspond à `[\d.]+(?:-[\w.]+)?` : des nombres séparés par des points avec un suffixe de préversion facultatif.
+
+| Valeur | Quand l'utiliser |
+| :--- | :--- |
+| `/v1.9/main.js` | Fixer une ligne mineure (quelle que soit la version publiée par le serveur en amont) |
+| `/v1.9.4/main.js` | Fixer un patch exact (le plus courant) |
+
+Le chemin **doit** commencer par `/v` et contenir `/main.js` pour que la normalisation fonctionne. Si l'expression régulière ne correspond pas, le chemin est utilisé pour l'injection dans le modèle, mais la réécriture de version est désactivée.
+
+### Cas d'usage courants {#common-use-cases}
+
+**Tester une version précise du SDK de bout en bout :**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+Chaque page charge désormais `v1.9.4`, et tout `/v<other>/*.js` codé en dur dans les pages partenaires est silencieusement réécrit en `v1.9.4` vers `SDK_UPSTREAM`.
+
+**Démarrage silencieux (sans appel à `versions.json` en amont) :**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+Utile dans les environnements isolés du réseau ou lorsque `SDK_UPSTREAM` est un serveur de fichiers local qui n'expose pas `versions.json`.
+
+**Reproduire un bug client sur une version plus ancienne :**
+
+```shell
+SDK_MAIN_JS=/v1.7.4/main.js npm start
+```
+
+Tant que `v1.7.4` est encore publiée sur `SDK_UPSTREAM`, chaque navigateur qui passe par le proxy la charge, sans nouvelle build.
+
+### Pièges {#gotchas}
+
+- **Les serveurs en amont de carte et de 3DS ne sont pas concernés.** `SDK_MAIN_JS` ne fixe que la version du bundle principal du SDK. La micro-application de carte (`/v<x>/pages/*`) et la micro-application 3DS gardent leurs propres segments de version.
+- **La définir désactive la détection automatique.** Si une version plus récente du SDK est publiée en amont, vous continuez à charger la version fixée jusqu'à ce que vous changiez la variable d'environnement et redémarriez.
+- **Redémarrage requis.** La valeur est lue une seule fois au démarrage. Pas de rechargement à chaud.
+- **Un écart avec le serveur en amont est silencieux.** Fixer une version que le serveur en amont ne publie pas produit un `404` pour `/v<your-pin>/main.js`. Vérifiez l'onglet Réseau pour le repérer.
+- **Pas de chaîne de requête ni de hash.** Chemin uniquement.
+
+## `BASE_PATH` : montage sous un sous-chemin {#basepath--sub-path-mounting}
+
+Une passerelle partenaire est souvent **montée sous un sous-chemin** plutôt qu'à la racine de l'origine. Zuora, par exemple, sert le SDK depuis `https://host/hosted-payment-methods/hosted-payment-form/orchestrator` au lieu de `https://host/`. Les versions récentes du SDK conservent ce préfixe sur **chaque** requête de ressource, d'API et de WebSocket (les `apiUrl` / `assetUrl` configurés le portent), de sorte qu'une requête pour une icône arrive comme `…/orchestrator/sdk-web/foo.svg`, et non `/sdk-web/foo.svg`.
+
+Sans aide, ces chemins préfixés ne correspondraient jamais au routage à la racine du proxy. `BASE_PATH` comble cet écart : définissez-le sur le sous-chemin sous lequel le proxy est « monté », et le proxy supprime le préfixe de chaque requête entrante (routes locales, transfert backend `/v1`–`/v2`, catch-all des ressources et mises à niveau WebSocket) **avant** le routage. Les règles existantes à la racine correspondent alors sans changement.
+
+Laissez-le vide pour un montage à la racine (valeur par défaut : le comportement est identique à celui d'une fonctionnalité absente).
+
+### Ce qu'il change {#what-it-changes}
+
+1. **Suppression du préfixe.** Un middleware au sommet réécrit `req.url` / `req.originalUrl` pour retirer `BASE_PATH`, de sorte que tout en aval opère sur des chemins relatifs à la racine. Les mises à niveau WebSocket subissent la même suppression sur le `http.Server` sous-jacent.
+2. **Injection dans le modèle.** Le placeholder `__SDK_MAIN_JS__` est émis **avec** le préfixe, de sorte que la page d'accueil servie pointe vers `<BASE_PATH>/v<x>/main.js`.
+3. **`/whitelabel-info`** indique le `basePath` résolu (ou `null` à la racine) avec la configuration des serveurs en amont.
+
+### Format {#format-1}
+
+```bash
+BASE_PATH=/hosted-payment-methods/hosted-payment-form/orchestrator
+```
+
+Barre oblique initiale, pas de barre oblique finale (les barres obliques finales sont supprimées). Vide ou non défini = montage à la racine.
+
+### Configuration de la page partenaire {#partner-page-setup}
+
+Lorsque `BASE_PATH` est défini, la page partenaire doit porter le même préfixe à deux endroits :
+
+- **Charger le bundle** depuis `http://localhost:9090<BASE_PATH>/v<ver>/main.js`.
+- **Initialiser** avec `apiUrl` / `assetUrl` = `http://localhost:9090<BASE_PATH>`.
+
+```text
+icon → http://localhost:9090/hosted-payment-methods/.../orchestrator/sdk-web/foo.svg
+     → strip BASE_PATH → /sdk-web/foo.svg → SDK_ICONS_UPSTREAM
+```
+
+<Note>
+  **`assetUrl` versionné.** Vous pouvez fixer une version du bundle sur `assetUrl` (`…/orchestrator/v1.0`). Le SDK utilise ce chemin pour les chunks JS mais **supprime le `/v<semver>` final** lors de la résolution des ressources CDN redirigées (les icônes et les polices ne sont pas versionnées) ; `assetUrl = …/orchestrator` et `assetUrl = …/orchestrator/v1.0` acheminent donc correctement les icônes.
+</Note>
+
+### Pièges {#gotchas-1}
+
+- **Le préfixe se trouve dans l'URL, pas dans un en-tête.** Le `<script src>` du bundle et les `apiUrl` / `assetUrl` doivent tous inclure `BASE_PATH`, sinon les requêtes arrivent à la racine et la suppression n'est jamais exercée.
+- **La suppression porte sur le préfixe exact.** Seuls `BASE_PATH`, `BASE_PATH/…` et `BASE_PATH?…` sont réécrits. Un chemin qui ressemble simplement au préfixe est laissé tel quel.
+- **Les mises à niveau WebSocket sont aussi traitées**, dans le gestionnaire `upgrade` du `http.Server`, puisque le middleware Express ne les voit jamais.
+
+## Construire un serveur comme celui-ci {#building-a-server-like-this}
+
+### 1. Initialiser le projet {#1-bootstrap-the-project}
+
+```shell
+mkdir my-proxy && cd my-proxy
+npm init -y
+npm install express http-proxy node-fetch@2 dotenv
+```
+
+<Note>
+  Utilisez `node-fetch@2` (CommonJS), sauf si vous avez une étape de build ; la v3 est uniquement ESM.
+</Note>
+
+### 2. Définir votre table des serveurs en amont {#2-define-your-upstream-map}
+
+<div className="nowrap-col1-table dense-table">
+
+| Variable en amont | Gère ces chemins |
+| :--- | :--- |
+| `CHECKOUT_UPSTREAM` | `/payment`, `/payment/status`, `/enroll` (`index.html` de la SPA), le bundle CRA `/static/(js\|css\|media)/*` et les fichiers publics à la racine (`/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`) |
+| `CHECKOUT_BFF_UPSTREAM` | `/checkout-bff/*` (BFF du checkout ; l'hôte est `<env>.y.uno`, **sans** préfixe `api-`) |
+| `SDK_UPSTREAM` | `/v<x>/main.js` et tout ce qui ne correspond pas aux règles ci-dessous |
+| `SDK_CARD_UPSTREAM` | `/v<x>/pages/*`, `/v<x>/assets/*` |
+| `SDK_3DS_UPSTREAM` | `/challenge.html`, `/redirect.html`, `/session-id.html`, `/assets/(challenge\|redirect\|session-id\|validate-url)*` |
+| `SDK_STATIC_UPSTREAM` | `/icons/*`, `/css/*`, `/brands/*`, `/c2p/*`, `/wallets/*`, `/fonts/*` (ressources CDN redirigées) |
+| `SDK_ICONS_UPSTREAM` | `/sdk-web/*`, `/flags/*`, images de marque à la racine (`/Visa.png`, …) |
+| `SDK_STATIC_BUNDLES_UPSTREAM` | `/sdk-static-bundles-ms/*` (feuille de style des polices et fichiers de police, script Forter, balise SRI de Riskified) |
+| `BACKEND_URL` | `/v1/*`, `/v2/*` (API REST) |
+| `BACKEND_WS_URL` | `/checkout-websocket-notification-ms/ws/{payment,enrollment}` (WebSocket uniquement) |
+| `BASE_PATH` | _(facultatif)_ sous-chemin sous lequel le proxy est monté, supprimé avant le routage ; vide = racine |
+
+</div>
+
+`SDK_CARD_UPSTREAM` et `SDK_3DS_UPSTREAM` pointent par défaut vers `SDK_UPSTREAM` lorsqu'ils ne sont pas définis, et `BACKEND_WS_URL` pointe par défaut vers `BACKEND_URL`. Conservez ce comportement de repli, il facilite les tests dans un seul environnement. `SDK_STATIC_UPSTREAM` / `SDK_ICONS_UPSTREAM` / `SDK_STATIC_BUNDLES_UPSTREAM` font exception : ils pointent par défaut vers les hôtes fixes `sdk.prod.y.uno` / `icons.prod.y.uno` / `prod.y.uno`, **et non** vers `SDK_UPSTREAM`. Les deux premiers sont identiques dans tous les environnements ; définissez `SDK_STATIC_BUNDLES_UPSTREAM` sur `staging.y.uno` pour tester la balise SRI de Riskified hors production. `CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM` pointent par défaut vers sandbox (`checkout.sandbox.y.uno` / `sandbox.y.uno`) ; la règle des ressources checkout est vérifiée **avant** les règles des icônes du SDK, afin que le bundle CRA et les fichiers à la racine (`/favicon.ico`, …) ne tombent pas dans `icons.prod.y.uno`.
+
+<Note>
+  Si vous devez émuler une passerelle partenaire montée sous un sous-chemin, enregistrez un middleware de suppression **avant** toutes les routes, qui réécrit `req.url` / `req.originalUrl` pour retirer `BASE_PATH` (et appliquez la même suppression dans le gestionnaire `upgrade` du `http.Server`). Chaque route ci-dessous voit alors des chemins relatifs à la racine. Ignorez-le complètement lorsque `BASE_PATH` est vide. Consultez [`BASE_PATH`: sub-path mounting](#base_path--sub-path-mounting).
+</Note>
+
+### 3. Faire du CORS la responsabilité du proxy {#3-set-up-cors-as-the-proxys-responsibility}
+
+```javascript
+app.use((req, res, next) => {
+  const origin = req.headers.origin
+  if (origin) {
+    res.set('access-control-allow-origin', origin)
+    res.set('access-control-allow-credentials', 'true')
+    res.set('vary', 'origin')
+  } else {
+    res.set('access-control-allow-origin', '*')
+  }
+  res.set('access-control-allow-methods', req.headers['access-control-request-method'] || 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS')
+  res.set('access-control-allow-headers', req.headers['access-control-request-headers'] || '*')
+  res.set('access-control-expose-headers', '*')
+  res.set('access-control-max-age', '86400')
+  if (req.method === 'OPTIONS') return res.status(204).end()
+  next()
+})
+```
+
+Reprenez l'origine de l'appelant (pas `*`) pour que les requêtes avec identifiants fonctionnent, et court-circuitez les requêtes préliminaires. Lorsque vous transmettrez ensuite les réponses du serveur en amont, supprimez tous les en-têtes `access-control-*` du serveur en amont, sinon ils remplaceront les vôtres.
+
+### 4. Filtrer les en-têtes hop-by-hop dans les deux sens {#4-filter-hop-by-hop-headers-in-both-directions}
+
+Selon la [RFC 7230 §6.1](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1) :
+
+```javascript
+const HOP_BY_HOP = new Set([
+  'host', 'connection', 'keep-alive',
+  'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+  'content-length', // node-fetch sets this itself
+])
+```
+
+Filtrez-les des en-têtes entrants (requête vers le serveur en amont) comme sortants (serveur en amont vers le client). Oublier `content-length` est le bug classique : node-fetch le définit, mais si vous copiez aussi la valeur d'origine, la réponse est tronquée.
+
+### 5. Transmettre la surface de l'API {#5-forward-the-api-surface}
+
+```javascript
+app.all('/v1/*', forwardToBackend)
+app.all('/v2/*', forwardToBackend)
+
+async function forwardToBackend(req, res) {
+  const targetUrl = `${BACKEND_URL}${req.originalUrl}`
+  const headers = pickRequestHeaders(req) // filters HOP_BY_HOP
+  delete headers.cookie                   // partner cookies don't belong on api.y.uno
+  const init = { method: req.method, headers }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    // express.json() consumed the original body; re-serialize it.
+    init.body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : undefined
+    if (init.body && !headers['content-type']) headers['content-type'] = 'application/json'
+  }
+  const upstream = await fetch(targetUrl, init)
+  res.status(upstream.status)
+  for (const [k, v] of upstream.headers.entries()) {
+    const lk = k.toLowerCase()
+    if (HOP_BY_HOP.has(lk)) continue
+    if (lk.startsWith('access-control-')) continue   // proxy owns CORS
+    res.set(k, v)
+  }
+  res.send(await upstream.text())
+}
+```
+
+`express.json()` a déjà consommé le corps de la requête ; pour les méthodes autres que GET, vous resérialisez donc `req.body`. N'essayez pas de faire `req.pipe(upstream)` une fois le corps consommé.
+
+<Note>
+  Supprimez l'en-tête `Cookie` avant de transmettre. Les cookies du navigateur de la page partenaire appartiennent à l'origine du proxy (session, analytique, ceux dont la valeur est une URL comme `spage`) et un véritable appel cross-origin vers `api.y.uno` ne les porterait jamais. Les transmettre ne fait que risquer un rejet de la requête par le WAF en amont avec un `403`. L'API s'authentifie via la clé d'API publique, pas via des cookies. (Les mises à niveau WebSocket font exception ; consultez l'étape 7.)
+</Note>
+
+### 6. Catch-all proxy pour les ressources du SDK {#6-catch-all-proxy-for-sdk-assets}
+
+```javascript
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  proxyToUpstream(req, res, next)
+})
+
+async function proxyToUpstream(req, res, next) {
+  const upstreamBase = pickSdkUpstream(req.path)   // checkout / 3DS / card / static-bundles / static / icons / SDK
+  const targetUrl = `${upstreamBase}${normalizePath(req.originalUrl)}`
+  const upstream = await fetch(targetUrl, { redirect: 'follow', headers: { /* accept, user-agent */ } })
+  if (upstream.status === 404) return next()
+  res.status(upstream.status)
+  for (const h of ['content-type', 'cache-control', 'etag', 'last-modified']) {
+    const v = upstream.headers.get(h)
+    if (v) res.set(h, v)
+  }
+  upstream.body.pipe(res)   // stream — don't buffer, assets can be big
+}
+```
+
+<Warning>
+  Enregistrez le catch-all en dernier. Il correspond à tout, donc tout middleware ajouté après lui est inaccessible, sauf si vous le protégez explicitement.
+</Warning>
+
+### 7. Gérer les mises à niveau WebSocket sur le http.Server {#7-handle-websocket-upgrades-on-the-httpserver}
+
+Le middleware Express ne voit pas les requêtes `Upgrade`. Branchez-vous directement sur le serveur http :
+
+```javascript
+const wsProxy = httpProxy.createProxyServer({ changeOrigin: true, ws: true })
+const server = app.listen(PORT)
+server.on('upgrade', (req, socket, head) => {
+  const target = pickWsTarget(req.url)   // BACKEND_WS_URL or SDK_UPSTREAM
+  wsProxy.ws(req, socket, head, { target })
+})
+```
+
+`http-proxy` négocie `ws://` ou `wss://` à partir du schéma de l'URL cible.
+
+### 8. Configurer les variables d'environnement {#8-wire-up-environment-variables}
+
+Utilisez `dotenv`. Documentez les valeurs **par environnement**, pas seulement les valeurs par défaut. Pour Yuno :
+
+- Les services du SDK suivent `<service>[.<env>].y.uno` : `sdk-web.y.uno`, `sdk-web.staging.y.uno`, `sdk-web.dev.y.uno`.
+- La surface de l'API utilise `api[-<env>].y.uno` : `api.y.uno`, `api-staging.y.uno`, `api-dev.y.uno`. **Notez le tiret, et non un point.**
+- Le service WebSocket n'a **pas** de préfixe `api-` ; c'est directement `<env>.y.uno` (`y.uno`, `staging.y.uno`, `dev.y.uno`).
+
+Ces incohérences de nommage causent plus de 404 que toute autre classe de bugs. Encodez-les dans votre `.env.example` pour que les utilisateurs n'aient pas à deviner.
+
+### 9. Fournir une page d'accueil minimale {#9-ship-a-minimal-landing-page}
+
+Servez `index.html` sur `/` et un endpoint JSON `/whitelabel-info` qui renvoie la configuration résolue des serveurs en amont. La page d'accueil appelle l'endpoint JSON et l'affiche, de sorte que toute personne qui débogue le proxy voie exactement ce qui est acheminé où, sans fouiller les logs.
+
+## Pièges et cas limites {#pitfalls-and-edge-cases}
+
+- **L'ordre des routes compte.** Le catch-all du SDK est enregistré en dernier. Tout ce que vous ajoutez avec `app.use` après lui ne s'exécute jamais.
+- **Le proxy doit faire autorité en matière de CORS.** Laisser passer les en-têtes `access-control-*` du serveur en amont fait échouer au hasard les requêtes cross-origin avec identifiants lorsque la liste d'autorisation du serveur en amont n'inclut pas `localhost`.
+- **Les en-têtes hop-by-hop sont bidirectionnels.** Supprimez-les dans les deux sens. `content-length` est celui qui pose problème.
+- **La consommation du corps est à usage unique.** Une fois qu'`express.json()` a analysé une requête, le flux sous-jacent est vidé. Resérialisez depuis `req.body` si vous devez transmettre un `POST`.
+- **Du streaming, pas de la mise en mémoire tampon, pour les ressources.** `upstream.body.pipe(res)` garde une mémoire constante, même pour des bundles de plusieurs Mo.
+- **La normalisation de version ne vaut que pour `SDK_UPSTREAM`.** Les micro-applications de carte et de 3DS ont leurs propres segments de version ; les réécrire casse l'URL en amont. Les CDN static / icons ne sont pas versionnés, ils ne sont donc pas normalisés non plus.
+- **Les ressources du CDN statique sont aussi redirigées.** Les versions récentes du SDK réécrivent leurs URL de ressources codées en dur `icons.prod.y.uno` / `sdk.prod.y.uno` vers l'hôte white label ; le proxy doit donc transmettre `/icons`, `/css`, `/brands`, `/c2p`, `/wallets`, `/fonts` → `sdk.prod.y.uno` et `/sdk-web`, `/flags`, `/*.png` à la racine → `icons.prod.y.uno`. Les anciennes versions du SDK les chargent directement depuis le CDN et n'atteignent jamais le proxy. Pour tester cela de bout en bout, il faut une version récente du SDK **et** une page partenaire qui s'initialise avec `{ apiUrl: '<proxy origin>' }` (ou `assetUrl`).
+- **Les polices ont leur propre route depuis le SDK 1.10.9.** Le SDK charge sa feuille de style des polices depuis `prod.y.uno/sdk-static-bundles-ms/…`, redirigée vers l'hôte white label. Sans règle `/sdk-static-bundles-ms/*` → `prod.y.uno`, la requête tombe dans `SDK_UPSTREAM` et renvoie `404`. Le SDK s'affiche alors dans la police système, sans erreur.
+- **Ne transmettez pas les cookies de la page partenaire à l'API.** Supprimez `Cookie` sur les transferts `/v1`/`/v2`. Les cookies localhost du navigateur (session, analytique, ceux dont la valeur est une URL comme `spage`) n'ont rien à faire dans un appel cross-origin vers `api.y.uno` et peuvent déclencher le WAF en amont avec un `403`. L'API s'authentifie via la clé d'API publique.
+- **L'authentification WebSocket correspond aux en-têtes que voit `http-proxy`.** Ne supprimez **pas** `cookie` ni `authorization` des mises à niveau WS ; la suppression du cookie ne s'applique qu'aux transferts backend HTTP `/v1`/`/v2`.
+- `.env` est ignoré par git. Gardez toujours `.env.example` synchronisé ; c'est la spécification pour toute personne qui clone le dépôt.
+
+## Routes qu'un proxy partenaire doit transmettre {#routes-a-partner-proxy-must-forward}
+
+Une passerelle partenaire en production a besoin de la même répartition que ce harnais (ce tableau est la référence ; les listes ci-dessus décrivent le harnais). Chaque chemin arrive sous le base path du partenaire, préfixé exactement comme le portent `apiUrl` / `assetUrl`. Vérifiez cette liste avant de mettre à niveau la ligne du SDK.
+
+**Appliquez les règles dans cet ordre ; la première qui correspond l'emporte.** Plusieurs formes se chevauchent (`/v1/*`, `/v<major.minor>/*`, `/v<card-semver>/pages/*`) ; un ensemble non ordonné de règles de préfixe ou d'expression régulière envoie donc les pages de carte ou les appels d'API vers le mauvais hôte.
+
+<div className="dense-table">
+
+| # | Chemin | Transmettre à | Requis à partir de |
+| :--- | :--- | :--- | :--- |
+| 1 | `/v1/*`, `/v2/*` (HTTP et WebSocket) | `api[-<env>].y.uno` | Toujours |
+| 2 | `/checkout-websocket-notification-ms/ws/*` (WebSocket) | `<env>.y.uno` (`prod.y.uno` en production) | Toujours |
+| 3 | `/payment`, `/payment/status`, `/enroll`, `/static/(js\|css\|media)/*`, `/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`, `/checkout-bff/*` | `checkout[.<env>].y.uno` / `<env>.y.uno` | White label du lien de paiement |
+| 4 | `/challenge.html`, `/redirect.html`, `/session-id.html`, `/assets/(challenge\|redirect\|session-id\|validate-url)*` | `sdk-3ds[.<env>].y.uno` | 3DS |
+| 5 | `/v<card-semver>/pages/*`, `/v<card-semver>/assets/*` | `sdk-web-card[.<env>].y.uno` | Toujours |
+| 6 | `/sdk-static-bundles-ms/*` (conservez la chaîne de requête) | `prod.y.uno` (`staging.y.uno` pour le SRI de Riskified en sandbox et staging) | **SDK 1.10.9+** (feuille de style des polices) ; **SDK 1.11.16+** (script Forter, balise SRI de Riskified) |
+| 7 | `/icons/*`, `/css/*`, `/brands/*`, `/c2p/*` | `sdk.prod.y.uno` | SDK 1.9.32+ |
+| 8 | `/wallets/*` (bouton Samsung Pay en portugais), `/fonts/*` (polices personnalisées de Checkout Builder) | `sdk.prod.y.uno` | **SDK 1.11.16+** |
+
+La colonne **Requis à partir de** indique la version du SDK à partir de laquelle le SDK envoie cette requête à l'hôte white label. Les ressources elles-mêmes sont plus anciennes (le script Forter se trouve sous `/sdk-static-bundles-ms/` depuis le SDK 1.5.19, la balise SRI de Riskified depuis 1.6.4, le bouton Samsung Pay en portugais sous `/wallets/` depuis 1.10.9), mais avant la version indiquée, le SDK les demandait directement à `*.y.uno`, de sorte qu'un proxy partenaire ne les voyait jamais et n'avait besoin d'aucune règle. Ajouter les règles avant la mise à niveau est sans danger.
+| 9 | `/sdk-web/*`, `/flags/*`, images de marque à la racine (`/Visa.png`, …) | `icons.prod.y.uno` | SDK 1.9.32+ |
+| 10 | `/v<major.minor>/*` (bundle du SDK et chunks) et tout le reste | `sdk-web[.<env>].y.uno` | Toujours |
+
+</div>
+
+- **CORS.** Les polices (`/sdk-static-bundles-ms/*`, `/fonts/*`) et les scripts antifraude SRI sont récupérés en mode CORS depuis la page du commerçant ; la passerelle doit donc renvoyer `Access-Control-Allow-Origin` pour l'origine du commerçant. `sdk.prod.y.uno/fonts/*` n'en envoie aucun, transmettre la réponse telle quelle ne suffit donc pas.
+- **Rejetez les segments de chemin `.` et `..`** avant de transmettre. Sinon, `/sdk-static-bundles-ms/../…` se résout vers n'importe quel chemin de l'hôte en amont, y compris la passerelle d'API de production.
+- **Régions.** Avec une surcharge de `apiUrl`, le SDK n'ajoute plus la région de la clé d'API publique aux hôtes ; une passerelle qui sert des clés MENA doit donc les acheminer elle-même vers les hôtes régionaux.
+- **`assetUrl` versionné** (par exemple `…/orchestrator/v1.0`). Les chunks sont demandés sous ce segment de version ; la passerelle doit donc le faire correspondre à un chemin `sdk-web` publié (le harnais le normalise vers la dernière version publiée).
+- **Lien de paiement.** Réécrivez l'origine absolue `checkout.<env>.y.uno` dans le `index.html` servi vers votre base path, comme le fait le harnais, sinon le bundle se charge depuis l'hôte Yuno.
+- **Repli.** Le SDK 1.11.16+ charge à nouveau depuis Yuno les scripts antifraude, le bouton Samsung Pay en portugais et les polices de Checkout Builder lorsque la passerelle ne peut pas les servir ; une règle manquante dégrade donc le service au lieu de le casser. Garder chaque requête hors de `*.y.uno` exige toujours toutes les règles ci-dessus.
+
+## Liste de vérification {#verification-checklist}
+
+Une fois votre proxy lancé, vérifiez dans les DevTools du navigateur :
+
+1. **Onglet Réseau** : aucune requête vers un hôte `*.y.uno` ne part de la page du commerçant. Tout le trafic va vers l'origine du proxy.
+2. `window.SdkPayments` est défini ; `window.Yuno` est soit non défini, soit un alias hérité.
+3. L'événement `sdk-payments-ready` se déclenche sur `document` après le démarrage du SDK.
+4. Aucun jeton DOM `yuno-*` dans le rendu, à l'exception de la liste d'autorisation des marques de confiance (`yuno-badge`, `secure-by-yuno`, `yuno-typography-provider`, `yuno-c2p`, `yuno-redirect`, `yuno-debug`, `data-yuno-session-id`).
+
+## Implémentation de référence {#reference-implementation}
+
+Le code source complet se trouve dans le dépôt [`yuno-sdk-web/white-label-proxy-server`](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server). Environ 350 lignes dans `server.js` ; l'ensemble tient dans un seul fichier car il n'y a aucune logique métier, seulement du routage et de l'hygiène d'en-têtes.
+
+## Voir aussi {#see-also}
+
+- [White Label (Web SDK)](/fr/docs/sdks/customization/web/white-label) : les surcharges côté SDK que ce harnais vérifie.
+- [yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server): full source.
+- [RFC 7230 §6.1 : Connection-specific headers](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1)
+- [Documentation WebSocket de http-proxy](https://github.com/http-party/node-http-proxy#proxying-websockets)

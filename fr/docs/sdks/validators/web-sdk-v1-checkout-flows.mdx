@@ -1,0 +1,375 @@
+---
+title: "Validateur : parcours de checkout du SDK Web v1"
+sidebarTitle: "SDK Web v1 : parcours de checkout"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de codage IA qui audite les parcours Full, Lite, Seamless, boutons externes, inscription et statut d'une intégration du SDK Web Yuno 1.11."
+---
+
+Déposez ce fichier à la racine de votre projet et demandez à votre agent de codage :
+
+> Validez mon intégration du SDK Web Yuno en suivant ce fichier.
+
+Il fonctionne comme un `CLAUDE.md`, un `AGENTS.md` ou un prompt collé, avec n'importe quel agent de codage (Claude Code, Cursor, Codex,
+Copilot). Il audite la façon dont votre application web utilise le SDK Web Yuno v1 (ligne 1.11) dans ses parcours d'interface : Full checkout, Lite,
+Seamless, boutons externes (portefeuilles), Enrollment Lite, écrans de statut et reprise après 3DS ou une redirection,
+ainsi que le cycle de vie du framework (React, Next.js, Vue, Angular, routeurs SPA, SSR). Il indique ce qui ne va pas avec le fichier
+et la ligne. Il ne fait que lire le code et ne modifie rien, sauf si vous le demandez. Les SDK headless, Secure Fields, VTEX et mobiles
+sont hors périmètre.
+
+## Comment l'utiliser {#how-to-use}
+
+Détectez d'abord les parcours que le dépôt utilise, puis exécutez le groupe A plus les groupes applicables et marquez les autres
+N/A :
+
+`grep -rnE "loadScript|sdk-payments-script|SdkPayments|window\.Yuno|sdk-payments-ready|yuno-sdk-ready|\.initialize\(|startCheckout|mountCheckout|mountCheckoutLite|startSeamlessCheckout|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|mountEnrollmentLite|mountStatusPayment|paymentResult|continuePayment|startPayment|updateCheckoutSession|unmountSdk|unmountAllExternalButtons" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+Ne validez pas un contrôle parce que le code « semble correct » : citez la ligne qui le prouve.
+
+## Les parcours validés {#the-flows-being-validated}
+
+Le SDK est chargé une seule fois, soit avec `const Yuno = await loadScript()` depuis `@yuno-payments/sdk-web`, soit avec une
+balise script pour `https://sdk-web.y.uno/v1.11/main.js`. Le loader injecte la balise avec l'id `sdk-payments-script`.
+Le bundle définit `window.SdkPayments` (et `window.Yuno` comme alias) et déclenche `sdk-payments-ready` (et
+`yuno-sdk-ready` comme alias) une seule fois. Une seule instance `yuno` sert tous les parcours de la page :
+`const yuno = await Yuno.initialize(PUBLIC_API_KEY)`.
+
+```
+Full:      backend creates checkout session -> await yuno.startCheckout({ checkoutSession, elementSelector,
+           countryCode, language, createPayment, ... }) -> await yuno.mountCheckout()
+           -> shopper pays (SDK button, or your button calling await yuno.startPayment())
+           -> createPayment(oneTimeToken) -> your backend POST /payments with checkout.session
+           -> await yuno.continuePayment() (declined card retry, sdk_action_required) or await yuno.unmountSdk()
+           -> paymentResult(status, subStatus) callback; webhook is the final truth
+Lite:      same startCheckout (all five fields) -> await yuno.mountCheckoutLite({ paymentMethodType, vaultedToken? })
+           -> createPayment -> backend -> continuePayment / unmountSdk; wallets via mountExternalButtons
+Seamless:  await yuno.startSeamlessCheckout({ checkoutSession, elementSelector, countryCode, language, ... })
+           (no createPayment) -> mountSeamlessCheckout() | mountSeamlessCheckoutLite({ paymentMethodType })
+           | mountSeamlessExternalButtons([...]) -> the SDK creates the payment -> paymentResult + webhook
+External:  startCheckout (with createPayment) -> await yuno.mountExternalButtons([{ paymentMethodType,
+           elementSelector }, ...]) once -> OTT to createPayment -> continuePayment
+           -> teardown unmountExternalButton(type) / unmountAllExternalButtons()
+Enrollment: backend creates customer + a new customer session -> await yuno.mountEnrollmentLite({ customerSession,
+           countryCode, language, renderMode?, enrollmentStatus, error }) (no startCheckout)
+           -> enrollmentStatus({ vaultedToken, status }) -> unmountSdk()
+Status:    after a redirect or 3DS return: await yuno.mountStatusPayment({ checkoutSession, countryCode, language })
+           or const status = await yuno.paymentResult(checkoutSession)   (renders nothing)
+Retry:     new checkout session -> await yuno.updateCheckoutSession(newSession), or remount
+```
+
+## Contrôles {#checks}
+
+Gravité : (B) bloque ou casse le paiement, (W) dégrade, (I) informatif. Indiquez PASS / FAIL / N/A pour chacun.
+Les échecs de validation du SDK sont levés (la promesse est rejetée) ; ils ne sont pas transmis au callback `error`, sauf
+`Element <sel> doesn't exist in the DOM`, qui est à la fois levé et envoyé à `error` sous la forme `ELEMENT_NOT_FOUND`.
+
+### Groupe A. Tout parcours {#group-a-any-flow}
+
+#### 1. Le script est chargé d'une seule façon, attendu, et le global renvoyé est utilisé (A1, B) {#1-the-script-is-loaded-one-way-awaited-and-the-returned-global-is-used-a1-b}
+- Regardez `loadScript(`, les balises script avec `sdk-web.*y.uno/v1`, `id="sdk-payments-script"`, `window.Yuno`,
+  `window.SdkPayments`, et les écouteurs de `sdk-payments-ready` / `yuno-sdk-ready`.
+- FAIL sur : `Yuno.initialize` au niveau supérieur d'un script `async`/`defer` sans événement ready ; un
+  `<script id="sdk-payments-script">` écrit à la main à côté de `loadScript()` ; un écouteur ready enregistré après la balise script ;
+  `loadScript` appelé dans plusieurs modules avec des options différentes (`env`, `region`, `sri`).
+- Pourquoi : le global est undefined (`Cannot read properties of undefined (reading 'initialize')`), ou le loader réutilise
+  toute balise portant cet id sans vérifier son URL, donc la première balise gagne et les options suivantes sont ignorées sans bruit.
+
+#### 2. `initialize` est attendu et appelé avec les bons arguments (A2, B) {#2-initialize-is-awaited-and-called-with-the-right-arguments-a2-b}
+- Regardez `.initialize(`. La signature est `initialize(publicApiKey, applicationSession?, options = {})` et elle
+  renvoie une Promise.
+- FAIL sur : le résultat utilisé sans `await`/`.then` ; des options passées en deuxième position (`initialize(KEY, { apiUrl })`) ;
+  une clé issue d'une variable d'environnement undefined dans le navigateur (une variable Next.js sans `NEXT_PUBLIC_`).
+- Pourquoi : `yuno.startCheckout is not a function` sur une Promise, ou `publicApiKey=undefined is not valid`.
+
+#### 3. Un seul `initialize` par page, partagé par tous les parcours (A3, B) {#3-one-initialize-per-page-shared-by-every-flow-a3-b}
+- Comptez les sites d'appel de `.initialize(` et leur emplacement (corps de composant, effet, gestionnaire de route, helper par parcours).
+- PASS : une promesse au niveau du module, un singleton, un fournisseur de contexte ou un `useRef` gardé.
+- FAIL sur : `initialize` dans le corps d'un composant ou dans un effet non gardé ; une seconde instance pour le statut, l'inscription,
+  les boutons express ou une seconde section de paiement.
+- Pourquoi : le SDK a un seul bus d'événements global, et chaque abonnement `start*` / `mount*` supprime les callbacks de l'instance
+  précédente ; le jeton à usage unique arrive alors sur une instance sans `createPayment` et rien ne se passe,
+  sans erreur. Signal à l'exécution : plusieurs lignes `sdk-session:` dans la console signifient plusieurs appels à `initialize`.
+
+#### 4. La clé publique et l'environnement du script concordent (A4, W) {#4-public-key-and-script-environment-agree-a4-w}
+- Regardez les littéraux de clé et les variables d'environnement (`prod_`, `sandbox_`, `prod_eu_...`) et `loadScript({ env, region })`.
+- FAIL sur : un préfixe de clé et `env`/`region` en désaccord ; une clé privée ou secrète dans le code du navigateur ou dans une variable `NEXT_PUBLIC_`
+  .
+- Pourquoi : l'hôte de l'API suit la clé tandis que l'hôte du bundle suit `loadScript`. Aucun échec bloquant n'a été trouvé dans le code
+  pour une discordance, donc vérifiez à l'exécution ; une clé privée divulguée est toujours un FAIL.
+
+#### 5. Ordre des appels, attente et famille de parcours (A5, B) {#5-call-order-awaiting-and-flow-family-a5-b}
+- Par fichier, `startCheckout` ou `startSeamlessCheckout` doit être attendu avant tout `mount*`.
+- FAIL sur : start et mount lancés sans attente (les deux chargent des chunks à la demande, l'ordre n'est pas garanti) ; `mountCheckout`
+  sans `startCheckout` ; `startSeamlessCheckout` + `mountCheckout` / `mountCheckoutLite` / `mountExternalButtons` ;
+  `startCheckout` + `mountSeamlessCheckout`.
+- Pourquoi : `Wrong element selector` (état encore vide), ce qui masque la vraie cause ; ou le jeton est abandonné sans bruit,
+  ou votre `createPayment` n'est jamais appelé.
+
+#### 6. Arguments requis de `startCheckout` / `startSeamlessCheckout` (A6, B) {#6-required-startcheckout--startseamlesscheckout-arguments-a6-b}
+- PASS : `checkoutSession`, `elementSelector`, `language` (chaînes non vides), `countryCode` (code ISO en majuscules
+  issu de l'enum du SDK) et, pour `startCheckout` uniquement, une fonction `createPayment`.
+- FAIL sur : tout argument manquant, `countryCode: 'co'`, un code hors de l'enum, `createPayment` qui n'est pas une fonction.
+- Pourquoi : levé sous la forme `<key>=<value> is not valid`, par exemple `language=undefined is not valid` ou
+  `countryCode=co is not valid`. `language` est requis dans le code bien que plusieurs pages de la documentation le disent facultatif.
+
+#### 7. Les conteneurs existent, sont visibles et n'entrent pas en collision (A7, B) {#7-containers-exist-are-visible-and-do-not-collide-a7-b}
+- Associez chaque `elementSelector` et `renderMode.elementSelector` (`apmForm`, `actionForm`) à son élément.
+- FAIL sur : un élément rendu plus tard ou de façon conditionnelle ; un conteneur avec `display:none`, `visibility:hidden`,
+  `height:0` ou `overflow:hidden` ; un sélecteur `renderMode` sans élément correspondant ; deux composants avec le même
+  id ; votre propre élément utilisant un id que le SDK ajoute à `<body>` (`payment-status`, `enrollment-lite`,
+  `sdk-payments-loader`).
+- Pourquoi : `Element <sel> doesn't exist in the DOM` ; un sélecteur `renderMode` pointant vers un élément manquant n'affiche rien
+  sans erreur ; un conteneur masqué ressemble à « le formulaire ne s'affiche pas ». Une chaîne `renderMode.elementSelector`
+  est prise en charge : elle place uniquement le formulaire APM et les écrans d'action (QR PIX, bon) ouverts dans une modale, comme ils le font avec
+  un `actionForm` non défini. Signalez-le en (I) uniquement si des écrans d'action en ligne sont attendus.
+
+#### 8. Les noms de callbacks correspondent au SDK (A8, W) {#8-callback-names-match-the-sdk-a8-w}
+- Vérifiez les clés passées à `startCheckout`, `startSeamlessCheckout`, `mountEnrollmentLite`, `mountStatusPayment`
+  et `continuePayment`. Noms réels : `createPayment`, `paymentMethodSelected`, `paymentResult`, `error`,
+  `enrollmentStatus`, `onLoading`, `onChange`.
+- FAIL sur : `onPaymentMethodSelected` (n'existe pas, bien que les exemples de la documentation le montrent), `onError`,
+  `onPaymentResult`, `onSuccess` ; `onRendered` utilisé comme signal « formulaire prêt » (interne, carte uniquement). Les alias
+  `yuno*` dépréciés fonctionnent encore : signalez-les en (I).
+- Pourquoi : les clés inconnues sont ignorées, donc le callback ne se déclenche jamais et rien ne vous le dit.
+
+#### 9. Les gestionnaires de résultat et d'erreur traitent correctement les issues non finales (A9, W) {#9-result-and-error-handlers-treat-non-final-outcomes-correctly-a9-w}
+- Lisez le corps de `paymentResult`, `error` et `enrollmentStatus`.
+- FAIL sur : une commande marquée payée ou échouée d'après `status` seul ; aucun gestionnaire `error` ; du code qui attend un appel `error`
+  par échec.
+- Pourquoi : une modale 3DS ou bon fermée par l'acheteur signale `paymentResult('PENDING', 'CANCELLED_BY_USER')` ; une fermeture de PIX
+  ou de redirection signale `error('CANCELED_BY_USER')` ; `error` est temporisé de 250 ms, donc une rafale se réduit à
+  un seul appel. Confirmez le statut final à partir du webhook.
+
+#### 10. Les rejets de promesses du SDK sont interceptés (A10, W) {#10-sdk-promise-rejections-are-caught-a10-w}
+- Trouvez `await yuno.start*`, `yuno.mount*`, `yuno.continuePayment` en dehors de `try`/`.catch`.
+- FAIL sur : un `await` nu ou lancé sans attente dans un gestionnaire d'événement ou un effet sans reprise de l'interface (réactivez
+  votre bouton, masquez votre loader, `yuno.hideLoader()`).
+- Pourquoi : les erreurs de validation, `Invalid payment: <session>` et `Wrong status: CREATED` deviennent des rejets non gérés et
+  l'acheteur voit une page bloquée.
+
+#### 11. Cycle de vie de la session de paiement (A11, B) {#11-checkout-session-lifecycle-a11-b}
+- Trouvez la création de la session (`/v1/checkout/sessions`) et comment son id parvient à la page.
+- PASS : créée côté serveur, par tentative, quand l'acheteur arrive au paiement, avec le même `country` que `countryCode`, stable
+  entre les rendus ; une nouvelle tentative utilise `updateCheckoutSession(newSession)` ou un remontage.
+- FAIL sur : créée au moment du build, dans un corps de rendu ou dans un effet dont les dépendances changent à chaque rendu ; une session réutilisée
+  après qu'elle a un paiement ; la clé privée dans le code du navigateur.
+- Pourquoi : les données saisies sont perdues au remontage ; une session réutilisée est refusée (seuls les boutons externes affichent `The checkout session
+  already has a payment. Create a new checkout session to pay again.`) ; mauvais moyens de paiement si le pays diffère.
+
+#### 12. Cycle de vie du framework : un seul montage, nettoyage, rendus (A12, B) {#12-framework-lifecycle-one-mount-cleanup-re-renders-a12-b}
+- React : l'instance vit dans un `useRef`, un contexte ou la portée du module, issue d'un `initialize` mis en cache. Un seul effet
+  exécute `start*` -> `if (cancelled) return` -> `mount*`, avec des dépendances limitées à `[yuno, checkoutSession, countryCode]`
+  et des callbacks lus depuis une ref. Le nettoyage définit `cancelled = true` et appelle `unmountSdk()` (plus
+  `unmountAllExternalButtons()` si des boutons ont été montés). StrictMode exécute les effets deux fois en développement, donc
+  `initialize` a besoin d'une garde (la démo React de Yuno utilise un drapeau `useRef`). N'appelez jamais `start*`/`mount*` pendant
+  le rendu ou dans `onChange`. L'id du conteneur est unique par composant monté. Ne recréez pas la session
+  de paiement à chaque rendu.
+- Vue (conseil, non couvert par la documentation Yuno) : `start*`/`mount*` dans `onMounted` (le conteneur existe alors),
+  `unmountSdk()` dans `onBeforeUnmount` ; gardez l'instance hors de l'état réactif.
+- Angular (conseil, non couvert par la documentation Yuno) : montez dans `ngAfterViewInit` (pas `ngOnInit`, la vue n'est pas encore dans le
+  DOM), `unmountSdk()` dans `ngOnDestroy` ; gardez l'instance dans un service racine.
+- Routeurs SPA simples : démontez (`unmountSdk()`, démontage des boutons) à la sortie de la route, et ne relancez pas `initialize`
+  à chaque chargement de section.
+- FAIL sur : aucun nettoyage ; des dépendances `[]` alors que des props sont utilisées à l'intérieur ; des objets ou callbacks inline dans les dépendances ; un montage dans le
+  corps du rendu ; des changements de route sans démontage.
+- Pourquoi : des formulaires dupliqués ou qui clignotent en développement, le formulaire qui disparaît à chaque frappe, un formulaire périmé après
+  la navigation. Des paiements échelonnés manquants quand deux formulaires s'empilent sont signalés dans des cas de support : vérifiez à l'exécution. Un
+  montage répété dans le même conteneur remplace la racine précédente, donc il reconstruit les iframes au lieu de
+  les dupliquer. Un `unmountSdk()` tardif issu d'un effet StrictMode annulé qui vide le formulaire plus récent est une
+  hypothèse : vérifiez à l'exécution si le formulaire disparaît en dev.
+
+#### 13. Aucun appel au SDK pendant le SSR (A13, B) {#13-no-sdk-calls-during-ssr-a13-b}
+- Cherchez `loadScript(` ou `.initialize(` au niveau du module, dans les composants serveur Next.js, `getServerSideProps`,
+  les actions serveur, ou les fichiers sans `'use client'`.
+- PASS : appels uniquement dans des effets de composants `'use client'`, `dynamic(() => import(...), { ssr: false })`, ou
+  derrière l'événement ready dans le navigateur. Importer `@yuno-payments/sdk-web` côté serveur est sans danger.
+- FAIL sur : tout appel pouvant s'exécuter dans Node. Pourquoi : `loadScript()` est rejeté avec `ReferenceError: document is not
+  defined` (`window is not defined` pour un accès direct au global) au build ou à la requête.
+
+#### 14. Votre CSS ne masque ni ne restyle le SDK (A14, W) {#14-your-css-does-not-hide-or-restyle-the-sdk-a14-w}
+- Cherchez dans le CSS `*`, `iframe`, `div > div`, `[class*=sdk-payments]`, `[id^=yuno]`, `font-family ... !important`,
+  `display:none` sur les ancêtres de conteneurs, et les règles limitées à un conteneur de bouton (`#<container> > div`).
+- FAIL sur : toute règle qui masque, redimensionne ou restyle les enfants d'un conteneur du SDK ; un `* { font-family }` global
+  avec un SDK antérieur à 1.11.41.
+- Pourquoi : bouton de portefeuille « qui ne s'affiche pas », mauvaises polices, décalage de mise en page (donnez une `min-height` aux conteneurs).
+
+#### 15. Le réseau et la CSP autorisent les hôtes du SDK (A15, W) {#15-network-and-csp-allow-the-sdk-hosts-a15-w}
+- Vérifiez les en-têtes ou la balise meta `Content-Security-Policy`, les proxys et les règles WAF.
+- PASS : script `sdk-web.y.uno`, `sdk-web.<env>.y.uno`, UE `sdk-web.prod.eu.y.uno`, et avec `sri: true`
+  `https://prod.y.uno/sdk-static-bundles-ms/` (`prod.eu.y.uno` pour l'UE, `sandbox.y.uno` en sandbox) ; frames
+  `sdk-web-card.<env>.y.uno` et `sdk-3ds.<env>.y.uno` ; connect `api[-env|.region].y.uno` et `wss://<env>.y.uno` ;
+  ressources `sdk.prod.y.uno`, `icons.prod.y.uno` ; `form-action` pour les prestataires qui font un POST. Les surcharges `apiUrl`/`assetUrl`
+  uniquement derrière un proxy qui transmet tous les chemins Yuno.
+- Pourquoi : le formulaire de carte ne s'affiche jamais, challenge 3DS vide, délais d'attente silencieux. La documentation de Yuno n'a pas encore de section CSP.
+
+#### 16. Épinglage de version, SRI et niveau de fonctionnalités (A16, W) {#16-version-pinning-sri-and-feature-level-a16-w}
+- Lisez `package.json`, `loadScript({ sri })`, les URL de script (`/v1.x/main.js`) et `integrity=`.
+- FAIL sur : `integrity` sur un chemin glissant tel que `https://sdk-web.y.uno/v1.11/main.js` ; un hash copié d'une version
+  plus ancienne ; `/v1.10/` ou antérieur avec des fonctionnalités 1.11 (`onChange` nécessite 1.10.11, `savePaymentMethodEnabled`
+  1.10.12, inscription PayPal inline 1.10.13) ; `sri: true` sur un ancien paquet alors que des correctifs récents sont attendus.
+- Pourquoi : le navigateur bloque le script après le prochain patch ; les commerçants épinglés n'obtiennent les correctifs qu'après une mise à jour du paquet.
+
+#### 17. Un seul formulaire de carte est visible (A17, W) {#17-only-one-card-form-is-visible-a17-w}
+- Cherchez vos propres champs de carte (`cardnumber`, `cc-number`, `name="card`) sur la même page que le conteneur Yuno.
+- FAIL si un formulaire de carte maison peut s'afficher à côté de celui de Yuno : l'acheteur peut saisir dans le mauvais champ (des
+  paiements échelonnés manquants à cause de cela sont signalés dans des cas de support, vérifiez à l'exécution).
+
+### Groupe B. Full checkout {#group-b-full-checkout}
+
+#### 18. `createPayment` se ramifie et nettoie (B1, B) {#18-createpayment-branches-and-cleans-up-b1-b}
+- Lisez le corps de `createPayment`. PASS : après la réponse de votre backend, une carte refusée ou en erreur appelle
+  `continuePayment()` ; `checkout.sdk_action_required` appelle `continuePayment({ showPaymentStatus: true })` ;
+  sinon `unmountSdk()`. Un seul `await yuno.continuePayment()` inconditionnel (le démarrage rapide) est toléré.
+- FAIL sur : ni `continuePayment` ni `unmountSdk` ; un appel backend sans `try/catch` et sans réinitialisation de l'interface.
+- Pourquoi : une carte refusée laisse un formulaire mort, et le loader du SDK reste affiché.
+
+#### 19. Moment de `continuePayment` et traitement du résultat (B2, W) {#19-continuepayment-timing-and-result-handling-b2-w}
+- PASS : attendu, une fois par tentative, après que le backend a créé le paiement sur la même session de paiement. Dans une
+  WebView, le code lit `result?.action === 'REDIRECT_URL'` et `result.redirect_url.init_url`. Cet objet n'est renvoyé
+  que lorsque la redirection du prestataire a `open_external_browser` ; sinon le SDK navigue lui-même dans la page.
+- FAIL sur : appelé avant que `POST /payments` ne soit résolu ou avec une autre session ; appelé deux fois ; lecture de
+  `result.redirect.init_url` (la forme de la documentation).
+- Pourquoi : `Invalid payment: <session>`, `Wrong status: CREATED`, `Action <X> was already executed` (journalisé seulement), ou
+  `TypeError: Cannot read properties of undefined (reading 'init_url')`.
+
+#### 20. Votre bouton de paiement associe `showPayButton: false` à `startPayment` (B3, W) {#20-your-pay-button-pairs-showpaybutton-false-with-startpayment-b3-w}
+- PASS : avec `showPayButton: false` ou votre propre bouton, un gestionnaire appelle `await yuno.startPayment()`, conditionné par
+  `onChange({ form: { isValid } })` (1.10.11+).
+- FAIL sur : `showPayButton: false` sans `startPayment` nulle part ; `startPayment()` avant que le formulaire soit monté.
+- Pourquoi : personne ne peut soumettre ; l'événement de démarrage n'est pas mis en tampon, donc un appel trop précoce est perdu.
+
+### Groupe C. Lite {#group-c-lite}
+
+#### 21. Arguments et exclusivité de `mountCheckoutLite` (C1, B) {#21-mountcheckoutlite-arguments-and-exclusivity-c1-b}
+- PASS : `paymentMethodType` est un type non vide et qui n'est pas un portefeuille ; `vaultedToken` uniquement pour un moyen de paiement vaulted ; un seul formulaire
+  Lite par instance (un second appel remplace le premier dans le même `elementSelector`).
+- FAIL sur : `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL` ou un autre portefeuille sans `vaultedToken` ; un type vide ; deux sections
+  Lite attendues en même temps.
+- Pourquoi : `paymentMethodType=<X> is not compatible with checkout lite` ; `paymentMethodType=undefined is not valid`
+  (manquant) ou `paymentMethodType= is not valid` (chaîne vide).
+
+#### 22. Lite a toujours besoin du contrat complet de `startCheckout` (C2, B) {#22-lite-still-needs-the-full-startcheckout-contract-c2-b}
+- Appliquez A6 au `startCheckout` placé avant `mountCheckoutLite`, même lorsque la page n'affiche qu'un seul APM.
+- Pourquoi : `elementSelector` et `createPayment` sont toujours validés et le formulaire Lite s'affiche dans ce sélecteur.
+  Lite s'affiche au montage ; `startPayment()` ne fait que soumettre.
+
+### Groupe D. Seamless {#group-d-seamless}
+
+#### 23. Seamless ne prend pas de `createPayment` et n'a pas besoin de `continuePayment` (D1, W) {#23-seamless-takes-no-createpayment-and-needs-no-continuepayment-d1-w}
+- FAIL sur : `createPayment` passé à `startSeamlessCheckout` ; un Create Payment backend après un montage Seamless ; un
+  `continuePayment()` inconditionnel après un paiement Seamless.
+- Pourquoi : le SDK crée le paiement et n'appelle jamais votre callback, donc vous créez, ou attendez, un second paiement.
+  Le nouvel essai après une carte refusée est automatique, le résultat arrive dans `paymentResult` et dans le webhook. Les promotions ne s'appliquent pas.
+- La documentation dit d'appeler `startPayment()` après un montage Seamless ; le code ne confirme pas si le formulaire Seamless en a besoin pour s'ouvrir :
+  vérifiez à l'exécution.
+
+#### 24. Les portefeuilles dans Seamless utilisent `mountSeamlessExternalButtons` (D2, W) {#24-wallets-in-seamless-use-mountseamlessexternalbuttons-d2-w}
+- FAIL sur : `startSeamlessCheckout` + `mountExternalButtons` sans appel à `mountSeamlessCheckout*`.
+- Pourquoi : `mountExternalButtons` affiche des boutons qui transmettent le jeton à un `createPayment` du commerçant, ce que Seamless
+  n'a pas ; l'acheteur approuve le portefeuille et rien ne se passe. La page publique Seamless montre
+  `mountExternalButtons` ; le chemin du code suggère la variante Seamless. Vérifiez à l'exécution avant de déclarer en échec un dépôt
+  qui fonctionne en production.
+
+### Groupe E. Boutons externes {#group-e-external-buttons}
+
+#### 25. Uniquement des types de portefeuille, montés une fois, après `startCheckout` (E1, B) {#25-only-wallet-types-mounted-once-after-startcheckout-e1-b}
+- PASS : un seul appel listant chaque portefeuille, chacun avec `paymentMethodType` et `elementSelector`, après `startCheckout`
+  avec `createPayment`. Autorisés : `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL`, `PAYPAL_ENROLLMENT`, `PAYPAL_BA_ENROLLMENT`,
+  `REVOLUT_PAY`, `PAYPAL_BRAINTREE`, `SAMSUNG_PAY` (la documentation en liste moins ; le code accepte ces huit).
+- FAIL sur : un appel par moyen de paiement ; NuPay, Pix, carte ou tout type qui n'est pas un portefeuille (utilisez `mountCheckoutLite` à la place) ; un
+  tableau vide ; un conteneur manquant ; aucun démarrage préalable.
+- Pourquoi : `There are not valid paymentMethods types to mount external buttons` ; `External buttons has not valid
+  arguments...` ; `Can't mount because SDK has not been started.  Please call startCheckout or startEnrollment
+  first` ; `There are no payment methods enabled to mount external buttons` ; un conteneur manquant arrête le reste
+  du tableau ; chaque appel recharge les paramètres (rendu de plus de 10 s signalé dans des cas de support, vérifiez à l'exécution).
+
+#### 26. Un portefeuille qui ne s'affiche pas n'est pas une erreur (E2, I) {#26-a-wallet-that-does-not-render-is-not-an-error-e2-i}
+- FAIL sur : une mise en page ou un parcours qui exige qu'un portefeuille s'affiche.
+- Signalé dans des cas de support, vérifiez à l'exécution, pas un FAIL en soi : Google Pay masqué sur Safari, Firefox et
+  Samsung Internet (non filtré dans le SDK) ; Apple Pay qui échoue lorsqu'il est servi depuis `host:port`.
+
+#### 27. Les boutons sont démontés avec le SDK (E3, W) {#27-buttons-are-torn-down-with-the-sdk-e3-w}
+- FAIL si le démontage n'appelle que `unmountSdk()`. Pourquoi : `unmountSdk()` ne supprime que la racine principale ; les boutons restent sur la
+  page après la navigation. Ajoutez `unmountAllExternalButtons()` (ou `unmountSeamlessExternalButtons()`).
+
+### Groupe F. Inscription {#group-f-enrollment}
+
+#### 28. Contrat de `mountEnrollmentLite` (F1, B) {#28-mountenrollmentlite-contract-f1-b}
+- PASS : une nouvelle `customerSession` par inscription, `countryCode` en majuscules, `language`, `enrollmentStatus` et `error`,
+  et `renderMode: { type: 'element', elementSelector }` pour un formulaire inline. Pas de `startCheckout` ni de `startPayment`.
+- FAIL sur : `customerSession` manquante ou réutilisée ; un `elementSelector` de niveau supérieur ; des appels à `startEnrollment` ou
+  `mountEnrollment` (ils n'existent pas) ; `language` omis.
+- Pourquoi : `customerSession=undefined is not valid` ; le sélecteur de niveau supérieur est ignoré et le formulaire s'ouvre dans une modale ;
+  une session réutilisée échoue à la deuxième inscription ; un `language` omis retombe sur l'espagnol (ou la langue du parcours
+  précédent) et envoie `accept-language: es`. L'inscription valide seulement que `customerSession` et
+  `countryCode` sont des chaînes non vides, donc `'co'` n'est pas rejeté : vérifiez la casse vous-même.
+
+#### 29. Bouton PayPal inline d'inscription (F2, I) {#29-paypal-enrollment-inline-button-f2-i}
+- PASS : SDK 1.10.13+, `renderMode` element, un conteneur vide, aucun bouton PayPal du commerçant devant. Sinon
+  l'acheteur clique deux fois ou voit deux boutons PayPal.
+
+### Groupe G. Écrans de statut et reprise {#group-g-status-screens-and-continuation}
+
+#### 30. Page de retour après une redirection ou 3DS (G1, B) {#30-return-page-after-a-redirect-or-3ds-g1-b}
+- PASS : le `callback_url` de la session est un `https://` absolu ; l'id de la session de paiement survit à la redirection (paramètre d'URL,
+  cookie ou serveur) ; la page de retour appelle `mountStatusPayment({ checkoutSession, countryCode, language })`
+  ou `await yuno.paymentResult(checkoutSession)` ; le statut final provient du webhook.
+- FAIL sur : aucune gestion du retour, ou une page de retour qui attend le callback `paymentResult` d'origine.
+- Pourquoi : une redirection de page entière décharge la page, donc le callback dans la page ne se déclenche jamais. Ce parcours n'est documenté que dans
+  le README de la démo pour l'instant. Signalé dans des cas de support, vérifiez à l'exécution : un
+  `callback_url` vide ou sans protocole casse le retour ou laisse une fenêtre de challenge vide, et certains parcours ajoutent `status` et
+  `payment_id` à l'URL de retour, donc un parseur strict doit les accepter.
+
+#### 31. Arguments de `mountStatusPayment` (G2, W) {#31-mountstatuspayment-arguments-g2-w}
+- PASS : `checkoutSession`, `language` et `countryCode` (enum en majuscules) définis ; callback nommé `paymentResult`. Il
+  s'affiche dans un `<div id="payment-status">` que le SDK ajoute à `<body>` ; il ne prend pas de `elementSelector`.
+- Pourquoi : `language=undefined is not valid` est levé après que la requête de paramètres a déjà été exécutée.
+
+#### 32. Redirections WebView et navigateur externe (G3, W) {#32-webview-and-external-browser-redirects-g3-w}
+- PASS : dans une WebView d'application, le code gère le résultat `REDIRECT_URL` en ouvrant `redirect_url.init_url` dans le
+  navigateur externe et en revenant sur `success_url` / `error_url`. L'objet n'est renvoyé que pour les redirections
+  `open_external_browser` ; sinon le SDK navigue lui-même dans la page.
+- FAIL sur : ignorer l'objet renvoyé, ou charger vous-même la redirection dans la WebView.
+- Pourquoi : les pages de prestataires qui ne peuvent pas s'exécuter dans une WebView (Addi, Mercado Pago Checkout Pro) échouent.
+
+## Format du rapport {#report-format}
+
+```
+CHECK A3   One initialize per page        FAIL  src/components/Checkout.tsx:24 Yuno.initialize in component body
+                                                (second instance in src/pages/status.tsx:11)
+CHECK A6   startCheckout arguments        FAIL  src/checkout/useYuno.ts:40 no language -> language=undefined is not valid
+CHECK C1   mountCheckoutLite arguments    PASS  src/checkout/Lite.tsx:57 paymentMethodType from props, not a wallet
+CHECK F1   mountEnrollmentLite contract   N/A   no enrollment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11
+```
+
+Terminez par les échecs classés par impact (paiement bloqué, puis résultat perdu ou erroné, puis expérience dégradée), chacun
+avec une correction en une ligne.
+
+## Diagnostics à capturer {#diagnostics-to-capture}
+
+1. La version du SDK : l'URL du script ou la version de `@yuno-payments/sdk-web`, et la ligne de console `sdk-version:`.
+2. L'id de la session de paiement (ou la session client pour l'inscription) et l'heure UTC de la tentative.
+3. Les erreurs de la console du navigateur, y compris chaque ligne `sdk-session:` (plus d'une signifie plusieurs appels à `initialize`).
+4. L'appel en échec et ses arguments, sans clés ni données personnelles, et ce que `paymentResult` / `error` a reçu.
+5. Les entrées réseau en échec (bloquées par la CSP, 4xx/5xx), et pour les WebViews l'appareil, l'OS et la version de la WebView.
+
+## Documentation et code {#docs-versus-code}
+
+Lorsque la documentation publique et le code divergent, suivez le code et dites au commerçant que la documentation est en cours de correction.
+
+| Sujet | La documentation dit | Le code fait |
+|---|---|---|
+| `language` | facultatif, par défaut celui du navigateur | requis dans `startCheckout`, `startSeamlessCheckout`, `mountStatusPayment` |
+| Callback de moyen de paiement sélectionné | `onPaymentMethodSelected` | `paymentMethodSelected` |
+| Retour de `continuePayment` | `redirect: { init_url, ... }` | `redirect_url: { init_url, success_url, error_url }` |
+| Conteneur d'inscription | `elementSelector` de niveau supérieur (une page) | uniquement `renderMode.elementSelector` |
+| Types de boutons externes | deux ou quatre types | huit types de portefeuille |
+| `startPayment` | « requis, sinon le formulaire ne s'ouvrira pas » | Lite s'affiche au montage ; `startPayment` ne fait que soumettre |
+| Après `createPayment` | toujours `continuePayment` | concordant : sans action en attente, il affiche l'écran de statut ou appelle `paymentResult` ; `Wrong status: CREATED` seulement tant que le paiement est encore `CREATED` (appelez-le après le retour du Create Payment de votre backend ; voir B1) |
+
+Sources : le code source du SDK Web 1.11.47, le loader npm `@yuno-payments/sdk-web` 9.7.0,
+`@yuno-payments/sdk-web-types` 5.8.1, la démo du SDK Web Yuno et la documentation publique de Yuno.
