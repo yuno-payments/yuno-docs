@@ -1,0 +1,371 @@
+---
+title: "Forward Proxy"
+description: "Guide pas à pas pour appeler des API tierces avec de vraies données de carte via le PCI Proxy de Yuno, à l'aide d'expressions de jetons enregistrés."
+keywords: ["forward proxy", "yuno-proxy-destination-url", "détokenisation", "vaulted_token", "expressions"]
+---
+
+Ce guide explique comment appeler une API tierce avec de vraies données de carte via le PCI Proxy de Yuno. Si vous ne l'avez pas encore lue, commencez par la [présentation du PCI Proxy](/fr/docs/security-and-compliance/pci-proxy/overview).
+
+## Prérequis {#requirements}
+
+* Vos `public-api-key` et `private-secret-key` depuis le Dashboard de Yuno.
+* Une carte stockée chez Yuno et son `vaulted_token`. Consultez [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api).
+* L'API de destination que vous souhaitez appeler, accessible en HTTPS sur le port 443 et enregistrée sur votre [liste d'autorisation des destinations](/fr/docs/security-and-compliance/pci-proxy/allowlist).
+
+<Warning>
+**Côté serveur uniquement**
+
+Les requêtes du proxy détokenisent les données de carte et ne doivent être envoyées que depuis votre backend. N'exposez jamais votre `private-secret-key` dans du code côté client.
+</Warning>
+
+<Steps>
+  <Step title="Construire la requête de destination">
+    Rédigez la requête exactement comme l'API de destination l'attend (même structure de corps, mêmes en-têtes), mais placez des expressions de jetons enregistrés à l'endroit où les données de carte doivent figurer :
+
+    ```json
+    {
+      "amount": 2500,
+      "currency": "USD",
+      "card": {
+        "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+        "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+        "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+        "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}"
+      }
+    }
+    ```
+
+    Les champs de carte que vous pouvez référencer sont `number`, `expiration_month`, `expiration_year` et `holder_name` ; ils correspondent aux **données de la carte (PAN)** stockées. Si la carte a été inscrite avec un code de sécurité, vous pouvez aussi référencer `security_code`, pendant une durée limitée (voir ci-dessous). Si la carte possède un **jeton réseau**, vous pouvez aussi référencer `network_token_number` (le DPAN), `network_token_expiration_month` et `network_token_expiration_year`. Enfin, `network_transaction_id` correspond au NTID de la carte, la référence du réseau pour sa transaction initiale, exigée par de nombreux processeurs pour les transactions initiées par le commerçant. Tous les champs peuvent être combinés dans la même requête : envoyez à votre processeur ce dont il a besoin, PAN, DPAN + NTID ou une combinaison. Les jetons de prestataire ne sont pas résolus, ni les cryptogrammes : un cryptogramme est généré pour chaque transaction, donc si votre destination en exige un, obtenez-le via [Generate Network Token Cryptogram](/reference/network-tokens/generate-network-token-cryptogram) juste avant le transfert et incluez directement la valeur dans le corps. Demandez-le avec `include_network_token: false` si votre organisation n'est pas certifiée PCI : la réponse contenant uniquement le cryptogramme ne comporte aucune donnée équivalente au PAN, et l'expression `network_token_number` résout le DPAN pour vous au moment du transfert.
+
+    Les expressions fonctionnent dans le corps de la requête et dans les valeurs d'en-tête. Tout ce qui n'est pas une expression est transmis tel quel.
+
+    <Warning>
+    **Le code de sécurité expire : par défaut 3 heures après l'inscription**
+
+    `security_code` est le seul champ dont la durée de vie est limitée. Le code de sécurité n'est jamais stocké : il est conservé brièvement après sa saisie par votre client, et Yuno cesse de le fournir une fois cette fenêtre fermée. Ne le référencez que pour un débit effectué peu de temps après l'inscription.
+
+    Lorsqu'il est indisponible (expiré ou jamais capturé), le transfert échoue avec `EXPRESSION_RESOLUTION_FAILED` en nommant `security_code`, et **aucune** substitution partielle n'a lieu. Vos expressions PAN ne sont pas affectées : un code de sécurité expiré ne vous coûte que ce champ.
+
+    Si votre destination exige le CVV en dehors de cette fenêtre, votre client doit le fournir et vous l'incluez vous-même directement dans le corps ; le proxy le transmet sans le stocker. Transmettre un code de sécurité brut maintient cette requête dans votre périmètre PCI.
+    </Warning>
+
+    #### Stocker un code de sécurité
+
+    Une carte n'a un code de sécurité à injecter que s'il a été fourni lors de son inscription. Envoyez-le sous `card.security_code` dans [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) :
+
+    ```json
+    {
+      "customer_id": "...",
+      "card": {
+        "number": "4111111111111111",
+        "expiration_month": 12,
+        "expiration_year": 2030,
+        "holder_name": "JOHN DOE",
+        "security_code": "123"
+      }
+    }
+    ```
+
+    Si vous inscrivez la carte sans code de sécurité, elle reste utilisable pour toutes les autres expressions ; seul `security_code` sera indisponible.
+
+    #### Vérifier le temps restant dans la fenêtre
+
+    Lisez `card_data.security_code_expires_in` depuis [Retrieve Enrolled Payment Method](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) :
+
+    | Valeur | Signification |
+    |---|---|
+    | Un nombre positif | Secondes restantes avant que le code de sécurité ne soit plus disponible |
+    | `-1` | La fenêtre est fermée ; le code de sécurité ne peut plus être injecté |
+    | Champ absent | La carte a été inscrite sans code de sécurité, ou votre organisation n'a pas activé le proxy |
+
+    <Note>
+    La réponse d'inscription n'inclut **pas** `security_code_expires_in`. Lisez-le depuis l'endpoint du moyen de paiement ci-dessus lorsque vous devez savoir où vous en êtes avant de construire un transfert.
+    </Note>
+  </Step>
+
+  <Step title="Envoyer la requête via le proxy">
+    Envoyez la requête à `https://api.y.uno/v1/pci-proxy/forward` avec la destination dans l'en-tête `yuno-proxy-destination-url` :
+
+    ```sh
+    curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+      -H "public-api-key: $PUBLIC_API_KEY" \
+      -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+      -H "yuno-proxy-destination-url: https://api.example-processor.com/charges" \
+      -H "yuno-account-id: acc_123" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $PROCESSOR_API_KEY" \
+      -d '{
+        "amount": 2500,
+        "currency": "USD",
+        "card": {
+          "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+          "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+          "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+          "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}"
+        }
+      }'
+    ```
+
+    La méthode HTTP que vous utilisez est celle que la destination reçoit. Les en-têtes que vous définissez pour la destination (comme `Authorization` ci-dessus) sont transmis ; les en-têtes d'identifiants propres à Yuno, tous les en-têtes `yuno-*` ainsi que les en-têtes internes, de passerelle et hop-by-hop de Yuno sont supprimés avant le transfert (voir [Authentification auprès de la destination](#authenticating-to-the-destination)).
+
+    L'en-tête `yuno-account-id` est facultatif : incluez-le lorsque vous devez limiter la requête à un compte spécifique. Comme tous les en-têtes `yuno-*`, il est supprimé avant le transfert et n'atteint jamais la destination. Il restreint **les destinations de la liste d'autorisation** permises pour la requête ; il n'affecte pas la résolution des jetons : les jetons enregistrés sont toujours limités à votre organisation.
+
+    Cet en-tête est différent de `X-account-code`, que vous utilisez pour gérer les destinations liées à un compte dans la [liste d'autorisation des destinations](/fr/docs/security-and-compliance/pci-proxy/allowlist#list-your-destinations) ; les deux portent le même `account_id`. Une destination enregistrée avec un `account_id` nécessite aussi ce compte dans le transfert : incluez `yuno-account-id`, sinon vous obtenez `403 DESTINATION_NOT_ALLOWED`, comme pour un hôte non enregistré.
+
+    Placez l'URL de destination **complète**, avec son chemin et son éventuelle chaîne de requête, dans `yuno-proxy-destination-url` (par exemple `https://api.example-processor.com/charges/ch_123/capture?expand=true`). N'ajoutez ni chemin ni chaîne de requête à la requête `/v1/pci-proxy/forward` elle-même ; une chaîne de requête sur la requête du proxy est rejetée, afin que les données du commerçant ne soient jamais journalisées.
+  </Step>
+
+  <Step title="Lire la réponse">
+    Le code de statut et le corps de la destination vous sont renvoyés tels quels, sauf que tout numéro de carte que la destination renvoie est d'abord masqué (voir [Données de carte dans les réponses](#card-data-in-responses) ci-dessous). La plupart des en-têtes de la destination sont également renvoyés, mais pas les cookies ni les en-têtes de sécurité du navigateur (voir [En-têtes de réponse](#response-headers) ci-dessous). Les redirections ne sont **pas** suivies : un `3xx` de la destination vous est renvoyé tel quel, avec son en-tête `Location`, et vous décidez de le suivre ou non. Le proxy ajoute des en-têtes de diagnostic :
+
+    | En-tête | Signification |
+    |---|---|
+    | `yuno-proxy-request-id` | Identifiant unique de cet appel du proxy. Incluez-le dans vos demandes d'assistance. |
+    | `yuno-proxy-destination-status` | Le statut HTTP renvoyé par la destination. **Présent uniquement lorsque la destination a été atteinte** : s'il est absent, l'échec s'est produit au sein de Yuno. |
+    | `yuno-proxy-replacements` | Nombre d'expressions remplacées. `0` sur une requête que vous pensiez détokenisée signifie que vos expressions n'ont pas correspondu. |
+    | `yuno-proxy-response-redactions` | Nombre de numéros de carte masqués dans la réponse de la destination. Une valeur différente de zéro signifie que la destination a renvoyé des données de carte. |
+
+    #### En-têtes de réponse
+
+    | | En-têtes |
+    |---|---|
+    | **Renvoyés tels quels** | `Content-Type`, `Location`, `Link`, `WWW-Authenticate` et les en-têtes personnalisés de la destination |
+    | **Non relayés** | `Set-Cookie` / `Set-Cookie2` ; en-têtes de sécurité du navigateur : `Content-Security-Policy` (et `-Report-Only`), `Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Access-Control-*`, `Cross-Origin-*`, `Permissions-Policy`, `Refresh`, `Clear-Site-Data` ; en-têtes de reporting tels que `Report-To` et `NEL` ; `Alt-Svc` ; `Server-Timing` ; `Vary` ; en-têtes de cache (`Cache-Control`, `Expires`, `Pragma`, `Age`, `ETag`, `Last-Modified`) et tout en-tête `yuno-*` envoyé par la destination |
+    | **Ajoutés par Yuno** | `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store` et `Pragma: no-cache` sur chaque réponse de transfert |
+
+    Si votre intégration a besoin d'un cookie de la destination (par exemple, un cookie de session), notez qu'il n'est pas renvoyé via le proxy.
+  </Step>
+
+  <Step title="Gérer les erreurs">
+    Les erreurs produites par le proxy lui-même utilisent le format d'erreur standard de Yuno et n'incluent jamais l'en-tête `yuno-proxy-destination-status` :
+
+    ```json
+    {
+      "code": "EXPRESSION_RESOLUTION_FAILED",
+      "messages": ["a vaulted_token expression could not be resolved: network_transaction_id"]
+    }
+    ```
+
+    | Statut HTTP | Code | Signification |
+    |---|---|---|
+    | `401` | `NOT_AUTHENTICATED` / `AuthenticationFail` | Identifiants d'API manquants ou invalides |
+    | `400` | `INVALID_REQUEST` | `yuno-proxy-destination-url` manquant ou invalide, expression ou chaîne de requête dans l'URL, `yuno-proxy-timeout` invalide, plus de 20 jetons distincts dans une même requête, ou configuration de signature invalide (valeur `yuno-proxy-auth` inconnue, `yuno-proxy-auth-secret-key` manquant, ou `DLOCAL_HMAC` sans les en-têtes `X-Login` ou `X-Trans-Key`) |
+    | `400` | `EXPRESSION_RESOLUTION_FAILED` | Un `vaulted_token` n'existe pas, n'appartient pas à votre organisation, ou un champ référencé est indisponible (par exemple, un champ de jeton réseau sur une carte sans jeton réseau provisionné). Le message nomme le champ qui n'a pas pu être résolu ; la valeur du jeton n'est jamais renvoyée |
+    | `400` | `INVALID_ACCOUNT_ID` | L'en-tête `yuno-account-id` n'est pas un compte valide pour votre organisation |
+    | `403` | `DESTINATION_NOT_ALLOWED` | La destination n'est pas un nom d'hôte HTTPS public (les adresses IP, les ports autres que 443 et les réseaux internes sont rejetés), ou l'hôte ne figure pas sur votre [liste d'autorisation des destinations](/fr/docs/security-and-compliance/pci-proxy/allowlist) |
+    | `403` | `PRODUCT_NOT_ENABLED` | Le PCI Proxy n'est pas activé pour votre organisation. Ce contrôle s'applique uniquement en **production** : contactez votre Key Account Manager (KAM) pour l'activer. Le sandbox est ouvert pour les tests |
+    | `413` | `REQUEST_TOO_LARGE` | Corps de la requête supérieur à 1 Mo |
+    | `429` | `TOO_MANY_REQUESTS` | Limite de débit dépassée |
+    | `502` | `DESTINATION_UNREACHABLE` | La destination n'a pas pu être atteinte ou a fermé la connexion |
+    | `502` | `RESPONSE_BLOCKED` | La réponse de la destination contenait des données de carte et Yuno est configuré, pour l'ensemble du service, pour rejeter ces réponses au lieu de les masquer (le masquage est le comportement par défaut) |
+    | `504` | `DESTINATION_TIMEOUT` | La destination n'a pas répondu dans le délai imparti |
+    | `500` | `PROXY_ERROR` | Une erreur inattendue au sein du proxy |
+
+    Un `401` est renvoyé avant que votre requête n'atteigne le proxy, il ne comporte donc pas l'en-tête `yuno-proxy-request-id` ; toutes les autres réponses l'incluent.
+
+    Tout `4xx`/`5xx` accompagné de `yuno-proxy-destination-status` est une erreur propre à la destination, transmise pour que vous la gériez comme si vous l'aviez appelée directement.
+  </Step>
+</Steps>
+
+## Types de contenu {#content-types}
+
+Le proxy est **indépendant du type de contenu**. Il transmet le corps tel quel, sans l'analyser ni le convertir en JSON. La résolution des expressions est une substitution de texte sur les octets bruts du corps, de sorte qu'une expression `vaulted_token` est remplacée partout où elle apparaît : JSON, XML, SOAP ou paires clé-valeur de formulaire. Placez les expressions dans votre payload et envoyez le `Content-Type` attendu par votre destination.
+
+Le format **JSON** est présenté plus haut. Les exemples ci-dessous couvrent les autres formats courants.
+
+**XML**
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/gateway" \
+  -H "Content-Type: application/xml" \
+  -d '<payment>
+        <amount>2500</amount>
+        <card>
+          <number>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}</number>
+          <holderName>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}</holderName>
+          <expiry>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}/{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}</expiry>
+          <securityCode>123</securityCode>
+        </card>
+      </payment>'
+```
+
+**SOAP** : une enveloppe XML plus l'en-tête `SOAPAction` propre à la destination, transmis tel quel :
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/soap" \
+  -H "Content-Type: text/xml; charset=utf-8" \
+  -H "SOAPAction: \"ProcessPayment\"" \
+  -d '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:pay="http://processor.com/pay">
+        <soapenv:Body>
+          <pay:ProcessPayment>
+            <pay:amount>2500</pay:amount>
+            <pay:card>
+              <pay:number>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}</pay:number>
+              <pay:holderName>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}</pay:holderName>
+              <pay:expiry>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}/{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}</pay:expiry>
+              <pay:securityCode>123</pay:securityCode>
+            </pay:card>
+          </pay:ProcessPayment>
+        </soapenv:Body>
+      </soapenv:Envelope>'
+```
+
+**Paires clé-valeur de formulaire** (`application/x-www-form-urlencoded`) :
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/charge" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d 'amount=2500&card_number={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}&card_holder={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}&exp_month={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}&exp_year={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}&cvv=123'
+```
+
+<Warning>
+**Caractères spéciaux dans `holder_name`**
+
+La substitution étant littérale, un `holder_name` contenant des caractères de balisage ou des délimiteurs peut casser la structure du payload au niveau de la destination :
+
+* **XML / SOAP :** un nom contenant `&`, `<` ou `>` (par exemple `Doe & Sons`) peut rendre le document mal formé. Les champs `number`, `expiration_month` et `expiration_year` ne contiennent que des chiffres et ne sont donc pas affectés : le risque se limite à `holder_name`.
+* **Paires clé-valeur de formulaire :** un nom contenant `&`, `=` ou des espaces peut casser la structure clé/valeur. Envoyez `holder_name` encodé en URL, ou utilisez un payload JSON/XML si le nom du titulaire peut contenir des caractères spéciaux.
+</Warning>
+
+## Données de carte dans les réponses {#card-data-in-responses}
+
+Si une destination renvoie un numéro de carte dans sa réponse, le proxy le masque avant de vous la renvoyer, en ne conservant que les quatre derniers chiffres, afin que les numéros de carte bruts n'atteignent jamais vos systèmes. Le nombre de masquages est indiqué dans l'en-tête de réponse `yuno-proxy-response-redactions` :
+
+```http
+HTTP/1.1 200 OK
+yuno-proxy-request-id: 7b3f...
+yuno-proxy-destination-status: 200
+yuno-proxy-response-redactions: 1
+
+{ "status": "approved", "card": { "number": "XXXXXXXXXXXX1111" } }
+```
+
+Une valeur différente de zéro de `yuno-proxy-response-redactions` indique que votre destination renvoie des données de carte que vous ne devriez pas recevoir. Le masquage est le comportement par défaut. Yuno peut éventuellement être configuré, comme paramètre global du service et non par compte, pour **rejeter** à la place toute réponse contenant des données de carte avec `502 RESPONSE_BLOCKED`.
+
+## Authentification auprès de la destination {#authenticating-to-the-destination}
+
+Une requête du proxy porte deux ensembles d'identifiants indépendants :
+
+* **Vos identifiants Yuno** (`public-api-key` / `private-secret-key`) vous authentifient auprès du proxy. Ils sont consommés par Yuno et jamais transmis.
+* **Les identifiants propres à la destination** sont ceux que cette API tierce attend. Placez-les sur la requête et ils sont transmis tels quels : Yuno ne supprime que ses propres en-têtes.
+
+Envoyez l'en-tête d'authentification exigé par votre destination : il n'est **pas limité à `Authorization`**. Le nom de l'en-tête est défini par l'API du prestataire de destination, pas par Yuno ; reportez-vous à la documentation de ce prestataire.
+
+**Ce que Yuno transmet et ce qu'il supprime :**
+
+| En-tête | Transmis à la destination ? |
+|---|---|
+| `Authorization` (et tout autre en-tête de destination non listé ci-dessous) | Oui, tel quel |
+| `Content-Type` | Oui |
+| `public-api-key`, `private-secret-key` | Supprimés par Yuno |
+| Tout en-tête `yuno-*` (par exemple `yuno-proxy-destination-url`, `yuno-account-id`) | Supprimé par Yuno |
+| En-têtes internes de traçage et d'infrastructure (`traceparent`, `tracestate`, `x-datadog-*`, `x-b3-*`, `X-Request-Id`, `X-Envoy-*`, `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-IP-Address`, …) | Supprimés par Yuno |
+| `X-Idempotency-Key` et tout en-tête `x-user-*` | Supprimés par Yuno |
+| `Accept-Encoding` | Supprimé par Yuno |
+| En-têtes internes de Yuno (`x-organization-code`, `x-account-code`, `X-Trace-Id`, `x-timer`, `x-origin-request`, en-têtes de simulation de prestataire de Yuno, …) | Supprimés par Yuno |
+| En-têtes hop-by-hop (`Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Proxy-Authorization`, `Proxy-Connection`) | Supprimés par Yuno |
+
+Ne comptez pas sur l'envoi à votre destination d'un des noms d'en-tête supprimés : ils sont retirés même si votre destination les attend. Les en-têtes définis par le prestataire, tels que `X-Provider-Api-Key`, ne sont pas affectés et sont transmis comme tout autre en-tête de destination.
+
+**Noms courants des en-têtes d'authentification par prestataire** (exemples : consultez toujours la documentation de la destination) :
+
+| Prestataire (exemple) | En-tête d'authentification |
+|---|---|
+| Stripe et de nombreuses API REST | `Authorization: Bearer <token>` |
+| Certaines passerelles | `X-Api-Key: <key>` ou `apikey: <key>` |
+| Autres | `Api-Token: <token>`, `X-Auth-Token: <token>` |
+| Authentification basique | `Authorization: Basic base64(user:pass)` |
+
+## Destinations signées (signature HMAC des requêtes) {#signed-destinations-hmac-request-signing}
+
+Certaines destinations exigent que chaque requête soit **signée (HMAC) sur le corps de la requête**. Vous ne pouvez pas calculer cette signature vous-même à l'avance : elle devrait être calculée sur le corps **résolu**, celui qui contient le vrai numéro de carte, et qui n'existe qu'au sein de l'environnement sécurisé de Yuno. À la place, envoyez vos identifiants de signature sur la requête elle-même et le proxy signe pour vous, après avoir résolu vos expressions :
+
+| En-tête | Signification |
+|---|---|
+| `yuno-proxy-auth` | Le schéma de signature. Pris en charge : `DLOCAL_HMAC` |
+| `yuno-proxy-auth-secret-key` | Votre secret de signature pour cette requête. Comme tous les en-têtes `yuno-*`, il est supprimé avant le transfert et exclu des journaux ; le proxy l'utilise en mémoire puis le supprime, rien n'est stocké |
+
+Les autres identifiants de la destination sont de simples en-têtes de destination que vous envoyez vous-même, transmis tels quels comme toujours. Pour **dLocal** (`DLOCAL_HMAC`) :
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.dlocal.com/secure_payments" \
+  -H "yuno-proxy-auth: DLOCAL_HMAC" \
+  -H "yuno-proxy-auth-secret-key: $DLOCAL_SECRET_KEY" \
+  -H "X-Login: $DLOCAL_X_LOGIN" \
+  -H "X-Trans-Key: $DLOCAL_X_TRANS_KEY" \
+  -H "X-Version: 2.1" \
+  -H "Content-Type: application/json" \
+  -d '{ "amount": 100, "currency": "USD", "country": "CO", "payment_method_id": "CARD",
+        "card": { "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+                  "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}",
+                  "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+                  "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+                  "cvv": "123" } }'
+```
+
+Chaque valeur de `yuno-proxy-auth` identifie un schéma de signature complet et fixe (ce qui est signé, comment, et quels en-têtes le proxy produit), conforme à la spécification d'authentification officielle de cette destination. `DLOCAL_HMAC` implémente le [schéma de signature des requêtes de dLocal](https://docs.dlocal.com/reference/payins-security) :
+
+| | `DLOCAL_HMAC` |
+|---|---|
+| Algorithme | HMAC-SHA256, sortie en hexadécimal minuscule |
+| Chaîne à signer | Valeur de `X-Login` + valeur de `X-Date` + le corps de requête **résolu**, concaténés sans séparateur (corps vide pour les requêtes qui n'en ont pas) |
+| Secret | Votre clé secrète dLocal, issue de `yuno-proxy-auth-secret-key` |
+| `X-Login`, `X-Trans-Key` | Envoyés par vous comme de simples en-têtes de destination, transmis tels quels ; les deux sont obligatoires (`X-Login` fait aussi partie de la chaîne à signer ; `X-Trans-Key` n'est pas signé, mais dLocal rejette les requêtes qui en sont dépourvues) |
+| `X-Date` | Généré par le proxy au moment de l'envoi, en ISO8601 UTC avec millisecondes (par exemple `2026-07-29T21:32:48.676Z`) |
+| `Authorization` | `V2-HMAC-SHA256, Signature: <signature>` |
+
+La signature est calculée sur les octets exacts du corps que la destination reçoit, après la résolution de vos expressions `{{vaulted_token…}}`, ce qui explique précisément pourquoi le proxy doit la calculer. Ce que la destination reçoit :
+
+```http
+X-Login:       <your value, verbatim>
+X-Trans-Key:   <your value, verbatim>
+X-Version:     2.1                                        <- your value, verbatim
+X-Date:        2026-07-29T21:32:48.676Z                   <- generated by Yuno
+Authorization: V2-HMAC-SHA256, Signature: afcad672f89d…   <- computed by Yuno
+```
+
+N'envoyez pas vous-même `X-Date` ni `Authorization` sur une destination signée : les valeurs du proxy les remplacent (une signature que vous auriez calculée sur un corps contenant encore des espaces réservés `{{vaulted_token…}}` serait de toute façon rejetée par la destination). Tous vos autres en-têtes sont transmis tels quels.
+
+Une valeur `yuno-proxy-auth` inconnue, un `yuno-proxy-auth-secret-key` manquant ou une requête `DLOCAL_HMAC` sans les en-têtes `X-Login` ou `X-Trans-Key` est rejeté avec `400 INVALID_REQUEST` avant que la destination ne soit contactée. Un `401` provenant de la destination elle-même (identifiants incorrects) revient comme une réponse de destination, avec `yuno-proxy-destination-status: 401`.
+
+<Note>
+**Le TLS mutuel se configure par destination, pas en ligne**
+
+Les destinations qui exigent un **TLS mutuel** (un certificat client) ne sont pas prises en charge en ligne : le certificat est présenté par Yuno lors de la négociation TLS, il n'est pas envoyé dans votre requête. Enregistrez-le plutôt une seule fois sur la destination : consultez [Authentification de la destination](/fr/docs/security-and-compliance/pci-proxy/destination-authentication).
+</Note>
+
+## Délais d'expiration {#timeouts}
+
+Par défaut, le proxy attend la destination jusqu'à 30 secondes. Remplacez cette valeur avec l'en-tête `yuno-proxy-timeout` (en secondes, 120 au maximum) :
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.slow-supplier.com/bookings" \
+  -H "yuno-proxy-timeout: 90" \
+  -H "Content-Type: application/json" \
+  -d '{ "card_number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}" }'
+```
+
+## Tester dans le sandbox {#testing-in-sandbox}
+
+Utilisez `https://api-sandbox.y.uno/v1/pci-proxy/forward` avec vos identifiants sandbox et des valeurs `vaulted_token` du sandbox. Les jetons du sandbox correspondent à des numéros de carte de test, vous pouvez donc pointer le proxy vers le sandbox de votre destination en toute sécurité.
+
+<Note>
+**Vérifier votre intégration**
+
+Vérifiez `yuno-proxy-replacements` dans la réponse pendant l'intégration : il confirme que le proxy a trouvé et remplacé vos expressions avant le transfert.
+</Note>
