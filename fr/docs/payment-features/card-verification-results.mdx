@@ -1,0 +1,123 @@
+---
+title: "Résultats de vérification de carte (AVS et CVV)"
+description: "Comprenez comment Yuno expose les résultats des vérifications côté émetteur de l'adresse (AVS), du code postal, du nom du titulaire de la carte et du CVV/CVC pour chaque paiement par carte."
+---
+
+Lorsqu'un paiement par carte est autorisé, l'émetteur peut renvoyer le résultat de plusieurs vérifications effectuées par le réseau sur les données de carte fournies par le client, principalement l'**AVS** (Address Verification Service) et la correspondance du **CVV / CVC**. Yuno vous transmet ces résultats pour chaque transaction par carte afin que vous puissiez les utiliser dans votre propre logique de risque, de rapprochement ou de nouvelle tentative.
+
+Ce guide couvre :
+
+- La signification de chaque résultat de vérification
+- Où les trouver dans la réponse de l'API et dans les webhooks
+- Comment interpréter les codes
+- Comment les utiliser dans votre flux de décision
+
+---
+
+## Ce qui est vérifié {#what-gets-checked}
+
+| Vérification | Ce qu'elle contrôle | Champ |
+|---|---|---|
+| Adresse postale (AVS) | La première ligne de l'adresse de facturation saisie par le client correspond à celle que l'émetteur a en dossier. | `address_line_1_check` |
+| Code postal (AVS) | Le code postal de facturation correspond à celui de l'émetteur. | `zip_code_check` |
+| Nom du titulaire de la carte | Le nom du titulaire de la carte indiqué dans la requête correspond à celui de l'émetteur. La couverture varie fortement selon le réseau et le pays. | `card_holder_name_check` |
+| Code de sécurité de la carte (CVV / CVC / CVV2) | Le code de sécurité à 3 ou 4 chiffres de la carte correspond. | `card_security_code_check` |
+
+Les quatre sont pilotées par l'émetteur : Yuno ne les calcule pas, il transmet exactement ce que l'acquéreur / le réseau de cartes renvoie.
+
+---
+
+## Où les trouver dans la réponse {#where-to-find-them-in-the-response}
+
+Le bloc se trouve dans le **détail de la carte** du moyen de paiement, et il est dupliqué sur chaque transaction qui a exécuté une vérification :
+
+```text
+payment.payment_method.payment_method_detail.card.verification_services
+payment.transactions.payment_method.detail.card.verification_services
+payment.transactions_history[].payment_method.detail.card.verification_services
+```
+
+Il apparaît dans la réponse de :
+
+- `POST /v1/payments` : Créer un paiement
+- `GET /v1/payments/{id}` : Récupérer un paiement
+- `POST /v1/payments/{id}/capture`, `/refund`, `/cancel`, etc.
+
+Il est aussi inclus dans les **événements webhook de paiement** (`payment.created`, `payment.updated`, …), au même chemin `payment_method.detail.card`.
+
+### Exemple de réponse (extrait) {#example-response-excerpt}
+
+```json
+{
+  "id": "p_01HZK3TJX5W8R7Q2V4N6Y8M1B3",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "type": "CARD",
+    "payment_method_detail": {
+      "card": {
+        "authorization_code": "123456",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "411111",
+          "lfd": "1111"
+        },
+        "verification_services": {
+          "address_line_1_check":     "PASS",
+          "zip_code_check":           "PASS",
+          "card_holder_name_check":   "UNAVAILABLE",
+          "card_security_code_check": "PASS"
+        }
+      }
+    }
+  }
+}
+```
+
+Si aucune des vérifications n'a été effectuée, l'objet `verification_services` est entièrement omis de la réponse.
+
+---
+
+## Valeurs de résultat {#result-values}
+
+Yuno normalise le résultat de chaque vérification renvoyé par l'émetteur / l'acquéreur en l'une de quatre valeurs canoniques. Chacun des quatre champs prend la même énumération :
+
+| Valeur | Signification |
+|---|---|
+| `PASS` | La vérification a été effectuée et la valeur correspond à celle de l'émetteur. |
+| `FAIL` | La vérification a été effectuée et la valeur ne correspond **pas**. |
+| `UNAVAILABLE` | La vérification n'a pas pu être menée à terme : l'émetteur n'est pas certifié, n'a pas répondu ou ne prend pas en charge cette vérification dans cette région. |
+| `UNCHECKED` | La vérification n'a pas été effectuée pour cette transaction (par ex. le commerçant n'a pas envoyé de CVV, ou le prestataire n'exécute pas l'AVS). |
+
+---
+
+## Comment utiliser ces résultats {#how-to-use-these-results}
+
+Les résultats AVS et CVV ne sont **pas** des décisions d'autorisation : la transaction peut être approuvée même si les vérifications échouent. Ce sont des signaux indicatifs que vous pouvez intégrer à votre propre stratégie de risque.
+
+Une matrice de décision simple, utilisée par de nombreux commerçants :
+
+| AVS (address_line_1_check / zip_code_check) | CVV (card_security_code_check) | Action suggérée |
+|---|---|---|
+| `PASS` | `PASS` | Accepter. |
+| `PASS` | `FAIL` | Refus souple / authentification renforcée : les données de facturation semblent correctes, mais le code de sécurité est erroné. |
+| `FAIL` | `PASS` | Examiner : une divergence des données de facturation est un signal de fraude fort, même avec un CVV correct. |
+| `FAIL` | `FAIL` | Refuser. |
+| `UNAVAILABLE` / `UNCHECKED` | any | Traiter comme inconnu : s'appuyer sur d'autres signaux de risque (résultat 3DS, score de filtrage antifraude). |
+
+Comme la couverture des vérifications varie selon l'émetteur et la région, toute logique de décision que vous construisez par-dessus devrait :
+
+1. **Suivre par défaut la décision d'autorisation.** Une transaction `SUCCEEDED` devrait être expédiée, sauf si votre politique de risque en décide autrement.
+2. **Combiner les signaux.** Associez CVV / AVS à `fraud_screening`, au résultat `three_d_secure` et à `provider_data.iso8583_response_code`.
+3. **Tolérer `UNAVAILABLE` et `UNCHECKED`.** De nombreuses cartes en Amérique latine et en EMEA n'exécutent pas du tout l'AVS.
+
+---
+
+## Envoyer les données de vérification dans la requête {#sending-verification-data-on-the-request}
+
+Vous pouvez aussi transmettre `verification_services` **à** Yuno dans la requête de création de paiement, par exemple pour relayer des résultats d'authentification amont provenant d'un système de référence. Les mêmes quatre champs sont acceptés sous :
+
+```text
+payment_method.payment_method_detail.card.verification_services
+```
+
+Lorsqu'ils sont fournis dans la requête, Yuno transmet les valeurs au prestataire en aval lorsque c'est pris en charge.

@@ -1,0 +1,87 @@
+---
+title: "Descripteur de relevé sur les paiements récurrents"
+description: "Contrôlez le descripteur (soft descriptor) qui apparaît sur le relevé bancaire du titulaire de la carte pour les prélèvements d'abonnement et les prélèvements récurrents initiés par le commerçant."
+---
+
+Le soft descriptor (aussi appelé descripteur de relevé) est le texte qu'un titulaire de la carte voit sur son relevé bancaire à côté d'un prélèvement. Un descripteur clair réduit la confusion et les litiges qui en découlent, ce qui compte surtout pour les prélèvements récurrents, où le client est facturé sans ressaisir le checkout.
+
+L'endroit où vous définissez le descripteur dépend du mécanisme récurrent que vous utilisez. Les deux chemins sont indépendants : choisissez celui qui correspond à la façon dont le prélèvement est généré.
+
+<Note>
+**Quel chemin s'applique à vous**
+
+* **Moteur d'abonnement Yuno** : Yuno génère chaque refacturation à partir d'un objet abonnement. Définissez le descripteur sur l'abonnement.
+* **Initié par le commerçant (MIT)** : vous générez vous-même chaque refacturation avec un appel Create Payment utilisant des identifiants enregistrés. Définissez le descripteur sur chaque paiement.
+
+Un même commerçant peut utiliser les deux pour des produits différents. Les refacturations par wallet (Apple Pay / Google Pay) passent par le rail carte / jeton réseau dans les deux cas, donc les règles ci-dessous s'appliquent aussi à elles.
+</Note>
+
+## Refacturations du moteur d'abonnement {#subscription-engine-rebills}
+
+Lorsque le [moteur d'abonnement](/fr/docs/payment-features/subscriptions) de Yuno prélève le client à chaque cycle, définissez le descripteur une seule fois avec le champ `soft_descriptor` de l'abonnement. Yuno le conserve sur l'abonnement et l'applique à chaque refacturation générée par le moteur.
+
+* Définissez-le sur [Create Subscription](/reference/subscriptions/create-subscription) (`soft_descriptor`, string, 255 caractères maximum).
+* Modifiez-le ensuite avec [Update Subscription](/reference/subscriptions/update-subscription) ; la nouvelle valeur s'applique aux refacturations suivantes.
+
+```json Create Subscription (excerpt)
+{
+  "name": "Streaming plan",
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "country": "US",
+  "soft_descriptor": "ACME STREAMING",
+  "amount": { "currency": "USD", "value": 15000 },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}"
+  }
+}
+```
+
+## Refacturations initiées par le commerçant (MIT) {#merchant-initiated-mit-rebills}
+
+Lorsque vous pilotez vous-même la récurrence, en envoyant chaque prélèvement comme un paiement initié par le commerçant avec `stored_credentials.usage = USED` et `reason = SUBSCRIPTION`, il n'existe aucun objet abonnement pour porter le descripteur. Définissez-le alors paiement par paiement.
+
+Sur [Create Payment](/fr/reference/payments/create-payment), le descripteur se trouve dans le détail du moyen de paiement :
+
+* `payment_method.detail.card.soft_descriptor`
+* `payment_method.detail.wallet.soft_descriptor`
+* `payment_method.detail.bank_transfer.soft_descriptor`
+
+Pour les refacturations Apple Pay et Google Pay, le moyen enregistré est un jeton réseau de type carte, utilisez donc `payment_method.detail.card.soft_descriptor`.
+
+```json Create Payment (excerpt)
+{
+  "amount": { "currency": "USD", "value": 15000 },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "detail": {
+      "card": {
+        "soft_descriptor": "ACME STREAMING",
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "USED"
+        }
+      }
+    }
+  }
+}
+```
+
+Consultez [Stored Credentials](/fr/docs/payment-features/stored-credentials) pour le flux CIT/MIT complet.
+
+## Comportement des prestataires {#provider-behavior}
+
+Yuno transmet `soft_descriptor` au champ équivalent de chaque prestataire (par exemple, Stripe `statement_descriptor` / `statement_descriptor_suffix`, Unlimit `dynamic_descriptor`, Airwallex `descriptor`, Inovio `PMT_DESCRIPTOR`, Nuvei `dynamicDescriptor.merchantName`). Le comportement diffère selon le prestataire :
+
+| Prestataire | Comportement |
+| :------- | :------- |
+| Stripe | N'envoie que le suffixe (`statement_descriptor_suffix`) par défaut. Le descripteur complet n'est envoyé que pour les organisations activées pour les descripteurs de relevé complets : contactez votre technical account manager. |
+| Unlimit | Tronque à 22 caractères. |
+| Airwallex | Tronque à 30 caractères. |
+| Inovio | Supprime les caractères non alphanumériques. |
+| Worldpay | Ne lit pas `soft_descriptor`. Le libellé du relevé provient à la place du champ générique `payment_description`. |
+
+<Warning>
+La longueur et les caractères autorisés varient selon le prestataire. Gardez des descripteurs courts et alphanumériques pour qu'ils survivent à la troncature et à la sanitisation, et testez avec votre prestataire avant de vous appuyer sur un format précis.
+</Warning>
