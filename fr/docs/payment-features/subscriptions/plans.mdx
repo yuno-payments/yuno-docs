@@ -1,0 +1,65 @@
+---
+title: "Plans"
+description: "Définissez une fois un catalogue de tarifs réutilisable, puis abonnez-y vos clients au lieu de définir le montant et la fréquence pour chaque abonnement"
+---
+
+Un plan est une définition tarifaire réutilisable : nom, prix (éventuellement par pays), fréquence de facturation et, en option, une échelle de phases d'essai. Au lieu de préciser `amount`/`frequency` sur chaque [abonnement](/fr/docs/payment-features/subscriptions/index) que vous créez, abonnez le client à un plan et Yuno résout automatiquement le prix pour son pays.
+
+<Note>
+**Plans et abonnements bruts**
+
+Les abonnements bruts (`amount` + `frequency`, sans `plan_id`) restent pleinement pris en charge : les plans s'ajoutent, ils ne remplacent rien. Un abonnement créé sans plan omet simplement les champs de plan (`plan_id`, `billing_phases`, `current_phase`, …) de ses réponses : ils sont absents, et non `null`.
+</Note>
+
+## Créer et utiliser un plan {#creating-and-using-a-plan}
+
+Imaginons que vous lancez une offre « Streaming Pro » à \$20/mois aux États-Unis, mais que vous voulez facturer R\$99.90 au Brésil plutôt qu'une simple conversion de devise. Voici tout le parcours :
+
+1. **Créez le plan une seule fois.** Appelez [Créer un plan](/reference/plans/create-plan) avec un nom, un `base_amount` (le prix par défaut, \$20 USD dans notre exemple), une `frequency` (mensuelle) et, si vous avez besoin de prix propres à un pays, une liste `country_prices` (`BR` → R\$99.90). Vous obtenez en retour un `plan_id`.
+2. **Abonnez-y autant de clients que vous voulez.** Lorsque vous appelez [Créer un abonnement](/reference/subscriptions/create-subscription), envoyez ce `plan_id` au lieu d'un `amount`. Yuno retrouve le `country` de l'abonné et lui facture automatiquement le bon prix : inutile de calculer ou d'envoyer vous-même le montant à chaque abonnement.
+3. **Le prix est résolu pour chaque abonné, dans cet ordre :** le plan a-t-il un prix explicite pour son pays ? Utilisez-le. Sinon, revenez à `base_amount`. Dans notre exemple, un client américain paie \$20, un client brésilien paie R\$99.90, et un client de n'importe quel autre pays paie aussi \$20 (le repli sur `base_amount` couvre tous les pays que vous n'avez pas listés explicitement).
+
+<Warning>
+**`plan_id` prend en charge le prix et la cadence, mais tous les champs en conflit ne sont pas rejetés de la même façon**
+
+- `amount` est mutuellement exclusif avec `plan_id` : envoyez exactement l'un des deux.
+- `trial_period` et `billing_date` envoyés avec `plan_id` sont rejetés avec `400 BAD_REQUEST` : le plan définit déjà l'échelle d'essai et la cadence, ils seraient donc en conflit.
+- `retries` envoyé avec un `plan_id` dont le plan a sa propre configuration de nouvelles tentatives est rejeté avec `400 INVALID_PARAMETERS` (« retries cannot be combined with a plan_id whose plan defines its own retry configuration »). L'abonnement hérite des nouvelles tentatives du plan : omettez donc `retries` pour ces plans. Un plan sans configuration de nouvelles tentatives accepte toujours `retries` sur l'abonnement.
+- `frequency` envoyé avec `plan_id` n'est **pas** rejeté : il est ignoré silencieusement et remplacé par la fréquence propre au plan. Si vous en envoyez une en pensant qu'elle s'appliquera, ce ne sera pas le cas, et rien ne vous le dira.
+
+Règle la plus simple : lorsque vous abonnez avec `plan_id`, omettez complètement `amount`, `frequency`, `trial_period` et `billing_date`, plus `retries` lorsque le plan définit les siennes : le plan fournit tout cela. (Les abonnements bruts sans plan fonctionnent toujours exactement comme avant : les plans sont un ajout, pas un remplacement.)
+</Warning>
+
+## Les plans sont immuables : pourquoi c'est important {#plans-are-immutable--heres-why-that-matters}
+
+Vous ne pouvez pas modifier le prix d'un plan après sa création : il n'y a pas d'endpoint de mise à jour. C'est voulu : chaque abonné conserve exactement le prix auquel il s'est inscrit, pour toujours, même si vous changez vos tarifs plus tard. Personne ne subit une hausse de prix surprise parce que vous avez modifié le plan.
+
+En pratique, un « changement de prix » revient à « créer un nouveau plan » : si Streaming Pro passe de \$20 à \$25/mois, vous créez un nouveau plan à \$25 et vous dirigez les nouvelles inscriptions vers lui ; vos abonnés existants à \$20 continuent de payer \$20 jusqu'à ce que vous les déplaciez ou qu'ils résilient. Pour migrer les abonnés existants vers le nouveau plan, utilisez [Changer le plan d'un abonnement](/reference/subscriptions/change-subscription-plan) (immédiat, mais il remplace l'abonnement sous un nouvel `id`) ou l'objet `plan_change` de [Mettre à jour un abonnement](/reference/subscriptions/update-subscription), qui conserve le même `id` : programmé par défaut pour le prochain renouvellement, ou appliqué sur place avec `"effective": "IMMEDIATE"`, avec en option un redémarrage de l'ancrage de facturation via `billing_cycle_behavior: RESTART`. Lorsque vous voulez cesser complètement de proposer l'ancien prix, voir **Annuler un plan** ci-dessous.
+
+## Phases d'essai : proposer une période d'introduction réduite ou gratuite {#trial-phases--offering-a-discounted-or-free-intro-period}
+
+Si vous voulez que les nouveaux abonnés paient moins (ou rien) pendant un temps avant que le prix régulier ne s'applique, par exemple un essai gratuit de 14 jours, ou \$9.99/mois pendant les 3 premiers mois avant de passer à \$20/mois, c'est le rôle des `phases` du plan.
+
+Voyez cela comme une courte échelle que l'abonné gravit : une ou plusieurs étapes `TRIAL` (au prix que vous voulez, y compris \$0), suivies d'exactement une étape `REGULAR` à la fin, toujours tarifée à partir du `base_amount`/`country_prices` normal du plan. Par exemple, un plan « 3 mois puis régulier » a deux phases : la phase 1 est `TRIAL`, 3 mois, \$9.99 ; la phase 2 est `REGULAR` sans durée définie : elle s'exécute simplement au prix normal du plan à partir de là.
+
+Tant qu'un abonné est dans une phase `TRIAL`, le `status` de son abonnement indique `TRIALING` (au lieu de `ACTIVE`) et `current_phase` indique `TRIAL`, ce qui permet de voir d'un coup d'œil qu'il est encore dans la période réduite. Dès qu'il atteint la phase `REGULAR`, les deux basculent automatiquement : `status` devient `ACTIVE`, `current_phase` devient `REGULAR`, sans aucune action de votre part.
+
+Si vous n'avez besoin ni d'essai ni de remise d'introduction, omettez simplement `phases` : le plan facture son prix régulier dès la première facture.
+
+Voir [L'objet Plan](/reference/plans/the-plan-object) pour tous les champs d'une phase, et [L'objet Abonnement](/reference/subscriptions/the-subscription-object) pour la façon dont un abonnement indique dans quelle phase il se trouve (`plan_id`, `billing_phases`, `current_phase`). Pour voir ce qui a réellement été facturé pour chaque phase (prestataire, montants par prélèvement, phase à laquelle un paiement appartenait), utilisez [Lister les paiements d'un abonnement](/reference/subscriptions/list-subscription-payments).
+
+## Annuler un plan {#canceling-a-plan}
+
+<Danger>
+**Cela annule immédiatement tous les abonnés du plan : il n'y a aucun moyen de l'éviter.**
+
+Appeler [Annuler un plan](/reference/plans/cancel-plan) fait deux choses à la fois, de façon synchrone, dans la même requête :
+1. Empêche tout nouvel abonné de s'inscrire à ce plan.
+2. **Annule tous les abonnements qui y sont actuellement, tout de suite.** Pas « à leur prochain renouvellement », pas « après un délai de grâce » : immédiatement, dans ce même appel d'API.
+
+Il n'existe ni annulation douce, ni maintien des conditions existantes, ni moyen de retirer un plan des nouvelles inscriptions tout en laissant les abonnés existants continuer à payer dessus. Si c'est ce qu'il vous faut, n'annulez pas le plan : cessez simplement de diriger les nouvelles inscriptions vers lui (étape 2 ci-dessus) et laissez-le actif aussi longtemps que ses abonnés actuels doivent continuer à être facturés.
+</Danger>
+
+Avant de l'appeler, vérifiez le `subscribers_count` du plan (via [Lister les plans](/reference/plans/list-plans) ; ce champ ne figure pas dans la réponse de [Récupérer un plan](/reference/plans/retrieve-plan) pour un seul plan) afin de savoir exactement combien d'abonnements actifs vont être annulés : la réponse renvoie aussi `affected_subscriptions`, ce qui vous permet de confirmer ensuite que le nombre correspond à ce que vous attendiez.
+
+<Note>Si vous n'êtes pas sûr qu'un appel d'annulation précédent ait fini d'annuler tous les abonnés, vous pouvez le rappeler sans risque : ré-annuler un plan déjà annulé relance la cascade et renvoie `200`, sans erreur.</Note>
