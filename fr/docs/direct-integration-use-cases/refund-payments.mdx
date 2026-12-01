@@ -1,0 +1,80 @@
+---
+title: "Rembourser des paiements"
+description: "Explique comment rembourser entièrement ou partiellement un paiement capturé, choisir entre les endpoints de remboursement et interpréter le résultat du remboursement."
+---
+
+Ce guide présente les instructions pour rembourser un paiement créé précédemment chez Yuno.
+
+## Prérequis {#requirements}
+
+Pour rembourser un paiement, vous devez :
+
+* Accéder à vos [identifiants API](/fr/docs/using-yuno/settings/developers-credentials) dans le Dashboard de Yuno, qui se composent de :
+  * `public-api-key`
+  * `private-secret-key`
+* Disposer des données d'identification du paiement reçues après sa création avec l'endpoint [Create Payment](/fr/reference/payments/create-payment) et des données de capture de l'opération de capture exécutée avec l'endpoint [Capture Payment](/fr/reference/payments/capture-authorization) :
+  * `id` : l'identifiant unique du paiement, obtenu à partir du paramètre `id` après la création du paiement.
+  * `transaction_id` : l'identifiant unique de la transaction. Vous utiliserez une source différente pour cette information, selon la manière dont vous avez capturé le paiement.
+    * Si vous avez créé et capturé le paiement en une seule opération, vous obtenez le `transaction_id` à partir du paramètre `transaction.id` après la création du paiement avec l'endpoint [Create Payment](/fr/reference/payments/create-payment).
+    * Si vous avez effectué l'autorisation puis la capture du paiement, vous utiliserez le `transaction_id` du paramètre `id` reçu après la capture du paiement avec l'endpoint [Capture Payment](/fr/reference/payments/capture-authorization).
+    * Si vous récupérez le paiement plus tard avec l'endpoint [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id), prenez l'`id` de la transaction dont le `type` est `PURCHASE` ou `CAPTURE` dans le tableau `transactions`. L'`id` d'une transaction `REFUND` ne peut pas être utilisé pour rembourser.
+
+<Note>
+**Découvrir les collections Postman de Yuno**
+
+Yuno fournit des [collections Postman](/fr/reference/getting-started/postman-collections) que vous pouvez utiliser pour reproduire les cas d'usage en local.
+</Note>
+
+## Rembourser un paiement {#refund-a-payment}
+
+Si vous lancez un remboursement, il rembourse un débit créé précédemment et pas encore remboursé. Le montant est recrédité sur le moyen de paiement d'origine qui a été débité.
+
+Yuno propose trois endpoints pour rembourser un paiement. Ils partagent le même corps de requête, et chaque appel exige un en-tête `X-Idempotency-Key` avec une nouvelle valeur à chaque tentative :
+
+* [Refund Payment](/fr/reference/payments/refund-payment) : rembourse une transaction précise. Indiquez l'`id` du paiement et le `transaction_id`. Utilisez-le lorsque vous voulez contrôler exactement quelle transaction est remboursée.
+* [Cancel or Refund a Payment](/fr/reference/payments/cancel-or-refund-a-payment) : fonctionne au niveau du paiement, donc aucun `transaction_id` n'est nécessaire. Yuno annule le paiement s'il n'a pas été capturé et le rembourse s'il l'a été. Le champ `reason` est obligatoire.
+* [Cancel or Refund a Payment with Transaction](/fr/reference/payments/cancel-or-refund-payment-with-transaction) : applique la même décision automatique à un `transaction_id` précis.
+
+En outre, vous devez indiquer le montant à rembourser avec l'objet `amount` dans le corps de la requête :
+
+* Remboursement complet : laissez `amount` vide.
+* Remboursement partiel : indiquez la valeur du remboursement avec le paramètre `amount`.
+
+<Note>
+**Paiements avec une promotion Yuno**
+
+Un remboursement est calculé sur ce que le client a payé, `amount.value` moins `discount_amount`. Un remboursement complet rembourse ce montant et fait passer le paiement à `REFUNDED`, et un `amount` supérieur à ce qui reste à rembourser est rejeté avec `400 INVALID_PARAMETERS`. Voir [Promotions](/fr/docs/payment-features/promotions#refunds-captures-and-cancellations).
+</Note>
+
+<Warning>
+**Un remboursement à la fois**
+
+Ne lancez pas un nouveau remboursement sur la même transaction tant qu'un remboursement précédent est encore en cours. Attendez que le remboursement précédent atteigne un statut final (`SUCCEEDED`, `DECLINED` ou `ERROR`) avant d'envoyer le suivant.
+</Warning>
+
+## Résultats du remboursement {#refund-results}
+
+La réponse contient une nouvelle transaction avec `transaction.type = REFUND`. Utilisez son `status` pour interpréter le résultat du remboursement :
+
+* `SUCCEEDED` : le prestataire a accepté le remboursement. Pour un remboursement complet, le paiement passe à `status = REFUNDED` et `sub_status = REFUNDED`. Pour un remboursement partiel, le paiement conserve `status = SUCCEEDED` et son `sub_status` devient `PARTIALLY_REFUNDED`.
+* `PENDING` : le prestataire confirme le remboursement de manière asynchrone. Le paiement affiche `status = REFUNDED` et `sub_status = PENDING_PROVIDER_CONFIRMATION` jusqu'à l'arrivée de la confirmation. Utilisez les webhooks ou les endpoints de récupération pour obtenir le statut final, comme décrit dans [Vérifier le statut du paiement](#check-the-payment-status).
+* `DECLINED` ou `ERROR` : le prestataire, ou l'émetteur du titulaire de la carte, a rejeté le remboursement. Aucun fonds n'est déplacé et le paiement conserve son `status` et son `sub_status` précédents. Consultez le `response_code` et le `response_message` de la transaction pour connaître la raison. Une fois la cause résolue, envoyez de nouveau le remboursement avec un nouveau `X-Idempotency-Key`, ou définissez `simplified_mode` sur `true` dans la requête pour que Yuno retente le remboursement automatiquement, comme décrit dans [Transaction Retries](/fr/docs/payment-features/transaction-retries).
+
+<Note>
+**Comportement dépendant du prestataire**
+
+Le fait qu'un remboursement soit confirmé de manière synchrone ou reste `PENDING`, que les remboursements partiels et plusieurs remboursements sur la même transaction soient autorisés, et la durée après l'achat pendant laquelle un remboursement est accepté dépendent tous du prestataire qui a traité le paiement. De nombreux acquéreurs de cartes traitent un remboursement comme une transaction en ligne sur le compte du titulaire de la carte et répondent immédiatement avec un statut final, ce qui signifie aussi que l'émetteur peut le refuser. Si votre intégration repose sur l'un de ces comportements, confirmez-les auprès de Yuno pour les prestataires de votre routage.
+</Note>
+
+<Note>
+**Délai de traitement du remboursement**
+
+Le délai de traitement des remboursements varie selon le type de paiement. En mode test, les remboursements sont traités instantanément dans l'environnement sandbox. Si votre connexion sandbox pointe vers l'environnement de test du prestataire, le remboursement est envoyé à cet environnement et nécessite d'abord un achat de test réussi.
+</Note>
+
+### Vérifier le statut du paiement {#check-the-payment-status}
+
+Si, pour une raison quelconque, vous devez confirmer le remboursement du paiement :
+
+* Utilisez [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id) ou [Retrieve Payment by merchant_order_id](/fr/reference/payments/retrieve-payment-by-merchant-order-id) pour obtenir des informations détaillées sur le paiement.
+* Vous pouvez aussi configurer des webhooks pour recevoir des notifications à chaque événement. Consultez le guide [Webhooks](/fr/docs/webhooks/configure-webhooks) pour savoir comment configurer les webhooks chez Yuno.

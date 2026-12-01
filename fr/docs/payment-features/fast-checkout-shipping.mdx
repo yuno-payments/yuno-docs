@@ -1,0 +1,93 @@
+---
+title: "Fast Checkout Shipping"
+description: "Laissez les clients choisir une adresse de livraison enregistrée et un mode de livraison dans le widget du portefeuille, et recevez la sélection sur le paiement"
+---
+
+Fast Checkout permet au client de choisir une adresse de livraison enregistrée et un mode de livraison **dans le widget du portefeuille**, en commençant par Revolut Pay. Comme le paiement est créé avant que le client fasse ce choix, la sélection parvient à Yuno de façon asynchrone et est rattachée ensuite au paiement : vous la recevez sur `GET /payments/{id}` et sur les webhooks de paiement sous forme d'un nœud `shipping` de premier niveau.
+
+## Fonctionnement {#how-it-works}
+
+1. Vous créez la session de paiement avec les options de livraison que vous proposez (`shipping_methods`).
+2. Yuno transmet ces options au portefeuille lorsque le paiement est créé, et le widget les affiche.
+3. Le client choisit une adresse enregistrée et un mode de livraison dans le widget.
+4. Le portefeuille notifie Yuno, qui rattache la sélection au paiement et renseigne `customer_payer.shipping_address` lorsque le payeur n'en avait pas.
+5. Vous recevez la sélection sur le webhook de paiement et sur `GET /payments/{id}`.
+
+<Info>
+  Les frais de livraison sont un prix forfaitaire **déjà inclus dans le montant du paiement** : `payment.amount` n'est jamais modifié par la sélection.
+</Info>
+
+## Proposer des options de livraison sur la session {#offer-delivery-options-on-the-session}
+
+Envoyez `shipping_methods` lors de la création de la [session de paiement](/fr/reference/checkout-sessions/create-checkout-session). Le premier mode est présélectionné dans le widget, et chaque mode exige sa ventilation `summary_items` (elle alimente le récapitulatif de prix que le portefeuille affiche). Si vous ne proposez pas de modes de livraison mais souhaitez afficher une ventilation détaillée ou personnaliser le total de la fiche du portefeuille, envoyez plutôt un tableau `summary_items` autonome à la racine de la session. Voir l'Express checkout pour [Apple Pay](/fr/docs/wallets/apple-pay/sdk-integration/express-checkout) et [Google Pay](/fr/docs/wallets/google-pay/sdk-integration/express-checkout).
+
+```json
+{
+  "amount": { "currency": "GBP", "value": 105.00 },
+  "shipping_methods": [
+    {
+      "id": "express",
+      "label": "Express shipping",
+      "detail": "Arrives in 1-2 business days",
+      "amount": { "currency": "GBP", "value": 5.00 },
+      "summary_items": [
+        { "id": "order", "label": "Order", "amount": { "currency": "GBP", "value": 100.00 } },
+        { "id": "shipping", "label": "Express shipping", "amount": { "currency": "GBP", "value": 5.00 } }
+      ]
+    }
+  ]
+}
+```
+
+* `shipping_methods[].id` est défini par le commerçant ; la sélection revient en le référençant.
+* Chaque montant utilise la devise de la session, en unités principales.
+
+## Recevoir la sélection sur le paiement {#receive-the-selection-on-the-payment}
+
+Une fois que le client a confirmé, le paiement contient la sélection. Le même nœud `shipping` est renvoyé sur `GET /payments/{id}` et sur les webhooks de paiement (payloads V1 et V2) ; consultez [l'objet paiement](/fr/reference/payments/the-payment-object) pour la référence des champs et les [exemples de webhooks](/fr/docs/webhooks/object-and-examples).
+
+```json
+{
+  "id": "3455abae-3f3b-4e30-a6d5-8f28b1e176a3",
+  "status": "SUCCEEDED",
+  "amount": { "currency": "GBP", "value": 105.00 },
+  "customer_payer": {
+    "shipping_address": {
+      "address_line_1": "221B Baker Street",
+      "address_line_2": "Flat 2",
+      "city": "London",
+      "state": "England",
+      "zip_code": "NW1 6XE",
+      "country": "GB"
+    }
+  },
+  "shipping": {
+    "method": {
+      "id": "express",
+      "label": "Express shipping",
+      "amount": { "currency": "GBP", "value": 5.00 }
+    },
+    "address": {
+      "address_line_1": "221B Baker Street",
+      "address_line_2": "Flat 2",
+      "city": "London",
+      "state": "England",
+      "zip_code": "NW1 6XE",
+      "country": "GB"
+    }
+  }
+}
+```
+
+## Détails du comportement {#behavior-details}
+
+* La clé `shipping` est **omise** lorsque le paiement n'a pas de sélection de livraison : les paiements sans Fast Checkout ne sont pas affectés.
+* `shipping.method.id` correspond toujours à l'un des `shipping_methods[].id` que vous avez envoyés sur la session ; une sélection qui ne correspond pas est écartée et le statut du paiement est tout de même mis à jour.
+* `customer_payer.shipping_address` est renseigné à partir de `shipping.address` uniquement lorsque le payeur n'avait pas encore d'adresse de livraison : une adresse que vous avez envoyée dans la requête de paiement n'est jamais écrasée.
+* La sélection est idempotente : des notifications répétées avec la même livraison ne modifient pas le paiement.
+
+## Disponibilité {#availability}
+
+Fast Checkout shipping est disponible pour **Revolut Pay** sur les intégrations Web SDK avec `requestShipping` activé. Contactez votre représentant Yuno pour l'activer sur votre compte.
+
+Pour les portefeuilles qui mettent à jour la fiche pendant que le client choisit encore, consultez [l'Express checkout d'Apple Pay sur iOS](/fr/docs/wallets/apple-pay/sdk-integration/express-checkout) et [l'Express checkout de Google Pay sur Android](/fr/docs/wallets/google-pay/sdk-integration/express-checkout).

@@ -1,0 +1,249 @@
+---
+title: "Fonctionnalités avancées"
+description: "Multi-affiliation, multi-compte, commandes fractionnées, sessions antifraude, modifications de commande, jetons réseau et achats professionnels pour votre intégration Yuno VTEX."
+---
+
+## Multi-affiliation {#multi-affiliation}
+
+Un même compte VTEX peut être connecté à **plusieurs intégrations Yuno** lorsque vous devez traiter différents moyens de paiement via différents comptes Yuno. Par exemple, vous pouvez associer un compte Yuno aux cartes bancaires et un autre aux portefeuilles.
+
+Pour la configurer, répétez l'étape 1 pour chaque intégration, en donnant à chacune un **Affiliation Name** distinct. Ensuite, lors de l'activation des moyens de paiement, utilisez le champ **Process with affiliation** pour choisir le compte qui doit le traiter.
+
+## Multi-compte {#multi-account}
+
+Si votre activité repose sur **plusieurs comptes VTEX** (un modèle de franchise, une marketplace avec des affiliés, ou des vitrines distinctes partageant un checkout), le plugin Yuno doit savoir quel compte possède les commandes. Les champs **Main Account** de la configuration du prestataire lui indiquent où chercher. La règle qui s'applique à chaque ligne ci-dessous : *Main Account Name est le compte dont l'OMS possède la commande.* Ce n'est pas forcément le compte où s'exécute la Payment App ni celui qui crée le paiement.
+
+### Quand les champs sont nécessaires {#when-you-need-the-fields}
+
+| Votre configuration | Champs Main Account |
+| :--- | :--- |
+| **Compte unique** : une boutique, une administration | Non requis. Laissez les trois champs vides. |
+| **Franchise fan-in** : plusieurs comptes de boutique (franchisés) sous un compte parent qui possède le catalogue et les commandes | Requis sur **chaque affiliation de franchise**. Définissez Main Account Name sur le compte parent. |
+| **Affilié marketplace** : une vitrine dont les commandes sont payées via le checkout d'un autre compte, où les vendeurs traitent le paiement | Requis sur l'affiliation du **compte vendeur** (le compte qui autorise et traite le paiement). Main Account Name est le compte marketplace, qui possède la commande. Il doit s'agir d'une **affiliation dédiée à la politique commerciale de la marketplace**, et non de l'affiliation habituelle de la vitrine du vendeur : la recherche d'une commande unique, la recherche par identifiant de paiement et l'annulation de commande ciblent toujours le compte principal. Partager ces champs sur une affiliation habituelle perturbe le trafic de la propre vitrine du vendeur. |
+| **Satellite 1 pour 1** : deux comptes dont l'un autorise et l'autre finalise le paiement (par exemple, une vitrine B2B avec un compte de paiement séparé) | Requis sur l'affiliation du compte qui autorise. Main Account Name est le compte dont l'OMS possède la commande. |
+
+### Rôle de chaque champ {#what-each-field-does}
+
+**Main Account Name :** le compte VTEX qui possède les données de commande dans l'OMS. Le plugin lit les commandes et les groupes de commandes de ce compte, et lui envoie les identifiants Yuno afin que les événements d'exécution soient émis depuis la bonne OMS. La résolution de la politique commerciale utilise les identifiants du compte courant.
+
+**Main Account App key** et **Main Account App token :** identifiants d'application de ce compte principal. Le plugin les utilise pour appeler les API VTEX au nom du compte principal.
+
+<Warning>
+  **Les trois champs doivent être renseignés ensemble.** Si vous renseignez Main Account Name mais laissez App key ou App token vide, le plugin traite l'affiliation comme si aucun champ Main Account n'était configuré : il lit les données de catalogue et de commande depuis le compte courant, comme dans une configuration à compte unique. Une valeur `NA` (une convention héritée sur certaines affiliations) est également traitée comme vide. Les trois champs sont soit tous actifs, soit tous absents ; il n'existe pas d'état intermédiaire.
+</Warning>
+
+### Comment obtenir les identifiants du compte principal {#how-to-obtain-the-main-account-credentials}
+
+Dans le **VTEX License Manager** du compte principal, créez une clé d'application. La clé sert à ces appels d'API sur le compte principal :
+
+*   **OMS** : lire les commandes et les groupes de commandes (y compris la recherche par identifiant de paiement) ; annuler les commandes refusées (`POST /api/oms/pvt/orders/{id}/cancel`).
+*   **Catalog** : lire la fiche du vendeur (`GET /api/catalog_system/pvt/seller/{sellerId}`).
+*   **Subscriptions** : lire les cycles d'abonnement (`GET /api/rns/pub/cycles`), pour les boutiques qui utilisent VTEX Subscriptions.
+
+La clé doit être créée dans le compte principal, et non dans le compte de franchise ou de satellite. Une clé créée dans le mauvais compte ne peut pas lire les données dont le plugin a besoin. Pour en savoir plus sur la création des clés et l'attribution des permissions, consultez [VTEX License Manager](https://help.vtex.com/en/tutorial/license-manager-resources--3q6ztrC8YynQf6rdc6euk3).
+
+### Symptômes d'un multi-compte mal configuré {#symptoms-of-a-misconfigured-multi-account}
+
+Lorsque les champs Main Account sont **manquants ou pointent vers le mauvais compte**, l'échec peut être silencieux : aucune erreur n'apparaît dans le tableau de bord VTEX ni au checkout. En revanche, des identifiants erronés ou un nom de compte erroné produisent des erreurs d'API visibles dans les journaux du plugin (réponses 401, 403 ou 404 sur les appels OMS).
+
+| Symptôme | Ce qui se passe |
+| :--- | :--- |
+| Les commandes ne sont jamais marquées comme exécutées | Les identifiants Yuno ont été stockés dans un autre compte que celui qui émet les événements de statut de commande, donc le gestionnaire d'événements ne trouve rien et s'arrête. |
+| L'exécution fonctionne, mais les nouvelles tentatives d'autorisation ou les annulations de commande échouent après le paiement | Les identifiants du compte principal sont invalides ou le nom du compte ne correspond pas. Recherchez des erreurs d'API VTEX sur les appels OMS dans les journaux du plugin. |
+| La politique commerciale ou le nom du canal de vente envoyé à Yuno est incorrect | La politique commerciale est résolue avec les identifiants du compte courant, mais les données de commande sont lues depuis le compte principal. Une différence entre les deux produit des données de routage et de reporting erronées côté Yuno. |
+| Commandes fractionnées non détectées | Le plugin interroge la mauvaise OMS pour les sous-commandes associées. Une session antifraude n'est pas partagée ; chaque sous-commande obtient la sienne. |
+| Paiement rejeté ou créé sans données de boutique (canal de vente ou site du vendeur vide) | La commande n'existe pas dans le compte interrogé par le plugin au moment de l'autorisation. Vérifiez les données additionnelles du paiement dans le tableau de bord Yuno. |
+
+### Comment vérifier la configuration {#how-to-verify-the-setup}
+
+**Pour le commerçant :**
+
+Passez une commande de test sur la boutique, puis consultez le tableau de bord Yuno :
+
+*   Le paiement porte le **canal de vente** attendu dans ses données additionnelles.
+*   Une **mise à jour d'exécution** apparaît une fois la commande expédiée dans VTEX (cela confirme que les identifiants sont arrivés dans le compte dont l'OMS émet les événements de statut).
+
+<Accordion title="Vérification de la configuration (pour les TAM Yuno)">
+  Prenez l'identifiant de commande VTEX de la commande de test (c'est l'attribut `application_session` dans les journaux d'audit du plugin), puis recherchez-le dans Datadog (`service:sdk-event-log-audit-ms`) :
+
+  1.  Confirmez que `organization_name` dans les étapes d'autorisation correspond au **compte d'origine** (le franchisé ou le satellite), et que l'étape `saveYunoKeys` cible le compte principal.
+  2.  Si `saveYunoKeys` cible le compte d'origine lui-même, ou un compte différent du compte principal attendu, les champs Main Account sont mal configurés : vérifiez que les trois champs sont renseignés et que Main Account Name correspond au compte voulu.
+  3.  Confirmez qu'aucun journal `sendFulfillment` n'apparaît pour une commande qui a bien été expédiée : son absence signifie que les identifiants sont arrivés dans le mauvais compte et que le gestionnaire d'événements d'exécution n'a rien trouvé.
+</Accordion>
+
+<Note>
+  Les fonctionnalités qui dépendent d'un état propre à chaque compte (coffre de cartes pour les jetons réseau, modifications de commande et données de l'acheteur professionnel) doivent être activées individuellement sur **chaque** affiliation de franchise. Les activer sur le seul compte parent ne suffit pas, car le plugin lit ces paramètres depuis l'affiliation qui autorise chaque commande. Consultez [Jetons réseau](#network-tokens-repeat-card-purchases), [Modifications de commande](#order-modifications-changed-order-totals) et [Achats professionnels](#corporate-purchases-brazil) pour les instructions de configuration de chaque fonctionnalité.
+</Note>
+
+## Commandes fractionnées (plusieurs vendeurs) {#split-orders-multiple-sellers}
+
+Lorsque le panier d'un acheteur contient des produits de **différents vendeurs ou franchises**, VTEX scinde l'achat en plusieurs sous-commandes et autorise chacune indépendamment. L'intégration Yuno le détecte et traite **chaque** sous-commande, de sorte que la commande entière est payée, et pas seulement la première partie. Une seule session antifraude est partagée entre toutes.
+
+Cela fonctionne automatiquement ; aucune configuration supplémentaire n'est nécessaire. Si vous souhaitez contrôler quels prestataires antifraude reçoivent la session partagée, utilisez le champ **Antifraud Providers for Split Orders** de la configuration du prestataire (voir la référence des champs à l'étape 1). Les valeurs valides sont `RISKIFIED`, `CYBERSOURCE`, `SIGNIFYD` et `CIELO_CYBERSOURCE_FRAUD`. Avec le plugin **4.2.362 ou ultérieur**, les quatre prestataires reçoivent la session partagée lorsque le champ est laissé vide ; sur les versions antérieures, la valeur par défaut est `RISKIFIED` + `CYBERSOURCE`. Si vous le renseignez, seuls les prestataires que vous listez la reçoivent, veillez donc à ce que la liste inclue chaque prestataire antifraude utilisé par votre boutique. Un prestataire absent de la liste ne reçoit aucune session pour la deuxième sous-commande et les suivantes, de sorte que son analyse de ces paiements peut échouer et les laisser en attente. Par exemple, si vous utilisez Cielo CyberSource, incluez `CIELO_CYBERSOURCE_FRAUD`.
+
+## Session antifraude (empreintes d'appareil) {#antifraud-session-device-fingerprints}
+
+Les prestataires antifraude (Riskified, Signifyd, CyberSource, Cielo CyberSource) évaluent un paiement en faisant correspondre les données d'appareil collectées dans le navigateur de l'acheteur avec l'identifiant de session que Yuno envoie dans le paiement. Pour que cette correspondance fonctionne, le navigateur et le serveur doivent utiliser le **même** identifiant de session.
+
+La Yuno Payment App s'en charge pour vous : sur la page de checkout, elle lit l'identifiant du panier VTEX (`window.vtexjs.checkout.orderFormId`) et le transmet comme identifiant de session antifraude pour `RISKIFIED`, `SIGNIFYD`, `CYBERSOURCE` et `CIELO_CYBERSOURCE_FRAUD`. Le Yuno Payment Connector envoie le même `orderFormId` côté serveur, de sorte que la session est cohérente entre le navigateur, chaque sous-commande d'une commande fractionnée et le paiement lui-même. Aucune configuration n'est nécessaire ; si l'identifiant du panier n'est pas disponible, chaque prestataire utilise son propre identifiant de session généré et le paiement n'est pas bloqué.
+
+<Accordion title="Cielo CyberSource : préfixe de l'identifiant marchand">
+  Cielo CyberSource exige que l'identifiant de session antifraude commence par le préfixe de votre identifiant marchand Cielo (MID). Tant que ce préfixe n'est pas configurable dans le tableau de bord Yuno, définissez-le dans le JavaScript personnalisé de votre checkout VTEX **avant** le chargement du checkout :
+
+  ```javascript
+  window.yunoFingerprintPrefix = 'YOUR_MID_PREFIX_'
+  ```
+
+  La Payment App l'ajoute uniquement devant l'identifiant de session `CIELO_CYBERSOURCE_FRAUD` (`YOUR_MID_PREFIX_<orderFormId>`) ; les autres prestataires ne sont pas affectés. Lorsque la variable n'est pas définie, aucun préfixe n'est appliqué.
+
+  <Note>
+    Cette variable globale est un mécanisme provisoire. Une fois que le préfixe d'empreinte pourra être configuré dans le tableau de bord Yuno, elle ne sera plus nécessaire.
+  </Note>
+</Accordion>
+
+Si vous intégrez directement le SDK au lieu d'utiliser la Payment App, transmettez vous-même les identifiants de session via l'option de montage `deviceFingerprints`. Consultez [Intégration directe du SDK](/fr/docs/plugins/vtex/direct-sdk-integration).
+
+## Modifications de commande (totaux de commande modifiés) {#order-modifications-changed-order-totals}
+
+VTEX vous permet de **modifier une commande après le checkout**, lorsque le total final s'avère différent du montant autorisé. C'est le cas, par exemple, si vous vendez des produits **au poids**, où le total exact n'est connu qu'une fois la commande préparée et emballée.
+
+*   Si le total final est **identique ou inférieur**, VTEX ne capture que le montant final. Aucune configuration supplémentaire n'est nécessaire.
+*   Si le total final est **supérieur**, VTEX facture la différence sous la forme d'un **prélèvement distinct et automatique**. Comme l'acheteur n'est plus présent et ne saisit pas à nouveau sa carte, Yuno prélève la différence sur la carte qu'il a déjà utilisée pour la commande d'origine.
+
+Pour activer les prélèvements automatiques lorsque le total d'une commande **augmente**, configurez ce qui suit dans les paramètres de votre prestataire **avant** que les commandes que vous prévoyez de modifier ne soient passées :
+
+| Champ | Valeur |
+| :--- | :--- |
+| **Vault Card for Order Modification** | **Yes** : stocke la carte sur la commande d'origine afin de pouvoir la débiter à nouveau pour la différence. |
+| **Create Customer** | **Yes** : obligatoire, afin que la carte soit stockée sur un client Yuno. Les deux champs doivent être activés ensemble. |
+| **Automatic Settlement** | **Disabled** (recommandé). Le paiement d'origine est autorisé au checkout et capturé à la facturation. Si le total final est **inférieur** au montant autorisé, seul ce montant inférieur est capturé (une capture partielle). S'il est supérieur, la différence est prélevée sous la forme d'un prélèvement supplémentaire distinct. |
+
+<Note>
+  Les **augmentations** du total de commande ne sont prises en charge que pour les **cartes de crédit** (une restriction de VTEX). La carte est stockée au moment du paiement d'origine, donc **Vault Card for Order Modification** et **Create Customer** doivent être activés **avant** que la commande ne soit passée. Les activer plus tard ne s'applique pas aux commandes qui existent déjà.
+</Note>
+
+<Note>
+  **Franchises / plusieurs comptes :** activez **Vault Card for Order Modification** et **Create Customer** sur **chaque** affiliation que vous utilisez (chaque franchise ou sous-compte), et définissez les champs **Main Account** comme décrit dans [Multi-compte](#multi-account).
+</Note>
+
+## Jetons réseau (achats répétés par carte) {#network-tokens-repeat-card-purchases}
+
+Les [jetons réseau](/fr/docs/security-and-compliance/network-tokens) remplacent le numéro de carte par un jeton émis par le réseau de cartes (Visa, Mastercard, American Express). Payer avec un jeton réseau plutôt qu'avec le numéro de carte améliore les taux d'approbation pour les acheteurs récurrents et continue de fonctionner lorsque la carte est réémise, car le réseau met à jour le jeton automatiquement.
+
+Yuno ne peut associer un jeton réseau qu'à une carte qu'il a stockée de manière sécurisée. Lorsque **Enable Network Tokens** est activé, le plugin stocke chaque carte la première fois qu'un client paie avec, et réutilise cette référence stockée à chaque achat ultérieur avec la même carte par le même client. Aucune modification de la vitrine ou de la Payment App n'est nécessaire ; tout se passe du côté Yuno de l'intégration.
+
+### Ce qu'il faut activer {#what-has-to-be-switched-on}
+
+| Exigence | Où |
+| :--- | :--- |
+| **Enable Network Tokens** | Configuration du prestataire dans VTEX (étape 1), définie sur **Yes**. Sans effet à lui seul. |
+| **Create Customer** | Au même endroit, défini sur **Yes**. La carte stockée est liée à un client Yuno, donc les deux champs sont requis ensemble. |
+| **Plugin 4.2.347+** | Chaque compte VTEX qui exécute le plugin, y compris le compte qui autorise sans payer (voir [Plusieurs comptes](#multiple-accounts-and-franchises)). |
+| **Activation des routes** | Effectuée par Yuno sur les routes utilisées par votre boutique. Vous ne pouvez pas la définir vous-même : contactez votre KAM Yuno ou le [support](/fr/docs/security-and-compliance/network-tokens#1-let-yuno-provision-and-collect-network-tokens). L'activation se fait par route, et les routes appartiennent à un Yuno Account ID, donc chaque compte avec lequel vous traitez les paiements nécessite sa propre activation. |
+
+<Warning>
+  **Les deux côtés sont requis.** Tant que Yuno n'a pas activé les jetons réseau sur vos routes, le plugin stocke les cartes mais chaque paiement est toujours traité avec le numéro de carte et aucun jeton réseau n'est émis. L'inverse est également vrai : si les jetons réseau sont actifs sur vos routes mais que **Enable Network Tokens** et **Create Customer** ne sont pas définis dans VTEX, aucune carte n'est stockée et chaque paiement reste une transaction classique avec le numéro de carte. Confirmez l'activation auprès de votre KAM ou du support avant d'attendre un changement des taux d'approbation.
+</Warning>
+
+### Activation {#enable-it}
+
+Dans la configuration de votre prestataire (étape 1), définissez les deux champs suivants et enregistrez :
+
+| Champ | Valeur |
+| :--- | :--- |
+| **Create Customer** | **Yes** : obligatoire, car la carte stockée est liée à un client Yuno. Les deux champs doivent être activés ensemble ; **Enable Network Tokens** est sans effet à lui seul. |
+| **Enable Network Tokens** | **Yes**. Sans effet tant que Yuno n'a pas activé les jetons réseau sur vos routes (voir ci-dessus). |
+
+<Frame>
+  <img src="/images/plugins/vtex/network-tokens-fields.png" alt="Create Customer et Enable Network Tokens définis sur Yes dans la configuration du prestataire Yuno" />
+</Frame>
+
+### À quoi s'attendre {#what-to-expect}
+
+*   **Premier achat avec une carte** : traité avec le numéro de carte, comme aujourd'hui. La carte est stockée à la fin de cet achat.
+*   **Achats suivants avec la même carte par le même client** : traités avec le jeton réseau.
+*   **Montée en charge progressive** : comme le premier achat de chaque carte utilise toujours le numéro de carte, vous ne verrez presque aucun jeton réseau le premier jour. Le bénéfice augmente à mesure que les clients reviennent avec une carte déjà utilisée sur votre boutique.
+*   **Cartes réémises** (par exemple, une nouvelle date d'expiration après un renouvellement) continuent d'être reconnues, de sorte que le jeton réseau continue d'être utilisé.
+*   **Repli** : si la référence stockée n'est pas disponible pour une raison quelconque, le paiement se poursuit avec le numéro de carte, exactement comme aujourd'hui. Activer cette fonctionnalité ne provoque jamais l'échec d'un paiement.
+*   **Les abonnements VTEX** ne sont pas affectés. Les prélèvements récurrents ont leur propre flux d'identifiants stockés, qui continue de fonctionner comme décrit dans les [FAQ](/fr/docs/plugins/vtex/faqs).
+*   S'applique à tous les paiements par carte traités via le plugin, y compris les paiements de défense contre la fraude et les [commandes fractionnées](#split-orders-multiple-sellers).
+
+<Note>
+  **Les modifications de commande ne sont pas affectées.** Stocker une carte pour les jetons réseau ne permet pas, à lui seul, au plugin de la débiter à nouveau. Les [prélèvements supplémentaires lorsque le total d'une commande augmente](#order-modifications-changed-order-totals) restent contrôlés uniquement par **Vault Card for Order Modification** : lorsque ce champ est défini sur **No**, une augmentation du total de commande est refusée même si la carte est stockée.
+</Note>
+
+```mermaid
+flowchart LR
+  subgraph single["Single store"]
+    direction LR
+    A1["First purchase<br/>card number"] --> A2["Card stored<br/>store A"] --> A3["Buys again<br/>same store"] --> A4["Network token<br/>better approval"]
+  end
+  subgraph franchise["Franchise, many store accounts"]
+    direction LR
+    B1["First purchase<br/>at store A"] --> B2["Card stored<br/>store A only"] --> B3["Buys again<br/>at store B"] --> B4["Card number<br/>no token"]
+  end
+  style A4 fill:#e6f2ec,stroke:#2e7d5b,color:#1f5c42
+  style B4 fill:#f9ebe3,stroke:#b5541f,color:#8a3d12
+```
+
+Le magasin B n'a aucune trace de la carte, il s'agit donc d'un premier achat. Le paiement aboutit tout de même ; il se replie sur le numéro de carte.
+
+### Plusieurs comptes et franchises {#multiple-accounts-and-franchises}
+
+La carte est stockée dans le compte VTEX qui **autorise** le paiement et est limitée au **Account ID** Yuno de ce compte. Gardez cela à l'esprit dans les configurations suivantes :
+
+*   **Autorisation et paiement dans des comptes VTEX différents** (par exemple, une vitrine B2B qui finalise le paiement dans un second compte) : activez les deux champs sur l'affiliation du compte qui **autorise** la commande, et pas seulement sur le compte qui finalise le paiement. Les deux comptes doivent exécuter la version **4.2.347 ou ultérieure** du plugin.
+*   **Franchises / plusieurs comptes de boutique** (plusieurs comptes de boutique partageant un compte principal) : activez les deux champs sur **chaque** affiliation de franchise. Une carte stockée par un compte de boutique n'est pas partagée avec un autre, et une carte stockée sous un Account ID Yuno n'est pas visible d'un autre, de sorte que chaque boutique construit son propre historique de cartes. **Le bénéfice se cumule donc par boutique** : une chaîne dont les clients achètent dans plusieurs boutiques obtient sensiblement moins de paiements tokenisés qu'un commerçant à boutique unique, car chaque boutique ne reconnaît que les cartes utilisées pour la première fois dans cette même boutique. L'activation des routes se fait aussi par Account ID Yuno, Yuno doit donc activer les jetons réseau sur les routes de **chaque** compte de franchise, et pas seulement du compte principal.
+
+<Accordion title="Vérification de la configuration (pour les TAM Yuno)">
+  Passez deux commandes avec la même carte et le même client sur la boutique, puis recherchez les journaux du plugin pour chaque commande dans Datadog et filtrez par l'attribut `step_function` :
+
+  | Commande | Step functions attendues |
+  | :--- | :--- |
+  | Premier achat | `cardVaultLookup` signalant l'absence de carte stockée, suivi de `cardVaultWrite` une fois le paiement créé (la carte est stockée). |
+  | Achat répété | `cardVaultLookup` signalant une correspondance, suivi de `cardVaultTokenPassed` (la référence stockée a été envoyée avec le paiement). |
+
+  Un achat répété qui affiche `cardVaultLookup` sans correspondance signifie généralement que les deux commandes ne partageaient pas le même client Yuno (vérifiez **Create Customer**), ont été passées depuis des comptes de boutique différents, ou ont utilisé une carte différente. Si la référence stockée est transmise mais que le paiement affiche toujours un numéro de carte côté Yuno, les jetons réseau ne sont pas encore activés sur la route.
+</Accordion>
+
+## Achats professionnels (Brésil) {#corporate-purchases-brazil}
+
+Au Brésil, les achats effectués au nom d'une entreprise doivent être payés et facturés au **CNPJ** de l'entreprise, et non au CPF personnel de la personne qui passe la commande. Lorsqu'un acheteur passe commande en tant qu'entreprise (*pessoa jurídica*), VTEX envoie les deux identités au plugin : le nom et le CPF de l'acheteur, ainsi que la raison sociale (*razão social*), le nom commercial (*nome fantasia*) et le CNPJ de l'entreprise.
+
+Par défaut, le plugin utilise l'identité personnelle de l'acheteur. Avec **Use Corporate Buyer Data** défini sur **Yes**, les commandes professionnelles sont payées au nom de l'entreprise : le boleto est émis au CNPJ, et chaque autre moyen de paiement (cartes, PIX, portefeuilles) porte l'entreprise comme payeur dans Yuno.
+
+### Activation {#enable-it-1}
+
+Dans la configuration de votre prestataire (étape 1), définissez **Use Corporate Buyer Data** sur **Yes** et enregistrez. Aucune modification de la vitrine ou de la Payment App n'est nécessaire.
+
+| Champ | Valeur |
+| :--- | :--- |
+| **Use Corporate Buyer Data** | **Yes**. Nécessite le plugin **4.2.350 ou ultérieur** ; le champ n'apparaît dans la configuration du prestataire que lorsque la boutique exécute cette version. |
+
+### À quoi s'attendre {#what-to-expect-1}
+
+| Commande | Payeur envoyé à Yuno |
+| :--- | :--- |
+| L'acheteur passe commande en tant qu'entreprise, adresse de facturation brésilienne | Raison sociale, nom commercial et CNPJ de l'entreprise (type de document `CNPJ`). |
+| L'acheteur passe commande en tant que particulier | Nom et CPF de l'acheteur, exactement comme aujourd'hui. |
+| Checkout professionnel avec une adresse de facturation hors du Brésil | Identité personnelle de l'acheteur. Le mappage professionnel est limité au Brésil, où le type de document est connu comme étant un CNPJ. |
+
+*   **Même acheteur, rôles différents.** Un acheteur peut passer une commande en tant qu'entreprise et la suivante en tant que particulier ; chaque commande porte l'identité utilisée au checkout, quelle que soit celle envoyée par les commandes précédentes.
+*   **Sécurité par défaut.** Si les données de l'entreprise sont incomplètes (par exemple, pas de CNPJ), la commande se replie sur l'identité personnelle de l'acheteur et le paiement se poursuit.
+*   **Portefeuilles créés avant la commande.** Les paiements Apple Pay, Google Pay et Click to Pay créés pendant le chargement de la page, avant l'existence de la commande, conservent l'identité collectée par la vitrine.
+
+<Note>
+  **Franchises / plusieurs comptes :** activez le champ sur **chaque** affiliation dont les commandes doivent utiliser l'identité de l'entreprise, et, dans les configurations où un compte autorise et un autre finalise le paiement, sur l'affiliation du compte qui **autorise**.
+</Note>
+
+<Accordion title="Vérification de la configuration (pour les TAM Yuno)">
+  Passez une commande professionnelle sur la boutique et ouvrez le paiement créé dans le tableau de bord Yuno, ou recherchez les journaux du plugin dans Datadog (`step_name:"After get payment"`) et vérifiez la requête de paiement :
+
+  | Champ | Attendu |
+  | :--- | :--- |
+  | `customer_payer.first_name` / `last_name` | Raison sociale / nom commercial (le nom commercial est omis lorsqu'il est identique à la raison sociale). |
+  | `customer_payer.document` | `{ "document_number": "<CNPJ>", "document_type": "CNPJ" }` |
+  | `metadata.customer_document` | Le CNPJ. |
+
+  Si la requête porte toujours le CPF, confirmez que **Use Corporate Buyer Data** apparaît dans les paramètres enregistrés de l'affiliation (l'affiliation doit être enregistrée à nouveau après la mise à niveau du plugin vers la version 4.2.350) et que l'adresse de facturation de la commande est au Brésil.
+</Accordion>

@@ -1,0 +1,322 @@
+---
+title: "Validateur : Web SDK v2"
+sidebarTitle: "Web SDK v2"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de code IA qui audite une intégration du Yuno Web SDK 2.x construite sur SdkPayments.initialize et sdk.transaction."
+---
+
+Déposez ce fichier à la racine de votre projet et demandez à votre agent de code :
+
+> Validate my Yuno Web SDK v2 integration following this file
+
+Il fonctionne comme `CLAUDE.md`, `AGENTS.md` ou comme prompt collé. Il ne fait que lire le code et ne modifie rien, sauf si vous le demandez.
+
+Il couvre la ligne sdk-web v2 (« Yuno SDK 2.x ») : `window.SdkPayments`, `SdkPayments.initialize(...)`, puis
+`sdk.transaction({...})`. Consultez le [changelog du Web SDK](https://docs.y.uno/fr/changelog/yuno-sdk/web) pour connaître la version actuelle.
+`https://sdk-web.y.uno/v2/main.js` reste sur la version 2.x actuelle. Il sert le fichier d'entrée, et le SDK charge le reste de ce build depuis le chemin de version exacte intégré dans celui-ci. Une URL de version complète telle que `https://sdk-web.y.uno/v2.7.2/main.js` fige une version précise. Documenté dans l'onglet « SDK » de docs.y.uno (`docs/yuno-sdk/*` ;
+l'onglet « SDKs » correspond à la 1.x).
+
+## Comment l'utiliser {#how-to-use}
+
+Commencez par confirmer que le dépôt est sur la v2. Recherchez dans le code source, les templates HTML, les templates serveur et `package.json` :
+
+```
+grep -rn "SdkPayments\|sdk-payments-ready\|window\.Yuno\|yuno-sdk-ready\|YunoSDK\|sdk-web\.[a-z.]*y\.uno\|sdk-static-bundles-ms/sdk-web\|loadScript(\|@yuno-payments/sdk-web\|\.transaction(\|startCheckout\|startSeamlessCheckout\|mountCheckout" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+- **v2 :** une URL `/v2/main.js` ou une URL `/v2.<minor>.<patch>/main.js`, `sdk.transaction(...)`, `transaction.start(...)`,
+  `getPaymentMethodsViews(...)`.
+- **v1 (1.x) :** `/v1.11/main.js`, `window.Yuno`, `Yuno.initialize`, `startCheckout`, `startSeamlessCheckout`,
+  `mountCheckoutLite`, `yunoPaymentResult`. Arrêtez-vous et utilisez le validateur v1 ou le validateur de migration à la place.
+- Le nom de la variable globale ne tranche pas : depuis la 1.9.0, la v1 définit aussi `window.SdkPayments` et déclenche
+  `sdk-payments-ready`. La v2 a `typeof sdk.transaction === 'function'` ; la v1 a `startCheckout` à la place.
+
+Signalez chaque vérification comme PASS / FAIL / N/A avec fichier:ligne, en citant la ligne qui le prouve. Gravité : **(B)**
+bloquant, le paiement échoue ou le résultat est faux ; **(W)** dégradé ou fragile ; **(I)** information.
+
+## Le flux validé {#the-flow-being-validated}
+
+```
+<script src="https://sdk-web.y.uno/v2/main.js">   sets window.SdkPayments, fires 'sdk-payments-ready' once
+await SdkPayments.initialize(publicApiKey, applicationSession?, options?)   // once per page, stable arguments
+  -> sdk.transaction(config)               // sync; validates config; throws on invalid config
+       -> transaction.start({ paymentMethod: { type, vaultedToken?, data? } })   // form, or headless with data
+       -> transaction.getPaymentMethodsViews({ types, onPaymentSelected }) -> views.<x>.mount({ elementSelector })
+       -> transaction.submit()             // only for a form that start() mounted, with showPayButton:false
+       -> await transaction.secureFields(options?) -> .create({ name, options }).mount(selector)
+       -> await transaction.unmount()
+  -> sdk.transactionStatus({ checkoutSession, elementSelector, ... })
+  -> sdk.antifraud({ checkoutSession, countryCode, ... })
+  -> onStatus({ status, substatus, message })   // client signal only; confirm by webhook or GET payment
+```
+
+Mode : `createPayment` avec un `checkoutSession` est manuel ; sans lui, le SDK crée le paiement (géré,
+session `workflow: "SDK_SEAMLESS"`). L'inscription est toujours gérée. Il n'y a ni `on()` ni `close()`.
+
+## Vérifications {#checks}
+
+### Chargement et initialisation {#loading-and-bootstrap}
+
+**1. Le script est en v2 (V1, B)**
+- Recherchez par grep `sdk-web\.(y\.uno|sandbox\.y\.uno|staging\.y\.uno|prod\.eu\.y\.uno)/[^"' ]*main\.js`,
+  `sdk-static-bundles-ms/sdk-web/`, `loadScript(` et `@yuno-payments/sdk-web`.
+- PASS : l'URL est `/v2/main.js` (l'entrée 2.x actuelle), ou elle correspond à `/v2\.\d+\.\d+/main.js`, ou à l'URL SRI `.../sdk-web/v2.<m>.<p>/main.js`. Le même chemin `/v2/main.js` existe sur les hôtes EU et sandbox. Avec `@yuno-payments/sdk-web` 10.x, `loadScript()` charge la 2.x : PASS sans options (un build 2.x exact), avec `baseUrl: 'https://sdk-web.y.uno/v2'` (la dernière 2.x, le même fichier que la balise script), et avec `sri: true`. `sri: true` ne peut pas être combiné avec un `baseUrl` `/v2`, car SRI exige une version fixe.
+- FAIL sur `/v1.11/`, un chemin avec mineure seule tel que `/v2.0/` ou `/v2.2/`, et `latest`. FAIL pour `loadScript()` de `@yuno-payments/sdk-web` 9.x sans `baseUrl` (il charge `/v1.11/`), et pour `loadScript({ sri: true })` sur ce package 9.x (une URL SRI v1.11 codée en dur). Les anciennes versions v2 figées comme `v2.0.0` sont valides si l'intégration a été testée avec cette version.
+- Pourquoi : un bundle v1 produit `sdk.transaction is not a function`. `/v2/main.js` est le fichier d'entrée 2.x actuel et change à la publication d'une nouvelle version 2.x. Les dossiers avec mineure seule tels que `/v2.0/` et `/v2.2/` ne sont pas publiés. Subresource Integrity exige l'URL du bundle statique associée à son hash dans `versions-sri.json` (`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.<m>.<p>/main.js`). Les chemins `sdk-web.y.uno`, glissants ou en version complète, ne correspondent pas à ces hashes.
+
+**2. Aucune variable globale ni aucun événement v1 (V2, B)**
+- Recherchez par grep `window\.Yuno|\bYuno\.initialize|new Yuno|yuno-sdk-ready|YunoSDK`. FAIL sur toute occurrence dans du code v2.
+- Pourquoi : la v2 ne définit que `window.SdkPayments` : `Yuno is not defined`, ou `yuno-sdk-ready` ne se déclenche jamais.
+
+**3. La gestion du « ready » couvre le cas « script déjà chargé » (V3, B)**
+- Recherchez par grep `sdk-payments-ready` et `SdkPayments`. PASS : `if (window.SdkPayments) start(); else
+  window.addEventListener('sdk-payments-ready', start)`, ou un `loadScript` attendu avec await / une promesse de chargement propre.
+- FAIL sur un `addEventListener` seul (l'événement se déclenche une fois, au chargement), ou sur `initialize` avant l'exécution du script.
+- Pourquoi : le checkout ne démarre jamais sur les pages où le script s'est chargé en premier ; `SdkPayments is not defined`.
+
+**4. `initialize` est attendu avec await, côté client, avec la clé publique uniquement (V4, B)**
+- Recherchez par grep `SdkPayments\.initialize\(` ; vérifiez `await` ou `.then` ; vérifiez qu'il n'est pas dans du code serveur
+  (`getServerSideProps`, composants serveur, gestionnaires de route) ; vérifiez qu'aucune clé secrète privée ne figure dans le code front-end.
+- FAIL si le résultat est utilisé sans `await`, s'il s'exécute sur le serveur, ou si une clé privée est incluse dans le bundle.
+- Pourquoi : il renvoie `Promise<SdkPayments>` : `sdk.transaction is not a function` ; sur un serveur, `window is not defined`.
+
+**5. Les arguments de `initialize` sont stables et une seule instance est réutilisée (V5, W)**
+- Cherchez `initialize` dans les fonctions de rendu, dans des effets sans cache au niveau du module, ou avec un argument
+  qui change à chaque appel (`applicationSession` par checkout, `Date.now()`, valeurs aléatoires).
+- FAIL s'il y a plus d'un jeu d'arguments distinct pendant la durée de vie de la page, ou un `initialize` par transaction.
+- Pourquoi : les mêmes arguments renvoient la même instance et journalisent `SdkPayments.initialize() was called again with the
+  same arguments. The existing instance was returned; the SDK was not re-initialized.` (sans gravité). Des
+  arguments différents détruisent l'ancienne instance et le formulaire monté disparaît. `transaction()`, `transactionStatus()`,
+  `start()`, `submit()` et `secureFields()` sur celle-ci lèvent `This SdkPayments instance is no longer active: a
+  later initialize() replaced it. Use the instance returned by the most recent initialize().` Un
+  `antifraud()` remplacé se résout en `{ status: 'error' }` et `isPaymentMethodAvailable()` se résout en `false`, silencieusement.
+
+### Configuration de la transaction et résultat {#transaction-config-and-result}
+
+**6. La configuration de la transaction est valide (V6, B)**
+- Pour chaque appel `.transaction(`. PASS : exactement un parmi `checkoutSession` / `customerSession` ; `countryCode` ;
+  `onStatus` est une fonction ; `createPayment`, s'il est présent, est une fonction. Les dépôts TypeScript doivent aussi passer
+  `language` et `showStatusScreen` (requis par le type bien que la documentation les indique comme optionnels).
+- Pourquoi, erreurs levées mot pour mot : `` Provide either `checkoutSession` or `customerSession`, not both. ``,
+  `` A `checkoutSession` or `customerSession` is required. ``, `` `countryCode` is required. ``,
+  `` `createPayment` must be a function when provided. `` Sans `onStatus`, la console avertit
+  `` SdkPayments transaction() was created without an `onStatus` function. The payment result will not be
+  delivered to your integration. Pass `onStatus` in the transaction config to receive the result. ``
+- Les clés inconnues et propres à la v1 passent sans erreur. La plupart ne sont jamais lues, mais trois agissent encore : `onLoading`
+  est toujours appelé (vérification 19) ; `paymentMethodSelected` / `yunoPaymentMethodSelected` se déclenchent à chaque sélection
+  dans la liste, donc à côté de `onPaymentSelected`, chaque sélection appelle le commerçant deux fois ; `yunoCreatePayment` est
+  fusionné dans `createPayment`. Signalez chaque clé absente du type v2 et chaque nom de callback v1.
+
+**7. `onStatus` gère l'ensemble du contrat de statuts (V7, B)**
+- Lisez le gestionnaire. PASS : lit `result.status`, `result.substatus`, `result.message` ; gère
+  `INTERNAL_ERROR` (branchement sur `message.code` ; `substatus` vaut `null` pour les erreurs du SDK) et `USER_CANCEL` ;
+  traite comme non final `INTERNAL_ERROR` avec `message.code` valant `FORM_INVALID` ou `COLLECT_FAILED`, et, en mode manuel,
+  un `DECLINED` / `ERROR` réessayable.
+- FAIL sur des valeurs v1 (`'FAIL'`, `'REJECT'`, `'PROCESSING'`, `'READY'`), deux arguments positionnels, un branchement
+  sur `substatus` pour les codes d'erreur du SDK, une redirection ou un démontage à chaque appel, ou la commande marquée payée
+  côté client sur `SUCCEEDED`.
+- Pourquoi : les branches ne correspondent jamais, un premier refus met fin à la boucle de nouvelle tentative, ou des commandes sont honorées sans paiement.
+  Avec `showStatusScreen: true` (par défaut), `onStatus` se déclenche lorsque l'acheteur ferme l'écran de résultat du SDK.
+
+**8. Le mode correspond au `workflow` de la session de paiement (V8, B)**
+- Front end : `createPayment` est-il présent ? Backend : recherchez par grep `checkout/sessions` et `workflow`. PASS : `createPayment`
+  avec une session au workflow par défaut ; pas de `createPayment` avec `workflow: "SDK_SEAMLESS"`.
+- Pourquoi : une incohérence aboutit à `INTERNAL_ERROR` dans `onStatus` ; le backend rejette la création de paiement du SDK.
+
+**9. `createPayment` respecte le contrat Promise à un seul argument (V9, B)**
+- Recherchez par grep `createPayment\s*[:=(]`. PASS : un seul paramètre `token` ; envoie `token.token` et `token.checkout_session`
+  au backend du commerçant ; renvoie une Promise qui se résout sur chaque chemin ; rejette en cas d'échec du backend.
+- FAIL sur `(ott, info, cs)` ; l'argument utilisé comme chaîne de jeton ; le `checkoutSession` de la configuration utilisé à la place
+  de `token.checkout_session` ; un `catch {}` qui résout ; un chemin qui ne se résout jamais ; un appel à `continuePayment()`.
+- Pourquoi : un objet envoyé comme jeton donne une erreur 4xx de Create Payment ; la session change après un refus réessayable,
+  donc celle de la configuration est périmée ; il n'existe aucun délai d'expiration, donc une promesse bloquée laisse le formulaire en chargement indéfiniment. Un
+  rejet aboutit à `INTERNAL_ERROR` avec `message.code` `MERCHANT_CREATE_PAYMENT_FAILED`, le formulaire restant monté.
+- À vérifier à l'exécution : le mode est choisi uniquement à partir de `createPayment`, donc une configuration avec seulement le nom v1
+  `yunoCreatePayment` (fusionné dans l'état avec la signature v1 à trois arguments) peut s'exécuter en mode géré, et non manuel.
+
+**10. `autoContinuePayment: false` est délibéré (V10, W)**
+- Recherchez par grep `autoContinuePayment`. PASS : absent, ou `false` avec le statut géré par webhook et une nouvelle session pour tout
+  `start()` ultérieur.
+- Pourquoi : avec `false`, le SDK n'exécute ni requête de statut, ni 3DS, ni `onStatus` une fois `createPayment` résolu, et
+  réutiliser la session lève l'erreur « already finished » (vérification 18). PayPal classique et l'inscription PayPal
+  ignorent `false` ; `paypalBraintree` le respecte.
+
+### Montage et paiement {#mounting-and-paying}
+
+**11. `elementSelector` se résout au moment de l'appel (V11, B)**
+- Vérifiez `elementSelector` dans la configuration de la transaction, dans chaque vue `.mount({ elementSelector })` et dans
+  `transactionStatus`. Le nœud doit exister et être connecté lorsque `start()` / `mount()` s'exécute.
+- Seule la configuration de la transaction (le formulaire que monte `start()`, et l'inscription) accepte une chaîne ou un
+  `HTMLElement`. Les montages de vues et `transactionStatus` n'acceptent qu'une chaîne.
+- FAIL sur un `HTMLElement` passé à un montage de vue ou à `transactionStatus` ; un nœud pas encore rendu,
+  rendu conditionnellement ou détaché ; aucun sélecteur pour un paiement par formulaire.
+- Pourquoi, mot pour mot : `elementSelector=[object HTMLDivElement] is not valid` (élément sur le montage de la liste),
+  `elementSelector=undefined is not valid` (`start()` de formulaire sans sélecteur), `elementSelector "<sel>" was not
+  found in the document.`, `elementSelector is detached from the document.`, `Element <sel> doesn't exist in
+  the DOM` avec `onStatus` `INTERNAL_ERROR` et `message.code` `ELEMENT_NOT_FOUND`.
+
+**12. `start()` est attendu avec une gestion d'erreurs et ne signifie pas que le paiement est terminé (V12, B)**
+- Recherchez par grep `\.start\(`. PASS : dans un try/catch ou avec `.catch` ; `paymentMethod.type` toujours défini ; résultat lu uniquement
+  dans `onStatus`. Le `start()` d'un formulaire se résout lorsque le formulaire est sur la page, pas lorsqu'il est payé.
+- FAIL sur l'absence de catch ; `.start()` sans `paymentMethod` sur un paiement ; une interface de « succès » après `await start()` ; un
+  second `start()` sur le même formulaire monté au lieu de `submit()`.
+- Pourquoi, rejets mot pour mot : `` `paymentMethod.type` is required for a payment transaction. ``,
+  `` `start()` has already been called on this transaction. Call `submit()` to submit the form it mounted. ``,
+  `A payment is in progress on this transaction. Wait for it to settle before starting another payment
+  method.` Un écran « payé » avant que l'acheteur ne paie est le symptôme visible par le commerçant.
+
+**13. Le bouton Pay propre au commerçant est correctement branché (V13, W)**
+- Vérifiez `showPayButton` et le gestionnaire de clic. Formulaire : `showPayButton:false`, `await start({ paymentMethod })`,
+  puis `transaction.submit()`. Liste : le bouton appelle `start({ paymentMethod: selected })` avec la valeur
+  stockée de `onPaymentSelected` ; `selectionSource === 'auto'` (présélection du SDK) ne l'active pas.
+- FAIL sur `submit()` avant la résolution de `start()`, ou sur une liste, un wallet ou une inscription ; Pay activé sur `auto` ; le
+  bouton non désactivé pendant qu'un paiement s'exécute ; un callback de sélection v1 conservé à côté de `onPaymentSelected`.
+- Pourquoi, mot pour mot : `` `submit()` needs a form mounted by `start({ paymentMethod })`. Call `start()` first and wait
+  for it to resolve. ``, `` `submit()` does not pay from the payment method list. Call `start({ paymentMethod })`
+  with the selected method. ``, `` `submit()` cannot pay a wallet. The shopper pays by tapping the wallet
+  button. ``, `` `submit()` found no form to submit: the form `start()` mounted is no longer on the page. Call
+  `start({ paymentMethod })` again. `` Un `submit()` pendant que `start()` est encore en cours de montage ne lève pas d'erreur : comme
+  un formulaire invalide, il délivre un `INTERNAL_ERROR` non final avec `message.code` `FORM_INVALID`.
+
+**14. Les vues sont demandées et montées correctement (V14, W)**
+- Recherchez par grep `getPaymentMethodsViews` et `\.mount\(`. PASS : `types` uniquement parmi `paymentMethodList`, `applePay`,
+  `googlePay`, `samsungPay`, `paypal`, `paypalBraintree`, `revolutPay` ; seules les vues demandées sont construites, donc une
+  vue utilisée sans figurer dans `types` est protégée (`?.` ou un test) ;
+  chaque `mount` attendu avec await ou avec `.catch` (typé `void`, renvoie une Promise) ; les wallets paient au toucher, sans `start()`.
+- FAIL sur des noms v1 (`GOOGLE_PAY`), un `views.x.mount` non protégé, l'absence de catch, des vues sur une transaction d'inscription.
+- Pourquoi : `Cannot read properties of undefined (reading 'mount')` ; rejet non géré `There are not valid
+  payment methods` ; erreur levée `` `getPaymentMethodsViews` is not available for enrollment transactions. Use
+  `secureFields()` to collect card data. `` Les vues de wallets restent montées après `transaction.unmount()` ; il n'existe pas de
+  démontage par vue. À vérifier à l'exécution : une liste plus des wallets depuis une même transaction.
+
+**15. Les données headless suivent l'enveloppe v2 et ne sont pas journalisées (V15, B)**
+- Recherchez par grep `data:\s*\{\s*card`. PASS : `data.card.{holderName, number, securityCode, expirationMonth,
+  expirationYear}` en camelCase ; un seul `start()` par transaction ; données de carte jamais journalisées ni stockées. Une carte enregistrée
+  avec un CVV neuf correspond à `vaultedToken` plus `data.card.securityCode`.
+- FAIL sur du snake_case (`holder_name`, `security_code`, `payment_method.card.detail`), un second
+  `start()` headless (usage unique), ou `data` alors qu'un formulaire de liste en ligne est monté.
+- Pourquoi : la tokenisation échoue ou les champs arrivent vides ; `` `start()` has already been called on this transaction. ``
+
+**16. Les Secure Fields utilisent la surface v2 (V16, B)**
+- Recherchez par grep `secureFields(`, `\.create\(`, `\.render\(`, `\.mount\(`, `generateToken`, `isFieldComplete`.
+- PASS : `const fields = await transaction.secureFields({ installmentEnable? })` ;
+  `fields.create({ name, options }).mount('#sel')` ; Pay conditionné à `!error && isDirty` pour chaque champ ; paiement par
+  `transaction.start({ paymentMethod: { type: 'CARD', data: { card: { holderName } } } })`.
+- FAIL sur `.render(` (v1), `generateToken*` ou `continuePayment`, `isFieldComplete` comme condition, des clés PCI dans
+  `data.card`.
+- Pourquoi : `render is not a function` ; une erreur levée qui commence par `Secure fields collect the card data inside the mounted
+  iframes` et se poursuit par `` remove <keys> from `paymentMethod.data.card`. Only non-PCI metadata (holderName,
+  type, installment, customer, vaultOnSuccess) may be passed here. `` ; un bouton Pay désactivé pour des PAN courts valides.
+
+**17. Le flux d'inscription est correct (V17, B)**
+- Recherchez par grep `customerSession`. PASS : ni `checkoutSession`, ni `createPayment`, ni `showPayButton`, ni
+  `autoContinuePayment` avec lui ; `start()` sans argument pour l'interface, `start({ paymentMethod: { type, data
+  } })` pour le headless ; le succès est `ENROLLED` (interface) ou `CREATED` (headless et Secure Fields).
+- FAIL sur la lecture de `result.vaultedToken` (jamais délivré ; récupérez-le côté serveur), `submit()` ou des vues.
+- Pourquoi : un jeton de coffre `undefined` est enregistré ; erreur levée `` `submit()` is not available for enrollment
+  transactions. `` ou `` `paymentMethod.type` is required for a headless enrollment. ``
+
+### Nouveau rendu et cycle de vie du framework {#re-render-and-framework-lifecycle}
+
+**18. Une instance, une transaction par montage, nettoyage au démontage, compatible StrictMode (V18, B)**
+
+Aucune documentation v2 ne couvre les frameworks ; ces règles découlent du code. Les mêmes arguments de `initialize` renvoient la même
+instance. Un second `start()` d'un formulaire monté lève une erreur volontairement (un effet React exécuté deux fois a un jour créé un
+paiement). Une nouvelle `Transaction` réinitialise l'état partagé de l'instance, donc avec deux transactions actives, le dernier montage l'emporte.
+`unmount()` est asynchrone, délivre `USER_CANCEL` pour une tentative inachevée, laisse les wallets. Les sessions réglées sont définitives.
+
+- **Tous les frameworks :** `initialize` derrière une promesse au niveau du module (ou toujours les mêmes arguments) ; une seule
+  `transaction()` par checkout monté, créée là où le conteneur existe déjà ; une seule surface de carte active
+  par page ; une nouvelle session de paiement implique une nouvelle transaction. FAIL sur `initialize` ou `transaction()` dans un
+  corps de rendu, ou deux transactions montées en même temps.
+- **React :** la transaction est conservée dans un `useRef` et créée dans le `useEffect` qui possède le conteneur ;
+  `start()` s'exécute une fois par transaction (protégez avec la ref) ; le nettoyage appelle `await transaction.unmount()` et
+  vide la ref ; les callbacks (`onStatus`, `createPayment`) lisent les dernières props via une ref afin qu'un nouveau rendu
+  ne reconstruise pas la transaction. Sous StrictMode, l'effet s'exécute, nettoie et s'exécute à nouveau : PASS seulement si
+  la seconde exécution construit une nouvelle transaction après le nettoyage, jamais un second `start()` sur la première.
+  FAIL sur `start()` dans un effet sans nettoyage, ou sur des dépendances d'effet qui changent à chaque rendu.
+- **Next.js :** le code du SDK s'exécute uniquement dans le navigateur : un composant `'use client'` appelant `initialize` dans un
+  effet, ou un composant chargé avec `dynamic(..., { ssr: false })`. FAIL sur `SdkPayments` dans un composant
+  serveur, `getServerSideProps`, un gestionnaire de route, ou au niveau supérieur du module d'un fichier rendu côté serveur.
+- **Vue et Angular (recommandation) :** créez la transaction dans `onMounted` / `ngAfterViewInit`, démontez-la dans
+  `onBeforeUnmount` / `ngOnDestroy`, et gardez-la hors de l'état réactif (`shallowRef` ou une variable simple).
+- **Démontage d'une SPA :** quitter la route du checkout appelle `await transaction.unmount()` ; le `USER_CANCEL` qu'il
+  délivre n'est pas affiché comme une erreur ni traité comme un abandon ; les conteneurs de wallets sont supprimés avec la route.
+- Pourquoi : formulaires dupliqués ou qui disparaissent, doubles tentatives de paiement, `` `start()` has already been called on this
+  transaction. ``, `The payment on this checkout session already finished. Create a new checkout session and
+  transaction to pay again.`, ou une bannière d'erreur à chaque changement de route.
+- À vérifier à l'exécution : `transaction.unmount()` lit la racine partagée après ses await, et aucun test ne couvre un
+  remontage StrictMode. Signalez les constats StrictMode comme « non vérifiés sur un vrai remontage ».
+
+### Options et cas limites {#options-and-edges}
+
+**19. `showLoading` est une fonction et le commerçant possède le loader (V19, W)**
+- Recherchez par grep `showLoading` et `onLoading`. PASS : `showLoading: (isLoading) => void` qui affiche et masque le
+  loader du commerçant ; un gestionnaire enregistré remplace l'overlay du SDK.
+- FAIL sur `showLoading: true|false`, sur `onLoading` (nom v1, toujours appelé par la v2 avec le payload v1 `{ isLoading, type }`,
+  à côté de l'overlay du SDK), ou sur un gestionnaire sans interface derrière.
+- Pourquoi : `showLoading: true` lève une TypeError au premier changement de chargement, en nommant une variable minifiée, pas
+  `showLoading`. `showLoading: false` est traité comme l'absence de gestionnaire : l'overlay du SDK revient silencieusement.
+
+**20. L'option d'écran de statut utilise le nom v2 (V20, W)**
+- Recherchez par grep `showPaymentStatus|showStatusScreen|transactionStatus`. PASS : `showStatusScreen` ; `transactionStatus`
+  reçoit `elementSelector` (obligatoire). FAIL sur `showPaymentStatus` (ignoré, l'écran de résultat s'affiche quand même).
+- Pourquoi : interface de résultat dupliquée, et `onStatus` retardé jusqu'à ce que l'acheteur ferme l'écran du SDK.
+
+**21. Les options de carte utilisent les noms v2 (V21, W)**
+- Recherchez par grep `card:\s*\{`. PASS : `saveCardEnabled`, `styles`, `type`, `vaultOnSuccess`, `texts`, `documentEnable`,
+  `isCreditCardProcessingOnly`, `fonts`. FAIL sur `cardSaveEnable` ou `requiredFieldsOrderedEnabled`.
+- Pourquoi : `cardSaveEnable` est ignoré silencieusement et la case d'enregistrement de la carte disparaît. Signalez
+  `externalButtons.applePay.topLevelDomain` comme ignoré (I) : la v2 détecte elle-même le domaine Apple Pay.
+
+**22. L'antifraude lit l'union de résultats (V22, W)**
+- Recherchez par grep `\.antifraud\(`. PASS : vérifie `result.status === 'success'` avant d'utiliser `result.deviceFingerprints`.
+  FAIL en l'absence de vérification, ou si l'on s'appuie sur un rejet (il ne rejette jamais). Pourquoi : des empreintes `undefined` sont envoyées.
+
+**23. Surcharges CSS, marque blanche, CSP et hypothèses sur l'hôte (V23, W)**
+- Exécutez toujours cette partie : recherchez par grep dans chaque feuille de style et style de composant (`*.css`, `*.scss`, `*.less`, blocs
+  stylés dans `*.ts`, `*.tsx`, `*.vue`, `*.svelte`) `yuno-` et `Yuno-`. Vérifiez ensuite `apiUrl`, `assetUrl`,
+  les en-têtes CSP et les règles de proxy, lorsqu'ils sont présents.
+- Les classes de formulaire du SDK sont `sdk-payments-*` en v1.11 et en v2 ; les quelques chaînes `yuno-*` restantes en v1.11 sont des ids, des noms d'événements, des noms de chunks et le repli de police `Yuno-Inter` (la table de renommage les liste comme inchangés), pas des classes d'éléments. La v2 elle-même rend
+  `yuno-container-spinner-content` et `yuno-container-spinner-ring` (le spinner de chaque montage), ainsi que
+  `<style id="yuno-container-spinner-style">` et `data-yuno-placeholder`. Les sélecteurs sur ceux-ci sont légitimes.
+- PASS : les surcharges ciblent `sdk-payments-*` ou les deux classes de spinner ; un proxy transmet
+  `/sdk-static-bundles-ms/*` ; `apiUrl` et `assetUrl` sont définis ensemble ; l'hôte v2 figure dans le `script-src` de la CSP ; sur une
+  page en marque blanche, un sélecteur `HTMLElement` a son propre `id` (les noms du spinner restent toujours dans le DOM).
+- FAIL sur tout autre sélecteur `yuno-` / `Yuno-` (il ne correspond à rien de ce que rend le SDK), un hôte CSP manquant, ou
+  un élément sans id sur une page en marque blanche.
+- Pourquoi : les surcharges cessent de s'appliquer, le script est bloqué, ou le SDK attribue `yuno-view-<random>` comme id.
+  À vérifier à l'exécution : seuls trois noms de classes ont été comparés avec la v1, donc vérifiez visuellement chaque surcharge.
+
+### Côté serveur {#server-side}
+
+**24. L'exécution de la commande est confirmée sur le serveur, et les types TypeScript sont v2 (V24, B)**
+- Trouvez le gestionnaire de webhook ou la vérification `GET /v1/payments/...` qui pilote l'exécution de la commande, ainsi que tout `.d.ts` pour
+  `window.SdkPayments`. PASS : exécution à partir du webhook ou de `GET payment` ; un `.d.ts` local copié depuis le rapport
+  d'API v2.
+- FAIL sur une exécution depuis `onStatus` (commandes payées sans paiement), ou `@yuno-payments/sdk-web-types` pour
+  des appels v2 (forme v1, pas de `transaction` : erreurs de compilation ou `any` silencieux ; cette partie seule est (W)).
+
+## Format du rapport {#report-format}
+
+```
+CHECK  1  Script v2                   PASS  public/index.html:14 https://sdk-web.y.uno/v2/main.js
+CHECK  8  Mode vs workflow            FAIL  api/session.ts:31 no workflow, front end has no createPayment
+                                            (managed on SDK_CHECKOUT -> INTERNAL_ERROR)
+SDK: v2 (script tag, /v2/main.js). Framework: Next.js 14, React StrictMode on.
+```
+
+Terminez par les échecs classés par impact, (B) puis (W) puis (I), chacun avec une correction en une ligne.
+
+## Diagnostics à collecter {#diagnostics-to-capture}
+
+1. L'URL du script servi, `typeof sdk.transaction`, l'id de la session de paiement, son `workflow`, l'heure UTC.
+2. Chaque payload `onStatus` reçu (`status`, `substatus`, `message.code`, `message.reason`).
+3. Les avertissements et erreurs de la console émis par le SDK, cités mot pour mot (initialize, remplacé, onStatus manquant).
+4. La requête et la réponse de Create Payment (sans données de carte), le framework, StrictMode, le changement de route ou le nouveau rendu.
+
+Sources : la version 2.2.0 du Web SDK et le code source de la v2, le rapport d'API v2 et la documentation publique de Yuno
+(l'onglet « SDK » et son changelog) ; sondages CDN du 2026-10-29. Point d'entrée glissant `https://sdk-web.y.uno/v2/main.js` vérifié le 2026-11-26. Date de recherche : 2026-10-29.

@@ -1,0 +1,122 @@
+---
+title: "createPayment"
+sidebarTitle: "Payer depuis votre backend (createPayment)"
+description: "Remplacez-le pour créer le paiement sur votre propre backend."
+---
+
+`createPayment` est le contrôleur que vous remplacez lorsque vous voulez créer le paiement sur votre propre backend au lieu de laisser le SDK le faire. Le SDK remet le jeton à usage unique à votre gestionnaire et attend que vous signaliez que le paiement a été créé.
+
+## Comportement {#behavior}
+
+Si vous ne remplacez pas ce contrôleur, le SDK crée le paiement automatiquement après la tokenisation, gère le 3DS si nécessaire et remet le statut final à `onStatus`.
+
+Lorsque vous le remplacez, le SDK remet le jeton à votre gestionnaire et attend la résolution de la Promise/Task renvoyée avant de continuer. Sur Web, le SDK ne définit aucun délai d'expiration pour votre gestionnaire. Réglez la Promise sur chaque chemin, y compris en cas d'échec réseau, sinon la transaction reste en cours. Résolvez la Promise/Task une fois que votre backend a créé le paiement en appelant l'[API Create Payment](https://docs.y.uno/fr/reference/payments/create-payment) (`POST /v1/payments`) ; le SDK interroge alors le statut du paiement, gère le 3DS si nécessaire et invoque `onStatus`.
+
+Sur Web, envoyez `token.token` comme jeton à usage unique et `token.checkout_session` comme session de paiement. Après un refus de carte réessayable, le SDK déplace le formulaire vers une nouvelle session de paiement, la session de votre configuration de transaction peut donc être périmée. Si vous définissez [`autoContinuePayment: false`](/fr/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment), le SDK s'arrête une fois que votre gestionnaire a résolu. Il n'effectue aucune interrogation du statut ni aucun 3DS, n'appelle pas `onStatus` et marque la session de paiement comme terminée, de sorte qu'un `start()` ou un `submit()` ultérieur sur celle-ci lève une exception. Le bouton PayPal ignore l'indicateur et continue toujours.
+
+Si la Promise/Task est rejetée, le SDK arrête le flux. Sur Web, `onStatus` se déclenche alors avec `status: "INTERNAL_ERROR"` et `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"`. `showLoading` émet `isLoading: false` et la vue est fermée à ce moment-là. Il vous revient d'afficher l'erreur à votre utilisateur. Sur React Native, le résultat suit le SDK natif sous-jacent : sur Android, `onStatus` reçoit `INTERNAL_ERROR` avec `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"` et votre message d'erreur dans `message.reason` ; sur iOS, le flux se ferme sans statut.
+
+Sur iOS, vous pouvez créer vous-même le paiement pour certains moyens de paiement seulement. Appelez `SdkPayments.defaultCreatePayment(token:)` depuis votre remplacement pour retomber sur la création de paiement propre au SDK, qui nécessite une session créée avec `workflow: "SDK_SEAMLESS"` :
+
+```swift
+func createPayment(token: [String: Any]) async throws {
+    guard createsPaymentsOnBackend else {
+        try await SdkPayments.defaultCreatePayment(token: token)
+        return
+    }
+    try await myBackend.createPayment(token: token)
+}
+```
+
+Sur React Native, renvoyez `SdkPayments.defaultCreatePayment(token)` depuis votre remplacement. Il se résout une fois que le SDK a créé le paiement, avec la même exigence `workflow: "SDK_SEAMLESS"` :
+
+```tsx
+createPayment: async (token) => {
+  if (!createsPaymentsOnBackend) {
+    return SdkPayments.defaultCreatePayment(token);
+  }
+  await myBackend.createPayment(token);
+},
+```
+
+Dans un flux d'inscription, ce contrôleur n'est pas invoqué avec des données de paiement et le remplacer n'a aucun effet. Sur Web, la configuration d'inscription n'accepte pas `createPayment`. TypeScript le rejette et JavaScript l'ignore.
+
+<Warning>
+Faites correspondre le `workflow` de la session de paiement à cette décision. Les sessions créées avec le workflow par défaut (`SDK_CHECKOUT`) exigent ce remplacement, car le backend rejette la création de paiement provenant du SDK. Si vous ne remplacez pas `createPayment`, créez la session avec `workflow: "SDK_SEAMLESS"`. Le champ se trouve dans le [corps de `POST /v1/checkout/sessions`](https://docs.y.uno/fr/reference/checkout-sessions/create-checkout-session#body-workflow), et non dans `TransactionConfig`.
+</Warning>
+
+Dans un [paiement fractionné](/fr/docs/yuno-sdk/features/split-payment), le jeton est un jeton composite. Envoyez-le à `POST /v2/payments` avec `workflow: "SDK_CHECKOUT"`, car `POST /v1/payments` le rejette.
+
+## Signature {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  createPayment: async (token) => {
+    await myBackend.pay({
+      token: token.token,
+      checkout_session: token.checkout_session,
+    })
+  },
+})
+```
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func createPayment(token: [String: Any]) async throws
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+suspend fun createPayment(token: Map<String, Any>)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+createPayment?(token: OneTimeToken): Promise<void>
+```
+
+Résolvez la Promise une fois que votre backend a créé le paiement ; rejetez-la pour arrêter le flux. Sur Android, le SDK natif cesse d'attendre après 60 secondes et signale `INTERNAL_ERROR` avec `message.code: "OperationTimeout"`.
+
+  </Tab>
+</Tabs>
+
+<Tip>
+Votre appel backend doit suivre la [référence de l'API Create Payment](https://docs.y.uno/fr/reference/payments/create-payment), y compris ses en-têtes obligatoires.
+</Tip>
+
+## OneTimeToken {#onetimetoken}
+
+`OneTimeToken` est un dictionnaire/map contenant la valeur du jeton ainsi que des métadonnées associées.
+
+| Plateforme | Type |
+|---|---|
+| Web | `CreatePaymentTokenInformation`. Les champs de `OneTimeToken` (`token`, `type`, `vaulted_token`, `vault_on_success`, `customer`, `card_data`, `bank_transfer`) plus `checkout_session`, ainsi que `recognitionToken` et `quote` lorsqu'ils sont présents. |
+| iOS | `[String: Any]` |
+| Android | `Map<String, Any>` |
+| React Native | `OneTimeToken` (`Record<string, unknown>`), avec les clés du jeton natif de la plateforme |
+
+Voir [`OneTimeToken`](/fr/docs/yuno-sdk/reference/objects-you-receive#one-time-token) pour la référence complète.
+
+## Threading {#threading}
+
+Sur iOS et Android, `createPayment` est invoqué sur le thread principal. Vous pouvez mettre à jour l'interface directement depuis ce gestionnaire. Mais gardez à l'esprit que tout appel backend que vous effectuez doit avoir lieu hors du thread principal. Sur React Native, il s'exécute sur le thread JavaScript, et le SDK natif attend la Promise renvoyée.
+
+## Connexe {#related}
+
+- [Transactions](/fr/docs/basic-concepts/transactions). Comment un paiement circule dans Yuno.
+- [Valeurs des statuts de paiement](https://docs.y.uno/fr/reference/payments/status-and-response-codes/payment). Référence des statuts et sous-statuts.
+- [`OneTimeToken`](/fr/docs/yuno-sdk/reference/objects-you-receive#one-time-token). La référence de l'objet jeton.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Invoqué après que le SDK a interrogé le statut du paiement.

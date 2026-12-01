@@ -1,0 +1,162 @@
+---
+title: "Currency Conversion"
+description: "Règle les paiements en convertissant les devises du commerçant et du titulaire de la carte grâce à des prestataires de taux de change configurables"
+---
+
+## Qu'est-ce que la conversion de devise {#what-is-currency-conversion}
+
+Le service de conversion de devise de Yuno vous permet de régler les paiements à la fois dans votre devise et dans celle de votre client. La conversion de devise consiste à convertir une devise en une autre. Elle utilise des taux de change pour déterminer le montant équivalent dans la devise cible.
+
+### Avantages {#benefits}
+
+* **Portée mondiale et confort du client** : acceptez et réglez des paiements dans plusieurs devises pour que les clients paient dans la devise de leur choix.
+* **Optimisation des coûts et des revenus** : réduisez les coûts de transaction et profitez de taux de change avantageux.
+
+### Cas d'usage courants {#common-use-cases}
+
+* **Commerce transfrontalier** : e-commerce, transferts d'argent et entreprises de voyage et d'hôtellerie qui doivent facturer ou verser des fonds dans la devise locale d'un client.
+* **Plateformes d'investissement** : fintechs qui négocient des actions, des obligations ou des cryptomonnaies étrangères dans différentes devises.
+
+## Implémentation {#implementation}
+
+Yuno connecte différents prestataires de conversion de devise, vous n'avez donc pas à vous soucier des différences entre chaque intégration. L'implémentation du service dépend du prestataire de conversion de devise avec lequel vous choisissez de travailler.
+
+### Concepts clés {#key-concepts}
+
+* **Taux de change** : le taux auquel une devise peut être échangée contre une autre. Il peut s'agir d'un taux fixe ou d'un taux flottant qui varie selon les conditions du marché.
+* **Devise de base** : la devise que vous convertissez.
+* **Devise du titulaire de la carte** : la devise vers laquelle vous convertissez.
+* **Marge de conversion** : la différence entre les taux d'achat et de vente, qui représente la marge de profit de l'entité fournissant le service de conversion.
+* **Conversion en temps réel** : utilisation de taux de change à jour pour effectuer les conversions au moment exact de la transaction.
+
+### Implémentation de l'API {#api-implementation}
+
+Pour utiliser le service de conversion de devise, deux implémentations d'API sont disponibles.
+
+#### Service de taux du prestataire {#providers-rate-service}
+
+Le commerçant peut utiliser le service de conversion de devise d'un prestataire externe et envoyer les informations correspondantes directement dans le paiement chez Yuno. Pour cela, contactez votre technical account manager afin de vous assurer que les informations sont correctement configurées.
+
+Exemple :
+
+```json
+ "amount": {
+        "currency": "COP",
+        "value": 5000, 
+        "currency_conversion": {
+            "provider_currency_conversion_id": "AAA01SADOIAJSDLAKSJM",
+            "cardholder_currency": "ARS",
+            "cardholder_amount": 1146.55    
+        }
+    }
+```
+
+#### Service de taux de Yuno {#yunos-rate-service}
+
+Le commerçant peut aussi utiliser directement le [service de conversion de devise de Yuno](/fr/reference/conversion-rate/currency-conversion), qui obtient les informations auprès du prestataire de son choix, puis envoyer dans la création du paiement l'identifiant de la requête de taux de conversion et les données de montant correspondantes. Si vous utilisez ce service, vous devez aussi envoyer l'identifiant obtenu dans la requête de paiement afin que nous puissions lier les informations. Exemple :
+
+```json Rate service
+{
+  "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+  "amount": {
+    "currency_conversion": {
+      "cardholder_currency": "USD",
+      "provider_data": {
+        "id": "CIBC"
+      }
+    },
+    "value": 10000,
+    "currency": "COP"
+  }
+}
+```
+
+```json Payment
+    "amount": {
+        "currency": "COP",
+        "value": 5000, 
+        "currency_conversion": {
+            "id": "62fdcd6c-50ea-4640-985b-5656010fe5fD",
+            "cardholder_currency": "ARS",
+            "cardholder_amount": 1146.55    
+        }
+    },
+```
+
+Pour l'utiliser, **contactez votre technical account manager** afin de vous assurer que les informations sont correctement configurées.
+
+## Paramètres de la requête {#request-parameters}
+
+Les champs suivants sont envoyés dans `amount.currency_conversion` sur `POST /v1/payments`.
+
+<div className="code-nowrap-table dense-table">
+
+| Champ | Type | Obligatoire | Description |
+| --- | --- | --- | --- |
+| `cardholder_currency` | `string` | Oui | Devise dans laquelle le titulaire de la carte est facturé. Code ISO 4217 alpha-3. Doit être différente de `amount.currency`. |
+| `cardholder_amount` | `decimal` | Oui | Montant total facturé au titulaire de la carte dans `cardholder_currency`. Plage : `0.0001` à `9,999,999,999`. |
+| `cardholder_accepted` | `boolean` | Oui | Consentement explicite du titulaire de la carte à l'offre DCC. `true` = accepté (facturation dans `cardholder_currency`). `false` = refusé (le paiement se poursuit dans la devise du commerçant). |
+| `rate` | `decimal` | Oui | Taux de change appliqué (marge incluse). Doit être `> 0`. |
+| `rate_margin_percentage` | `decimal` | Oui | Marge ajoutée au taux de gros, exprimée en pourcentage. Plage : `0` à `100`. |
+| `rate_source` | `string` | Conditionnel | Référence de gros utilisée pour le devis. Obligatoire lorsque `rate_margin_percentage > 0`. Texte libre, 50 caractères maximum. Exemples : `ECB`, `REUTERS`, `BLOOMBERG`, `PROVIDER_INTERNAL`. |
+| `provider` | `string` (enum) | Oui | Prestataire DCC qui a émis le devis. Voir [Provider values](#provider-values). |
+| `description` | `string` | Facultatif | Texte d'information présenté tel quel au titulaire de la carte au point de vente. Stocké sans modification pour l'audit. 4096 caractères maximum. |
+| `created_at` | `string` (ISO 8601) | Oui | Horodatage de l'émission du devis par le prestataire DCC. Doit être `≤ now()`. |
+| `expires_at` | `string` (ISO 8601) | Facultatif | Horodatage d'expiration du devis. Doit être `> created_at`. Le paiement est rejeté si `expires_at < now()` au moment de la validation. |
+
+</div>
+
+### Provider values {#provider-values}
+
+`provider` accepte l'une des valeurs suivantes :
+
+<div className="code-nowrap-table dense-table">
+
+| Valeur | Prestataire DCC | Marché typique |
+| --- | --- | --- |
+| `FEXCO` | Fexco Merchant Services | Universel : plus grand prestataire DCC, pris en charge nativement par MPGS |
+| `GLOBAL_BLUE` | Global Blue | Commerce de détail, achats détaxés, tourisme |
+| `PLANET` | Planet Payment | Commerce de détail, hôtellerie, tourisme |
+| `EURONET` | Euronet / Pure Commerce | DCC aux distributeurs automatiques, Amérique latine, APAC |
+| `CURRENCYFAIR` | Currencyfair | E-commerce, numérique |
+| `EUROPEAN_PAYMENT_SERVICES` | European Payment Services (EPS) | Régional UE |
+| `OTHER` | Tout prestataire non listé ci-dessus | Prestataires de longue traîne ou de marchés émergents |
+
+</div>
+
+### Règles de validation {#validation-rules}
+
+* Tous les champs obligatoires doivent être présents.
+* `provider` doit correspondre exactement à l'une des valeurs enum autorisées.
+* `cardholder_currency` doit être un code ISO 4217 alpha-3 valide et doit être différente de `amount.currency`.
+* `created_at` et `expires_at` doivent être des horodatages ISO 8601 valides.
+* `expires_at`, lorsqu'il est fourni, doit être strictement supérieur à `created_at`.
+* `rate_source` est obligatoire dès que `rate_margin_percentage > 0`.
+* Un paiement avec une [promotion Yuno](/fr/docs/payment-features/promotions) ne peut pas comporter de conversion de devise : Yuno le rejette avec `422 PROMOTION_CONTEXT_MISMATCH`. Une promotion est calculée dans la devise propre du paiement, envoyez donc le paiement sans la conversion.
+
+### Exemple de requête {#request-example}
+
+```json
+POST /v1/payments
+
+{
+  "account_id": "4b8f9c10-5c6a-4b2d-9b7e-2c8d3a1b4f55",
+  "merchant_order_id": "order-2026-04-24-0001",
+  "amount": {
+    "value": 1000.00,
+    "currency": "USD",
+    "currency_conversion": {
+      "cardholder_currency": "QAR",
+      "cardholder_amount": 3640.00,
+      "cardholder_accepted": true,
+      "rate": 3.6400,
+      "rate_margin_percentage": 3.75,
+      "rate_source": "ECB",
+      "provider": "FEXCO",
+      "description": "You have chosen to pay in QAR. Amount: 3640.00 QAR. Rate: 3.6400.",
+      "created_at": "2026-04-24T14:30:00Z",
+      "expires_at": "2026-04-24T15:30:00Z"
+    }
+  }
+}
+```

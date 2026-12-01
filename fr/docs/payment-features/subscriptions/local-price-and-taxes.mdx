@@ -1,0 +1,102 @@
+---
+title: "Prix local et taxes (Stripe Billing)"
+description: "Débitez le premier paiement d'un abonnement Stripe Billing dans la devise du client et avec la taxe de son adresse, sur un lien de paiement hébergé ou avec le Lite SDK"
+---
+
+Avec [Stripe Billing](/fr/docs/payment-features/subscriptions/stripe-billing) comme système d'abonnement, Yuno peut afficher le prix dans la devise locale du client et ajouter la taxe de son adresse avant le premier paiement. Quand le paiement est approuvé, Yuno crée l'abonnement dans Stripe avec cette taxe sur sa première facture. Les renouvellements sont facturés par Stripe dans la devise de vos prix et débités par Yuno.
+
+Vous choisissez comment le client paie :
+
+- **Lien de paiement hébergé :** Yuno héberge toute la page. Vous créez seulement le lien.
+- **Lite SDK :** vous affichez le checkout dans votre page et vous demandez le devis de taxe depuis votre backend.
+
+<Warning>
+**Activé par organisation**
+
+Le prix local (devis de change) et la collecte des taxes sont désactivés par défaut. Demandez à votre Technical Account Manager ou à votre Key Account Manager de les activer, d'abord dans le sandbox puis en production. Votre compte a aussi besoin de l'[onboarding Stripe Billing](/fr/docs/payment-features/subscriptions/stripe-billing#prerequisites) avec Stripe Tax actif dans votre compte Stripe.
+</Warning>
+
+## Fonctionnement {#how-it-works}
+
+1. **Vous créez le lien ou la session de paiement** avec `external_subscription` : le client Stripe et les prix à vendre. Yuno ne crée encore rien dans Stripe.
+2. **Le client voit le prix local.** Quand le pays du client a un taux publié, la page s'ouvre dans la devise locale avec le taux, et le client peut passer à la devise du prix et revenir. Seuls les prix en USD sont convertis.
+3. **Le client indique l'adresse de facturation.** Le pays est toujours demandé. Le code postal est demandé pour les États-Unis et le Canada. Une entreprise peut ajouter son nom et son numéro fiscal pour obtenir le traitement professionnel (par exemple, l'autoliquidation dans l'UE).
+4. **Yuno calcule le devis de taxe** avec Stripe Tax chaque fois que le pays, le code postal ou le numéro fiscal change, et affiche le total. Un devis de taxe est valable 30 minutes ; passé ce délai, la page demande un nouveau devis avant de débiter.
+5. **Le client paie le total devisé,** dans la devise sélectionnée, via votre routage.
+6. **Yuno crée l'abonnement dans Stripe :** le client, les prix, la carte comme moyen de paiement par défaut, et la première facture marquée payée avec la taxe devisée. Un paiement refusé ne crée rien dans Stripe.
+
+## Avant de commencer {#before-you-start}
+
+- **Des prix en USD** si vous utilisez le prix local : les devis de change ne convertissent qu'à partir de l'USD.
+- **Des enregistrements Stripe Tax** là où vous collectez la taxe. Sans enregistrement, Stripe répond qu'aucune taxe ne s'applique. Pour facturer la TVA aux consommateurs de l'UE, Stripe exige un enregistrement OSS.
+- **Un client Yuno** pour l'acheteur (`customer_payer.id`) : Yuno utilise son pays pour choisir la devise locale.
+
+## Option 1 : lien de paiement hébergé {#option-1-hosted-payment-link}
+
+Créez le lien avec `local_pricing`, `tax_collection` et `external_subscription`. Consultez [Créer un lien de paiement](/fr/reference/payment-links/create-payment-link).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "description": "Pro plan, monthly",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 29 },
+  "payment_method_types": ["CARD"],
+  "one_time_use": true,
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "local_pricing": true,
+  "tax_collection": true,
+  "external_subscription": {
+    "provider": "STRIPE_BILLING",
+    "customer_id": "cus_RplXYZ",
+    "items": [{ "price": "price_1QwAbc", "quantity": 1 }]
+  }
+}
+```
+
+- `amount.value` doit être le sous-total des prix, dans leur devise (prix multiplié par la quantité, additionnés). Sinon, le lien s'ouvre mais le paiement est refusé avec `TAX_QUOTE_INVALID` quand le client paie.
+- La devise locale vient du pays du client, puis du pays de son adresse de facturation. Sans pays, le lien s'ouvre dans la devise du prix.
+- `local_pricing` et `tax_collection` sont indépendants : vous pouvez utiliser l'un sans l'autre.
+- Un lien qui collecte des taxes n'applique jamais de [promotion](/fr/docs/payment-features/promotions).
+
+Envoyez le `checkout_url` de la réponse au client. Les erreurs que la page peut afficher sont listées dans [Erreurs du checkout hébergé](/fr/reference/payment-links/hosted-checkout-errors).
+
+## Option 2 : Lite SDK {#option-2-lite-sdk}
+
+1. **Créez la session de paiement** avec `tax_collection: true` et `external_subscription` (`customer_id` et `items`). Consultez [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session).
+2. **Démarrez le checkout avec `onBillingAddressChanged`.** Le SDK l'appelle quand la facturation change ; votre backend calcule la taxe avec [Créer un devis de taxe](/fr/reference/taxes/create-tax-quote) et vous renvoyez le total. Consultez [Checkouts avec taxes](/fr/docs/sdks/lite-web/payment#checkouts-with-taxes).
+3. **Créez le paiement** dans `createPayment` avec le total devisé comme `amount`, `vault_on_success: true`, `customer_payer.id`, `external_subscription.customer_id`, et une entrée par ligne du devis dans `additional_data.order.taxes`, chacune avec `source: YUNO_TAX_QUOTE` et le dernier `tax_quote_id`. Consultez [Créer un paiement](/fr/reference/payments/create-payment).
+
+Chaque entrée de taxe copie une ligne du devis, avec le `taxable_amount` de la ligne comme `tax_base` :
+
+```json
+"additional_data": {
+  "order": {
+    "taxes": [
+      {
+        "type": "SALES_TAX",
+        "tax_base": 12.00,
+        "value": 1.07,
+        "percentage": 8.875,
+        "source": "YUNO_TAX_QUOTE",
+        "tax_quote_id": "txq_2a8a493dcc5c4230b4cf8d9359fd200a"
+      }
+    ]
+  }
+}
+```
+
+Pour afficher un prix local dans votre propre page, demandez-le avec [Créer un devis de change](/fr/reference/fx-rates/create-fx-quote) et débitez le montant local avant l'expiration du devis.
+
+## Tester dans le sandbox {#testing-in-sandbox}
+
+- Utilisez votre compte de test Stripe avec Stripe Tax actif et au moins un enregistrement, par exemple New York : un acheteur avec le code postal `10001` obtient une taxe de vente de 8,875 %.
+- Un acheteur d'un pays sans enregistrement obtient `NO_TAX`.
+- Vérifiez le résultat dans Stripe : un nouvel abonnement dans la devise du prix et sa première facture payée, avec la taxe.
+
+## Bon à savoir {#good-to-know}
+
+- **Les devis expirent.** Le devis de taxe dure 30 minutes et le devis de change jusqu'à son `expires_at`. Un devis expiré n'est jamais débité : la page demande un nouveau devis et le client confirme le nouveau total.
+- **Les renouvellements sont dans la devise du prix.** Le prix local ne s'applique qu'au premier paiement.
+- **Remboursements.** Le remboursement du premier paiement ajoute un avoir à sa facture dans Stripe. L'abonnement reste actif : annulez-le dans Stripe si le client ne doit plus être débité.
+- **Numéros fiscaux.** Le numéro fiscal que le client indique est enregistré sur le client Stripe, donc les factures suivantes conservent le traitement professionnel.

@@ -1,0 +1,287 @@
+---
+title: "Promotions sur les plans d'abonnement"
+description: "Associez une remise à un plan pour un nombre défini de prélèvements et appliquez-la à ses abonnements, sans créer de nouveau plan ni modifier le montant de chaque abonnement"
+---
+
+Une promotion sur un plan est une remise limitée dans le temps, appliquée en plus du prix du plan. Par exemple, « 50 % de remise sur les 3 premiers mois » vous permet de proposer un prix de lancement sans créer de nouveau plan, ni modifier le montant de chaque abonnement avec un PATCH. Le plan conserve son prix complet. Un abonnement qui a la promotion reçoit la remise sur ses prochains prélèvements, et repaie le prix complet une fois les cycles de la promotion épuisés.
+
+<Note>
+**Où elle est disponible**
+
+Les promotions d'abonnement ne fonctionnent que dans la région US. Les promotions sont activées par organisation. Tant que votre organisation ne les a pas activées, associer ou appliquer une promotion renvoie `422 PROMOTION_NOT_APPLICABLE` avec la raison `PROMOTIONS_NOT_ENABLED`. Demandez à votre Technical Account Manager ou Key Account Manager de les activer.
+</Note>
+
+## Fonctionnement {#how-it-works}
+
+1. **Associez la promotion à un plan.** Appelez [Associer une promotion à un plan](/fr/reference/plans/attach-plan-promotion) avec le `promotion_id` et `cycles`, le nombre de prélèvements que la remise couvre. Une promotion peut être associée à plusieurs plans, chacun avec ses propres `cycles`.
+2. **Appliquez-la à un abonnement.** Envoyez `promotion` lorsque vous [créez l'abonnement](/fr/reference/subscriptions/create-subscription), ou [mettez-le à jour](/fr/reference/subscriptions/update-subscription) plus tard. Vous pouvez appliquer par `id`, ou par `code` pour les codes promo. La remise prend effet à partir du prochain prélèvement.
+3. **Chaque prélèvement reçoit la remise.** Après `cycles` prélèvements comptabilisés, la promotion passe à `COMPLETED` et l'abonnement est prélevé au prix complet.
+
+<Note>
+**L'abonnement garde sa propre copie**
+
+Lorsque vous appliquez une promotion, l'abonnement en stocke une copie : l'ID de la promotion, la remise, le nombre de cycles et le comportement en cas de suspension. La copie n'est jamais modifiée. Retirer la promotion du plan, la désactiver ou la laisser expirer ne change pas les abonnements qui en ont déjà une copie.
+</Note>
+
+## Exemple : 20 % de remise pendant 3 mois {#example-20-off-for-3-months}
+
+Une salle de sport vend un plan mensuel à USD 100.00. Elle associe la promotion « Welcome 20% x3 » au plan avec `cycles` défini sur 3, et l'applique à un abonnement :
+
+| Prélèvement | Prix complet | Remise | Net prélevé | Compteur |
+| :----- | :--------- | :------- | :---------- | :---- |
+| Cycle 1 | USD 100.00 | USD 20.00 | USD 80.00 | 1 sur 3 |
+| Cycle 2 | USD 100.00 | USD 20.00 | USD 80.00 | 2 sur 3 |
+| Cycle 3 | USD 100.00 | USD 20.00 | USD 80.00 | 3 sur 3, la promotion passe à `COMPLETED` |
+| Cycle 4 | USD 100.00 | aucune | USD 100.00 | Prix complet |
+
+Chaque prélèvement remisé contient le prix complet dans `amount`, la remise dans `discount_amount` et une ligne de remise `SUBSCRIPTION_PROMOTION`. Yuno ajoute la ligne ; vous ne l'envoyez pas. Le client paie le montant net. Voici le prélèvement du cycle 2 :
+
+```json Cycle 2 charge
+{
+  "amount": { "currency": "USD", "value": 100.00 },
+  "discount_amount": 20.00,
+  "additional_data": {
+    "order": {
+      "discounts": [
+        {
+          "type": "SUBSCRIPTION_PROMOTION",
+          "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+          "name": "Welcome 20% x3",
+          "unit_amount": 20.00
+        }
+      ]
+    }
+  }
+}
+```
+
+## Associer une promotion à un plan {#attach-a-promotion-to-a-plan}
+
+L'association rend la promotion disponible pour les abonnements de ce plan. La requête prend :
+
+* `promotion_id` : l'ID d'une promotion existante.
+* `cycles` : le nombre de prélèvements que la remise couvre. Au moins 1.
+* `on_pause` (facultatif) : `KEEP` (par défaut) ou `END`. Il détermine l'effet d'une suspension sur la promotion. Voir [Suspension, annulation et réactivation](#pause-cancellation-and-reactivation).
+
+L'association n'est pas modifiable. Pour changer `cycles`, supprimez l'association avec [Retirer une promotion d'un plan](/fr/reference/plans/remove-plan-promotion) et associez-la de nouveau. Supprimer une association ne change pas les abonnements qui ont déjà la promotion.
+
+[Récupérer un plan](/fr/reference/plans/retrieve-plan) renvoie les promotions associées dans une liste `promotions`. Chaque entrée a un `status` valant `ENABLED` ou `DISABLED`, lu depuis le moteur de promotions. Si le moteur ne répond pas, le `status` de l'entrée vaut `UNKNOWN`.
+
+L'association échoue lorsque la promotion n'existe pas, a expiré, ou est déjà associée au plan. Voir [Codes d'erreur des promotions d'abonnement](/fr/reference/subscriptions/subscription-promotion-error-codes).
+
+## Appliquer une promotion à un abonnement {#apply-a-promotion-to-a-subscription}
+
+Appliquez une promotion lorsque vous créez un abonnement, ou plus tard avec une mise à jour. Les deux prennent un objet `promotion` avec un `id` ou un `code` :
+
+```json Apply by ID
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+```json Apply by code
+{ "promotion": { "code": "WELCOME50" } }
+```
+
+L'abonnement doit remplir ces conditions :
+
+* Il est `ACTIVE` ou `TRIALING`. Sinon la requête renvoie `409 SUBSCRIPTION_STATUS_NOT_ELIGIBLE`.
+* Il est sur un plan. Sinon la requête renvoie `422 PROMOTION_NOT_APPLICABLE` avec la raison `SUBSCRIPTION_NOT_ON_A_PLAN`.
+* Le plan a la promotion associée. Sinon la requête renvoie `422 PROMOTION_NOT_ATTACHED_TO_PLAN`.
+* L'abonnement n'a pas `frequency.execution` défini sur `MERCHANT`. Les abonnements avec ce réglage, ce qui couvre les abonnements gérés par un prestataire comme Pix Automático, sont rejetés avec `422 PROMOTION_NOT_APPLICABLE` et la raison `EXECUTION_TYPE_NOT_SUPPORTED`.
+
+Les conditions de la promotion (pays, devise et montant, type de moyen de paiement, BIN et type de la carte stockée) sont vérifiées une seule fois, lorsque vous appliquez la promotion. Elles ne sont pas revérifiées lors des renouvellements. Une promotion qui ne les remplit pas renvoie `422 PROMOTION_NOT_APPLICABLE` avec la raison `CONDITIONS_NOT_MET`. Une remise de montant fixe a besoin d'un montant dans la devise de l'abonnement, sinon la requête renvoie la raison `CURRENCY_MISMATCH`.
+
+La première fois qu'une promotion est appliquée à un abonnement, elle consomme l'une des utilisations de la promotion. L'appliquer de nouveau au même abonnement n'en consomme pas une autre. Lorsqu'il ne reste plus d'utilisations, l'application échoue avec la raison `USAGE_LIMIT_REACHED`.
+
+Une requête qui applique une promotion ne contient rien d'autre. Combinée avec `plan_change`, elle répond `400 INVALID_PARAMETERS`. Combinée avec tout autre champ comme `name` ou `metadata`, elle répond `400 BAD_REQUEST`. Dans les deux cas, rien n'est modifié. Envoyez les autres modifications dans une requête séparée.
+
+Une application réussie renvoie l'abonnement avec un objet `promotion`. Voir [L'objet promotion d'abonnement](/fr/reference/subscriptions/the-subscription-promotion-object).
+
+### Appliquer de nouveau remplace la promotion en cours {#applying-again-replaces-the-current-promotion}
+
+Si une promotion est déjà active, en appliquer une autre (ou la même de nouveau) termine la copie en cours avec `end_reason` `REPLACED`. La nouvelle copie démarre avec 0 cycle utilisé. C'est ainsi que vous accordez plus de prélèvements remisés à un abonnement. Par exemple, un abonnement sur un plan à USD 100.00 a « Welcome 20% x3 » appliquée. Les cycles 1 et 2 sont prélevés à USD 80.00 chacun. La promotion est appliquée de nouveau après le prélèvement du cycle 2. La nouvelle copie démarre à 0 cycle utilisé, donc le compteur repart :
+
+| Prélèvement | Net prélevé | Compteur |
+| :----- | :---------- | :---- |
+| Cycle 1 | USD 80.00 | 1 sur 3, première copie |
+| Cycle 2 | USD 80.00 | 2 sur 3, première copie, puis `REPLACED` |
+| Cycle 3 | USD 80.00 | 1 sur 3, nouvelle copie |
+| Cycle 4 | USD 80.00 | 2 sur 3, nouvelle copie |
+| Cycle 5 | USD 80.00 | 3 sur 3, nouvelle copie, `COMPLETED` |
+| Cycle 6 | USD 100.00 | Prix complet |
+
+Une fois qu'une promotion est `COMPLETED` ou `ENDED`, vous pouvez appliquer la même promotion ou une autre. La nouvelle copie démarre à 0.
+
+## Ce que contient chaque prélèvement {#what-each-charge-carries}
+
+Tant que les cycles comptabilisés sont inférieurs à `cycles`, chaque renouvellement prélève le prix du plan moins la remise. La remise est calculée pour chaque prélèvement et stockée, donc une nouvelle tentative du même prélèvement utilise le même montant. Les renouvellements ne sont pas devisés, ils ne contiennent donc pas de `quote_id` : Yuno ajoute la ligne `SUBSCRIPTION_PROMOTION` à partir de la copie de la promotion de l'abonnement.
+
+Un cycle compte pour `cycles` lorsque :
+
+* Le prélèvement est approuvé.
+* Le cycle est un cycle d'essai. Un cycle d'essai compte même s'il n'a pas de paiement.
+* Le cycle est un cycle à 100 % (voir ci-dessous).
+
+Un prélèvement refusé ne compte pas. Une nouvelle tentative approuvée compte une fois, avec le même montant remisé. Un résultat approuvé tardif compte à son arrivée.
+
+Une fois que les cycles comptabilisés atteignent `cycles`, la promotion passe à `COMPLETED`. Le prélèvement suivant, et les suivants, sont prélevés au prix complet, sans ligne de remise.
+
+Les renouvellements n'appellent pas le moteur de promotions. Une panne du moteur, ou une promotion désactivée, expirée ou retirée du plan, ne change pas la remise d'un renouvellement déjà en cours. Les renouvellements ne vérifient pas non plus si les promotions sont activées pour votre organisation.
+
+### Arrondi et types de montant {#rounding-and-amount-types}
+
+* Les pourcentages ont au plus 2 décimales, par exemple `12.5`.
+* Les montants fixes ont les décimales de la devise, par exemple `25.00`.
+* La remise est calculée avec des décimales exactes et arrondie à la demi-unité supérieure aux unités mineures de la devise (2 pour USD). Par exemple, 33 % de USD 19.99 font 6.5967, soit 6.60 après arrondi, donc le prélèvement est de USD 13.39.
+* Une remise fixe supérieure au prix ramène le prélèvement à 0. Le cycle est alors un cycle à 100 %.
+
+### Périodes d'essai {#trial-periods}
+
+Une promotion qui s'applique à une phase d'essai, ou à toute autre phase à $0, s'applique à cette même phase. La promotion existe sur l'abonnement dès sa création, à 0 des `cycles` utilisés, et le cycle d'essai compte comme le premier cycle promotionnel (1 sur `cycles`). Le cycle d'essai n'a aucune remise à soustraire : rien n'est prélevé.
+
+Par exemple, un plan à USD 100.00 avec un essai d'un mois et « 50% x3 » prélève USD 0.00 le mois 1 (1 sur 3), USD 50.00 les mois 2 et 3 (2 et 3 sur 3), et USD 100.00 à partir du mois 4. Avec « 50% x1 », le cycle d'essai est le seul cycle promotionnel : la promotion passe à `COMPLETED` après lui, et le mois 2 est prélevé à USD 100.00.
+
+Pour un plan avec phases, l'événement `subscription.cycle_executed` du cycle d'essai contient l'objet `promotion` avec `discount_amount` à 0.
+
+### Cycles à 100 % {#100-cycles}
+
+Si la remise couvre tout le prix, le cycle n'est pas prélevé. Il est marqué `EXECUTED` avec la raison `FULL_DISCOUNT`, il compte comme utilisé, et l'abonnement reçoit un webhook [`subscription.cycle_executed`](/fr/docs/webhooks/events). Par exemple, « Free first month » (100% x1) donne un premier cycle exécuté sans prélèvement qui compte pour 1 sur 1.
+
+### Plans avec plusieurs phases de prix {#plans-with-several-price-phases}
+
+Sur un plan avec plusieurs phases de prix, la remise s'applique au prix de chaque phase. Voir [Plans](/fr/docs/payment-features/subscriptions/plans) pour les phases.
+
+### Facturation à l'usage {#usage-based-billing}
+
+Sur un plan avec des frais d'usage (compteurs), une promotion ne remise que le prix du plan. Elle ne remise jamais l'usage. Voir [Facturation à l'usage](/fr/docs/payment-features/subscriptions/usage-based-billing).
+
+### Seule la promotion propre à l'abonnement s'applique {#only-the-subscriptions-own-promotion-applies}
+
+Un prélèvement d'abonnement n'utilise que la promotion propre à l'abonnement. Aucune autre promotion, automatique ou avec code, n'est ajoutée par-dessus. Le montant remisé est celui que calcule le service d'abonnements de Yuno.
+
+## Promotions automatiques {#automatic-promotions}
+
+Une promotion de type `AUTOMATIC` s'applique sans code. Lorsqu'une promotion `AUTOMATIC` est associée à un plan, elle s'applique une fois, à la création d'un abonnement sur ce plan. Les renouvellements ne l'évaluent plus, et les abonnements qui étaient déjà sur le plan ne la reçoivent pas.
+
+Si la requête qui crée l'abonnement envoie aussi une `promotion`, la plus grande remise l'emporte. Les deux promotions ne se cumulent pas.
+
+Si la promotion `AUTOMATIC` ne peut pas être appliquée à la création de l'abonnement, parce qu'elle est désactivée, expirée ou n'a plus d'utilisations, l'abonnement est créé sans elle, et la requête réussit quand même. Si le service de promotions ne répond pas, la création échoue avec `503` ou `504`, rien n'est créé, et la requête peut être relancée. Voir [Créer un abonnement](/fr/reference/subscriptions/create-subscription).
+
+Un abonnement créé avec `first_period_paid` défini sur `true` a sa première période payée en dehors de Yuno. Cette période ne compte pas pour la promotion : la remise s'applique donc dès le premier renouvellement, pour le nombre de cycles que la promotion autorise. Aucun événement `subscription.cycle_executed` n'est envoyé pour cette première période. `first_period_paid` nécessite un `subscription_agreement_id` et n'est pas accepté sur un plan qui commence par un essai (400 `BAD_REQUEST` dans les deux cas).
+
+<Warning>
+**Une promotion automatique de plan peut aussi remiser des paiements ponctuels**
+
+Une promotion `AUTOMATIC` associée à un plan peut aussi remiser les paiements ponctuels du compte, c'est-à-dire les paiements qui ne sont pas des prélèvements d'abonnement. Associer une promotion à un plan ne la limite pas aux abonnements. Les prélèvements d'abonnement n'utilisent toujours que la remise propre à l'abonnement, comme décrit plus haut. Pour le fonctionnement des promotions ponctuelles, voir [Promotions](/fr/docs/payment-features/promotions).
+</Warning>
+
+## Changements de plan {#plan-changes}
+
+Lorsque vous changez le plan d'un abonnement avec l'objet `plan_change` de [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), vous choisissez ce qu'il advient de la promotion active. Le choix comporte deux champs :
+
+* `promotion_behavior` : `KEEP` (par défaut) conserve la promotion, avec ses cycles restants, sur le nouveau plan. `END` la termine avec la raison `PLAN_CHANGE`. Le champ est ignoré lorsque l'abonnement n'a pas de promotion active.
+* `apply_new_plan_promotion` : `true` (par défaut) applique la promotion `AUTOMATIC` du nouveau plan, s'il en a une. La promotion actuelle se termine avec `PLAN_CHANGE`, et la promotion du nouveau plan démarre à 0. `false` laisse la promotion du nouveau plan non appliquée, et `promotion_behavior` décide du sort de la promotion actuelle.
+
+Le résultat dépend du moment où le changement prend effet :
+
+| Quand le changement prend effet | `effective` | `billing_cycle_behavior` | `promotion_behavior: KEEP` (par défaut) | `promotion_behavior: END` |
+| :--------------------------- | :---------- | :----------------------- | :----------------------------------- | :------------------------ |
+| Maintenant, même date | `IMMEDIATE` | `KEEP` (par défaut) | Le prochain prélèvement est le nouveau prix moins la remise. Un pourcentage est recalculé sur le nouveau prix. Un montant fixe reste identique. | Le prochain prélèvement est au prix complet. |
+| Maintenant, avec redémarrage du cycle | `IMMEDIATE` | `RESTART` | Le premier prélèvement sur le nouveau plan a la remise, et il compte. | Le premier prélèvement sur le nouveau plan est au prix complet. |
+| Au prochain cycle | `NEXT_BILLING_CYCLE` (par défaut) | Sans objet | La promotion passe à la date d'effet. | La promotion reste active jusqu'à la date d'effet et se termine à ce moment. |
+
+Par exemple, Basic à USD 10.00 passe à Pro à USD 20.00 au milieu d'un cycle. L'abonnement a « Welcome 20% x6 » avec 3 cycles déjà utilisés. Avec `KEEP`, les trois prochains prélèvements sont de USD 16.00 chacun (4 sur 6, 5 sur 6 et 6 sur 6), puis USD 20.00. Avec `END`, la promotion se termine au changement, et chaque prélèvement est de USD 20.00.
+
+Autres règles :
+
+* Un changement vers une autre fréquence de facturation, par exemple de mensuelle à annuelle, ne termine pas la promotion par défaut. Avec `KEEP`, les cycles restants se poursuivent sur les cycles de facturation du nouveau plan.
+* Une période d'essai du nouveau plan qui n'est pas ignorée compte dans les cycles restants.
+* Annuler un changement programmé annule aussi le choix de `promotion_behavior`.
+* Un plan dans une autre devise est rejeté avec `400`.
+
+Exemple : un abonnement Monthly avec « Welcome 20% » (1 cycle utilisé sur 3) passe à Plus à USD 150.00, qui a une promotion `AUTOMATIC` « Plus 30% » pour 2 cycles. Par défaut (`apply_new_plan_promotion: true`), l'abonnement paie USD 105.00 pour chacun de ces 2 cycles, puis USD 150.00. Avec `apply_new_plan_promotion: false` et `promotion_behavior: KEEP`, il paie USD 120.00 pour chacun de ces 2 cycles, puis USD 150.00.
+
+Changer un abonnement déjà sur un plan vers un autre plan avec [Changer le plan d'un abonnement](/fr/reference/subscriptions/change-subscription-plan) crée un nouvel abonnement et annule l'original. La promotion de l'original se termine avec la raison `CANCELED`, et elle n'est pas reportée. Le nouvel abonnement reçoit la promotion `AUTOMATIC` du nouveau plan, s'il en a une. Un abonnement qui n'est pas sur un plan est rattaché au plan sur place : rien n'est remplacé ni annulé, et aucune promotion automatique n'est ajoutée. Pour conserver la promotion actuelle d'un abonnement déjà sur un plan, utilisez plutôt un changement de plan avec `promotion_behavior` défini sur `KEEP`.
+
+## Suspension, annulation et réactivation {#pause-cancellation-and-reactivation}
+
+La valeur `on_pause` que vous avez choisie en associant la promotion détermine l'effet d'une suspension :
+
+| `on_pause` | Ce qui se passe lorsque l'abonnement est suspendu |
+| :--------- | :------------------------------------------- |
+| `KEEP` (par défaut) | La promotion reste active. Ses cycles restants reprennent lorsque l'abonnement reprend. |
+| `END` | La promotion se termine avec la raison `PAUSE`. Lorsque l'abonnement reprend, il est prélevé au prix complet. |
+
+Annuler un abonnement termine sa promotion avec la raison `CANCELED`. Réactiver l'abonnement ne relance pas la promotion.
+
+## Retirer une promotion d'un abonnement {#remove-a-promotion-from-a-subscription}
+
+Appelez [Retirer une promotion d'un abonnement](/fr/reference/subscriptions/remove-subscription-promotion) pour retirer la promotion active. La promotion se termine avec la raison `REMOVED`, et le prochain prélèvement est au prix complet. Si l'abonnement n'a pas de promotion active, la requête renvoie `409 SUBSCRIPTION_PROMOTION_NOT_ACTIVE`.
+
+## États d'une promotion {#promotion-states}
+
+Une promotion appliquée est `ACTIVE` jusqu'à épuisement de ses cycles, ce qui la fait passer à `COMPLETED`, ou jusqu'à sa fin anticipée, ce qui la fait passer à `ENDED`. Le champ `end_reason` indique pourquoi elle s'est terminée de façon anticipée :
+
+| `end_reason` | Quand cela se produit |
+| :----------- | :-------------- |
+| `REPLACED` | Une autre promotion, ou la même, est appliquée à l'abonnement. |
+| `REMOVED` | La promotion est retirée de l'abonnement. |
+| `PLAN_CHANGE` | Le plan change et la promotion se termine, avec `promotion_behavior: END` ou `apply_new_plan_promotion: true`. |
+| `PAUSE` | L'abonnement est suspendu et `on_pause` vaut `END`. |
+| `CANCELED` | L'abonnement est annulé. |
+
+| Événement | Effet sur la promotion active |
+| :---- | :----------------------------- |
+| Prélèvement approuvé, ou cycle d'essai | Un cycle compte. Lorsque le compteur atteint `cycles`, la promotion passe à `COMPLETED`. |
+| Prélèvement refusé | Rien. Le cycle ne compte pas. |
+| Nouvelle tentative approuvée | Le cycle compte une fois, avec le même montant remisé. |
+| Résultat approuvé tardif | Le cycle compte à l'arrivée du résultat. |
+| Promotion retirée du plan, désactivée ou expirée | Rien. La copie sur l'abonnement continue. |
+| Organisation désactivée | Aucune nouvelle promotion ne peut être appliquée. Les promotions en cours continuent. |
+
+## Webhooks {#webhooks}
+
+| Événement | Quand il est envoyé | Données de promotion |
+| :---- | :-------------- | :------------- |
+| `subscription.promotion_applied` | Une promotion est appliquée à un abonnement : à la création (une promotion que vous envoyez ou la promotion `AUTOMATIC` du plan), lorsqu'un lien de paiement crée l'abonnement, avec [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), y compris une nouvelle application qui remplace la promotion en cours, et lors d'un changement de plan avec `apply_new_plan_promotion`. Sélectionnez le déclencheur `PROMOTION_APPLIED` pour le recevoir. | `promotion`, l'[objet promotion d'abonnement](/fr/reference/subscriptions/the-subscription-promotion-object), dans `data` et dans `data.subscription`. |
+| `subscription.cycle_executed` | Un cycle d'un abonnement avec une promotion est prélevé ou exécuté, y compris un cycle à 100 %. Un prélèvement au prix complet sans promotion n'envoie pas cet événement. | `promotion` avec `id`, `discount_amount` et `cycles_remaining`. |
+
+Aucun événement n'est envoyé lorsqu'une promotion se termine. Pour connaître l'état d'une promotion, lisez l'abonnement. Pour la liste complète des événements, voir [Événements et déclencheurs](/fr/docs/webhooks/events).
+
+## Liens de paiement et checkout {#payment-links-and-checkout}
+
+Un abonnement créé à partir d'un lien de paiement peut porter une promotion sur son premier paiement. Dans le checkout et les liens de paiement, seules les promotions `AUTOMATIC` et la promotion que le commerçant définit sur le lien s'appliquent. L'acheteur ne peut pas saisir de code.
+
+La promotion est copiée sur l'abonnement lorsque le lien le crée, avant que l'acheteur ne paie. Les liens de paiement d'abonnement sont aujourd'hui à usage unique, enregistrent la carte, exigent un client identifié et n'acceptent que les cartes. Les promotions sur ces liens suivent les mêmes conditions.
+
+Pour associer une promotion à un lien, envoyez `promotion` dans l'objet `subscription` de [Créer un lien de paiement](/fr/reference/payment-links/create-payment-link), avec un `id` ou un `code`. Le commerçant la définit sur le lien, et l'acheteur n'a pas de champ de code.
+
+```json
+{ "subscription": { "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } } }
+```
+
+Une promotion envoyée par `code` est comptabilisée à la création du lien. Un code à usage unique ne peut donc pas être utilisé sur un second lien : ce lien répond `422 PROMOTION_NOT_APPLICABLE` avec la raison `USAGE_LIMIT_REACHED`, et aucun abonnement n'est créé. Un lien qui n'est jamais payé consomme quand même son code. Une promotion envoyée par `id`, et une promotion `AUTOMATIC`, sont comptabilisées à l'activation de l'abonnement, donc un lien non payé ne les consomme pas.
+
+Sur le premier paiement d'un lien, Yuno vérifie la promotion avant de prélever quoi que ce soit. Si la vérification ne peut pas aboutir, le paiement est refusé avec `422 PROMOTION_ENGINE_UNAVAILABLE`. Si le montant ou la promotion du paiement ne correspond pas au premier prélèvement de l'abonnement, il est refusé avec `422 PROMOTION_CONTEXT_MISMATCH`. Dans les deux cas, rien n'est prélevé.
+
+## Non pris en charge dans cette version {#not-supported-in-this-release}
+
+* Deux promotions sur le même abonnement en même temps. Appliquer une nouvelle promotion remplace la promotion en cours.
+* Le prorata. Un changement de plan n'est pas facturé proportionnellement au temps utilisé.
+* La programmation d'une promotion à une date future. Une promotion s'applique à partir du prochain prélèvement.
+* La modification d'une association ou de la copie sur un abonnement. Supprimez et associez de nouveau à la place.
+* Les abonnements créés avec un parcours en une seule étape, comme un paiement qui crée l'abonnement, par exemple Pix Automático.
+* La désactivation en une fois de toutes les promotions en cours pour un commerçant. Désactiver la fonctionnalité n'arrête que les nouvelles applications.
+* Les abonnements avec `frequency.execution` défini sur `MERCHANT`, ce qui couvre les abonnements gérés par un prestataire, comme Pix Automático.
+
+## Erreurs {#errors}
+
+Les codes d'erreur, leurs statuts HTTP et les raisons de `PROMOTION_NOT_APPLICABLE` sont listés dans [Codes d'erreur des promotions d'abonnement](/fr/reference/subscriptions/subscription-promotion-error-codes).
+
+## Voir aussi {#related}
+
+* [Plans](/fr/docs/payment-features/subscriptions/plans)
+* [Promotions](/fr/docs/payment-features/promotions) (promotions sur les paiements ponctuels)
+* [Associer une promotion à un plan](/fr/reference/plans/attach-plan-promotion)
+* [Retirer une promotion d'un plan](/fr/reference/plans/remove-plan-promotion)
+* [Retirer une promotion d'un abonnement](/fr/reference/subscriptions/remove-subscription-promotion)
+* [L'objet promotion d'abonnement](/fr/reference/subscriptions/the-subscription-promotion-object)

@@ -1,0 +1,364 @@
+---
+title: "Fingerprint de carte"
+description: "Utilisez les fingerprints de carte pour détecter et dédupliquer les inscriptions répétées d'une même carte sans stocker de données de carte."
+---
+
+Les fingerprints de carte sont un hachage cryptographique du PAN de la carte qui identifie de façon unique une carte de paiement précise. Yuno renvoie cette valeur sous la forme `fingerprint` sur l'[objet Payment Method](/fr/reference/payment-methods-direct-workflow/the-payment-method-object-api). Lorsque la même carte est inscrite plusieurs fois par le même client, Yuno crée des inscriptions distinctes avec des valeurs `vaulted_token` différentes, et le fingerprint vous aide à détecter les doublons.
+
+**Propriétés clés :**
+
+* **Reste identique** d'une inscription à l'autre pour la même carte
+* **Est unique** pour chaque numéro de carte distinct
+* **Protège la conformité PCI** en n'exposant pas le numéro de carte complet
+* **Permet la déduplication** sans stocker ni accéder aux données sensibles de la carte
+
+<Warning>
+  Vous ne pouvez pas vérifier les fingerprints avant que le client ne saisisse les informations de sa carte. Il s'agit d'une exigence de conformité PCI.
+</Warning>
+
+**Solution de contournement :** affichez les cartes déjà enregistrées avant le formulaire d'inscription afin que les clients voient ce qu'ils ont déjà enregistré.
+
+## Comment cela fonctionne {#how-it-works}
+
+### Même carte, plusieurs inscriptions {#same-card-multiple-enrollments}
+
+```json
+// First enrollment
+{
+  "vaulted_token": "b82b7682-def1-4d46-ad51-7da446b2966c",
+  "card_data": {
+    "fingerprint": "fp_abc123xyz789",
+    "iin": "41111111",
+    "lfd": "1111"
+  }
+}
+
+// Second enrollment of the SAME card
+{
+  "vaulted_token": "7ce53292-c402-4e3d-8ddd-a49268633294",  // Different token
+  "card_data": {
+    "fingerprint": "fp_abc123xyz789",  // Same fingerprint!
+    "iin": "41111111",
+    "lfd": "1111"
+  }
+}
+```
+
+### Cartes différentes {#different-cards}
+
+```json
+{
+  "vaulted_token": "...",
+  "card_data": {
+    "fingerprint": "fp_different456",  // Different fingerprint
+    "iin": "52222222",
+    "lfd": "2222"
+  }
+}
+```
+
+## Pourquoi des inscriptions en double se produisent {#why-duplicate-enrollments-occur}
+
+Pour éviter des problèmes opérationnels, Yuno n'empêche pas automatiquement les inscriptions en double d'une même carte. Lorsqu'un client inscrit plusieurs fois la même carte :
+
+* Chaque inscription crée un **nouveau `vaulted_token`**
+* **Aucune déduplication automatique** n'a lieu
+* Cela s'applique **même si** la date d'expiration ou les informations du titulaire de la carte changent
+
+Implémentez la déduplication de votre côté à l'aide des fingerprints.
+
+## Guide d'implémentation {#implementation-guide}
+
+### Étape 1 : récupérer les moyens de paiement existants {#step-1-retrieve-existing-payment-methods}
+
+Utilisez l'endpoint [Retrieve Enrolled Payment Methods](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) pour lister les cartes existantes du client.
+
+```bash
+GET /v1/customers/{customer_id}/payment-methods
+```
+
+**Réponse :**
+
+```json
+{
+  "payment_methods": [
+    {
+      "vaulted_token": "token_1",
+      "card_data": {
+        "fingerprint": "fp_abc123",
+        "iin": "41111111",
+        "lfd": "1111",
+        "brand": "VISA"
+      }
+    },
+    {
+      "vaulted_token": "token_2",
+      "card_data": {
+        "fingerprint": "fp_xyz789",
+        "iin": "52222222",
+        "lfd": "2222",
+        "brand": "MASTERCARD"
+      }
+    }
+  ]
+}
+```
+
+### Étape 2 : vérifier les doublons après l'inscription {#step-2-check-for-duplicates-after-enrollment}
+
+```javascript
+async function checkForDuplicates(customerId, newCardFingerprint) {
+  // Get existing payment methods
+  const existingMethods = await getCustomerPaymentMethods(customerId);
+  
+  // Extract fingerprints (filter out nulls)
+  const existingFingerprints = existingMethods
+    .map(method => method.card_data?.fingerprint)
+    .filter(Boolean);
+  
+  // Check for duplicates
+  const isDuplicate = existingFingerprints.includes(newCardFingerprint);
+  
+  if (isDuplicate) {
+    // Handle duplicate (see options below)
+    console.log('Duplicate card detected');
+  }
+  
+  return isDuplicate;
+}
+```
+
+### Étape 3 : gérer les doublons {#step-3-handle-duplicates}
+
+Vous avez plusieurs options lorsqu'un doublon est détecté :
+
+**Recommandé :** l'option A (empêcher l'inscription) pour la plupart des intégrations. N'utilisez B ou C que si votre produit autorise intentionnellement plusieurs copies enregistrées d'une même carte.
+
+#### Option A : empêcher l'inscription (recommandé pour la meilleure UX) {#option-a-prevent-enrollment-recommended-for-best-ux}
+
+```javascript
+// Before enrollment, fetch existing cards and display them
+// Show user: "You already have these cards saved:"
+// - VISA ending in 1111
+// - MASTERCARD ending in 2222
+//
+// This prevents the duplicate enrollment from happening
+```
+
+#### Option B : notifier après l'inscription {#option-b-notify-after-enrollment}
+
+```javascript
+enrollmentStatus: async ({ status, vaultedToken }) => {
+  if (status === 'ENROLLED' && vaultedToken) {
+    const newCard = await getPaymentMethodDetails(customerId, vaultedToken);
+    const isDuplicate = await checkForDuplicates(
+      customerId, 
+      newCard.card_data?.fingerprint
+    );
+    
+    if (isDuplicate) {
+      // Notify user
+      showNotification("This card was already saved. We've removed the duplicate.");
+      
+      // Optionally remove the duplicate
+      await unenrollPaymentMethod(customerId, vaultedToken);
+    } else {
+      showNotification("Card saved successfully!");
+    }
+  }
+}
+```
+
+#### Option C : conserver les deux inscriptions {#option-c-keep-both-enrollments}
+
+```javascript
+// Allow duplicates for customer flexibility
+// Display all cards with visual indicators:
+// - VISA •••• 1111 (Primary)
+// - VISA •••• 1111 (Duplicate - added Jan 15)
+```
+
+## Exemple d'implémentation complet {#complete-implementation-example}
+
+```javascript
+// Enrollment flow with duplicate detection
+const enrollmentFlow = {
+  
+  // 1. Customer completes enrollment via SDK
+  enrollmentStatus: async ({ status, vaultedToken }) => {
+    if (status !== 'ENROLLED' || !vaultedToken) {
+      return;
+    }
+    
+    try {
+      // 2. Fetch the newly enrolled payment method
+      const newCard = await fetch(
+        `/api/payment-methods/${vaultedToken}`
+      ).then(r => r.json());
+      
+      const newFingerprint = newCard.card_data?.fingerprint;
+      
+      // 3. Handle cases where fingerprint is not available
+      if (!newFingerprint) {
+        console.warn('Fingerprint not available for this card');
+        showNotification("Card saved successfully!");
+        return;
+      }
+      
+      // 4. Get existing cards for this customer
+      const existingCards = await fetch(
+        `/api/customers/${customerId}/payment-methods`
+      ).then(r => r.json());
+      
+      // 5. Check for duplicates
+      const duplicates = existingCards.payment_methods.filter(card => 
+        card.card_data?.fingerprint === newFingerprint &&
+        card.vaulted_token !== vaultedToken  // Exclude the newly enrolled card
+      );
+      
+      // 6. Handle duplicate
+      if (duplicates.length > 0) {
+        const confirmRemove = await showConfirmDialog(
+          "This card is already saved to your account. " +
+          "Would you like to remove the duplicate?"
+        );
+        
+        if (confirmRemove) {
+          await fetch(
+            `/api/payment-methods/${vaultedToken}`,
+            { method: 'DELETE' }
+          );
+          showNotification("Duplicate card removed.");
+        } else {
+          showNotification("Card saved. You now have multiple copies of this card.");
+        }
+      } else {
+        showNotification("Card saved successfully!");
+      }
+      
+    } catch (error) {
+      console.error('Error checking for duplicates:', error);
+      // Fail gracefully - card is still enrolled
+      showNotification("Card saved successfully!");
+    }
+  }
+};
+```
+
+## Points importants à considérer {#important-considerations}
+
+### Disponibilité du fingerprint {#fingerprint-availability}
+
+Le champ `fingerprint` peut être `null` pour certains moyens de paiement ou prestataires. Vérifiez toujours que le fingerprint existe avant de l'utiliser :
+
+```javascript
+const fingerprint = card.card_data?.fingerprint;
+
+if (!fingerprint) {
+  // Handle this case gracefully
+  // Option 1: Skip duplicate detection
+  // Option 2: Use alternative matching (IIN + LFD)
+  // Option 3: Log and notify your team
+  console.warn('Fingerprint not available');
+}
+```
+
+**Correspondance alternative :**
+
+```javascript
+// Fallback: Match by IIN + LFD + expiration
+const isSameCard = (card1, card2) => {
+  return card1.card_data?.iin === card2.card_data?.iin &&
+         card1.card_data?.lfd === card2.card_data?.lfd &&
+         card1.card_data?.expiration_month === card2.card_data?.expiration_month &&
+         card1.card_data?.expiration_year === card2.card_data?.expiration_year;
+};
+```
+
+<Warning>
+  Des cartes différentes peuvent partager le même IIN et le même LFD.
+</Warning>
+
+### Mises à jour de la carte {#card-updates}
+
+Comportement du fingerprint lors des mises à jour de la carte :
+
+| Modification | Comportement du fingerprint |
+| ------------------------------- | -------------------------------- |
+| **Changement du numéro de carte** | ✅ **Nouveau** fingerprint généré |
+| **Changement de la date d'expiration** | ❌ Le fingerprint **reste identique** |
+| **Changement du nom du titulaire de la carte** | ❌ Le fingerprint **reste identique** |
+| **Carte réémise (même numéro)** | ❌ Le fingerprint **reste identique** |
+
+### Fingerprint du jeton de réseau {#network-token-fingerprint}
+
+Pour les jetons de réseau, Yuno utilise un `network_token_fingerprint` qui fonctionne comme le fingerprint de carte et dont la portée est votre organisation et l'identifiant unique du jeton de réseau dans le vault PCI. Cela signifie que des inscriptions en double pour le même PAN peuvent correspondre au même jeton de réseau. Pour plus de détails, consultez [Network Tokens](/fr/docs/security-and-compliance/network-tokens).
+
+## Cas d'usage {#use-cases}
+
+### 1. Éviter l'encombrement du portefeuille {#1-prevent-wallet-clutter}
+
+Aidez les utilisateurs à éviter d'enregistrer plusieurs fois la même carte :
+
+```javascript
+// Show before enrollment form
+"You already have these cards saved:
+ - VISA ending in 1111
+ - MASTERCARD ending in 2222"
+```
+
+### 2. Améliorer l'expérience utilisateur {#2-improve-user-experience}
+
+Nettoyez automatiquement les doublons :
+
+```javascript
+if (isDuplicate) {
+  await removeOlderDuplicate(vaultedToken);
+  showMessage("We updated your saved card.");
+}
+```
+
+### 3. Nettoyage des données {#3-data-cleanup}
+
+Identifiez et supprimez les inscriptions en double par lot :
+
+```javascript
+async function cleanupDuplicates(customerId) {
+  const cards = await getPaymentMethods(customerId);
+  const fingerprints = new Map();
+  
+  for (const card of cards.payment_methods) {
+    const fp = card.card_data?.fingerprint;
+    if (!fp) continue;
+    
+    if (fingerprints.has(fp)) {
+      // Keep the most recent, remove older duplicates
+      const existing = fingerprints.get(fp);
+      const newerCard = new Date(card.created_at) > new Date(existing.created_at) 
+        ? card 
+        : existing;
+      const olderCard = newerCard === card ? existing : card;
+      
+      await unenrollPaymentMethod(customerId, olderCard.vaulted_token);
+      fingerprints.set(fp, newerCard);
+    } else {
+      fingerprints.set(fp, card);
+    }
+  }
+}
+```
+
+### 4. Analyses et surveillance {#4-analytics-and-monitoring}
+
+Suivez les taux d'inscriptions en double :
+
+```javascript
+// Log duplicate events for monitoring
+if (isDuplicate) {
+  analytics.track('duplicate_card_enrolled', {
+    customer_id: customerId,
+    fingerprint: fingerprint.substring(0, 10), // Partial for privacy
+    duplicate_count: duplicates.length + 1
+  });
+}
+```

@@ -1,0 +1,295 @@
+---
+title: Headless SDK (paiement iOS)
+description: >-
+  Guide étape par étape pour intégrer le Headless SDK de Yuno (paiement iOS)
+  dans votre application mobile.
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Le Headless SDK iOS de Yuno vous permet de créer des paiements et d'inscrire des moyens de paiement simultanément. Avec le Headless SDK, vous devez demander et envoyer via l'API tous les champs obligatoires exigés par le prestataire de paiement. Ces champs sont nécessaires pour générer le paiement dans l'API du prestataire.
+
+Le Headless SDK de Yuno vous permet de créer des paiements dans deux scénarios différents :
+
+* Créer un jeton à usage unique à partir des informations d'une carte de crédit ou d'autres moyens de paiement, puis créer un paiement.
+* Créer un jeton à usage unique à partir d'un `vaulted_token` issu d'un moyen de paiement déjà inscrit. Cela collecte les informations utiles aux prestataires de lutte contre la fraude avant que vous ne créiez un paiement.
+
+Les étapes suivantes décrivent la création d'un paiement avec le Headless SDK de Yuno.
+
+## Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+La première étape consiste à installer le Yuno SDK dans votre projet iOS.
+
+<Info>
+**Vérifier les versions du SDK iOS**
+
+Pour consulter toutes les versions disponibles, rendez-vous sur la [page des versions](https://github.com/yuno-payments/yuno-sdk-ios/releases) du dépôt du Yuno iOS SDK.
+</Info>
+
+Vous installez le Yuno SDK avec [Swift Package Manager](https://www.swift.org/package-manager/). YunoSDK n'est plus publié sur CocoaPods ; la dernière version CocoaPods est la 2.30.0. Configurez le package Swift, puis ajoutez le Yuno SDK comme dépendance, comme le montre le bloc de code suivant :
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+Ajoutez `YunoSDK` (dynamique) ou `YunoSDK-Static` (statique, ce que CocoaPods fournissait) à la cible de votre application, jamais les deux.
+
+## Étape 2 : initialiser le Headless SDK avec la clé publique {#step-2-initialize-headless-sdk-with-the-public-key}
+
+Pour initialiser le Headless SDK, vous devez importer Yuno et fournir une **PUBLIC_API_KEY** valide. Si vous n'avez pas vos identifiants d'API, consultez la page [Developers (Credentials)](/fr/docs/using-yuno/settings/developers-credentials) pour savoir comment les récupérer depuis le Dashboard.
+
+<Warning>
+**Initialisation avec UISceneDelegate**
+
+Si votre application utilise un `UISceneDelegate`, placez le code d'initialisation de Yuno dans votre `SceneDelegate`.
+</Warning>
+
+Le bloc de code ci-dessous présente un exemple d'importation et d'initialisation de `Yuno`.
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY"
+)
+```
+
+<Info>
+**Exigences de concurrence de Swift 6**
+
+Si vous utilisez Swift 6, vous devrez gérer correctement la concurrence lorsque vous utilisez les méthodes asynchrones du SDK. Consultez le guide [Swift 6 Concurrency](/fr/docs/sdks/resources/swift-6-concurrency) pour connaître les options d'implémentation détaillées et les bonnes pratiques.
+</Info>
+
+## Étape 3 : démarrer le processus de checkout {#step-3-start-the-checkout-process}
+
+Vous allez ensuite démarrer le processus de checkout avec la fonction `apiClientPayment`, en fournissant les paramètres de configuration nécessaires. Vous devez appeler cette fonction une fois que votre client a sélectionné le moyen de paiement. Le SDK commencera alors à collecter les informations utiles pour le 3DS et les outils de prévention de la fraude que vous avez configurés dans votre routage.
+
+### Paramètres {#parameters}
+
+Le tableau suivant liste tous les paramètres requis et leur description.
+
+| Paramètre | Description |
+| --- | --- |
+| `countryCode` | Ce paramètre détermine le pays pour lequel le processus de paiement est configuré. La liste complète des pays pris en charge et de leur `countryCode` est disponible sur la page [Country coverage](/fr/docs/sdks/resources/country-coverage). |
+| `checkout_session` | Désigne la session de paiement du paiement en cours, créée avec l'endpoint [Create Checkout Session](/fr/reference/checkout-sessions/create-checkout-session). Exemple : '438413b7-4921-41e4-b8f3-28a5a0141638' |
+
+Le bloc de code suivant présente un exemple de configuration des paramètres.
+
+```swift
+var apiClientPayment: YunoPaymentHeadless?
+
+apiClientPayment = try Yuno.apiClientPayment(
+    countryCode: "CO",
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638"
+)
+```
+
+## Étape 4 : générer le jeton {#step-4-generate-token}
+
+Après avoir collecté toutes les informations de l'utilisateur, vous pouvez démarrer le paiement. Vous devez d'abord créer un jeton à usage unique (OTT) avec la fonction `apiClientPayment.generateToken`. Comme il s'agit d'une fonction asynchrone, vous pouvez utiliser `do/catch` pour gérer correctement les erreurs déclenchées. Vous trouverez ci-dessous deux exemples de scénarios différents pour créer un jeton à usage unique :
+
+1. **Exemple 1** : créer un jeton à usage unique en utilisant une carte comme moyen de paiement et en incluant toutes les informations de carte requises.
+2. **Exemple 2** : créer un jeton à usage unique à partir des informations du `vaulted_token`.
+
+<Tip>
+**Avantages de l'utilisation d'un vaulted token**
+
+L'utilisation d'un vaulted token avec le SDK garantit que toutes les informations de fraude de vos prestataires configurés sont collectées et rattachées au jeton à usage unique. Vous pouvez en outre inclure les détails des mensualités et un code de sécurité si le prestataire l'exige.
+</Tip>
+
+```swift Example 1
+let tokenCollectedData: TokenCollectedData = TokenCollectedData(
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        vaultedToken: nil,
+        card: CardData(
+            save: true,
+            detail: CardData.Detail(
+                number: "4111111111111111",
+                expirationMonth: 12,
+                expirationYear: 25,
+                securityCode: "123",
+                holderName: "Andrea",
+                type: .credit
+            ),
+            installment: CardData.Installment(
+                id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+                value: 1
+            )
+        ),
+        customer: Customer()
+    )
+)
+
+let result = try await apiClientPayment?.generateToken(
+    data: tokenCollectedData
+)
+```
+```swift Example 2
+let tokenCollectedData: TokenCollectedData = TokenCollectedData(
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        vaultedToken: "c8bb2bd8-8abf-4265-b478-0ec4e3c10cd5",
+        card: CardData(
+            installment: CardData.Installment(
+                id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+                value: 1
+            )
+        ),
+        customer: Customer()
+    )
+)
+
+let result = try await apiClientPayment?.generateToken(
+    data: tokenCollectedData
+)
+```
+
+Le bloc de code suivant présente les réponses de la fonction `apiClientPayment.generateToken` pour les deux exemples ci-dessus. La réponse est un dictionnaire de type `[String: Any]`.
+
+```swift Example 1
+ ["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": nil,
+                  "first_name": nil,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": nil,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint": nil,
+                  "email": nil],
+     "country": "BR",
+     "vaulted_token": nil,
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+```swift Example 2
+["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": nil,
+                  "first_name": nil,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": nil,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint": nil,
+                  "email": nil],
+     "country": "BR",
+     "vaulted_token": "a1c7c5d1-b260-4dc6-909a-8368704233cf",
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+
+## Étape 5 : créer le paiement {#step-5-create-the-payment}
+
+Une fois les étapes précédentes terminées, vous pouvez créer le paiement. Appelez l'[endpoint Create Payment](/fr/reference/payments/create-payment) depuis votre backend juste après avoir généré le jeton, en utilisant le jeton à usage unique et la session de paiement.
+
+La réponse de l'endpoint inclut le paramètre `sdk_action_required`, qui indique si des actions supplémentaires sont nécessaires pour finaliser le paiement :
+
+Pour les moyens de paiement synchrones, le paiement se termine instantanément. Dans ce cas, `sdk_action_required` sera false dans la réponse de l'API et le processus de paiement prend fin. Si le paiement nécessite une interaction supplémentaire du SDK pour terminer le flux, `sdk_action_required` sera true. Dans ce cas, passez à l'étape 6 pour obtenir les instructions.
+
+## Étape 6 : traiter les paiements asynchrones (facultatif) {#step-6-process-asynchronous-payments-optional}
+
+Un paiement avec 3DS peut exiger un challenge supplémentaire pour vérifier l'identité du client, comme décrit sur la page [3DS Card Verification](/fr/docs/security-and-compliance/3d-secure). Si un challenge de vérification 3DS est nécessaire, la réponse de l'endpoint [Create Payment](/fr/reference/payments/create-payment) contiendra :
+
+- Un statut égal à `PENDING` et un sous-statut égal à `WAITING_ADDITIONAL_STEP`
+- `sdk_action_required = true`
+
+Pour effectuer le challenge et finaliser le paiement, utilisez l'option d'intégration suivante :
+
+### Terminer le challenge 3DS {#complete-the-3ds-challenge}
+
+Pour terminer le challenge 3DS d'un paiement par carte que vous avez créé depuis votre serveur, appelez la fonction `continueCardPayment` sur votre client Headless. Le SDK récupérera l'état du paiement, présentera le challenge 3DS à votre client et vous communiquera chaque mise à jour du statut du paiement.
+
+<Note>
+`continueCardPayment` ne prend en charge que les paiements `CARD`.
+</Note>
+
+```swift
+func continueCardPayment(onResult: @escaping (Yuno.Result) -> Void)
+```
+
+La fonction est disponible sur la même instance `YunoPaymentHeadless` que celle utilisée pour générer le jeton à usage unique. Voici un exemple complet :
+
+```swift
+import YunoSDK
+
+apiClientPayment?.continueCardPayment { result in
+    switch result.status {
+    case .processing:
+        // The challenge was presented; the payment is being processed.
+        break
+    case .succeeded:
+        // The customer completed the challenge and the payment was approved.
+        break
+    case .reject, .fail:
+        // The payment was rejected or failed.
+        break
+    case .userCancelled:
+        // The customer closed the challenge without completing it.
+        break
+    case .internalError:
+        // Something went wrong while continuing the payment.
+        break
+    @unknown default:
+        break
+    }
+}
+```
+
+Lorsque vous appelez `continueCardPayment`, le SDK :
+
+1. Récupère l'état actuel du paiement associé au `checkoutSession`.
+2. Présente le challenge 3DS dans une vue web sécurisée, au-dessus de l'écran actuel de votre application.
+3. Ferme automatiquement le challenge une fois que le client l'a terminé.
+4. Écoute le résultat de la transaction en temps réel et transmet chaque mise à jour du statut via la closure `onResult`, appelée sur le thread principal.
+
+La closure `onResult` peut être appelée plusieurs fois. Vous recevrez le statut intermédiaire `processing` pendant la confirmation de la transaction, suivi d'un statut final (`succeeded`, `reject`, `fail`, `userCancelled` ou `internalError`).
+
+<Warning>
+**Obsolète : `getThreeDSecureChallenge`**
+
+La méthode `getThreeDSecureChallenge` est obsolète depuis la version 2.18.0. Utilisez `continueCardPayment` à la place.
+</Warning>
+
+## Gestion des erreurs {#error-handling}
+
+Gérez dans votre application les erreurs renvoyées par le SDK, comme les paiements échoués ou les erreurs de validation. Pour les statuts HTTP et les codes de réponse, consultez [Status and response codes](/fr/reference/payments/status-and-response-codes/payment) dans la référence de l'API.

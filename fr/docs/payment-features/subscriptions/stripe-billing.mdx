@@ -1,0 +1,399 @@
+---
+title: "Traiter les abonnements Stripe Billing avec Yuno"
+description: "Gardez Stripe Billing pour les plans, les factures et les cycles de facturation, pendant que Yuno traite chaque débit via vos propres prestataires et règles de routage"
+---
+
+Stripe Billing reste votre système de référence pour les plans, les abonnements, les factures, les taxes et les calculs au prorata. Yuno exécute chaque paiement d'abonnement : le premier débit, chaque renouvellement, chaque nouvelle tentative et chaque remboursement. Yuno effectue aussi les appels à l'API Stripe qui remontent chaque résultat, de sorte que votre backend n'appelle pas les API d'enregistrement des paiements de Stripe.
+
+## Avant de commencer {#before-you-start}
+
+Vérifiez ces points par rapport à votre cas d'usage avant d'intégrer :
+
+* **Compte Stripe.** Billing doit avoir le **traitement des paiements par un tiers** activé. Demandez-le à l'équipe de votre compte Stripe.
+* **Pays.** Votre entreprise et vos prestataires de paiement doivent se trouver dans des pays que Stripe prend en charge pour ce mode. Consultez les [pays pris en charge](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing#supported-countries) de Stripe.
+* **Checkout.** Les clients paient via votre checkout Yuno. Stripe Checkout, la page de facture hébergée par Stripe et les tableaux de prix Stripe intégrés ne fonctionnent pas dans ce mode.
+* **E-mails aux clients.** Stripe n'envoie pas ses e-mails de récupération de revenus pour ces paiements. Vous envoyez les e-mails de paiement échoué et de mise à jour de carte depuis vos propres systèmes.
+* **Nouvelles tentatives.** Stripe Smart Retries n'est pas disponible. Vous configurez à la place un calendrier de nouvelles tentatives personnalisé ou des automatisations Billing.
+* **Litiges et remboursements.** Vous gérez les deux dans Yuno. Stripe ne peut pas lancer un remboursement ni gérer un litige pour un paiement qu'il n'a pas traité.
+* **Frais.** Stripe facture des frais Billing sur le volume que Yuno traite. Consultez [Frais Billing](#billing-fees).
+* **Factures.** Yuno encaisse les factures des abonnements Stripe Billing. Si Stripe demande à Yuno d'encaisser une facture sans abonnement, Yuno ne la débite pas et ne signale rien à Stripe. Pour encaisser une facture ponctuelle avec Yuno, créez vous-même le paiement avec l'objet `external_invoice`. Consultez [Payer une facture Stripe (recharges)](/fr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+
+## Qui fait quoi {#who-does-what}
+
+| Domaine | Stripe Billing | Votre backend | Yuno |
+| --- | --- | --- | --- |
+| Plans, prix, taxes, calcul au prorata | Gère | Configure | Aucun |
+| Cycle de vie des abonnements et des factures | Gère | Lit les webhooks pour les droits d'accès | Aucun |
+| Calendrier des nouvelles tentatives | L'exécute | Le configure | Exécute chaque tentative |
+| Premier paiement | Attend le rapport | Crée le paiement Yuno avec `external_subscription` | Débite, enregistre dans le vault, signale à Stripe |
+| Renouvellements | Envoie `invoice.payment_attempt_required` | Rien | Débite comme transaction initiée par le commerçant, signale à Stripe |
+| Référence du moyen de paiement dans Stripe | La stocke | Rien | La crée et la définit par défaut |
+| Remboursements | Enregistre le remboursement et l'avoir | Lance le remboursement dans Yuno | Rembourse, signale à Stripe, crée l'avoir |
+| Litiges | Aucun | Les gère dans Yuno | Les reçoit du prestataire |
+| E-mails de relance et parcours de mise à jour de carte | Aucun | Gère | Enregistre la nouvelle carte dans le vault et met à jour Stripe |
+
+Pour encaisser le paiement d'une facture Stripe précise, comme une recharge de solde, consultez [Payer une facture Stripe (recharges)](/fr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+
+Pour débiter le premier paiement dans la devise locale du client et avec la taxe de son adresse, consultez [Prix local et taxes](/fr/docs/payment-features/subscriptions/local-price-and-taxes).
+
+## Fonctionnement {#how-it-works}
+
+Le mode de [traitement des paiements par un tiers](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing) de Stripe permet à un processeur externe d'exécuter les débits des abonnements Billing. Yuno est ce processeur.
+
+### Inscription et premier paiement {#signup-and-first-payment}
+
+```mermaid
+sequenceDiagram
+    participant C as Customer
+    participant M as Your backend
+    participant S as Stripe Billing
+    participant Y as Yuno
+    C->>M: Selects a plan
+    M->>S: Create customer and subscription (default_incomplete)
+    S-->>M: Subscription (incomplete) and open invoice
+    M->>Y: Create payment with vault_on_success and external_subscription
+    Y->>Y: Charge through your routing, vault the card
+    Y->>S: Create payment method reference, set as default
+    Y->>S: Report the payment against the invoice
+    S-->>M: invoice.paid, subscription active
+```
+
+### Renouvellements et nouvelles tentatives {#renewals-and-retries}
+
+```mermaid
+sequenceDiagram
+    participant S as Stripe Billing
+    participant Y as Yuno
+    participant M as Your backend
+    S->>Y: invoice.payment_attempt_required
+    Y->>Y: Charge vaulted card (MIT, stored credentials)
+    Y->>S: Report success or failure on the invoice's payment record
+    alt Success
+        S-->>M: invoice.paid
+    else Failure
+        S-->>M: invoice.payment_failed, subscription past_due
+        S->>Y: invoice.payment_attempt_required on the next scheduled retry
+    end
+```
+
+Votre backend continue d'écouter les webhooks Stripe qu'il utilise aujourd'hui (`invoice.paid`, `customer.subscription.updated` et d'autres) pour les droits d'accès.
+
+Côté Yuno, chaque paiement créé de cette façon porte l'objet `external_subscription` dans son webhook de paiement, ce qui vous permet de rapprocher un paiement Yuno d'un abonnement Stripe. Consultez [Objet et exemples](/fr/docs/webhooks/object-and-examples). Les inscriptions avec période d'essai font exception : le webhook d'inscription n'inclut pas l'objet, donc faites la corrélation via le paiement de vérification (`verify.payment.id` dans la réponse d'inscription).
+
+## Prérequis {#prerequisites}
+
+* Un compte Yuno avec vos prestataires connectés et votre routage publié.
+* Un compte Stripe avec Billing et le traitement des paiements par un tiers activés.
+* Une **clé d'API restreinte** de votre compte Stripe, partagée avec votre contact Yuno pendant l'onboarding. Yuno l'utilise pour enregistrer l'endpoint de webhook et signaler les paiements. Yuno la stocke chiffrée et l'utilise uniquement pour votre compte.
+* Un **moyen de paiement personnalisé** que vous créez dans le Stripe Dashboard, sous **Settings → Payment methods → Custom payment methods**. Envoyez son ID (il commence par `cpmt_`) à votre contact Yuno avec la clé restreinte. Yuno le vérifie lors de votre onboarding et l'utilise pour les paiements d'abonnement de chaque moyen de paiement qui n'a pas de moyen de paiement personnalisé propre. Pour PayPal, consultez [PayPal](#paypal).
+
+### Autorisations de la clé restreinte {#restricted-key-permissions}
+
+Donnez à la clé restreinte ces autorisations pour les paiements d'abonnement, les renouvellements, les remboursements et les changements de carte. **Write** inclut **Read**. Les noms des autorisations Stripe proviennent de la [référence des autorisations d'API](https://docs.stripe.com/keys/permissions-reference) de Stripe.
+
+| Autorisation | Niveau | Autorisation Stripe | Ce que Yuno en fait |
+| --- | --- | --- | --- |
+| Webhook Endpoints | Write | `webhook_write` | Enregistre l'endpoint de webhook lors de l'onboarding. |
+| Accounts | Read | `connected_account_read` | Lit votre compte lors de l'onboarding. |
+| Payment Methods | Write | `payment_method_write` | Vérifie votre moyen de paiement personnalisé lors de l'onboarding, puis crée la référence du moyen de paiement et la rattache au client. |
+| Subscriptions | Write | `subscription_write` | Lit l'abonnement et définit son moyen de paiement par défaut. |
+| Invoices | Write | `invoice_write` | Lit la facture et y rattache chaque paiement. |
+| Payment Records | Write | `payment_records_write` | Signale les paiements, les nouvelles tentatives et les remboursements. |
+| Credit Notes | Write | `credit_note_write` | Crée l'avoir de chaque remboursement. |
+
+L'onboarding n'utilise que les trois premières. Les autres servent pour la première fois quand Yuno signale un paiement ou un remboursement : une autorisation manquante n'apparaît donc qu'à ce moment, sous la forme d'un rapport qui échoue. Définissez-les toutes avant de partager la clé.
+
+### Événements de webhook {#webhook-events}
+
+Lors de l'onboarding, Yuno enregistre un endpoint de webhook dans votre compte Stripe. Il reçoit deux événements :
+
+* `invoice.payment_attempt_required` : Stripe demande à Yuno d'encaisser une facture.
+* `customer.subscription.deleted` : l'abonnement est terminé, donc Yuno arrête de le débiter.
+
+Yuno ignore tout autre événement. Ne supprimez pas l'endpoint et ne retirez pas ces événements : Yuno n'apprend les renouvellements et les nouvelles tentatives que par eux.
+
+## Étape 1 : créer l'abonnement dans Stripe {#step-1-create-the-subscription-in-stripe}
+
+Créez le client et l'abonnement dans Stripe comme vous le faites aujourd'hui, avec `payment_behavior: default_incomplete`. Développez `latest_invoice` dans le même appel : vous avez besoin de ses `amount_due` et `currency` à l'étape 2. Conservez les ID `customer` et `subscription`.
+
+<Warning>
+  Créez l'abonnement au moment du checkout et encaissez le paiement dans la même session. Stripe exige que le premier paiement soit signalé dans les **23 heures** suivant la création de l'abonnement. Passé ce délai, Stripe place l'abonnement en `incomplete_expired`, et vous devez le créer de nouveau.
+</Warning>
+
+## Étape 2 : encaisser le premier paiement avec Yuno {#step-2-collect-the-first-payment-with-yuno}
+
+Exécutez votre checkout Yuno habituel et créez le paiement depuis votre backend avec deux ajouts : `vault_on_success` et l'objet `external_subscription` qui lie le paiement à votre abonnement Stripe. Consultez [Créer un paiement](/fr/reference/payments/create-payment).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "merchant_order_id": "<your_order_id>",
+  "description": "Pro plan, first month",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 99.00 },
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "payment_method": {
+    "type": "CARD",
+    "token": "<one_time_token_from_sdk>",
+    "vault_on_success": true
+  },
+  "external_subscription": {
+    "id": "sub_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+### Faire correspondre le montant à la facture {#match-the-amount-to-the-invoice}
+
+Débitez le `amount_due` de la facture, dans la devise de la facture. `amount_due` inclut déjà les taxes, les remises et le calcul au prorata. Si le montant ou la devise du paiement diffère de la facture, Yuno ne signale pas le paiement : le client est débité et la facture reste ouverte.
+
+Stripe et Yuno formatent les montants différemment, donc convertissez les deux champs :
+
+| Champ | Facture Stripe | Paiement Yuno |
+| --- | --- | --- |
+| Montant | Unités mineures : `9900` | Valeur décimale : `99.00` |
+| Devise sans décimale (par exemple JPY) | `1000` | `1000` |
+| Devise | Minuscules : `usd` | ISO 4217 en majuscules : `USD` |
+
+### Champs de la requête {#request-fields}
+
+| Champ | Obligatoire | Notes |
+| --- | --- | --- |
+| `external_subscription.id` | Oui | L'ID de l'abonnement dans Stripe (`sub_...`). De 3 à 255 caractères. |
+| `external_subscription.customer_id` | Non | Le client Stripe propriétaire de l'abonnement (`cus_...`). |
+| `payment_method.vault_on_success` | Pour les renouvellements | Yuno ne prend en charge les débits récurrents que lorsque le paiement est approuvé **et** que la carte est enregistrée dans le vault. |
+
+<Warning>
+  `external_subscription` et l'objet `subscription` sont mutuellement exclusifs : envoyer les deux renvoie `INVALID_REQUEST`. Utilisez `subscription` quand Yuno est le moteur de récurrence, et `external_subscription` quand c'est Stripe.
+</Warning>
+
+Quand le paiement est approuvé, Yuno crée une référence de moyen de paiement dans votre compte Stripe (sans données de carte), la rattache à l'abonnement comme moyen de paiement par défaut et signale le paiement. Stripe marque alors la première facture comme payée et active l'abonnement.
+
+### Si le rapport à Stripe échoue {#if-the-report-to-stripe-fails}
+
+Yuno débite d'abord et signale à Stripe ensuite. Un rapport qui échoue n'annule jamais le paiement : il reste approuvé dans Yuno, et Yuno ne l'annule ni ne le rembourse.
+
+* **Nouvelles tentatives.** Quand Stripe est injoignable ou renvoie une erreur, Yuno réessaie le rapport de lui-même, avec des délais croissants, pendant une durée limitée, puis s'arrête. Yuno ne réessaie pas le rapport d'un premier paiement que Stripe refuse comme invalide, ou dont le montant n'est pas le `amount_due` de la facture. Tant qu'un rapport n'est pas livré, la facture reste ouverte dans Stripe. Pour un premier paiement, l'abonnement reste aussi `incomplete`, et Stripe le fait expirer 23 heures après sa création.
+* **Avant le rapport.** Pour un premier paiement, Yuno crée d'abord la référence du moyen de paiement dans Stripe et la définit comme moyen par défaut de l'abonnement. Si cela échoue, Yuno réessaie pendant quelques secondes puis s'arrête : il ne signale rien et ne lie pas la carte à l'abonnement.
+* **Aucune notification.** Yuno ne vous notifie pas quand un rapport échoue. Le signe est une facture qui reste ouverte dans Stripe alors que le paiement Yuno a été approuvé. Si vous en voyez une, contactez votre contact Yuno.
+
+Une clé restreinte révoquée, ou sans une autorisation dont Yuno a besoin, fait échouer les rapports alors que les paiements sont toujours débités. Pour changer la clé, envoyez d'abord la nouvelle à votre contact Yuno, et ne révoquez l'ancienne qu'après la confirmation du changement par Yuno.
+
+### Paiements en attente {#pending-payments}
+
+Yuno ne signale un premier paiement à Stripe qu'une fois approuvé. Tant qu'il est en attente, et s'il se termine refusé, expiré ou annulé, Yuno ne signale rien à Stripe et la facture reste ouverte.
+
+Un renouvellement qui revient en attente est signalé à Stripe immédiatement, comme une tentative sans résultat. Quand le paiement est approuvé, Yuno le signale comme payé. Si le renouvellement en attente se termine refusé, expiré ou annulé, Yuno ne signale pas ce résultat et ne débite pas les requêtes suivantes que Stripe envoie pour cette facture. Si une facture reste ouverte avec une tentative en attente, contactez votre contact Yuno.
+
+### Si l'abonnement ne peut pas être créé {#if-the-subscription-cannot-be-created}
+
+Un premier paiement peut se terminer `SUCCEEDED` sans abonnement Stripe derrière lui. Yuno a encaissé l'argent, mais n'a pas pu créer ou activer l'abonnement dans Stripe. Cela arrive, par exemple, quand le paiement manque de données dont l'abonnement a besoin, quand le devis de taxe a expiré ou que la taxe n'a pas été calculée, ou quand un objet Stripe dont l'abonnement a besoin n'existe plus. Yuno ne rembourse pas le paiement de lui-même.
+
+Yuno signale chacun de ces cas une seule fois, avec le webhook [`subscription.creation_failed`](/fr/docs/webhooks/object-and-examples#subscription-creation_failed). Son champ `data` contient le `payment_id`, le `external_subscription` que vous avez envoyé, un `dead_letter_kind` qui nomme la cause, un `reason` lisible par un humain et `occurred_at`. Pour le recevoir, ajoutez `CREATION_FAILED` aux `subscription_triggers` de votre webhook. Consultez [Événements de webhook](/fr/docs/webhooks/events#subscription).
+
+Quand l'événement arrive, faites l'une de ces actions :
+
+* **Corriger la cause et réessayer.** Utilisez `dead_letter_kind` pour trouver ce qui a échoué, corrigez-le (par exemple, demandez un nouveau devis de taxe ou recréez l'objet Stripe manquant), puis relancez l'inscription avec un nouveau paiement. Remboursez le paiement d'origine pour que le client ne soit pas débité deux fois.
+* **Rembourser.** Si vous ne réessayez pas, [remboursez](/fr/reference/payments/refund-payment) le paiement pour que le client ne soit pas débité pour un abonnement qu'il n'a pas.
+
+## Périodes d'essai gratuites {#free-trials}
+
+Quand l'inscription démarre une **période d'essai**, il n'y a pas de premier débit. Le déclencheur est à la place la **vérification de carte à 0 $** du parcours d'inscription. Créez l'abonnement Stripe avec `trial_end` comme d'habitude, puis inscrivez la carte via l'endpoint [Inscrire un moyen de paiement](/fr/reference/payment-methods-direct-workflow/enroll-payment-method-api) avec l'objet `external_subscription` imbriqué dans `verify` :
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "country": "US",
+  "type": "CARD",
+  "workflow": "DIRECT",
+  "card_data": { "...": "..." },
+  "verify": {
+    "vault_on_success": true,
+    "currency": "USD",
+    "external_subscription": {
+      "id": "sub_1QwZzz",
+      "customer_id": "cus_RplXYZ"
+    }
+  }
+}
+```
+
+<Info>
+  Utilisez la devise de l'abonnement pour la vérification. Les renouvellements sont débités dans la devise de l'abonnement.
+</Info>
+
+<Warning>
+  `verify.vault_on_success` doit être `true`. Envoyer `verify.external_subscription` sans cela renvoie `INVALID_PARAMETERS`.
+</Warning>
+
+Après une vérification réussie, Yuno lie la carte enregistrée dans le vault à l'abonnement en période d'essai : son `default_payment_method` dans Stripe devient la référence Yuno. Rien n'est débité ni signalé, car aucune facture n'est due. À la fin de l'essai, Stripe émet la première vraie facture et Yuno la débite avec des identifiants stockés conformes aux réseaux, comme tout renouvellement.
+
+## Renouvellements {#renewals}
+
+Les renouvellements ne demandent aucun code de votre côté. Stripe finalise la facture et envoie `invoice.payment_attempt_required`. Yuno débite la carte enregistrée dans le vault comme transaction initiée par le commerçant, via votre routage et votre cascade de prestataires, et signale le résultat. Chaque débit apparaît comme un paiement normal dans votre dashboard et vos rapports Yuno.
+
+Yuno débite chaque requête de Stripe une seule fois. Si Stripe renvoie le même événement, Yuno l'ignore. Si Stripe envoie une nouvelle requête pour une facture déjà payée, ou dont le débit est encore en cours, Yuno ne la débite pas non plus de nouveau. Une nouvelle requête pour une facture dont le dernier débit a été refusé est la nouvelle tentative suivante, et Yuno la débite.
+
+## Paiements échoués et nouvelles tentatives {#failed-payments-and-retries}
+
+Quand Yuno signale un renouvellement échoué, la facture reste ouverte et Stripe place l'abonnement en `past_due`. Stripe envoie ensuite un nouvel événement `invoice.payment_attempt_required` à chaque nouvelle tentative planifiée, et Yuno exécute chaque nouvelle tentative via votre routage et votre cascade de prestataires. Yuno signale chaque nouvelle tentative sur l'enregistrement de paiement existant de la facture.
+
+Configurez les nouvelles tentatives dans Stripe avec un [calendrier de nouvelles tentatives personnalisé](https://dashboard.stripe.com/revenue-recovery/retries) ou des [automatisations Billing](https://docs.stripe.com/billing/automations). Stripe Smart Retries et les e-mails de récupération ne fonctionnent pas dans le mode de traitement par un tiers. Ce sont deux limites de Stripe, sans rapport avec les [Smart Retries](/fr/docs/payment-features/subscriptions/retries) de Yuno, qui s'appliquent aux abonnements gérés par Yuno.
+
+### Refus définitifs et temporaires {#hard-and-soft-declines}
+
+Un calendrier de nouvelles tentatives personnalisé s'exécute de la même façon pour chaque facture échouée. Stripe ne voit pas le motif du refus, donc une carte volée ou un compte clos reçoit les mêmes nouvelles tentatives qu'un solde insuffisant. Les réseaux de cartes limitent les nouvelles tentatives sur les refus qui ne peuvent pas aboutir, et des tentatives répétées sur ceux-ci peuvent ajouter des frais de réseau.
+
+Gardez le calendrier de nouvelles tentatives court, et annulez l'abonnement ou marquez la facture `uncollectible` quand le motif du refus dans Yuno montre qu'une nouvelle tentative ne peut pas aboutir.
+
+Yuno ne classe pas les refus en définitifs ou temporaires, et une tentative échouée parvient à Stripe sans motif ni code : seulement qu'elle a échoué, et quand. Yuno ne saute pas non plus une nouvelle tentative après un refus : il débite chaque nouvelle tentative que Stripe demande. Arrêter les nouvelles tentatives vous revient, à partir du motif du refus dans Yuno.
+
+### Détecter la dernière tentative {#detect-the-final-attempt}
+
+Stripe n'a pas d'événement dédié « nouvelles tentatives épuisées ». Considérez un échec comme final quand :
+
+1. Votre backend reçoit `invoice.payment_failed`, ou `invoice.updated` si vous utilisez des automatisations, et
+2. Le `next_payment_attempt` de la facture est `null`.
+
+L'abonnement passe alors à l'état défini dans vos paramètres de nouvelles tentatives Stripe (annulé, impayé ou en retard). Lancez votre propre parcours de relance à partir de ce point.
+
+<Warning>
+  Stripe n'envoie pas `invoice.payment_attempt_required` tant qu'une facture a `auto_advance` défini sur `false`. Une telle facture n'atteint jamais Yuno : rien n'est débité et aucune erreur n'apparaît. Remettez `auto_advance` sur `true` pour reprendre l'encaissement.
+</Warning>
+
+## Changer la carte du client {#change-the-customers-card}
+
+Utilisez ce parcours pour changer la carte d'un abonnement, y compris un abonnement `past_due` :
+
+<Steps>
+  <Step title="Ramener le client vers votre checkout Yuno">
+    Envoyez le client vers votre propre page de mise à jour de carte. Stripe n'envoie pas cet e-mail pour vous.
+  </Step>
+  <Step title="Collecter un nouveau paiement ou une vérification">
+    Créez une vérification, comme pour une [période d'essai gratuite](#free-trials), ou un paiement, avec le même `external_subscription.id` et `vault_on_success: true`. Une vérification change la carte sans débiter le client.
+  </Step>
+  <Step title="Yuno change le moyen par défaut dans Stripe">
+    Yuno enregistre la nouvelle carte dans le vault et la définit comme moyen de paiement par défaut de l'abonnement dans Stripe. Les renouvellements continuent sur la nouvelle carte.
+  </Step>
+</Steps>
+
+<Warning>
+  Un paiement dans ce parcours ne fait que changer la carte. Yuno ne l'applique pas à la facture ouverte, même si l'abonnement est `past_due`, et ne le signale pas à Stripe. Stripe réessaie la facture selon son propre calendrier, et Yuno débite la nouvelle carte lors de cette nouvelle tentative. Ne débitez pas le montant dû dans ce paiement : le client paierait deux fois. Pour encaisser la facture ouverte tout de suite, payez-la plutôt avec `external_invoice`. Consultez [Payer une facture Stripe (recharges)](/fr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+</Warning>
+
+### Passer à un moyen de paiement déjà inscrit par le client {#switch-to-a-payment-method-the-customer-already-enrolled}
+
+Si le client a déjà un autre moyen de paiement enregistré dans le vault Yuno, vous pouvez y basculer l'abonnement sans ramener le client au checkout. Appelez [Modifier le moyen de paiement d'un abonnement externe](/fr/reference/subscriptions/change-external-subscription-payment-method) avec l'ID de l'abonnement Stripe dans le chemin, et envoyez l'ID du client Yuno dans `customer_payer.id` (pas l'ID Stripe `cus_`) et le nouveau `vaulted_token`.
+
+Aucun paiement n'est effectué : Yuno ne débite pas le client et ne lance ni vérification à 0 $ ni 3DS. Yuno définit le nouveau moyen de paiement comme moyen par défaut de l'abonnement dans Stripe, et les prochains renouvellements le débitent. Si Stripe ne confirme pas le changement, l'abonnement garde son moyen de paiement précédent et l'API renvoie `502` `BILLING_PLATFORM_ERROR` : réessayez avec un nouveau `X-Idempotency-Key`.
+
+Cette API est activée par compte. Contactez votre Key Account Manager pour en demander l'accès.
+
+## Portail client {#customer-portal}
+
+Le portail client de Stripe fonctionne avec ces abonnements. Les clients peuvent mettre à jour l'abonnement, changer de moyen de paiement, définir un moyen de paiement par défaut et annuler.
+
+<Warning>
+  Le portail permet aux clients de passer à un **moyen de paiement pris en charge par Stripe**. Stripe traite lui-même ce moyen de paiement, donc les renouvellements de l'abonnement ne passent plus par Yuno. Pour garder chaque renouvellement sur Yuno, désactivez les mises à jour du moyen de paiement dans votre [configuration du portail](https://dashboard.stripe.com/settings/billing/portal) et envoyez plutôt les clients vers votre page de mise à jour de carte Yuno.
+</Warning>
+
+Le portail ne peut pas non plus ajouter une remise à un abonnement sur un moyen de paiement personnalisé quand le comportement de calcul au prorata de la session du portail est `always_invoice`.
+
+## Ce que vous voyez dans Stripe {#what-you-see-in-stripe}
+
+Deux éléments du dashboard Stripe semblent anormaux et ne le sont pas :
+
+* **Un paiement annulé sur chaque facture.** Stripe crée son propre PaymentIntent pour chaque facture `charge_automatically` et l'annule dès que Yuno signale le paiement. Chaque facture porte une entrée `Canceled` à côté de celle de Yuno. Stripe documente cela comme un comportement attendu. Cela ne change ni la facture ni le statut de l'abonnement.
+* **Une entrée de paiement par facture, pas une par tentative.** Yuno signale chaque nouvelle tentative sur l'enregistrement de paiement existant. Une facture récupérée affiche un paiement avec l'historique de ses tentatives, pas une entrée échouée plus une entrée réussie.
+
+Si cela est activé pour votre organisation, les `metadata` que vous envoyez sont aussi copiées sur les enregistrements de paiement Stripe. Consultez [Vos métadonnées de paiement sur l'enregistrement de paiement Stripe](/fr/docs/payment-features/subscriptions/stripe-billing-top-ups#your-payment-metadata-on-the-stripe-payment-record).
+
+## Remboursements {#refunds}
+
+Remboursez via l'API ou le dashboard Yuno comme pour tout paiement. Yuno signale le remboursement à Stripe et crée l'**avoir** correspondant, pour que vos enregistrements Stripe restent cohérents. Les remboursements totaux et partiels sont pris en charge. Pour les paiements effectués avec `external_invoice` (recharges), consultez [Remboursements](/fr/docs/payment-features/subscriptions/stripe-billing-top-ups#refunds).
+
+## Litiges {#disputes}
+
+Stripe ne peut pas gérer les litiges des paiements qu'il n'a pas traités. Une rétrofacturation sur l'un de ces paiements vous parvient via le prestataire Yuno qui a traité le débit, et vous la gérez dans Yuno. Consultez [Gestion des rétrofacturations](/fr/docs/payouts-and-disputes/chargeback-management).
+
+## Frais Billing {#billing-fees}
+
+Stripe compte le volume que Yuno traite dans votre volume Stripe Billing total et le facture selon votre contrat Billing. Les factures ponctuelles payées via un processeur tiers sont aussi facturées selon la tarification Invoicing de Stripe.
+
+## Tester dans le sandbox {#test-in-sandbox}
+
+* **Lier votre sandbox.** Faites l'onboarding de votre compte sandbox Yuno avec une clé restreinte et un ID de moyen de paiement personnalisé de votre mode test Stripe. Yuno les traite, ainsi que les factures des test clocks Stripe, de la même façon que celles de la production.
+* **Inscription et renouvellements.** Créez l'abonnement sur un [test clock](https://docs.stripe.com/billing/testing/test-clocks) Stripe, payez la première facture via votre checkout sandbox Yuno, puis avancez l'horloge au-delà de la date de renouvellement. Vérifiez qu'un nouveau paiement apparaît dans Yuno et que la facture est payée dans Stripe.
+* **Nouvelles tentatives.** Utilisez une carte de test Yuno qui est refusée, puis avancez l'horloge au-delà de `next_payment_attempt`. Si l'événement de nouvelle tentative n'arrive pas, avancez de nouveau l'horloge d'environ une minute.
+* **Relance en temps réel.** Pour valider la relance telle que la production l'exécute, créez un abonnement sans test clock avec un calendrier de nouvelles tentatives personnalisé court et laissez-le se dérouler.
+
+## Liste de contrôle d'intégration {#integration-checklist}
+
+<Steps>
+  <Step title="Stripe : activer le traitement des paiements par un tiers">
+    Demandez-le à l'équipe de votre compte Stripe, et confirmez que le pays de votre entreprise est pris en charge.
+  </Step>
+  <Step title="Onboarding Yuno : partager une clé d'API Stripe restreinte et un ID de moyen de paiement personnalisé">
+    Donnez à la clé les [autorisations dont Yuno a besoin](#restricted-key-permissions) et envoyez les deux à votre contact Yuno. Yuno enregistre l'endpoint de webhook.
+  </Step>
+  <Step title="Stripe : configurer les nouvelles tentatives">
+    Définissez un calendrier de nouvelles tentatives personnalisé court ou des automatisations Billing, ainsi que l'état final après la dernière nouvelle tentative.
+  </Step>
+  <Step title="Stripe : restreindre le portail client">
+    Désactivez les mises à jour du moyen de paiement pour que les renouvellements restent sur Yuno.
+  </Step>
+  <Step title="Backend : créer l'abonnement">
+    Utilisez `payment_behavior: default_incomplete` et développez `latest_invoice`.
+  </Step>
+  <Step title="Backend : créer le premier paiement Yuno">
+    Envoyez `vault_on_success: true`, `external_subscription` et le `amount_due` converti dans un délai de 23 heures.
+  </Step>
+  <Step title="Backend : gérer les périodes d'essai">
+    Inscrivez la carte avec `verify.external_subscription` pour les abonnements avec `trial_end`.
+  </Step>
+  <Step title="Backend : gérer la dernière tentative échouée">
+    Détectez `next_payment_attempt: null` et lancez vos e-mails de relance et votre parcours de mise à jour de carte.
+  </Step>
+  <Step title="Tester dans le sandbox">
+    Couvrez l'inscription, un renouvellement, un renouvellement échoué avec nouvelle tentative, un remboursement et une mise à jour de carte.
+  </Step>
+</Steps>
+
+## Dépannage {#troubleshooting}
+
+| Symptôme | Cause | Solution |
+| --- | --- | --- |
+| `INVALID_REQUEST` sur Créer un paiement | `external_subscription` et `subscription` envoyés dans la même requête | N'envoyer que l'un des deux |
+| `INVALID_PARAMETERS` sur Inscrire un moyen de paiement | `verify.external_subscription` envoyé sans `verify.vault_on_success: true` | Définir l'indicateur sur `true` |
+| L'abonnement reste `incomplete`, puis passe à `incomplete_expired` | Aucun paiement n'a été signalé dans les 23 heures suivant la création de l'abonnement | Créer l'abonnement et encaisser le paiement dans la même session, puis recréer celui qui a expiré |
+| Les renouvellements s'arrêtent et aucune erreur n'apparaît nulle part | La facture a `auto_advance: false`, donc Stripe n'envoie jamais `invoice.payment_attempt_required` | Remettre `auto_advance` sur `true` |
+| Les renouvellements apparaissent dans Stripe mais pas dans Yuno | Le client est passé à un moyen de paiement pris en charge par Stripe dans le portail client | Désactiver les mises à jour du moyen de paiement dans le portail et collecter une nouvelle carte via Yuno |
+| Un paiement `Canceled` se trouve à côté de chaque paiement signalé | Stripe annule son propre PaymentIntent dès que Yuno signale le paiement | Comportement attendu, aucune action nécessaire |
+| Paiement approuvé dans Yuno, facture encore ouverte dans Stripe | Yuno n'a pas pu signaler le paiement : la clé restreinte a été révoquée ou manque d'une autorisation, Stripe était indisponible, ou le montant du premier paiement n'est pas le `amount_due` de la facture | Contactez votre contact Yuno. Consultez [Si le rapport à Stripe échoue](#if-the-report-to-stripe-fails) |
+| Un webhook `subscription.creation_failed` arrive pour un paiement approuvé | Yuno a encaissé le paiement mais n'a pas pu créer l'abonnement Stripe ; `dead_letter_kind` nomme la cause | Corriger la cause et réessayer avec un nouveau paiement en remboursant l'original, ou le rembourser. Consultez [Si l'abonnement ne peut pas être créé](#if-the-subscription-cannot-be-created) |
+
+## PayPal {#paypal}
+
+Vous pouvez encaisser des paiements d'abonnement avec PayPal via l'intégration Stripe Billing. Le premier paiement enregistre le compte PayPal du client, et chaque renouvellement débite ce compte enregistré.
+
+PayPal est activé par organisation : votre Technical Account Manager l'active après les étapes ci-dessous.
+
+### Avant de commencer {#before-you-start-1}
+
+Effectuez ces étapes avec votre Technical Account Manager (TAM) :
+
+1. **Partagez les détails de votre compte PayPal.** Pour le sandbox et la production : votre PayPal Merchant ID (le payer ID affiché dans votre dashboard PayPal), le secteur d'activité que PayPal a attribué à votre compte, et si PayPal signale votre compte comme à haut risque. Votre TAM les définit sur votre connexion PayPal dans Yuno. Les paiements d'abonnement PayPal ne peuvent pas être traités sans eux.
+2. **Activez Vault sur PayPal.** Dans les applications PayPal connectées à Yuno, sandbox et production, activez Vault (enregistrement des moyens de paiement). Les renouvellements débitent le compte PayPal enregistré, donc Vault est obligatoire.
+3. **Créez un moyen de paiement personnalisé « PayPal » dans Stripe.** Dans le Stripe Dashboard, allez dans **Settings → Payment methods → Custom payment methods** et créez-en un nommé **PayPal**. Si vous voulez que les paiements par carte s'affichent comme **Card**, créez-en aussi un « Card ». Faites-le en mode production et en mode test, et envoyez les ID (ils commencent par `cpmt_`) à votre TAM.
+
+Yuno enregistre ces ID et exécute un test sur votre sandbox avant que PayPal soit activé en production.
+
+### À quoi s'attendre {#what-to-expect}
+
+- Les paiements d'abonnement et les renouvellements effectués avec PayPal apparaissent dans Stripe sous le nom de moyen de paiement **PayPal**. Les paiements de recharge apparaissent sous **Yuno**.
+- PayPal ne peut pas vérifier un compte avec un paiement de 0.00, comme le font les cartes. Quand un abonnement démarre par une période d'essai, envoyez un paiement de 1.00 dans la devise de l'abonnement, avec l'objet `external_subscription` de l'abonnement. Yuno le rembourse automatiquement et ne le signale pas à Stripe comme un paiement. Cela est activé par organisation ; tant que ce n'est pas le cas, le 1.00 n'est pas remboursé automatiquement.
+
+## Non pris en charge dans ce mode {#not-supported-in-this-mode}
+
+Selon le mode de traitement par un tiers de Stripe : Stripe Checkout, la page de facture hébergée par Stripe, Stripe Smart Retries et les e-mails de récupération, les litiges gérés par Stripe, et les remboursements initiés par Stripe. Les tableaux de prix Stripe intégrés ne sont pas compatibles, car le checkout est celui de Yuno.

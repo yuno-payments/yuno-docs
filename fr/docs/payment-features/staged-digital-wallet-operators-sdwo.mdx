@@ -1,0 +1,205 @@
+---
+title: "Staged Digital Wallet Operators (SDWO)"
+description: "Signalez les transactions d'alimentation de portefeuille et d'achat financé par portefeuille comme du trafic d'opérateur de portefeuille numérique en deux étapes via la Payments API"
+---
+
+## Introduction {#introduction}
+
+Un **portefeuille numérique en deux étapes** (staged digital wallet) est un portefeuille où le client alimente d'abord un solde, puis le dépense, en deux transactions par carte distinctes. Les deux transactions sont débitées par l'**opérateur du portefeuille**, l'entreprise qui exploite le portefeuille, et non par la boutique chez qui le client achète finalement. Pour cette raison, les réseaux de cartes exigent que chaque transaction soit signalée comme du trafic **SDWO (Staged Digital Wallet Operators)**. Ce signalement correct donne à la transaction la bonne interchange, le bon traitement de conformité et un taux d'approbation propre.
+
+SDWO n'est pas un nouveau moyen de paiement. Dans les deux transactions, le moyen de paiement reste la carte du client, et vous envoyez la même requête [Create payment](/fr/reference/payments/create-payment) que d'habitude. Ce qui change, ce sont les données que vous y joignez, que Yuno traduit dans la structure de portefeuille attendue par le prestataire.
+
+## Les deux opérations {#the-two-operations}
+
+| Opération | De quoi il s'agit | Comment la signaler |
+| --- | --- | --- |
+| **Cash-in** | Le client alimente le solde de son propre portefeuille avec sa carte. | Envoyez l'objet `additional_data.order.account_funding`. |
+| **Achat** | Le portefeuille paie un sous-commerçant avec le solde que le client a chargé. | N'envoyez pas `account_funding`. Envoyez le sous-commerçant dans `additional_data.seller_details`. |
+
+**La présence de l'objet `account_funding` est le seul champ qui différencie les deux opérations.** Vous n'envoyez ni type d'opération, ni code de traitement, ni identifiant de portefeuille : Yuno déduit les valeurs propres au prestataire à partir de l'objet que vous envoyez et de la configuration de votre connexion.
+
+<Note>
+Il s'agit du même objet `account_funding` que celui décrit dans [Account Funding Transactions (AFTs)](/fr/docs/payment-features/account-funding-transactions-afts). SDWO est le cas du portefeuille en deux étapes d'une AFT : le cash-in *est* une account funding transaction, et l'achat est la seconde transaction que seuls les portefeuilles en deux étapes comportent.
+</Note>
+
+## Prestataires pris en charge {#supported-providers}
+
+| Prestataire | Pays | Cash-in | Achat |
+| --- | --- | --- | --- |
+| Rede (e.Rede) | Brésil | Oui | Oui |
+
+Rede est aujourd'hui le seul prestataire compatible SDWO. L'objet `account_funding` est le même que celui lu par toutes les intégrations d'account funding de Yuno, donc l'activation d'un autre prestataire plus tard ne modifie pas votre intégration.
+
+## Créer un cash-in {#creating-a-cash-in}
+
+Envoyez un paiement par carte normal, plus l'objet `account_funding` qui identifie qui finance l'opération et qui reçoit le solde, et `seller_details` qui identifie l'opérateur du portefeuille.
+
+```json Cash-in request
+{
+  "account_id": "d2b7e0f2-1c3a-4f6b-9f2a-8e1d4c5b6a70",
+  "merchant_order_id": "ORDER-91827",
+  "description": "Wallet cash-in",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 100.00
+  },
+  "customer_payer": {
+    "merchant_customer_id": "CUSTOMER-5521",
+    "first_name": "Marina",
+    "last_name": "Ribeiro",
+    "document": {
+      "document_type": "CPF",
+      "document_number": "06202173165"
+    }
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "50bae77e-c65c-11ec-9d64-0242ac120002",
+    "detail": {
+      "card": {
+        "soft_descriptor": "MYWALLET*CASHIN",
+        "stored_credentials": {
+          "reason": "UNSCHEDULED_CARD_ON_FILE",
+          "usage": "USED",
+          "network_transaction_id": "016153570198200"
+        }
+      }
+    }
+  },
+  "additional_data": {
+    "order": {
+      "account_funding": {
+        "sender": {
+          "first_name": "Marina",
+          "last_name": "Ribeiro",
+          "country": "BR",
+          "document": {
+            "document_type": "CPF",
+            "document_number": "06202173165"
+          },
+          "address": {
+            "address_line_1": "Rua Sebastiana Muller Pimentel",
+            "building_number_1": "260",
+            "city": "Sorriso",
+            "country": "BRA"
+          }
+        },
+        "beneficiary": {
+          "first_name": "Marina",
+          "last_name": "Ribeiro",
+          "country": "BR",
+          "document": {
+            "document_type": "CPF",
+            "document_number": "06202173165"
+          },
+          "account_number": "1111111"
+        }
+      }
+    },
+    "seller_details": {
+      "name": "My Wallet",
+      "merchant_category_code": "6051",
+      "document": {
+        "document_type": "CNPJ",
+        "document_number": "16577631000299"
+      },
+      "address": {
+        "address_line_1": "Rua Funchal 418",
+        "city": "Sao Paulo",
+        "state": "SP",
+        "country": "BRA",
+        "zip_code": "04551-060"
+      }
+    }
+  }
+}
+```
+
+### Champs du cash-in {#cash-in-fields}
+
+| Champ | Obligatoire | Description |
+| --- | --- | --- |
+| `additional_data.order.account_funding.beneficiary` | Obligatoire | Le titulaire du compte du portefeuille qui reçoit le solde. Sa présence fait du paiement un cash-in. |
+| `account_funding.beneficiary.first_name`, `last_name` | Facultatif | Nom du titulaire du compte, tel qu'il est enregistré dans votre portefeuille. |
+| `account_funding.beneficiary.country` | Facultatif | Code pays ISO du titulaire du compte. |
+| `account_funding.beneficiary.document.document_number` | Obligatoire | Numéro d'identification fiscale du titulaire du compte (CPF ou CNPJ au Brésil). Les prestataires rejettent le cash-in sans lui. |
+| `account_funding.beneficiary.account_number` | Obligatoire | L'identifiant du compte du client **dans votre portefeuille**. Ce n'est pas le numéro d'identification fiscale : c'est le compte du portefeuille où le solde arrive, et les réseaux de cartes l'exigent pour le cash-in. 255 caractères au maximum. |
+| `account_funding.sender.country` | Facultatif | Code pays ISO de la personne qui finance l'opération. |
+| `account_funding.sender.document.document_number` | Obligatoire | Numéro d'identification fiscale de la personne qui finance l'opération. |
+| `account_funding.sender.first_name`, `last_name`, `address` | Facultatif | Identification de la personne qui finance l'opération. Envoyée à Visa, Elo et American Express. Mastercard ne transporte pas les données de l'expéditeur, et Yuno les supprime pour vous. |
+| `additional_data.seller_details.merchant_category_code` | Obligatoire | MCC de l'opération de portefeuille. Le cash-in utilise normalement `6051` ; utilisez le MCC convenu avec votre prestataire pour votre activité. |
+| `additional_data.seller_details.document.document_number` | Obligatoire | CNPJ de l'opérateur du portefeuille. |
+| `additional_data.seller_details.name`, `address` | Facultatif | Identification de l'opérateur du portefeuille. Certains réseaux de cartes exigent l'adresse complète. |
+| `payment_method.detail.card.soft_descriptor` | Facultatif | Ce que le client voit sur son relevé de carte. SDWO le limite à 18 caractères, au format `WalletName*Recipient`. |
+| `payment_method.detail.card.stored_credentials` | Conditionnel | Obligatoire lorsque le cash-in est un débit récurrent automatique sur une carte enregistrée. Voir [Stored credentials](/fr/docs/payment-features/stored-credentials). |
+
+## Créer un achat {#creating-a-purchase}
+
+L'achat est un paiement par carte standard, avec le sous-commerçant dans `seller_details` et **sans** objet `account_funding`.
+
+```json Purchase request
+{
+  "account_id": "d2b7e0f2-1c3a-4f6b-9f2a-8e1d4c5b6a70",
+  "merchant_order_id": "ORDER-91828",
+  "description": "Purchase paid with wallet balance",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 59.90
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "50bae77e-c65c-11ec-9d64-0242ac120002",
+    "detail": {
+      "card": {
+        "soft_descriptor": "MYWALLET*STORE"
+      }
+    }
+  },
+  "additional_data": {
+    "seller_details": {
+      "name": "Store Name",
+      "merchant_category_code": "5814",
+      "document": {
+        "document_type": "CNPJ",
+        "document_number": "16577631000299"
+      },
+      "address": {
+        "address_line_1": "Rua Funchal 418",
+        "city": "Sao Paulo",
+        "state": "SP",
+        "country": "BRA",
+        "zip_code": "04551-060"
+      }
+    }
+  }
+}
+```
+
+Ici, `seller_details` décrit le **sous-commerçant payé**, et non l'opérateur du portefeuille.
+
+## Réponse {#response}
+
+SDWO n'ajoute aucun champ à la réponse. Vous recevez l'[objet paiement](/fr/reference/payments/the-payment-object) standard, et vous suivez le statut du paiement exactement comme pour n'importe quel paiement par carte. Les données de portefeuille que vous avez envoyées servent à construire la requête au prestataire ; elles ne sont pas renvoyées dans le paiement ni lors des appels `GET` suivants, conservez donc votre propre enregistrement du compte de portefeuille alimenté par chaque paiement.
+
+## Ce que Yuno gère pour vous {#what-yuno-handles-for-you}
+
+Vous n'envoyez jamais de valeurs de portefeuille propres au prestataire. Yuno les déduit de votre connexion et du réseau de cartes :
+
+* **Le code d'opération.** Pour Rede, le `processingType` qui marque la transaction comme `01` achat ou `02` cash-in.
+* **L'identifiant du portefeuille.** Enregistré auprès de chaque réseau de cartes et stocké dans votre connexion, avec un format différent pour chacun.
+* **La destination du paiement.** Le code qui indique au prestataire de quel type de cash-in il s'agit. Il est défini sur votre connexion, et non à chaque requête. Voir la limitation ci-dessous.
+* **Les règles de chaque réseau de cartes.** Quelles données chacun transporte : Mastercard n'accepte pas les données de l'expéditeur, Elo exige l'adresse complète du sous-commerçant, le soft descriptor est tronqué à 18 caractères.
+
+## Avant la mise en production {#before-you-go-live}
+
+1. **Enregistrez votre identifiant de portefeuille auprès de chaque réseau de cartes que vous traiterez.** Votre prestataire le demande pour Mastercard et Visa ; pour Elo, vous le demandez directement au réseau. Sans identifiant de portefeuille enregistré, le prestataire rejette la transaction de portefeuille.
+2. **Demandez à votre prestataire d'activer le périmètre portefeuille sur votre compte commerçant.** Les opérations de portefeuille sont activées par compte commerçant, et un compte qui ne les a pas renvoie une erreur de paramètre non autorisé même lorsque la requête est correcte.
+3. **Utilisez une connexion dédiée au trafic SDWO.** SDWO est activé au niveau de la connexion : une connexion avec SDWO activé signale donc chaque paiement par carte qui passe par elle. Gardez vos ventes par carte habituelles sur une connexion distincte.
+
+## Limitations {#limitations}
+
+* **Une seule variante de cash-in par connexion.** La destination du paiement est configurée sur votre connexion dans le Dashboard Yuno, et non envoyée à chaque requête, donc une même connexion produit toujours le même type de cash-in. Si votre activité exige plusieurs variantes, demandez à votre contact Yuno une connexion par variante.
+* **Le Consumer Bill Payment Service (CBPS) n'est pas pris en charge.** Payer une facture ou un boleto avec le solde du portefeuille dans le cadre d'un programme de paiement de factures d'un réseau de cartes n'est pas disponible aujourd'hui.
+* **Le champ `funding_type` n'est pas utilisé.** `account_funding.funding_type` est accepté par l'API, mais aucune intégration de prestataire ne le lit pour l'instant, il ne modifie donc pas le traitement de l'opération.

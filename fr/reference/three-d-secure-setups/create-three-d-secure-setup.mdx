@@ -1,0 +1,51 @@
+---
+title: "Créer une configuration 3DS2"
+description: "Enregistrez les données de navigateur et d'appareil 3D Secure 2 pour les intégrations de serveur à serveur et recevez un three_d_secure_setup_id à utiliser lors du paiement suivant."
+keywords: ["3DS2", "three_d_secure_setup_id", "browser_info", "device_fingerprints", "serveur à serveur"]
+openapi: "/openapi/fr/three-d-secure-setups/create-three-d-secure-setup.json POST /three-d-secure/setups"
+---
+
+Enregistrez les données de configuration 3D Secure 2 que votre intégration a collectées : l'environnement de navigateur du titulaire de la carte et les empreintes d'appareil précalculées éventuelles. En retour, vous recevez un `three_d_secure_setup_id` à référencer sur le `POST /v1/payments` suivant.
+
+<Note>
+**Intégrations de serveur à serveur uniquement**
+
+Utilisez cet endpoint lorsque vous exploitez une intégration de serveur à serveur (B2B) et que vous collectez les données d'appareil 3DS2 de votre côté, via votre propre SDK, le collecteur d'un prestataire de détection de fraude ou un serveur 3DS2 que vous appelez directement.
+
+Si vous intégrez via le SDK Web/Mobile de Yuno et une session de paiement, vous pouvez ignorer entièrement cet endpoint. Le SDK collecte les données d'appareil et les enregistre automatiquement dans le cadre du flux de checkout.
+</Note>
+
+<Note>
+**Étape d'enregistrement uniquement**
+
+Cet endpoint n'appelle pas l'émetteur, n'affiche pas de challenge et n'est lié à aucune carte spécifique. La carte et le `three_d_secure_setup_id` voyagent ensemble dans l'appel de paiement.
+</Note>
+
+<Warning>
+**La qualité des données d'appareil est importante**
+
+Le prestataire de paiement utilise `browser_info` et `device_fingerprints` pour évaluer le risque et choisir entre un flux sans friction et un challenge lorsque le paiement est soumis. Des champs manquants ou périmés augmentent le taux de challenge. Envoyez les valeurs exactement telles qu'observées dans le navigateur du titulaire de la carte au moment où vous appelez cet endpoint.
+</Warning>
+
+<Note>
+**Comment le commerçant fournit les données d'appareil**
+
+Le champ `type` indique à Yuno où les données d'appareil ont été collectées. `MERCHANT_PROVIDED`, actuellement la seule valeur prise en charge, signifie que vous avez collecté l'environnement de navigateur et les empreintes d'appareil de votre côté et que vous les transmettez directement. Yuno n'exécute pas son propre collecteur pour cet endpoint. Si vous avez besoin que Yuno capture les données de navigateur/appareil, utilisez plutôt la [variante SDK](/fr/docs/payment-features/3ds-standalone).
+</Note>
+
+## Comment utiliser la réponse {#how-to-use-the-response}
+
+1. **Stockez l'id.** Conservez `three_d_secure_setup_id` avec la commande de votre côté.
+2. **Référencez-le sur le paiement.** Lors de l'appel [Create Payment](/fr/reference/payments/create-payment) suivant, transmettez-le sous `payment_method.detail.card.three_d_secure.three_d_secure_setup_id`, avec la carte ou le jeton enregistré. Yuno joint les `browser_info` et `device_fingerprints` enregistrés à la requête qu'il envoie au prestataire de paiement.
+
+Notez que cette requête nécessite un `X-Idempotency-Key`. La même clé avec la même charge utile renvoie l'id de configuration d'origine dans une fenêtre de relecture de 24 heures. Consultez la page [Authentication](/fr/reference/getting-started/authentication#idempotency) pour plus d'informations.
+
+## Règles des champs et cas limites {#field-rules-and-edge-cases}
+
+| Règle | Comportement |
+|---|---|
+| `type` défini sur une valeur autre que `MERCHANT_PROVIDED` | `400 INVALID_PARAMETERS`. Les autres valeurs sont réservées à un usage futur. |
+| `browser_info.platform` défini sur une valeur non prise en charge | `400 INVALID_PARAMETERS`. Valeurs autorisées : `WEB`, `IOS`, `ANDROID`. |
+| `device_fingerprints` omis | Accepté. Yuno ignorera l'enrichissement par empreinte d'appareil pour tout prestataire qui n'a pas été fourni au préalable. |
+| `device_fingerprints[*].provider_id` introuvable dans votre compte | L'entrée est ignorée silencieusement ; la configuration se poursuit avec les entrées restantes. |
+| `account_id` n'appartenant pas à la clé d'API | Traité comme un échec d'autorisation (`403`). |

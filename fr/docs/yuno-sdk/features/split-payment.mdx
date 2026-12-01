@@ -1,0 +1,524 @@
+---
+title: "Fractionner un paiement sur deux cartes"
+sidebarTitle: "Paiements fractionnés"
+description: "Créez l'objet qui fractionne un paiement sur deux cartes, démarrez-le, créez le paiement et lisez le résultat sur Web, iOS, Android et React Native."
+---
+
+Un paiement fractionné permet à l'acheteur de financer une commande avec deux cartes. Chaque carte règle sa part du total, vous créez un seul paiement et vous recevez un seul résultat.
+
+La méthode est `start` sur toutes les plateformes. Pour un paiement fractionné, elle reçoit un tableau de moyens de paiement au lieu d'un seul. Le SDK crée un jeton composite, le transmet à [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment), exécute le 3DS de chaque carte et signale le résultat dans [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status).
+
+Pour répartir un paiement entre des destinataires de marketplace, consultez plutôt [Paiements fractionnés marketplace](/fr/docs/payment-features/split-payments-marketplace).
+
+## Disponibilité {#availability}
+
+| Plateforme | Version minimale | Point d'entrée |
+|---|---|---|
+| Web | `2.6.0` | `transaction.start([...])` |
+| iOS | `3.1.0` | `transaction.start(paymentsSelected:)` |
+| Android | `3.1.0` | `transaction.start(activity, paymentsSelected)` |
+| React Native | `2.1.0` | `transaction.start([...])` |
+
+## Avant de commencer {#before-you-start}
+
+- **Demandez à Yuno de l'activer.** Le paiement fractionné est activé par compte. Sans cela, la requête de jeton échoue avec `SPLIT_NOT_ENABLED`.
+- **Créez la session de paiement avec le montant total.** Utilisez le total de la commande et le workflow `SDK_CHECKOUT` par défaut.
+- **Remplacez `createPayment`.** Vous créez le paiement depuis votre backend. Consultez [Créer le paiement](#create-the-payment).
+- **Collectez les données de carte dans votre propre interface.** Transmettez-les dans l'objet. Le flux n'affiche ni formulaire du SDK ni liste de moyens de paiement pour les cartes.
+- **Transmettez chaque montant avec les décimales de sa devise.** Le SDK envoie `value` tel que vous le fournissez, et le backend rejette les décimales en trop avec `AMOUNT_PRECISION`.
+
+## Construire l'objet {#build-the-object}
+
+Vous construisez le même objet de moyen de paiement qu'un paiement par une seule carte, une fois par carte, et vous transmettez les deux à `start` sous forme de tableau. Chacun ajoute le `amount` que cette carte règle.
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+start([{ paymentMethod }])
+```
+
+| Champ | Type | Description |
+|---|---|---|
+| `paymentMethod.type` | String | `"CARD"`. |
+| `paymentMethod.data.amount.currency` | String | Obligatoire. Devise de la part de cette carte. |
+| `paymentMethod.data.amount.value` | Number | Obligatoire. Montant que règle cette carte, supérieur à 0, avec les décimales de la devise. |
+| `paymentMethod.data.card` | Object | Les données de la carte. Envoyez-les ou envoyez `vaultedToken`. |
+| `paymentMethod.vaultedToken` | String | Le jeton du vault d'une carte inscrite. Envoyez-le ou envoyez `data.card`. |
+
+```typescript
+await transaction.start([
+  {
+    paymentMethod: {
+      type: 'CARD',
+      data: {
+        amount: { currency: 'BRL', value: 200 },
+        card: {
+          number: '4111111111111111',
+          securityCode: '123',
+          expirationMonth: 11,
+          expirationYear: 29,
+          holderName: 'John Doe',
+        },
+      },
+    },
+  },
+  {
+    paymentMethod: {
+      type: 'CARD',
+      vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+      data: {
+        amount: { currency: 'BRL', value: 100 },
+      },
+    },
+  },
+])
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+start(paymentsSelected: [SdkPayments.PaymentMethodSelected])
+```
+
+| Champ | Type | Description |
+|---|---|---|
+| `paymentMethodType` | `String` | `"CARD"`. |
+| `transactionData.amount` | `AmountTransactionData(currency: String, value: Double)` | Obligatoire. Devise et montant que règle cette carte, avec une valeur supérieure à 0 et les décimales de la devise. |
+| `transactionData.card` | `CardTransactionData` | Les données de la carte. Envoyez-les ou envoyez `vaultedToken`. |
+| `vaultedToken` | `String?` | Le jeton du vault d'une carte inscrite. Envoyez-le ou envoyez `transactionData.card`. |
+
+```swift
+transaction.start(paymentsSelected: [
+    SdkPayments.PaymentMethodSelected(
+        paymentMethodType: "CARD",
+        transactionData: SdkPayments.TransactionData(
+            card: SdkPayments.CardTransactionData(
+                number: "4111111111111111",
+                securityCode: "123",
+                expirationMonth: 11,
+                expirationYear: 29,
+                holderName: "John Doe"
+            ),
+            amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 200)
+        )
+    ),
+    SdkPayments.PaymentMethodSelected(
+        paymentMethodType: "CARD",
+        vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+        transactionData: SdkPayments.TransactionData(
+            amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 100)
+        )
+    )
+])
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+start(activity, paymentsSelected: List<PaymentMethodSelected>)
+```
+
+| Champ | Type | Description |
+|---|---|---|
+| `type` | `String` | `"CARD"`. |
+| `transactionData.amount` | `PaymentAmount(currency: String, value: Double)` | Obligatoire. Devise et montant que règle cette carte, avec une valeur supérieure à 0 et les décimales de la devise. |
+| `transactionData.card` | `CardData` | Les données de la carte. Envoyez-les ou envoyez `vaultedToken`. |
+| `vaultedToken` | `String?` | Le jeton du vault d'une carte inscrite. Envoyez-le ou envoyez `transactionData.card`. |
+
+```kotlin
+transaction.start(
+    activity = this,
+    paymentsSelected = listOf(
+        PaymentMethodSelected(
+            type = "CARD",
+            transactionData = TransactionData(
+                card = CardData(
+                    number = "4111111111111111",
+                    securityCode = "123",
+                    expirationMonth = 11,
+                    expirationYear = 29,
+                    holderName = "John Doe",
+                ),
+                amount = PaymentAmount(currency = "BRL", value = 200.0),
+            ),
+        ),
+        PaymentMethodSelected(
+            type = "CARD",
+            vaultedToken = "aad8578e-ac2f-40a0-8065-25b5957f6555",
+            transactionData = TransactionData(
+                amount = PaymentAmount(currency = "BRL", value = 100.0),
+            ),
+        ),
+    ),
+)
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+```typescript
+start(selection: PaymentMethodSelected | PaymentMethodSelected[]): Promise<void>
+```
+
+| Champ | Type | Description |
+|---|---|---|
+| `type` | `string` | `'CARD'`. |
+| `transactionData.amount` | `PaymentAmount` (`{ currency: string, value: number }`) | Obligatoire. Devise et montant que règle cette carte, avec une valeur supérieure à 0 et les décimales de la devise. |
+| `transactionData.card` | `CardData` | Les données de la carte. Envoyez-les ou envoyez `vaultedToken`. |
+| `vaultedToken` | `string` | Le jeton du vault d'une carte inscrite. Envoyez-le ou envoyez `transactionData.card`. |
+
+```typescript
+await transaction.start([
+  {
+    type: 'CARD',
+    transactionData: {
+      card: {
+        number: '4111111111111111',
+        securityCode: '123',
+        expirationMonth: 11,
+        expirationYear: 29,
+        holderName: 'John Doe',
+      },
+      amount: { currency: 'BRL', value: 200 },
+    },
+  },
+  {
+    type: 'CARD',
+    vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+    transactionData: {
+      amount: { currency: 'BRL', value: 100 },
+    },
+  },
+])
+```
+
+  </Tab>
+</Tabs>
+
+### Règles pour les éléments {#rules-for-the-items}
+
+- **Nombre d'éléments :** deux, un par carte.
+- **Ordre :** le premier élément est débité et authentifié en premier, puis le second.
+- **`amount` :** obligatoire sur chaque élément, avec `currency` et `value`.
+- **Données de carte :** chaque élément porte une carte ou un jeton du vault. Le backend rejette un élément qui n'a ni l'un ni l'autre, ou qui a les deux.
+- **Même carte deux fois :** non autorisé. Le SDK compare les numéros de carte et les jetons du vault.
+- **Devise :** la même sur chaque élément, et celle de la session de paiement. Le SDK compare les éléments entre eux et le backend les compare à la session.
+- **Somme des montants :** doit être égale au montant de la session de paiement. Le backend la valide.
+
+## Exemple complet {#complete-example}
+
+Construisez l'objet, démarrez le paiement, créez-le dans `createPayment` et recevez le résultat dans `onStatus`. Cet exemple fractionne une session de paiement de 300 BRL en 200 BRL sur une nouvelle carte et 100 BRL sur une carte du vault.
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+const sdkPayments = await SdkPayments.initialize('<PUBLIC_API_KEY>')
+
+const transaction = sdkPayments.transaction({
+  checkoutSession: '<CHECKOUT_SESSION>',
+  countryCode: 'BR',
+  createPayment: async (token) => {
+    // Your backend calls POST /v2/payments with the composite token
+    await myBackend.createSplitPayment({
+      token: token.token,
+      checkout_session: token.checkout_session,
+    })
+  },
+  onStatus: (result) => {
+    // One result for the whole payment
+    console.log(result.status, result.substatus)
+  },
+})
+
+try {
+  await transaction.start([
+    {
+      paymentMethod: {
+        type: 'CARD',
+        data: {
+          amount: { currency: 'BRL', value: 200 },
+          card: {
+            number: '4111111111111111',
+            securityCode: '123',
+            expirationMonth: 11,
+            expirationYear: 29,
+            holderName: 'John Doe',
+          },
+        },
+      },
+    },
+    {
+      paymentMethod: {
+        type: 'CARD',
+        vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+        data: {
+          amount: { currency: 'BRL', value: 100 },
+        },
+      },
+    },
+  ])
+} catch (error) {
+  // An invalid array rejects start() before any request
+  if (error.code === 'INVALID_SPLIT_PAYMENT') {
+    console.error(error.message)
+  }
+}
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+import SdkPayments
+
+final class Checkout: SdkPayments.TransactionController {
+
+    private var transaction: SdkPayments.Transaction?
+
+    func createPayment(token: [String: Any]) async throws {
+        // Your backend calls POST /v2/payments with the composite token
+        try await createSplitPaymentOnBackend(token: token["token"] as? String ?? "")
+    }
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        // One result for the whole payment
+        print(status.status, status.substatus ?? "", status.message?.code ?? "")
+    }
+
+    func pay() {
+        let config = SdkPayments.TransactionConfig(
+            checkoutSession: "<CHECKOUT_SESSION>",
+            countryCode: "BR",
+            controller: self
+        )
+        let transaction = SdkPayments.Transaction(config: config)
+        self.transaction = transaction
+
+        transaction.start(paymentsSelected: [
+            SdkPayments.PaymentMethodSelected(
+                paymentMethodType: "CARD",
+                transactionData: SdkPayments.TransactionData(
+                    card: SdkPayments.CardTransactionData(
+                        number: "4111111111111111",
+                        securityCode: "123",
+                        expirationMonth: 11,
+                        expirationYear: 29,
+                        holderName: "John Doe"
+                    ),
+                    amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 200)
+                )
+            ),
+            SdkPayments.PaymentMethodSelected(
+                paymentMethodType: "CARD",
+                vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+                transactionData: SdkPayments.TransactionData(
+                    amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 100)
+                )
+            )
+        ])
+    }
+}
+```
+
+Appelez `SdkPayments.initialize(apiKey:)` une seule fois au démarrage de l'application. Le SDK ne conserve pas le contrôleur : gardez-le en vie pendant toute la transaction.
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+import android.util.Log
+import androidx.activity.ComponentActivity
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.CardData
+import com.yuno.payments.sdk.api.models.PaymentAmount
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionData
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override suspend fun createPayment(token: Map<String, Any>) {
+        // Your backend calls POST /v2/payments with the composite token
+        createSplitPaymentOnBackend(token["token"] as? String ?: "")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // One result for the whole payment
+        Log.d("Checkout", "${status.status} ${status.substatus} ${status.message?.code}")
+    }
+
+    fun pay() {
+        val config = TransactionConfig(
+            checkoutSession = "<CHECKOUT_SESSION>",
+            countryCode = "BR",
+            controller = this,
+        )
+
+        Transaction(config = config).start(
+            activity = this,
+            paymentsSelected = listOf(
+                PaymentMethodSelected(
+                    type = "CARD",
+                    transactionData = TransactionData(
+                        card = CardData(
+                            number = "4111111111111111",
+                            securityCode = "123",
+                            expirationMonth = 11,
+                            expirationYear = 29,
+                            holderName = "John Doe",
+                        ),
+                        amount = PaymentAmount(currency = "BRL", value = 200.0),
+                    ),
+                ),
+                PaymentMethodSelected(
+                    type = "CARD",
+                    vaultedToken = "aad8578e-ac2f-40a0-8065-25b5957f6555",
+                    transactionData = TransactionData(
+                        amount = PaymentAmount(currency = "BRL", value = 100.0),
+                    ),
+                ),
+            ),
+        )
+    }
+}
+```
+
+Appelez `SdkPayments.initialize(applicationContext, apiKey = "<PUBLIC_API_KEY>")` une seule fois au démarrage de l'application.
+
+  </Tab>
+  <Tab title="React Native">
+
+```typescript
+import { SdkPayments, Transaction } from '@yuno-payments/yuno-sdk-react-native'
+
+await SdkPayments.initialize('<PUBLIC_API_KEY>')
+
+const transaction = new Transaction({
+  checkoutSession: '<CHECKOUT_SESSION>',
+  countryCode: 'BR',
+  controller: {
+    createPayment: async (token) => {
+      // Your backend calls POST /v2/payments with the composite token
+      await myBackend.createSplitPayment({
+        token: token.token,
+        checkout_session: token.checkout_session,
+      })
+    },
+    onStatus: (status) => {
+      // One result for the whole payment
+      console.log(status.status, status.substatus, status.message?.code)
+    },
+  },
+})
+
+await transaction.start([
+  {
+    type: 'CARD',
+    transactionData: {
+      card: {
+        number: '4111111111111111',
+        securityCode: '123',
+        expirationMonth: 11,
+        expirationYear: 29,
+        holderName: 'John Doe',
+      },
+      amount: { currency: 'BRL', value: 200 },
+    },
+  },
+  {
+    type: 'CARD',
+    vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+    transactionData: {
+      amount: { currency: 'BRL', value: 100 },
+    },
+  },
+])
+```
+
+Appelez `SdkPayments.initialize` une seule fois au démarrage de l'application. React Native transmet le tableau au SDK natif de chaque plateforme : les validations et les résultats sont donc les mêmes que sur iOS et Android.
+
+  </Tab>
+</Tabs>
+
+## Créer le paiement {#create-the-payment}
+
+Le jeton que vous recevez dans `createPayment` est un jeton composite pour les deux cartes. Il contient `token`, `checkout_session` et `expires_at`. Lisez-le à partir de la clé `token`. Depuis votre backend, envoyez-le à `POST /v2/payments` avec `workflow: "SDK_CHECKOUT"`, sous la forme `payment_method.token`.
+
+<Warning>
+`POST /v1/payments` rejette un jeton composite. Utilisez `POST /v2/payments`.
+</Warning>
+
+La requête, ses champs et la réponse se trouvent dans [Payer avec deux cartes](/fr/docs/payment-features/pay-with-two-cards#create-the-payment), sous l'exemple `SDK_CHECKOUT`, et dans la référence [Create Payment (two cards)](/fr/reference/payments/create-payment-v2).
+
+## Recevoir le résultat {#receive-the-result}
+
+Vous recevez le résultat dans `onStatus`, au niveau du paiement. Il n'y a pas de callback par carte.
+
+Le SDK traite la carte 1 puis la carte 2. Si la carte 1 échoue, la carte 2 ne démarre pas et `onStatus` signale le statut du paiement.
+
+Si la carte 2 échoue après l'autorisation de la carte 1, ce qui arrive à la carte 1 est géré sur le backend. La réponse du paiement sur votre serveur indique l'état final de chaque carte : consultez [Payer avec deux cartes](/fr/docs/payment-features/pay-with-two-cards).
+
+Sur iOS, y compris depuis React Native, `onStatus` peut d'abord signaler un `PENDING` non final, comme pour tout paiement. Consultez [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status), et confirmez le résultat sur votre serveur avant d'honorer la commande.
+
+## Erreurs {#errors}
+
+### Validations du SDK {#sdk-validations}
+
+Le SDK vérifie la forme du tableau avant de demander le jeton : un tableau invalide n'envoie donc aucune requête. Le code est `INVALID_SPLIT_PAYMENT` et le message est en anglais. Le message s'adresse à vos développeurs : ne l'affichez pas à l'acheteur.
+
+| Plateforme | Comment vous le recevez |
+|---|---|
+| Web | `start()` est rejetée avec une erreur qui contient `code` et `message`. `onStatus` n'est pas appelée. |
+| iOS, Android, React Native | `onStatus` reçoit `status: "INTERNAL_ERROR"`, avec `INVALID_SPLIT_PAYMENT` dans `message.code` et le texte dans `message.reason`. |
+
+Le SDK vérifie, dans cet ordre, que :
+
+- Le tableau contient deux éléments.
+- Chaque élément a un `amount` avec une `value` supérieure à 0 et une `currency`.
+- Chaque élément a la même devise que le premier.
+- Aucune carte ni aucun jeton du vault n'apparaît deux fois.
+
+Le message nomme l'élément en échec.
+
+Tout le reste, comme le type de moyen de paiement, un élément sans carte ni jeton du vault, la somme des montants et la devise de la session, est validé par le backend avec les codes de [Erreurs du backend](#backend-errors).
+
+### Où le tableau n'est pas disponible {#where-the-array-is-not-available}
+
+Le tableau est destiné aux transactions de paiement. Sur une transaction d'inscription (`customerSession`) :
+
+| Plateforme | Comment vous le recevez |
+|---|---|
+| Web | `start()` est rejetée avec ``An array of `paymentMethod` is not available for enrollment transactions.`` |
+| iOS, Android, React Native | `onStatus` reçoit `INTERNAL_ERROR` avec `message.code` `INVALID_SPLIT_PAYMENT` et `message.reason` `paymentsSelected is not available for enrollment`. |
+
+### Erreurs du backend {#backend-errors}
+
+Le backend valide la requête de jeton composite. Lorsqu'il rejette la requête, `onStatus` reçoit `status: "INTERNAL_ERROR"` avec `message.source` `backend`, et aucun jeton n'arrive à `createPayment`.
+
+| Code | Signification |
+|---|---|
+| `SPLIT_NOT_ENABLED` | Le paiement fractionné n'est pas activé pour le compte. Demandez à Yuno de l'activer. |
+| `METHOD_COUNT_OUT_OF_RANGE` | Le nombre d'éléments est en dehors de ce que le compte autorise. |
+| `METHOD_TYPE_NOT_ALLOWED` | Le type de moyen de paiement n'est pas autorisé pour le paiement fractionné. |
+| `AMOUNT_SUM_MISMATCH` | La somme des montants diffère du montant de la session de paiement. |
+| `CURRENCY_MISMATCH` | Une devise diffère de la devise de la session de paiement. |
+| `AMOUNT_NOT_POSITIVE` | Un montant n'est pas supérieur à 0. |
+| `AMOUNT_PRECISION` | Un montant a plus de décimales que la devise n'en autorise. |
+| `DUPLICATE_INSTRUMENT` | La même carte ou le même jeton du vault apparaît dans deux éléments. |
+| `CARD_TOKEN_INVALID` | Un élément n'a ni carte ni jeton du vault, a les deux, ou utilise un jeton du vault qui n'appartient pas au client. |
+| `INSTALLMENT_PLAN_UNAVAILABLE` | Le plan de paiements échelonnés d'un élément n'est pas disponible. |
+| `INSTALLMENT_PLAN_LOOKUP_FAILED` | Yuno n'a pas pu rechercher le plan de paiements échelonnés. |
+| `SEQUENCE_INVALID`, `TOTAL_MISMATCH`, `CAPTURE_MODE_MISMATCH`, `INVALID_REQUEST` | La requête ne respecte pas le contrat du jeton. Vérifiez le message du backend dans `message.reason` ou `message.raw`. |
+
+## Voir aussi {#related}
+
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Le contrôleur qui reçoit le jeton composite.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Le contrôleur qui reçoit le résultat.
+- [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected) et [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Les objets à partir desquels chaque élément est construit.
+- [Payer avec deux cartes](/fr/docs/payment-features/pay-with-two-cards). La réponse du paiement, les statuts et les opérations sur chaque carte.

@@ -1,0 +1,306 @@
+---
+title: "Créer un remboursement non référencé"
+description: "Créez un remboursement non référencé (crédit autonome)."
+api: "POST /v1/unreferenced-refunds"
+---
+
+Cette requête vous permet de créer un remboursement non référencé : un crédit envoyé directement vers un moyen de paiement sans référencer de transaction de paiement d'origine.
+
+<Info>
+**Quand utiliser les remboursements non référencés**
+
+Utilisez cet endpoint lorsque le débit d'origine a été traité en dehors de Yuno (ancien système de facturation, moteur d'abonnement externe) ou lorsque vous devez envoyer un crédit commercial ou promotionnel. Pour annuler un paiement capturé par Yuno, utilisez plutôt [Refund Payment endpoint with transaction](/fr/reference/payments/refund-payment).
+
+Le compte du prestataire doit autoriser les remboursements non référencés. Certains prestataires l'activent par compte commerçant (Adyen, par exemple), confirmez-le donc auprès du prestataire avant d'utiliser cet endpoint.
+</Info>
+
+<Info>
+**Données brutes du prestataire**
+
+L'objet `provider` contient l'échange brut avec le prestataire, non modifié, dans deux champs. La structure des deux est définie par le prestataire, et non par Yuno, elle varie donc selon le prestataire et l'opération.
+
+| Champ | Contenu | Disponibilité |
+| --- | --- | --- |
+| `raw_request` | La charge utile exacte que Yuno a envoyée au prestataire. | Comptes activés pour les données brutes du prestataire. Contactez votre gestionnaire de compte Yuno pour demander l'accès. Sinon omis. |
+| `raw_response` | La charge utile complète renvoyée par le prestataire. | Non renvoyée sur cet endpoint. Récupérez-la avec [Retrieve Unreferenced Refund by ID](/fr/reference/unreferenced-refunds/retrieve-unreferenced-refund-by-id) en utilisant `include_raw_responses=true`. |
+
+`raw_response_code` et `raw_response_message` sont des résumés de la réponse du prestataire et sont toujours renvoyés, indépendamment des deux champs ci-dessus.
+</Info>
+
+<ParamField header="public-api-key" type="string" required>
+La clé d'API publique unique de votre compte. Vous la trouvez sur [le Dashboard Yuno](https://dashboard.y.uno/).
+</ParamField>
+
+<ParamField header="private-secret-key" type="string" required>
+La clé secrète privée unique de votre compte. Vous la trouvez sur [le Dashboard Yuno](https://dashboard.y.uno/).
+</ParamField>
+
+<ParamField header="X-Idempotency-Key" type="string" required>
+Identifiant UUID v4 unique utilisé pour réessayer la requête en toute sécurité. Les nouvelles tentatives avec la même clé renvoient le remboursement créé à l'origine.
+</ParamField>
+
+<ParamField body="account_id" type="string" required>
+L'identifiant unique du compte. Vous trouvez cette information sur [le Dashboard Yuno](https://dashboard.y.uno/) (UUID, 36 caractères).
+</ParamField>
+
+<ParamField body="merchant_order_id" type="string" required>
+L'identifiant unique de votre crédit/remboursement interne (MAX 255 ; MIN 3).
+</ParamField>
+
+<ParamField body="merchant_reference" type="string">
+ID de corrélation facultatif. Par défaut, `merchant_order_id` (MAX 255 ; MIN 3).
+</ParamField>
+
+<ParamField body="description" type="string" required>
+La description du remboursement. Elle apparaît dans les dashboards et sur les relevés (MAX 255 ; MIN 3).
+</ParamField>
+
+<ParamField body="country" type="string" required>
+Pays où le remboursement doit être traité (MAX 2 ; MIN 2 ; [ISO 3166-1](/fr/reference/country-reference)). Détermine le routage vers le prestataire.
+</ParamField>
+
+<ParamField body="amount" type="object" required>
+Spécifie l'objet du montant du remboursement, avec la valeur et la devise.
+
+<Expandable title="propriétés">
+<ParamField body="value" type="number" required>
+Le montant du remboursement (multiple de 0.0001). Doit être supérieur à 0.
+</ParamField>
+<ParamField body="currency" type="string" required>
+La devise utilisée pour le remboursement (MAX 3 ; MIN 3 ; [ISO 4217](/fr/reference/country-reference)).
+</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="provider_data" type="object">
+Associe le remboursement à une passerelle précise, en contournant les règles de routage. Utile lorsque le prestataire de destination est dicté par l'endroit où le paiement d'origine a été traité.
+
+<Expandable title="propriétés">
+<ParamField body="id" type="string" required>
+Identifiant du prestataire. Valeurs autorisées : `ADYEN`, `STRIPE`, `NUVEI`, `BRAINTREE`, `GOCARDLESS`, `ORBITAL`, `WORLDPAY`, `VANTIV`, `CARDCONNECT`, `FISERV_COMMERCEHUB`, `MONERIS`, `NMI`, `FIRSTDATA`, `WINDCAVE`, `SAFERPAY`, `JPM`, `PAYPAL_EXPRESS_CHECKOUT`, `MASTERCARD`, `CITI`, `WELLSFARGO`, `SAGEPAY`, `FATZEBRA`, `HELIX`, `24HF`, `MERCHANTE_SOLUTIONS`, `ANB`, `AUTHORIZE_NET`, `SPECTRUM`.
+</ParamField>
+
+<ParamField body="connection_id" type="string">
+Associe le remboursement à une connexion PSP précise chez le prestataire (UUID). Utilisez-le lorsque le prestataire a plusieurs connexions et que le crédit doit cibler exactement l'une d'elles (par exemple, une migration de facturation). Doit être envoyé avec `id` ; un `connection_id` sans `id` est rejeté avec `400`.
+</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="payment_method" type="object" required>
+Spécifie la destination du remboursement : jeton enregistré, carte brute, virement bancaire ou portefeuille. Exactement l'un de `vaulted_token` ou `detail.<card|wallet|bank_transfer>` doit être défini.
+
+<Expandable title="propriétés">
+<ParamField body="vaulted_token" type="string">
+Référence du vault côté Yuno pour un moyen de paiement précédemment enregistré. Voie recommandée : elle réduit au minimum le périmètre PCI.
+</ParamField>
+
+<ParamField body="detail" type="object">
+Détails du moyen de paiement en ligne. À utiliser lorsque vous n'avez pas de jeton enregistré. Exactement un sous-objet doit être renseigné : `card`, `wallet` ou `bank_transfer`.
+
+<Expandable title="propriétés">
+
+<ParamField body="card" type="object">
+À utiliser lorsque vous devez envoyer le remboursement vers une carte brute (Yuno chiffrera le PAN en périphérie).
+
+<Expandable title="propriétés">
+<ParamField body="card_data" type="object" required>
+<Expandable title="propriétés">
+<ParamField body="number" type="string" required>Le numéro de carte (PAN). Chiffré en périphérie.</ParamField>
+<ParamField body="holder_name" type="string" required>Nom tel qu'il apparaît sur la carte.</ParamField>
+<ParamField body="expiration_month" type="integer" required>Mois d'expiration de la carte (1–12).</ParamField>
+<ParamField body="expiration_year" type="integer" required>Année d'expiration de la carte.</ParamField>
+<ParamField body="security_code" type="string">CVV / CVC. La plupart des acquéreurs ne l'exigent pas pour les crédits.</ParamField>
+<ParamField body="brand" type="string" required>L'une des valeurs : `VISA`, `MASTERCARD`, `AMEX`, `DINERS`, `DISCOVER`, `JCB`, `UNIONPAY`, `UATP`, `ELO`, `HIPERCARD`, `MAESTRO`.</ParamField>
+<ParamField body="type" type="string">Type de carte : `CREDIT`, `DEBIT`, `PREPAID`.</ParamField>
+</Expandable>
+</ParamField>
+<ParamField body="soft_descriptor" type="string">Le texte affiché sur le relevé du titulaire de la carte (MAX 255).</ParamField>
+<ParamField body="stored_credentials" type="object">Métadonnées d'identifiants enregistrés pour les flux de crédit récurrents. Réutilise la même structure que `/v1/payments`.</ParamField>
+<ParamField body="network_token" type="object">Métadonnées de jeton réseau (Visa Token Service / Mastercard MDES) lors d'un remboursement vers un identifiant réseau tokenisé.</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="bank_transfer" type="object">
+À utiliser pour les remboursements SEPA / IBAN, ACH et par mandat GoCardless.
+
+<Expandable title="propriétés">
+<ParamField body="provider_token" type="string">Référence côté prestataire vers un objet bancaire préexistant. **Obligatoire pour GoCardless** : elle contient le `mandate_id` (par ex. `MD000ABCDEF123`). Lorsqu'elle est fournie, `bank_account` et `bank_id` sont facultatifs.</ParamField>
+<ParamField body="bank_account" type="string">IBAN (SEPA) ou numéro de compte (ACH / local). Obligatoire lorsqu'aucun `provider_token` n'est fourni.</ParamField>
+<ParamField body="bank_id" type="string">BIC / SWIFT (corridors UE hors SEPA) ou numéro de routage ABA-9 (ACH). Obligatoire pour ACH.</ParamField>
+<ParamField body="account_type" type="string" required>L'une des valeurs : `IBAN`, `CHECKING`, `SAVINGS`, `CLABE`, `CCI`, `LOCAL`, `MANDATE`.</ParamField>
+<ParamField body="beneficiary_name" type="string" required>Nom du bénéficiaire sur le compte.</ParamField>
+<ParamField body="beneficiary_type" type="string">`INDIVIDUAL` ou `ENTITY`.</ParamField>
+<ParamField body="beneficiary_document" type="object">
+Numéro fiscal / pièce d'identité nationale du bénéficiaire. Obligatoire pour ACH (SSN / EIN) et pour les corridors LATAM équivalents au SEPA.
+<Expandable title="propriétés">
+<ParamField body="document_type" type="string">par ex., SSN, EIN</ParamField>
+<ParamField body="document_number" type="string">par ex., 123-45-6789</ParamField>
+</Expandable>
+</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="wallet" type="object">
+À utiliser pour les remboursements PayPal Express Checkout.
+
+<Expandable title="propriétés">
+<ParamField body="payment_token" type="string" required>Le `payerID` PayPal du bénéficiaire.</ParamField>
+</Expandable>
+</ParamField>
+
+</Expandable>
+</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="customer_payer" type="object">
+Spécifie le bénéficiaire du remboursement. Obligatoire pour les destinations ACH, SEPA et PayPal afin de satisfaire aux contrôles OFAC et LCB-FT.
+<Expandable title="propriétés">
+<ParamField body="id" type="string">UUID d'un client Yuno existant. Alternative à l'intégration des données personnelles du client.</ParamField>
+<ParamField body="merchant_customer_id" type="string">Votre identifiant client externe.</ParamField>
+<ParamField body="first_name" type="string">Prénom du bénéficiaire.</ParamField>
+<ParamField body="last_name" type="string">Nom de famille du bénéficiaire.</ParamField>
+<ParamField body="email" type="string">Adresse e-mail du bénéficiaire.</ParamField>
+<ParamField body="phone" type="object">`{ country_code, number, extension }`.</ParamField>
+<ParamField body="document" type="object">Pièce d'identité nationale. `{ document_type, document_number }`.</ParamField>
+<ParamField body="date_of_birth" type="string">YYYY-MM-DD.</ParamField>
+<ParamField body="nationality" type="string">Code pays ISO 3166-1 alpha-2.</ParamField>
+<ParamField body="ip_address" type="string">Adresse IP du bénéficiaire (lorsqu'elle est connue).</ParamField>
+<ParamField body="billing_address" type="object">Adresse postale.</ParamField>
+<ParamField body="shipping_address" type="object">Même structure que `billing_address`.</ParamField>
+<ParamField body="type" type="string">`INDIVIDUAL` ou `ENTITY`.</ParamField>
+<ParamField body="business_name" type="string">Obligatoire lorsque `type = ENTITY`.</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="metadata" type="array of objects">
+Liste facultative de paires clé/valeur pour votre propre référence. Renvoyée telle quelle dans la réponse et dans la charge utile du webhook.
+<Expandable title="propriétés">
+<ParamField body="key" type="string">Libellé libre.</ParamField>
+<ParamField body="value" type="string">Valeur libre. 512 caractères maximum.</ParamField>
+</Expandable>
+</ParamField>
+
+<ParamField body="callback_url" type="string">
+URL HTTPS où Yuno livrera les événements webhook de ce remboursement. Si elle est omise, le webhook au niveau du compte est utilisé.
+</ParamField>
+
+<ParamField body="fraud_screening" type="object">
+Lorsque `stand_alone: true`, Yuno exécute un contrôle de fraude par ML avant de soumettre au prestataire. Recommandé pour les remboursements vers carte brute.
+<Expandable title="propriétés">
+<ParamField body="stand_alone" type="boolean">Lorsque `true`, effectue un contrôle de fraude avant la soumission au prestataire.</ParamField>
+</Expandable>
+</ParamField>
+
+<RequestExample>
+
+```json Example request
+{
+  "account_id": "9f6e0a4c-1d2b-4e3f-8a9b-1c2d3e4f5a6b",
+  "merchant_order_id": "REFUND-2026-05-14-001",
+  "merchant_reference": "credit-note-7891",
+  "description": "Subscription correction — duplicate charge",
+  "country": "US",
+  "amount": {
+    "value": 25.00,
+    "currency": "USD"
+  },
+  "provider_data": {
+    "id": "STRIPE",
+    "connection_id": "8821cf99-89a5-4ecb-aba9-149cb08624fa"
+  },
+  "payment_method": {
+    "vaulted_token": "550e8400-e29b-41d4-a716-446655440000"
+  },
+  "customer_payer": {
+    "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+    "merchant_customer_id": "cust_4521",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "john@example.com"
+  },
+  "metadata": [
+    { "key": "billing_cycle_id", "value": "bc_2026_05" },
+    { "key": "support_ticket", "value": "ZD-99214" }
+  ],
+  "callback_url": "https://merchant.example.com/yuno/webhooks/refunds"
+}
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 201 - Refund created
+{
+  "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+  "account_id": "9f6e0a4c-1d2b-4e3f-8a9b-1c2d3e4f5a6b",
+  "merchant_order_id": "REFUND-2026-05-14-001",
+  "merchant_reference": "credit-note-7891",
+  "country": "US",
+  "description": "Subscription correction — duplicate charge",
+  "amount": {
+    "value": 25.00,
+    "currency": "USD"
+  },
+  "status": "CREATED",
+  "sub_status": "CREATED",
+  "payment_method": {
+    "vaulted_token": "550e8400-e29b-41d4-a716-446655440000",
+    "detail": {
+      "card": {
+        "card_data": {
+          "brand": "VISA",
+          "last_four": "1111",
+          "type": "CREDIT"
+        }
+      }
+    }
+  },
+  "customer_payer": {
+    "id": "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+    "merchant_customer_id": "cust_4521",
+    "first_name": "John",
+    "last_name": "Doe"
+  },
+  "provider": {
+    "name": "STRIPE",
+    "type": "PSP",
+    "connection_id": "6ba7b811-9dad-11d1-80b4-00c04fd430c8",
+    "reference": "re_3OqQz92eZvKYlo2C0g6XK1Yj",
+    "category": "APPROVED",
+    "raw_response_code": "succeeded",
+    "raw_request": {
+      "amount": 2500,
+      "currency": "usd",
+      "payment_method": "pm_1OqQz92eZvKYlo2C7Kx9Vbnm",
+      "metadata": { "merchant_order_id": "REFUND-2026-05-14-001" }
+    }
+  },
+  "metadata": [
+    { "key": "billing_cycle_id", "value": "bc_2026_05" }
+  ],
+  "created_at": "2026-05-14T11:47:13.482Z",
+  "updated_at": "2026-05-14T11:47:13.482Z"
+}
+```
+
+```json 400 - Validation error
+{
+  "code": "VALIDATION_ERROR",
+  "messages": [
+    "One or more fields did not pass validation."
+  ]
+}
+```
+
+```json 422 - Routing or permission failure
+{
+  "code": "UNREFERENCED_REFUND_NOT_SUPPORTED",
+  "messages": [
+    "No provider supports this payment method for non-referenced refunds."
+  ]
+}
+```
+
+</ResponseExample>

@@ -1,0 +1,586 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "checkout-builder",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "publicApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PUBLIC-API-KEY",
+        "description": "Clé d'API publique du commerçant. Disponible dans le Dashboard Yuno → Settings → API Keys."
+      },
+      "privateSecretKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PRIVATE-SECRET-KEY",
+        "description": "Clé secrète privée du commerçant, associée à la clé publique. Ne l'intégrez jamais dans du code côté client."
+      },
+      "accountCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Account-Code",
+        "description": "UUID du compte commerçant concerné par la requête. Le tenant est déterminé uniquement à partir de cet en-tête."
+      }
+    }
+  },
+  "security": [
+    {
+      "publicApiKey": [],
+      "privateSecretKey": [],
+      "accountCode": []
+    }
+  ],
+  "paths": {
+    "/checkouts/{checkout_code}": {
+      "put": {
+        "summary": "Publier la configuration d'un checkout",
+        "description": "Écrit la configuration et/ou le style du checkout en un seul appel. Le corps peut contenir un objet `config`, un objet `styling`, ou les deux ; au moins un est obligatoire. Lorsque le corps inclut `config`, `name` est également obligatoire. Chaque partie est validée indépendamment avant d'être appliquée ; si une règle échoue, la requête est rejetée avec une seule erreur 400 agrégée et rien n'est appliqué. La configuration est un upsert partiel (les moyens de paiement omis conservent leur état précédent ; de nouveaux moyens ne peuvent pas être créés). Le style est une fusion partielle (les champs omis ou null sont conservés).",
+        "operationId": "publish-checkout-configuration",
+        "parameters": [
+          {
+            "name": "checkout_code",
+            "in": "path",
+            "description": "L'identifiant unique du checkout à mettre à jour (UUID, 36 caractères). Les valeurs qui ne sont pas des UUID sont rejetées avec une erreur 400 avant tout traitement.",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "description": "UUID généré par le client. Renvoyer la même requête avec la même clé est sans danger et ne publie pas deux fois.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "examples": {
+                "Configuration and styling": {
+                  "value": {
+                    "name": "Main Checkout",
+                    "config": {
+                      "payment_methods": [
+                        {
+                          "payment_method_type": "CARD",
+                          "type": "PAYMENT_METHOD",
+                          "order_to_show": 0,
+                          "is_active": true,
+                          "active_enrollment_type": "BOTH",
+                          "conditions_to_override": [],
+                          "required_fields_to_override": {
+                            "is_active": true,
+                            "fields": [
+                              {
+                                "field_name": "security_code",
+                                "is_active": true,
+                                "current_value": "ALWAYS",
+                                "conditions_to_override": [
+                                  {
+                                    "name": "BR only",
+                                    "is_active": true,
+                                    "priority": 1,
+                                    "conditions": [
+                                      {
+                                        "condition_type": "COUNTRY",
+                                        "conditional": "ONE_OF",
+                                        "values": [
+                                          "BR"
+                                        ]
+                                      }
+                                    ]
+                                  }
+                                ]
+                              }
+                            ],
+                            "enrollment_fields": [],
+                            "is_enrollment_active": true
+                          }
+                        }
+                      ],
+                      "general_settings": {
+                        "country_documents": [
+                          {
+                            "country_code": "BR",
+                            "documents": [
+                              "CPF",
+                              "CNPJ"
+                            ]
+                          }
+                        ]
+                      }
+                    },
+                    "styling": {
+                      "styles": {
+                        "global": {
+                          "accent_color": "#1A73E8",
+                          "primary_background_color": "#FFFFFF",
+                          "font_family": "Inter"
+                        },
+                        "header": {
+                          "logo": "https://cdn.example.com/logo.png",
+                          "font_weight": 600
+                        },
+                        "button": {
+                          "corner_radius": 8,
+                          "font_weight": 500
+                        }
+                      },
+                      "flags": {
+                        "force_default_styles": false
+                      }
+                    }
+                  }
+                },
+                "Hide a field on the card form": {
+                  "value": {
+                    "name": "My Checkout",
+                    "config": {
+                      "payment_methods": [
+                        {
+                          "payment_method_type": "CARD",
+                          "type": "PAYMENT_METHOD",
+                          "order_to_show": 1,
+                          "is_active": true,
+                          "active_enrollment_type": "BOTH",
+                          "required_fields_to_override": {
+                            "is_active": true,
+                            "fields": [
+                              {
+                                "field_name": "phone",
+                                "is_active": false
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "schema": {
+                "type": "object",
+                "description": "Au moins l'un de `config` ou `styling` est obligatoire. `name` est obligatoire lorsque `config` est envoyé.",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50,
+                    "description": "Nom de la configuration du checkout (1 à 50 caractères). Obligatoire lorsque le corps inclut `config` ; une requête avec `config` et sans `name` renvoie l'erreur 400 `name must not be blank`. Une requête portant uniquement sur le style n'en a pas besoin. La valeur remplace le nom actuel du checkout : envoyez le nom actuel pour le conserver.",
+                    "example": "Main checkout"
+                  },
+                  "config": {
+                    "type": "object",
+                    "description": "Configuration du checkout : moyens de paiement et paramètres généraux. Upsert partiel ; les moyens de paiement omis conservent leur état précédent.",
+                    "properties": {
+                      "payment_methods": {
+                        "type": "array",
+                        "description": "Moyens de paiement à mettre à jour. L'ordre est déterminé par `order_to_show` (plus petit = premier).",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "payment_method_type": {
+                              "type": "string",
+                              "description": "Type de moyen de paiement, par exemple CARD, PAYPAL, NU_PAY, GOOGLE_PAY.",
+                              "example": "CARD"
+                            },
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "PAYMENT_METHOD",
+                                "ENROLLMENT"
+                              ],
+                              "description": "Ligne enregistrée que cette entrée met à jour pour le `payment_method_type` donné : le flux de paiement unique (`PAYMENT_METHOD`) ou le flux d'inscription/carte enregistrée (`ENROLLMENT`). La ligne existante est identifiée par ce champ ; s'il est omis, aucune ligne ne correspond, donc `fields` est ignoré silencieusement (la requête renvoie quand même 200, mais le formulaire de carte hors inscription ne change pas). `enrollment_fields` s'applique toujours lorsque le moyen de paiement a déjà une ligne d'inscription enregistrée."
+                            },
+                            "order_to_show": {
+                              "type": "integer",
+                              "description": "Ordre d'affichage (>= 0). Le plus petit est affiché en premier.",
+                              "example": 0
+                            },
+                            "is_active": {
+                              "type": "boolean",
+                              "description": "Indique si le moyen de paiement est proposé.",
+                              "example": true
+                            },
+                            "active_enrollment_type": {
+                              "type": "string",
+                              "enum": [
+                                "ENROLLMENT",
+                                "NO_ENROLLMENT",
+                                "BOTH",
+                                "NONE"
+                              ],
+                              "description": "Position d'inscription du moyen de paiement."
+                            },
+                            "conditions_to_override": {
+                              "type": "array",
+                              "description": "Ensembles de conditions au niveau du moyen de paiement qui déterminent quand il apparaît. Un `code` d'ensemble (UUID) fourni par le client est conservé.",
+                              "items": {
+                                "type": "object"
+                              }
+                            },
+                            "required_fields_to_override": {
+                              "type": "object",
+                              "description": "Configuration par champ. `fields` = flux hors inscription ; `enrollment_fields` = flux avec inscription (carte enregistrée). Au plus un ensemble de conditions par champ (un second est rejeté avec une erreur 400).",
+                              "properties": {
+                                "is_active": {
+                                  "type": "boolean"
+                                },
+                                "fields": {
+                                  "type": "array",
+                                  "description": "Remplacements par champ pour le flux hors inscription (paiement unique).",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "field_name": {
+                                        "type": "string",
+                                        "description": "Le champ du formulaire à remplacer, par exemple `phone`, `security_code`.",
+                                        "example": "phone"
+                                      },
+                                      "is_active": {
+                                        "type": "boolean",
+                                        "description": "Indique si le champ est affiché/obligatoire dans le formulaire. C'est l'interrupteur du champ : mettez `false` pour le masquer.",
+                                        "example": false
+                                      },
+                                      "current_value": {
+                                        "type": "string",
+                                        "enum": [
+                                          "ALWAYS",
+                                          "FIRST_TIME",
+                                          "NONE"
+                                        ],
+                                        "description": "Une valeur fixe à appliquer au lieu de laisser le payeur en saisir une. N'a de sens que pour `security_code`. `NONE` renvoie une erreur 400 sur le flux CARD hors inscription. Sans rapport avec `is_active`.",
+                                        "example": "ALWAYS"
+                                      },
+                                      "conditions_to_override": {
+                                        "type": "array",
+                                        "description": "Conditions qui déterminent quand ce remplacement de champ s'applique, par exemple par pays. Au plus un ensemble de conditions par champ ; un second est rejeté avec une erreur 400.",
+                                        "items": {
+                                          "type": "object"
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "field_name",
+                                      "is_active"
+                                    ]
+                                  }
+                                },
+                                "enrollment_fields": {
+                                  "type": "array",
+                                  "description": "Remplacements par champ pour le flux avec inscription (carte enregistrée). Même forme que `fields`.",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "field_name": {
+                                        "type": "string",
+                                        "description": "Le champ du formulaire à remplacer, par exemple `phone`, `security_code`.",
+                                        "example": "phone"
+                                      },
+                                      "is_active": {
+                                        "type": "boolean",
+                                        "description": "Indique si le champ est affiché/obligatoire dans le formulaire. C'est l'interrupteur du champ : mettez `false` pour le masquer.",
+                                        "example": false
+                                      },
+                                      "current_value": {
+                                        "type": "string",
+                                        "enum": [
+                                          "ALWAYS",
+                                          "FIRST_TIME",
+                                          "NONE"
+                                        ],
+                                        "description": "Une valeur fixe à appliquer au lieu de laisser le payeur en saisir une. N'a de sens que pour `security_code`. `NONE` renvoie une erreur 400 sur le flux CARD hors inscription. Sans rapport avec `is_active`.",
+                                        "example": "ALWAYS"
+                                      },
+                                      "conditions_to_override": {
+                                        "type": "array",
+                                        "description": "Conditions qui déterminent quand ce remplacement de champ s'applique, par exemple par pays. Au plus un ensemble de conditions par champ ; un second est rejeté avec une erreur 400.",
+                                        "items": {
+                                          "type": "object"
+                                        }
+                                      }
+                                    },
+                                    "required": [
+                                      "field_name",
+                                      "is_active"
+                                    ]
+                                  }
+                                },
+                                "is_enrollment_active": {
+                                  "type": "boolean"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "general_settings": {
+                        "type": "object",
+                        "properties": {
+                          "country_documents": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "country_code": {
+                                  "type": "string",
+                                  "description": "Code pays ISO 3166-1 alpha-2.",
+                                  "example": "BR"
+                                },
+                                "documents": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "example": [
+                                    "CPF",
+                                    "CNPJ"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  },
+                  "styling": {
+                    "type": "object",
+                    "description": "Style du checkout et paramètres du SDK. Fusion partielle ; les champs omis ou null sont conservés ; utilisez `flags.force_default_styles` pour réinitialiser. `settings.urls`, `settings.click_to_pay`, `settings.form` et `settings.google_pay` sont verrouillés en bêta et rejetés s'ils sont envoyés avec une valeur non vide.",
+                    "properties": {
+                      "styles": {
+                        "type": "object",
+                        "description": "Styles global, d'en-tête et de bouton. Tous les champs `*_color` doivent être une couleur hexadécimale à 6 ou 8 chiffres (#RRGGBB / #RRGGBBAA) ; `font_weight` doit valoir 100..900 (par pas de 100) ; `font_family` doit figurer dans le catalogue pris en charge ou être déclaré dans `external_fonts`. Les logos doivent être une URL HTTPS vers un hôte public ou un chemin relatif (pas de data:/SVG/javascript:)."
+                      },
+                      "settings": {
+                        "type": "object",
+                        "description": "Paramètres du SDK, transmis au SDK du checkout. `settings.urls`, `settings.click_to_pay`, `settings.form` et `settings.google_pay` sont verrouillés en bêta et rejetés s'ils sont envoyés avec une valeur non vide.",
+                        "properties": {
+                          "card": {
+                            "type": "object",
+                            "description": "Paramètres du SDK pour les cartes.",
+                            "properties": {
+                              "save_on_success": {
+                                "type": "boolean",
+                                "description": "Proposer d'enregistrer la carte pour les paiements futurs."
+                              },
+                              "visualization_mode": {
+                                "type": "string",
+                                "description": "Mode d'affichage du formulaire de carte."
+                              },
+                              "enable_ocr": {
+                                "type": "boolean",
+                                "description": "Activer la numérisation de la carte (OCR)."
+                              },
+                              "credit_card_only_processing": {
+                                "type": "boolean",
+                                "description": "Traiter uniquement les cartes de crédit."
+                              },
+                              "enable_payment_retry": {
+                                "type": "boolean",
+                                "description": "Autoriser une nouvelle tentative après le refus d'un paiement par carte."
+                              },
+                              "default_network": {
+                                "type": "string",
+                                "description": "Réseau de carte par défaut : DOM ou INT."
+                              }
+                            }
+                          },
+                          "sdk_type": {
+                            "type": "object"
+                          },
+                          "web_sdk": {
+                            "type": "object"
+                          },
+                          "payment_method_list": {
+                            "type": "object"
+                          },
+                          "ui": {
+                            "type": "object"
+                          }
+                        }
+                      },
+                      "flags": {
+                        "type": "object",
+                        "properties": {
+                          "force_default_styles": {
+                            "type": "boolean"
+                          }
+                        }
+                      },
+                      "external_fonts": {
+                        "type": "array",
+                        "description": "Polices personnalisées. `files[].url` doit être une URL HTTPS vers un hôte public.",
+                        "items": {
+                          "type": "object"
+                        }
+                      },
+                      "payment_link_styles": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Résumé du checkout mis à jour. La configuration et le style ne sont pas renvoyés dans cette réponse ; lisez-les avec [Récupérer la configuration d'un checkout](/fr/reference/checkout-builder/fetch-checkout-configuration). Son identifiant est exposé dans le champ `id` de premier niveau.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Success": {
+                    "value": {
+                      "id": "8005ca91-dcfb-4428-b9f6-49c6e3446474",
+                      "name": "Main Checkout",
+                      "description": "Default checkout",
+                      "is_default": true,
+                      "is_active": true,
+                      "created_at": "2026-10-22T03:16:36Z"
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                    },
+                    "name": {
+                      "type": "string",
+                      "example": "Main Checkout"
+                    },
+                    "description": {
+                      "type": "string",
+                      "example": "Default checkout"
+                    },
+                    "is_default": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "is_active": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "example": "2026-10-22T03:16:36Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Échec de la validation. Toutes les violations sont regroupées dans une seule réponse. Un corps JSON mal formé renvoie aussi une erreur 400.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Invalid parameters": {
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "payment_methods[0].order_to_show must be >= 0",
+                        "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_PARAMETERS"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Non authentifié, ou le compte ne figure pas dans la liste d'accès à la bêta.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "NOT_AUTHENTICATED"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Le checkout est introuvable pour ce compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deprecated": false
+      }
+    }
+  }
+}

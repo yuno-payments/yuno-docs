@@ -1,0 +1,100 @@
+---
+title: "Présentation de Checkout Builder"
+sidebarTitle: "Présentation"
+description: "Configurez par programmation le checkout Yuno d'un commerçant (moyens de paiement, conditions, champs obligatoires et style) via l'API B2B publique de Yuno."
+badge: "Beta"
+---
+
+<Warning>
+**BETA : l'accès est accordé par compte.** Cette API est en beta fermée et est activée par compte. Votre compte doit être explicitement autorisé ; les requêtes d'un compte non autorisé sont rejetées avec `401`. La forme des endpoints est stable, mais ils peuvent recevoir des ajouts pendant la période BETA.
+</Warning>
+
+Configurez le checkout Yuno d'un commerçant **de serveur à serveur**, avec la même surface de configuration que celle du Checkout Builder du Dashboard Yuno. Cela permet à un partenaire de gérer par programmation les checkouts de ses commerçants, sans passer par l'interface de Yuno :
+
+- **Moyens de paiement** : quels moyens sont affichés et dans quel ordre
+- **Conditions** : règles par moyen de paiement (devise, pays, montant, métadonnées) qui déterminent quand un moyen apparaît
+- **Champs obligatoires** : configuration des champs de formulaire par moyen de paiement (CVV, paiements échelonnés, adresse de facturation, etc.) pour les parcours inscrit (carte enregistrée) et non inscrit (première utilisation)
+- **Paramètres généraux** : types de documents acceptés par pays
+- **Style et paramètres du SDK** : couleurs, polices, formes des boutons, logos et personnalisation de la marque du lien de paiement
+
+## URL de base {#base-url}
+
+| Environnement | URL de base |
+| --- | --- |
+| Production | `https://api.y.uno` |
+| Sandbox | `https://api-sandbox.y.uno` |
+
+Tous les exemples de cette référence utilisent l'URL de base de production. L'hôte sandbox accepte les mêmes endpoints et les mêmes formes de payload.
+
+## Authentification {#authentication}
+
+Chaque requête est authentifiée avec vos identifiants d'API de commerçant et limitée à un seul compte.
+
+<div className="code-nowrap-table dense-table">
+
+| En-tête | Obligatoire | Description |
+| --- | --- | --- |
+| `PUBLIC-API-KEY` | Oui | Clé d'API publique du commerçant. Disponible dans votre dashboard Yuno sous **Settings → API Keys**. |
+| `PRIVATE-SECRET-KEY` | Oui | Clé secrète privée du commerçant, associée à la clé publique. Côté serveur uniquement. Ne l'intégrez jamais dans du code côté client. |
+| `X-Account-Code` | Oui | UUID du compte commerçant. Le compte est résolu **uniquement** à partir de cet en-tête (jamais à partir du corps de la requête ni du chemin) et doit figurer dans la liste d'autorisation de la beta. |
+| `X-Idempotency-Key` | Non | Clé client optionnelle, de 64 caractères maximum. Au mieux. Voir [Idempotence](#idempotency). |
+| `Content-Type` | Oui (POST/PUT/PATCH) | `application/json` |
+
+</div>
+
+<Note>
+L'organisation est résolue par Yuno à partir de vos identifiants. **N'envoyez pas** d'en-tête d'organisation. Des identifiants manquants ou invalides, ou un compte non autorisé, renvoient `401`.
+</Note>
+
+## Endpoints {#endpoints}
+
+Un **checkout personnalisé** est identifié par un `checkout_code` (un UUID). Il est créé, listé, lu, écrit et géré dans son cycle de vie via la même ressource, en cinq opérations :
+
+| Méthode | Chemin | Objectif |
+| --- | --- | --- |
+| `POST` | `/v1/checkouts` | Créer un nouveau checkout personnalisé, publié comme un clone du checkout par défaut du compte. |
+| `GET` | `/v1/checkouts` | Lister les checkouts personnalisés du compte (résumés uniquement) : ids, noms, statuts, indicateur de checkout par défaut. Prend en charge les filtres et la pagination optionnelle. |
+| `GET` | `/v1/checkouts/{checkout_code}` | Récupérer le checkout personnalisé complet : configuration **et** style, ensemble. |
+| `PUT` | `/v1/checkouts/{checkout_code}` | Publier la configuration et/ou le style. |
+| `PATCH` | `/v1/checkouts/{checkout_code}` | Gérer le cycle de vie : renommer, publier, dépublier, archiver, restaurer ou promouvoir comme checkout par défaut. |
+
+`{checkout_code}` doit être un UUID valide ; toute autre valeur est rejetée avec `400` avant tout traitement.
+
+<Note>
+Vous obtenez un `checkout_code` en appelant [Create Checkout](/fr/reference/checkout-builder/create-checkout) (l'`id` de premier niveau de la réponse) ou en appelant [List Checkouts](/fr/reference/checkout-builder/list-checkouts) (l'`id` de chaque élément est le `checkout_code`). Vous pouvez aussi en obtenir un lorsque le checkout personnalisé est créé dans le dashboard Yuno / le Checkout Builder intégré.
+</Note>
+
+## Comportements clés {#key-behaviors}
+
+<Note>
+**`PUT` est un upsert partiel pour la configuration, pas un remplacement complet.** Les moyens de paiement omis du tableau `payment_methods` conservent leur état précédent. Ils ne sont ni supprimés ni désactivés. Pour désactiver un moyen de paiement, incluez-le avec `is_active: false`.
+</Note>
+
+- **Configuration : mise à jour partielle.** Seuls les moyens de paiement que vous incluez sont mis à jour ; les moyens omis conservent leur état précédent. La publication ne met à jour que les moyens existants. **Il est impossible de créer de nouveaux moyens de paiement** via l'API (contactez votre TAM Yuno pour ajouter des moyens).
+- **Style : fusion partielle.** Les champs que vous omettez (ou envoyez à `null`) sont conservés ; seuls les champs que vous incluez changent. Les mises à jour partielles du style sont sans risque. Vous n'avez pas besoin de renvoyer tout l'objet `styles`. Pour rétablir le style par défaut, utilisez `flags.force_default_styles`.
+- **L'ordre est déterminé par `order_to_show`**, et non par la position dans le tableau. Les valeurs les plus basses sont affichées en premier.
+- **Au plus un ensemble de conditions par champ obligatoire.** L'envoi de plusieurs ensembles de conditions sur un champ est rejeté avec `400` (`conditions_to_override must contain at most one condition set`).
+- **Les parcours inscrit et non inscrit sont indépendants.** Pour CARD, configurez le parcours non inscrit via `fields` et le parcours inscrit (carte enregistrée) via `enrollment_fields`. Pour laisser un parcours intact, passez un tableau vide pour ce côté.
+- **Les transitions du cycle de vie suivent une machine à états.** La publication n'est valide que depuis `NOT_PUBLISHED`. Un checkout `ARCHIVED` est restauré en deux étapes (d'abord `NOT_PUBLISHED`, puis `PUBLISHED`). Le checkout par défaut ne peut pas être archivé ni dépublié. Voir [Manage Checkout Lifecycle](/fr/reference/checkout-builder/manage-checkout-lifecycle) pour toutes les règles.
+- **Les changements prennent effet immédiatement.** Validez les payloads sur l'URL de base sandbox avant de les appliquer en production.
+- Le corps de chaque requête est validé indépendamment ; en cas d'échec d'une règle, toute la requête est rejetée avec un seul `400` agrégé et rien n'est appliqué. Voir l'endpoint [Publish](/fr/reference/checkout-builder/publish-checkout-configuration) pour la forme complète de la requête et les valeurs autorisées.
+
+## Erreurs {#errors}
+
+Les échecs de validation renvoient le code HTTP `400` avec un seul corps agrégé listant chaque problème détecté :
+
+```json
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "payment_methods[0].order_to_show must be >= 0",
+    "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+  ]
+}
+```
+
+Les autres statuts incluent `401` (authentification / compte non autorisé) et `404` (checkout introuvable pour le compte, ou aucun checkout par défaut à cloner lors de la création). `409` couvre un nom de checkout en double, ou l'archivage/la dépublication du checkout par défaut. Voir la page [Publish](/fr/reference/checkout-builder/publish-checkout-configuration) pour le schéma complet de requête/réponse et des exemples de messages de validation.
+
+## Idempotence {#idempotency}
+
+`X-Idempotency-Key` est **au mieux** : l'en-tête est accepté et validé (64 caractères maximum), mais rien ne garantit que les rejeux d'une même clé soient dédoublonnés. Concevez votre intégration pour une livraison au moins une fois.

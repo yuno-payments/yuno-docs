@@ -1,0 +1,114 @@
+---
+title: "onCardInfoChanged"
+sidebarTitle: "Informations de la carte (onCardInfoChanged)"
+description: "Invoqué avec la marque, le type, la catégorie, l'émetteur et le pays de la carte pendant que l'acheteur saisit le numéro de carte."
+---
+
+`onCardInfoChanged` est invoqué avec la marque, le type, la catégorie, l'émetteur et le pays de la carte pendant que l'acheteur saisit le numéro de carte dans le formulaire de carte. Vous recevez ces informations avant que l'acheteur soumette le formulaire, ce qui vous permet d'adapter votre checkout en temps réel : afficher la marque de la carte ou la banque émettrice dans votre récapitulatif de commande, expliquer une promotion qui s'applique uniquement aux cartes de crédit, ou adapter un message au pays de la banque émettrice.
+
+Il est purement informatif : le paiement fonctionne de la même façon avec ou sans lui. Le SDK recherche déjà les informations de la carte à partir du sixième chiffre pour afficher la marque et charger les paiements échelonnés, et ce controller vous transmet le résultat de cette même recherche. Il ne fait aucun appel réseau supplémentaire et n'inclut jamais le numéro complet de la carte, le code de sécurité, la date d'expiration ni le nom du titulaire de la carte.
+
+Disponible sur iOS et Android à partir de la version `3.1.0` du SDK. Le SDK l'appelle depuis chaque formulaire de carte qu'il affiche pour une nouvelle carte, dans les paiements et dans les inscriptions. Il n'est pas appelé pour les cartes enregistrées, car l'acheteur ne saisit pas de numéro.
+
+## Ce que vous recevez {#what-you-receive}
+
+Un objet `CardInfo`, ou `null` (`nil` sur iOS).
+
+| Champ | Clé | Type | Description |
+|---|---|---|---|
+| `iin` | `iin` | String (String? sur Android) | Premiers chiffres du numéro de carte, entre 6 et 8. Jamais le numéro complet. |
+| `brand` | `brand` | String? | Marque de la carte, par exemple `VISA` ou `MASTERCARD`. |
+| `scheme` | `scheme` | String? | Réseau de la carte. |
+| `type` | `type` | String? | Type de carte, généralement `CREDIT` ou `DEBIT`. |
+| `category` | `category` | String? | Catégorie ou niveau de la carte, par exemple `GOLD` ou `PREPAID`. Les cartes prépayées sont signalées ici, pas dans `type`. |
+| `issuerName` | `issuer_name` | String? | Nom de la banque émettrice. |
+| `issuerCode` | `issuer_code` | String? | Code de la banque émettrice. |
+| `countryCode` | `country_code` | String? | Code pays ISO de la banque émettrice, par exemple `BR`. |
+| `countryName` | `country_name` | String? | Nom du pays de la banque émettrice. |
+
+- Les valeurs sont transmises exactement telles que la recherche de carte les renvoie. Le SDK ne les traduit pas et ne les normalise pas.
+- Une valeur que la recherche ne renvoie pas est `null` (`nil` sur iOS). Certains champs, comme `issuerCode`, sont souvent vides : ne les rendez donc pas obligatoires dans votre logique.
+- La longueur de `iin` varie entre 6 et 8 chiffres. Ne vous y fiez pas.
+- Chaque valeur est aussi disponible par clé : `rawData` sur iOS et `toMap()` sur Android renvoient toujours les neuf clés ci-dessus. Sur iOS, une valeur manquante dans `rawData` est `NSNull`.
+
+## Quand il est appelé {#when-it-is-called}
+
+- Après la réponse de la recherche de carte, une fois que l'acheteur a saisi au moins 6 chiffres.
+- De nouveau uniquement lorsque le résultat change. Saisir d'autres chiffres de la même carte ne l'appelle pas à nouveau, sauf si la recherche renvoie des informations différentes. Sur iOS, un nouvel appel peut aussi arriver lorsque la recherche correspond à un préfixe plus long de la même carte, avec seulement `iin` modifié.
+- Sur le thread principal, vous pouvez donc mettre à jour votre interface directement.
+
+Si l'acheteur continue de saisir ou modifie le numéro pendant qu'une recherche est en cours, les réponses obsolètes sont ignorées : vous ne recevez donc jamais les informations d'un numéro que l'acheteur a déjà modifié.
+
+Chaque formulaire de carte repart de zéro. Si l'acheteur ferme le formulaire puis le rouvre, le premier résultat du nouveau formulaire est transmis même s'il s'agit de la même carte que précédemment.
+
+| Ce que fait l'acheteur | Ce que vous recevez |
+|---|---|
+| Saisit les 5 premiers chiffres | Rien. |
+| Saisit le 6e chiffre | Les informations de la carte, dès que la recherche répond. |
+| Continue de saisir la même carte | Rien, sauf si la recherche renvoie des informations différentes. |
+| Supprime des chiffres jusqu'à en avoir moins de 6 | `null` (`nil` sur iOS). |
+| Saisit le numéro d'une autre carte | Les informations de la nouvelle carte. |
+| La recherche échoue, par exemple sans connexion | `null` (`nil` sur iOS), si vous aviez déjà reçu une carte. |
+| Paie, ferme le formulaire ou choisit un autre moyen de paiement | Plus rien. La dernière valeur reste valable. |
+
+## La transmission de `null` {#the-null-delivery}
+
+Le controller reçoit `null` (`nil` sur iOS) lorsqu'une carte que vous avez déjà reçue ne s'applique plus : le numéro descend sous 6 chiffres, le champ est vidé ou la recherche échoue. Effacez ou masquez ce que vous aviez affiché pour la carte précédente. Le premier appel n'est jamais `null`.
+
+Rien n'est envoyé lorsque le formulaire de carte se ferme, lorsque l'acheteur paie ou lorsqu'il choisit un autre moyen de paiement. Si votre interface doit se réinitialiser dans ces cas, faites-le de votre côté.
+
+## Signature {#signature}
+
+Sur iOS, implémentez la méthode sur votre `TransactionController`. Sur Android, enchaînez `onCardInfoChanged` sur le `TransactionConfig` du paiement ou de l'inscription : il renvoie une nouvelle config, utilisez donc la valeur renvoyée.
+
+<Tabs>
+  <Tab title="iOS">
+
+```swift
+func onCardInfoChanged(_ cardInfo: CardInfo?) {
+    if let cardInfo {
+        orderSummary.showCardDetails(
+            brand: cardInfo.brand,
+            type: cardInfo.type,
+            issuer: cardInfo.issuerName,
+            country: cardInfo.countryCode
+        )
+    } else {
+        orderSummary.clearCardDetails()
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+val config = TransactionConfig(
+    countryCode = countryCode,
+    checkoutSession = checkoutSession,
+    controller = controller,
+).onCardInfoChanged { cardInfo ->
+    if (cardInfo != null) {
+        orderSummary.showCardDetails(cardInfo.brand, cardInfo.type, cardInfo.issuerName, cardInfo.countryCode)
+    } else {
+        orderSummary.clearCardDetails()
+    }
+}
+```
+
+  </Tab>
+</Tabs>
+
+Sur Android, chaque transaction utilise le callback de sa propre config. Une config construite sans `onCardInfoChanged`, ou avec `onCardInfoChanged(null)`, ne reçoit rien.
+
+## Bonnes pratiques {#best-practices}
+
+- Gardez le gestionnaire léger. Il s'exécute sur le thread principal pendant que l'acheteur saisit, déplacez donc tout traitement lent, comme un appel à votre backend, hors du thread principal.
+- Considérez chaque appel comme l'état actuel du formulaire, pas comme une valeur finale. L'acheteur peut encore modifier le numéro avant de payer.
+- Ne bloquez pas et ne retardez pas le paiement en fonction de ces valeurs. Le SDK valide la carte de lui-même.
+
+## Voir aussi {#related}
+
+- [Écouter les événements](/fr/docs/yuno-sdk/controllers/listen-to-events). Les autres controllers informatifs.
+- [`onInstallmentSelected`](/fr/docs/yuno-sdk/controllers/on-installment-selected). L'option de paiement échelonné que l'acheteur choisit dans le même formulaire de carte.
+- [Vue d'ensemble des controllers](/fr/docs/yuno-sdk/controllers/overview). Comment les controllers sont branchés selon la plateforme.

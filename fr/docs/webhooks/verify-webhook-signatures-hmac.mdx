@@ -1,0 +1,105 @@
+---
+title: "Vérifier les signatures des webhooks (HMAC)"
+description: "Vérifie l'authenticité d'un webhook en validant la signature HMAC SHA256 envoyée dans l'en-tête de la requête"
+---
+
+La vérification de la signature des webhooks avec HMAC (Hash-based Message Authentication Code) garantit que les webhooks envoyés à votre serveur proviennent bien de Yuno et n'ont pas été interceptés ni modifiés pendant la transmission. Cela ajoute une couche de sécurité supplémentaire en plus des méthodes d'authentification comme OAuth.
+
+Alors qu'OAuth assure l'authentification (vérifier qui envoie la requête), les signatures HMAC apportent :
+
+* **Intégrité des données** : confirme que le payload du webhook n'a pas été altéré
+* **Authenticité** : vérifie que le webhook provient bien de Yuno
+* **Protection** : protège contre les attaques de l'homme du milieu et les attaques par rejeu
+* **Conformité** : aide à répondre aux exigences PCI DSS pour le traitement des données de paiement sensibles
+
+## Fonctionnement des signatures HMAC {#how-hmac-signatures-work}
+
+Lorsque Yuno envoie un webhook à votre serveur :
+
+1. **Génération de la signature** : Yuno crée une signature HMAC en hachant le payload du webhook avec votre clé secrète client à l'aide de l'algorithme SHA-256
+2. **Ajout dans l'en-tête** : la signature est incluse dans l'en-tête HTTP `x-hmac-signature`
+3. **Vérification** : votre serveur extrait la signature de l'en-tête, la recrée avec le même payload et la même clé secrète, puis compare
+4. **Validation** : si les signatures correspondent, le webhook est authentique et n'a pas été modifié
+
+## Configuration {#configuration}
+
+Pour activer la vérification de la signature HMAC, cochez **Use HMAC Authentication** lors de la création ou de la modification d'un webhook dans le [dashboard Yuno](https://dashboard.y.uno/), ou définissez `hmac_client_secret` via l'[API Webhooks](/fr/reference/webhooks/create-webhook). La vérification fonctionne de la même manière dans les deux cas.
+
+Consultez [Configurer les webhooks](/fr/docs/webhooks/configure-webhooks) pour les instructions pas à pas des deux méthodes.
+
+## Ce qui change avec HMAC {#what-changes-with-hmac}
+
+Lorsque la vérification de la signature HMAC est activée, les webhooks Yuno incluent un en-tête HTTP `x-hmac-signature` supplémentaire. Le payload JSON du webhook reste inchangé.
+
+### Exemple de requête de webhook avec HMAC {#example-webhook-request-with-hmac}
+
+Voici à quoi ressemble une requête de webhook avec l'en-tête `x-hmac-signature` ajouté aux autres en-têtes d'authentification configurés.
+
+```http
+POST /your-webhook-endpoint HTTP/1.1
+Host: your-server.com
+Content-Type: application/json
+x-api-key: your-api-key
+x-secret: your-secret
+x-hmac-signature: K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols=
+
+{
+  "type": "payment",
+  "type_event": "payment.purchase",
+  "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "a546c566-1703-4fba-b334-c46e89bc97f7",
+      "status": "SUCCEEDED"
+    }
+  }
+}
+```
+
+## Exemple de code de vérification {#verification-code-example}
+
+Vérifiez l'en-tête `x-hmac-signature` avec le **corps brut de la requête** (avant l'analyse du JSON) et le même secret configuré pour le webhook dans le dashboard Yuno. Ne resérialisez pas le JSON au préalable. Un changement de l'ordre des clés ou des espaces produit une signature différente de celle envoyée par Yuno.
+
+**Node.js (Express) :** utilisez un analyseur de corps qui conserve le corps brut pour la route du webhook (par exemple, `express.raw()` pour ce chemin), puis :
+
+```javascript
+const crypto = require('crypto');
+
+function verifyWebhookSignature(rawBody, signatureHeader, secret) {
+  if (typeof signatureHeader !== 'string') return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .digest('base64');
+  const received = Buffer.from(signatureHeader);
+  const computed = Buffer.from(expected);
+  // timingSafeEqual throws when lengths differ, so check the length first
+  return received.length === computed.length && crypto.timingSafeEqual(received, computed);
+}
+
+// Example: const isValid = verifyWebhookSignature(req.body, req.headers['x-hmac-signature'], process.env.WEBHOOK_SECRET);
+```
+
+**Python :** utilisez les octets du corps brut de la requête et l'en-tête `x-hmac-signature` :
+
+```python
+import hmac
+import hashlib
+import base64
+
+def verify_webhook_signature(raw_body: bytes, signature_header: str, secret: str) -> bool:
+    expected = base64.b64encode(
+        hmac.new(secret.encode(), raw_body, hashlib.sha256).digest()
+    ).decode()
+    return hmac.compare_digest(signature_header, expected)
+```
+
+Si la signature calculée ne correspond pas à l'en-tête, rejetez le webhook (par exemple, renvoyez 401).
+
+## Documentation associée {#related-documentation}
+
+* [Configurer les webhooks](/fr/docs/webhooks/configure-webhooks)
+* [Payloads et exemples](/fr/docs/webhooks/object-and-examples)
+* [Présentation des webhooks](/fr/docs/webhooks)

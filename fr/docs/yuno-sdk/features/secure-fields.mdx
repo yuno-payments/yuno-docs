@@ -1,0 +1,228 @@
+---
+title: "Secure Fields"
+description: "Collectez les données de carte dans des champs conformes PCI que vous placez et stylez individuellement, puis payez ou inscrivez avec start()."
+---
+
+Les secure fields sont des champs de saisie de carte conformes PCI (numéro de carte, expiration, CVV) que le SDK affiche dans des iframes isolées. Contrairement au formulaire intégré du SDK, vous **créez et placez chaque champ indépendamment** dans votre propre mise en page, avec vos propres libellés et votre propre style. Les données brutes de la carte ne touchent jamais votre page.
+
+<Note>
+Il s'agit de l'API granulaire, champ par champ, **réservée au Web**. Si vous préférez laisser le SDK afficher son propre formulaire de carte prêt à l'emploi plutôt que de disposer chaque champ vous-même, utilisez la [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list) : le SDK compose et affiche le formulaire dans votre `elementSelector`, avec les mêmes garanties PCI et moins de travail de mise en page.
+</Note>
+
+Les secure fields fonctionnent pour le paiement (`checkoutSession`) **comme** pour l'inscription (`customerSession`). Les champs héritent de tout (session, pays, langue, callbacks) de la `Transaction` qui les crée. Il n'y a pas de seconde surface de configuration.
+
+## Démarrage rapide {#quick-start}
+
+```typescript
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+payButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+`start()` tokenise les champs affichés, crée le paiement, gère 3DS et signale le résultat via [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Les champs fournissent le numéro de carte, l'expiration et le CVV. Ceux-ci ne quittent jamais les iframes. Les informations non PCI (`holderName`, et éventuellement `installment`, `customer` ou `vaultOnSuccess`) transitent par `start()` via `paymentMethod.data`.
+
+<Note>
+Transmettre `number`, `expirationMonth`, `expirationYear` ou `securityCode` dans `paymentMethod.data.card` alors que des secure fields sont affichés lève une erreur : les iframes détiennent les données PCI.
+</Note>
+
+## Géré ou manuel {#managed-vs-manual}
+
+Par défaut, le SDK crée le paiement. Fournissez [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) dans la configuration pour envoyer plutôt le jeton en POST depuis votre propre backend :
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    createPayment: async (token) => {
+        await myBackend.pay({
+            oneTimeToken: token.token,
+            checkoutSession: token.checkout_session,
+        })
+    },
+    onStatus: (result) => showResult(result),
+})
+```
+
+<Warning>
+Lisez toujours `token.checkout_session` dans le jeton au lieu de réutiliser la session avec laquelle vous avez créé la transaction. Après un paiement refusé, le SDK renouvelle la session automatiquement. Le jeton porte toujours celle contre laquelle la tokenisation a réellement été faite.
+</Warning>
+
+Dans les deux cas, le SDK gère 3DS et signale le résultat via `onStatus`.
+
+## Paiements refusés et nouvelle tentative {#declined-payments-and-retry}
+
+Lorsqu'un paiement par carte est **DECLINED** ou échoue avec **ERROR** et que la réponse permet une nouvelle tentative, le SDK prépare cette tentative pour vous :
+
+1. La session de paiement est clonée côté serveur et renouvelée automatiquement dans les champs affichés.
+2. Les erreurs au niveau des champs (numéro de carte invalide, CVV invalide, fonds insuffisants) sont affichées dans les iframes correspondantes.
+3. En mode manuel (`createPayment` dans la configuration), `onStatus` reçoit le résultat `DECLINED` / `ERROR` afin que votre page puisse réactiver son bouton Pay. En mode géré, le SDK n'appelle pas `onStatus` pour cette tentative. L'acheteur voit les erreurs des champs et peut soumettre à nouveau.
+
+Un refus qui ne permet pas de nouvelle tentative atteint `onStatus` dans les deux modes et ferme la session de paiement.
+
+Les champs restent affichés avec ce que l'utilisateur a saisi. Pour réessayer, appelez simplement `start()` à nouveau : il est **répétable** tant que des secure fields sont affichés, et la nouvelle tentative tokenise contre la session renouvelée. Vous n'avez aucune gestion de session à faire.
+
+Une fois le paiement final (approuvé, ou refusé sans nouvelle tentative), la session de paiement est fermée et `start()` lève une erreur. Pour encaisser un autre paiement, créez une nouvelle session de paiement sur votre backend et appelez `transaction.updateCheckoutSession(newSession)`. Les champs affichés la prennent en compte et `start()` fonctionne de nouveau.
+
+Réactivez votre bouton Pay lorsque la promesse de `start()` est réglée. Cela fonctionne dans les deux modes :
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+payButton.addEventListener('click', async () => {
+    payButton.disabled = true
+    try {
+        await transaction.start({
+            paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+        })
+    } finally {
+        payButton.disabled = false
+    }
+})
+```
+
+<Note>
+Désactivez votre bouton Pay pendant qu'un `start()` est en cours. Appeler `start()` à nouveau avant la fin de la tentative précédente lève une erreur : deux tokenisations donneraient deux paiements.
+</Note>
+
+## Inscription {#enrollment}
+
+Avec une `customerSession`, les secure fields placent une carte dans le vault au lieu de la débiter. Le flux est identique : `create`, `mount`, `start()`.
+
+```typescript
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+saveButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+## Paiements échelonnés {#installments}
+
+Activez les paiements échelonnés lors de la création des champs :
+
+```typescript
+const secureFields = await transaction.secureFields({ installmentEnable: true })
+```
+
+Transmettez l'option dès le premier appel à `secureFields()`. La transaction conserve une seule instance de secure fields. Les appels suivants la renvoient, et un appel avec un `installmentEnable` différent lève une erreur. Pour changer l'option, appelez `transaction.unmount()` et créez à nouveau les champs.
+
+Les plans disponibles arrivent dans `onChange` du champ `pan` pendant la saisie de l'utilisateur : `data.installments`, `data.fullInstallmentsInfo` et `data.isInstallmentLoading`. Affichez votre propre sélecteur à partir de ces données et transmettez le plan choisi dans `start()` :
+
+```typescript
+transaction.start({
+    paymentMethod: {
+        type: 'CARD',
+        data: {
+            card: { holderName: nameInput.value },
+            installment: { id: selected.id, value: selected.value },
+        },
+    },
+})
+```
+
+## Champs {#fields}
+
+Créez chaque champ par son nom, puis affichez-le dans n'importe quel élément de votre mise en page.
+
+| Nom | Description |
+|---|---|
+| `pan` | Numéro de carte. Émet la marque, l'IIN et les données de paiements échelonnés via `onChange`. |
+| `expiration` | Date d'expiration. |
+| `cvv` | Code de sécurité. |
+| `cardLoadPreview` | Aperçu animé de la carte (facultatif). |
+| `cardPin` | Saisie du PIN, pour les marchés qui l'exigent. |
+
+## Options des champs {#field-options}
+
+Transmettez `options` à `create` pour libeller, styler et observer un champ.
+
+| Option | Type | Rôle |
+|---|---|---|
+| `label` | string | Libellé accessible. |
+| `placeholder` | string | Texte indicatif. |
+| `styles` | string | CSS injecté dans l'iframe du champ, là où le CSS de votre page ne peut pas aller. |
+| `externalFonts` | array | Polices à charger dans l'iframe du champ : `[{ family_name, files: [{ weight, url }] }]`. Référencez `family_name` depuis `font-family` dans `styles`. L'hôte des polices doit autoriser les requêtes cross-origin. Consultez [Styling](/fr/docs/yuno-sdk/features/styling#secure-fields-styling). |
+| `designType` | string | Disposition du libellé : `float-label`, `float-label-static` ou `label-placeholder`. |
+| `showError` | boolean | Affiche les erreurs de validation sous le champ. |
+| `errorMessage` | string | Message affiché lorsque la valeur est invalide. |
+| `requiredErrorMessage` | string | Message affiché lorsque le champ est obligatoire et vide. |
+| `validationType` | string | Moment de la validation (par ex. `on_blur_full`). |
+| `inputMode` | string | Indication de clavier virtuel pour la saisie, comme dans l'attribut `inputmode`. |
+| `onRenderedSecureField` | function | Se déclenche une fois que l'iframe du champ est affichée. |
+| `onChange` | function | `({ error, errorMessage, data, isDirty, isFieldComplete })`. Pour `pan`, `data` contient la marque, l'IIN et les paiements échelonnés. |
+| `onBlur` / `onFocus` | function | Cycle de vie du focus (par ex. pour retourner un aperçu de carte). |
+
+## Méthodes des champs {#field-methods}
+
+Chaque champ renvoyé par `create` (ou récupéré plus tard avec `getElement({ name })`) expose :
+
+| Méthode | Rôle |
+|---|---|
+| `mount('#sel')` | Affiche l'iframe du champ dans un élément. |
+| `focus()` | Donne le focus au champ. |
+| `validate()` | Valide à la demande ; se résout en un booléen. |
+| `clearValue()` | Efface la saisie. |
+| `setError(message)` / `clearError()` | Affiche ou efface une erreur personnalisée sous le champ. |
+| `hide()` / `show()` | Bascule la visibilité sans retirer le champ. |
+| `updateProps(props)` | Met à jour le libellé, le texte indicatif ou les styles sur place. |
+| `setCardType(type)` | Force crédit ou débit sur les cartes à double marque. |
+| `setCardHolderName(name)` | Définit le nom du titulaire sur l'aperçu de la carte. |
+| `toggleFrontCardVisibility(visible)` | Retourne l'aperçu de la carte. |
+| `unmountSync()` | Retire l'iframe du champ. |
+
+## Membres de l'instance {#instance-members}
+
+| Membre | Rôle |
+|---|---|
+| `create({ name, options })` | Crée un champ. |
+| `getElement({ name })` | Récupère un champ créé précédemment. |
+| `unmountSync()` | Retire toutes les iframes des champs. `transaction.unmount()` l'appelle pour vous. |
+
+<Note>
+Pour faire pointer la transaction vers une nouvelle session de paiement, appelez `transaction.updateCheckoutSession()` : les champs affichés la prennent en compte automatiquement.
+</Note>
+
+## Notes {#notes}
+
+- **Un seul chemin d'achèvement.** La tokenisation, la création du paiement, 3DS et le statut se font tous dans `start()` : il n'y a pas de `generateToken` ni de `continuePayment()` à enchaîner vous-même. Pour créer le paiement depuis votre propre backend, utilisez le mode manuel ([`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment)). Le SDK gère toujours 3DS et le résultat.
+- **Le périmètre PCI reste inchangé.** Les données brutes de la carte restent dans les iframes du SDK ; votre code ne les lit jamais.
+- **Une seule surface de carte par page.** Créez des secure fields sur une seule transaction à la fois. Les boutons de portefeuille et la liste des moyens de paiement issue de [`getPaymentMethodsViews`](/fr/docs/yuno-sdk/features/payment-methods-list) peuvent partager la page et la transaction : un `start()` de type `CARD` s'adresse à vos champs, les boutons de portefeuille s'exécutent d'eux-mêmes.
+
+## Voir aussi {#related}
+
+- [Migration : Secure Fields](/fr/docs/yuno-sdk/migration/web/secure-fields). Si vous venez de `yuno.secureFields` en v1.
+- [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). Widgets prêts à l'emploi : portefeuilles et liste des moyens.
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Reprenez la main sur la création du paiement (mode manuel).
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Recevez le résultat final.

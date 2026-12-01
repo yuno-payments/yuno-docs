@@ -1,0 +1,138 @@
+---
+title: "Remboursements"
+description: "Yuno propose une suite complète de flux de remboursement qui couvrent chaque étape du parcours de restitution de l'argent au client."
+---
+
+Yuno propose une suite complète de flux de remboursement qui couvrent chaque étape du parcours de restitution de l'argent au client. Trois flux sont pris en charge, chacun conçu pour un besoin opérationnel différent :
+
+- **[Remboursements référencés](https://docs.y.uno/fr/docs/direct-integration-use-cases/refund-payments)** : annulent un seul paiement capturé par Yuno via l'API. Le flux standard de remboursement du service client.
+- **[Remboursements par lot](https://docs.y.uno/fr/docs/using-yuno/dashboard-overview/payments#batch-refunds)** : traitent jusqu'à 1 000 remboursements à la fois en important un CSV dans le Dashboard Yuno. Utilisés par les équipes opérationnelles pour les rappels, les opérations de lutte contre la fraude et les remboursements en masse.
+- **Remboursements sans référence** : envoient des fonds vers un moyen de paiement sans référencer un paiement Yuno d'origine. Consultez [Remboursements sans référence](#unreferenced-refunds) ci-dessous.
+
+---
+
+## Flux de remboursement pris en charge par Yuno {#refund-flows-yuno-supports}
+
+<div className="dense-table">
+
+| Flux | Canal | Lié à un paiement Yuno ? | Quand l'utiliser |
+|---|---|---|---|
+| **Remboursement référencé** | API `POST /v1/payments/{id}/refunds` | Oui : nécessite l'`id` du paiement et le `transaction_id` | Annuler un débit effectué via Yuno. Flux standard de remboursement du service client. |
+| **Remboursement par lot** | Import CSV dans le Dashboard | Oui : chaque ligne référence un `payment_id` Yuno | Traiter jusqu'à 1 000 remboursements à la fois. Utilisé par les équipes opérationnelles pour les rappels, les opérations de lutte contre la fraude ou les remboursements en masse. |
+| **Remboursement sans référence** | API `POST /v1/unreferenced-refunds` | **Non** : envoie les fonds directement vers un moyen de paiement | Rembourser des clients dont le débit d'origine a été traité hors de Yuno (par exemple un ancien système de facturation, Zuora OPG, une correction d'abonnement). Aussi pour les crédits commerciaux ou promotionnels. |
+
+</div>
+
+### Remboursement référencé (unitaire, via API) {#referenced-refund-single-via-api}
+
+Un remboursement référencé rembourse un paiement capturé par Yuno. Vous appelez `POST /v1/payments/{id}/refunds` avec l'`id` du paiement, le `transaction_id` à rembourser et un objet `amount` facultatif. Laissez `amount` vide pour un remboursement total, ou indiquez une `value` et une `currency` pour un remboursement partiel. Le remboursement est crédité sur le **même moyen de paiement que celui débité à l'origine**.
+
+Lorsqu'un remboursement référencé réussit, le paiement parent passe à `status = REFUNDED` / `sub_status = REFUNDED`, et une nouvelle transaction est ajoutée avec `transaction.type = REFUND` et `transaction.status = SUCCEEDED`. Les webhooks sont déclenchés comme d'habitude.
+
+<Tip>
+**Délai de traitement des remboursements**
+
+Les remboursements sont traités instantanément en Sandbox. En Production, le délai de traitement varie selon le moyen de paiement et le prestataire : les remboursements par carte sont généralement réglés en 1 à 5 jours ouvrés, tandis que ACH et SEPA peuvent prendre de 3 à 10 jours ouvrés.
+</Tip>
+
+### Remboursement par lot (en masse, via le Dashboard) {#batch-refund-bulk-via-dashboard}
+
+La fonctionnalité de remboursement par lot du Dashboard Yuno permet à votre équipe de traiter les remboursements de plusieurs transactions simultanément, ce qui fait gagner du temps et évite du travail manuel. Chaque ligne du CSV importé référence un paiement Yuno existant.
+
+**Comment l'utiliser**
+
+1. Accédez à **All payments → Batch refunds → Upload**.
+2. Téléchargez le modèle d'exemple et remplissez-le. Colonnes requises :
+   - `Payment ID`
+   - `Transaction ID`
+   - `Amount to refund`
+   - `Currency`
+   - `Merchant reference`
+   - `Reason` : l'une des valeurs `DUPLICATE`, `FRAUDULENT`, `REQUESTED_BY_CUSTOMER`
+3. Importez le CSV. Yuno valide chaque ligne et met les remboursements en file d'attente.
+4. Suivez la progression dans **All payments → Batch refunds → Overview**.
+
+**Limites** : jusqu'à 1 000 paiements par lot. Pour des volumes plus importants, répartissez-les en plusieurs lots ou contactez votre account manager.
+
+### Remboursement sans référence (crédit autonome, via API) {#unreferenced-refund-standalone-credit-via-api}
+
+Un remboursement sans référence, aussi appelé **Credit** ou **remboursement autonome**, renvoie des fonds vers un moyen de paiement **sans référencer un paiement Yuno d'origine**. C'est essentiel lorsque le débit à rembourser se trouve hors de Yuno, ou lorsque le commerçant doit envoyer un crédit promotionnel ou commercial.
+
+Le reste de cette page explique de bout en bout le fonctionnement des remboursements sans référence.
+
+---
+
+## Remboursements sans référence {#unreferenced-refunds}
+
+Les **remboursements sans référence** de Yuno sont une solution d'API conçue pour émettre des remboursements directement vers un moyen de paiement, sans référencer de transaction de paiement d'origine. Dans la terminologie des gateways, cela correspond à l'opération `operation_type: "Credit"`.
+
+Elle vous permet d'envoyer des fonds vers une carte, un compte bancaire, un mandat ou un portefeuille qui n'a pas nécessairement été débité via Yuno, en unifiant plus de 28 prestataires de paiement derrière un seul contrat d'API.
+
+### Fonctionnement des remboursements sans référence {#how-unreferenced-refunds-work}
+
+Un remboursement sans référence passe par une petite machine à états qui reflète le cycle de vie standard des paiements de Yuno.
+
+1. **`CREATED`** : Yuno enregistre le remboursement après avoir validé la requête et l'avoir routé vers un prestataire compatible.
+2. **`PENDING`** : le prestataire a accepté le remboursement et attend le règlement asynchrone (compensation ACH, règlement SEPA, etc. paid-out).
+3. **États terminaux** :
+   - **`SUCCEEDED`** : fonds confirmés sur le moyen de paiement de destination (réglés de façon synchrone, par exemple Stripe, ou de façon asynchrone via un webhook du prestataire).
+   - **`FAILED`** : le prestataire a refusé le remboursement, a renvoyé les fonds, a déclenché une alerte OFAC/sanctions, a dépassé le SLA, ou toute autre erreur irrécupérable. Le détail se trouve dans `provider.response_code` et `provider.response_message`.
+
+Les événements webhook ne sont déclenchés que lors des transitions de `status` :
+
+| Événement | Se déclenche quand `status` passe à |
+|---|---|
+| `unreferenced_refund.created` | `CREATED` |
+| `unreferenced_refund.succeeded` | `SUCCEEDED` |
+| `unreferenced_refund.failed` | `FAILED` |
+
+### Utiliser les remboursements sans référence de Yuno {#using-yuno-unreferenced-refunds}
+
+Pour émettre un remboursement sans référence, appelez l'endpoint `POST /v1/unreferenced-refunds` avec :
+
+- `account_id`, `merchant_order_id`, `description`, `country`, `amount`
+- Un `payment_method` décrivant la destination (jeton vaulted, carte brute, virement bancaire ou portefeuille)
+- Un bloc `customer_payer` avec l'identité du bénéficiaire (obligatoire pour ACH / SEPA / PayPal, afin de satisfaire les contrôles OFAC et AML)
+- Facultativement `provider_data.id` pour cibler une gateway précise
+
+Exemple : rembourser un débit d'abonnement en double sur une carte Stripe vaulted :
+
+```json
+{
+  "account_id": "9f6e0a4c-1d2b-4e3f-8a9b-1c2d3e4f5a6b",
+  "merchant_order_id": "REFUND-2026-05-14-001",
+  "description": "Subscription correction — duplicate charge",
+  "country": "US",
+  "amount": { "value": 25.00, "currency": "USD" },
+  "provider_data": { "id": "STRIPE" },
+  "payment_method": {
+    "vaulted_token": "vt_01HX2Y3ZP4Q5R6S7T8U9V0W1X2"
+  },
+  "customer_payer": {
+    "id": "cus_01HX2K9PQR3S4T5U6V7W8X9Y0Z"
+  }
+}
+```
+
+Vous recevrez une réponse `201 Created` avec un `id` préfixé `urf_*`, et un webhook sera déclenché lorsque le remboursement atteindra son état terminal.
+
+#### Destinations prises en charge {#supported-destinations}
+
+| Destination        | `payment_method_type` Yuno | Champs requis                                                                                                                                        |
+| ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Carte brute           | `CARD`                     | `payment_method.detail.card.card_data.{number, holder_name, expiration_month, expiration_year, brand}`                                                 |
+| Carte vaulted       | `VAULTED_TOKEN`            | `payment_method.vaulted_token`                                                                                                                         |
+| SEPA / IBAN        | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{bank_account, account_type: "IBAN", beneficiary_name}`                                                           |
+| ACH                | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{bank_account, bank_id, account_type, beneficiary_name, beneficiary_document}` + `customer_payer.billing_address` |
+| PayPal             | `WALLET`                   | `payment_method.detail.wallet.payment_token` + `customer_payer.email`                                                                                  |
+| Mandat GoCardless | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{provider_token, account_type: "MANDATE", beneficiary_name}`                                                      |
+
+---
+
+## Choisir le bon flux de remboursement {#choosing-the-right-refund-flow}
+
+| Question | Flux recommandé |
+|---|---|
+| Le paiement d'origine a-t-il été capturé via Yuno ? | **Remboursement référencé** |
+| Devez-vous annuler des centaines ou des milliers de paiements Yuno à la fois ? | **Remboursement par lot** (CSV du dashboard) |
+| Le débit d'origine a-t-il été effectué hors de Yuno, ou n'existe-t-il aucun débit d'origine (crédit commercial, crédit promotionnel, correction d'abonnement depuis un système de facturation externe) ? | **Remboursement sans référence** |
