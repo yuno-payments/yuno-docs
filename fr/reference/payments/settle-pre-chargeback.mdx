@@ -1,0 +1,39 @@
+---
+title: "Régler une alerte de pré-rétrofacturation"
+openapi: "/openapi/fr/payments/settle-pre-chargeback.json POST /payments/{payment_id}/transactions/{transaction_id}/settle"
+description: "Indique à Yuno, et par son intermédiaire au réseau d'alertes, ce que vous avez fait d'une alerte de pré-rétrofacturation Ethoca ou Verifi."
+---
+
+Lorsqu'une alerte Ethoca ou Verifi correspond à l'un de vos paiements, Yuno ajoute une transaction de type `PRE_CHARGEBACK` avec le statut `PENDING_REVIEW` et vous envoie un webhook contenant le `deadline` de l'alerte. Appelez cet endpoint avant cette date limite pour signaler votre résultat. Consultez [Alertes de pré-rétrofacturation](/fr/docs/payouts-and-disputes/chargeback-management#pre-chargeback-alerts-ethoca-and-verifi) pour le flux complet.
+
+La transaction doit être de type `PRE_CHARGEBACK` et avoir le statut `PENDING_REVIEW`. Sinon, l'API répond 400 `INVALID_TRANSACTION_TYPE` ou `INVALID_STATUS`.
+
+<Info>
+**Résultats**
+
+| `reason` | À utiliser quand | Ce que fait Yuno |
+| --- | --- | --- |
+| `REFUNDED` | Vous rendez l'argent au titulaire de la carte | Rembourse la part du montant de l'alerte qui ne l'est pas encore, puis répond au réseau. La transaction reste en `PENDING_REVIEW` jusqu'à la confirmation du remboursement. Un appel répété ne rembourse pas deux fois |
+| `RESOLVED` | Vous avez traité l'alerte sans remboursement | Répond au réseau |
+| `CANCELLED` | L'autorisation ou la commande a été annulée | Répond au réseau |
+| `ORDER_STOPPED` | Prévu pour les alertes de fraude : vous avez arrêté la commande | Répond au réseau et suspend l'abonnement lié au paiement |
+| `SERVICE_SUSPENDED` | Prévu pour les alertes de fraude : vous avez suspendu le service | Répond au réseau et suspend l'abonnement lié au paiement |
+| `DISMISS` | Vous rejetez l'alerte | Répond au réseau. Un abonnement suspendu par une alerte sur ce paiement reprend lorsqu'aucune autre alerte sur celui-ci n'est ouverte |
+
+Toute autre valeur est refusée avec 400 `INVALID_RESOLUTION`. Vous pouvez aussi envoyer le résultat dans le champ facultatif `resolution`, qui accepte les mêmes valeurs et l'emporte sur `reason` lorsque les deux sont présents. Envoyez `status` avec la valeur `SETTLED`.
+</Info>
+
+<Note>
+**Vous n'aurez peut-être pas besoin d'appeler cet endpoint**
+
+* Un remboursement effectué via l'[endpoint de remboursement](/fr/reference/payments/refund-payment) qui couvre le montant de l'alerte clôt l'alerte avec le statut `REFUNDED` et répond au réseau à votre place.
+* Si le paiement était déjà entièrement remboursé à l'arrivée de l'alerte, Yuno clôt l'alerte dès son arrivée.
+* Si personne ne répond, Yuno répond au réseau peu avant la date limite. Avec un remboursement confirmé qui couvre l'alerte, il répond `REFUNDED` et la transaction passe à `SUCCEEDED`. Dans les autres cas, y compris un remboursement échoué ou partiel, il répond `MISSED` et la transaction passe à `EXPIRED`.
+* Un remboursement encore en attente à la date limite laisse l'alerte ouverte en `PENDING_REVIEW`, et Yuno n'envoie rien.
+</Note>
+
+<Warning>
+Les alertes de pré-rétrofacturation n'existent qu'en production. Il n'y a aucun déclencheur sandbox pour elles aujourd'hui.
+</Warning>
+
+Notez que cette requête exige un `X-Idempotency-Key`. Consultez la page [Authentication](/reference/authentication#idempotency) pour plus d'informations.
