@@ -1,0 +1,234 @@
+---
+title: "促销"
+description: "只需定义一次折扣，Yuno 会将其应用于符合条件的支付，并按客户在 checkout 时看到的价格收费"
+noindex: true
+---
+
+促销是您只需定义一次的折扣，例如“10 月使用信用卡享 10% 折扣”。当您请求报价时，Yuno 会将支付与您的促销进行比对；当支付携带该报价时，Yuno 会严格按照报价金额收费。在支付链接的 checkout 页面中，Yuno 会为您完成所有这些操作，并显示折扣后的价格。
+
+<Warning>
+**促销功能按组织启用**
+
+促销功能默认关闭。Yuno 会为您的**组织**开启该功能，之后它将在该组织的各个账户上生效。请联系您的技术客户经理或大客户经理启用该功能，先在 sandbox 中启用，再在生产环境中启用。
+
+在启用之前，任何促销都不会应用于您的支付：[创建促销报价](/reference/promotions/create-promotion-quote)会返回 `204`，checkout 显示常规价格。
+</Warning>
+
+## 工作原理 {#how-it-works}
+
+促销通过三个步骤作用于支付。**报价**是连接这些步骤的纽带：它是客户看到的价格，支付按该价格收费。
+
+1. **创建促销。** 使用 Yuno Dashboard。您可以设置折扣、日期以及支付必须满足的条件（卡 BIN 或 BIN 范围、卡类型、支付方式、国家、币种、最低或最高金额）。如需向客户提供促销码，请改用 API 创建促销码促销。请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes)。
+2. **获取报价。** 在支付之前，Yuno 会为其定价：适用哪个促销、原始金额、折扣以及收费金额。返回结果包含 `quote_id`、`promotions`（目前只有一个条目，包含 `id`、`name`、`description`、`discount` 和 `discount_amount`）、`original_amount`、`discount_amount`、`charge_amount` 和 `expires_at`。在支付链接的 checkout 页面中，这一步会自动完成。使用 Web SDK 时，由 SDK 请求报价并将其传给您的页面。使用直接 API 集成时，由您调用[创建促销报价](/reference/promotions/create-promotion-quote)。
+3. **使用报价创建支付。** 在[创建支付](/zh-hans/reference/payments/create-payment)中发送原始 `amount` 和 `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "qte_…" }]`。Yuno 按报价总额收费并返回明细。支付链接的 checkout 页面会自动添加该行；使用 Web SDK 或 API 时，由您的服务器添加。
+
+| 集成方式 | 请求报价 | 显示价格 | 发送 `YUNO_PROMOTION` 行 |
+| --- | --- | --- | --- |
+| 支付链接（由 Yuno 托管的 checkout 页面） | checkout | checkout | checkout |
+| Web SDK（Full 和 Lite checkout） | SDK | 您的页面，通过 `onPromotionQuoteUpdated` | 您的服务器，通过 `tokenWithInformation.quote` |
+| 直接 API | 您的服务器 | 您的应用 | 您的服务器 |
+| Seamless | 不支持 | 不支持 | 不支持 |
+
+<Note>
+**只有当支付在折扣行中携带报价 ID 或促销码时，促销才会生效**
+
+Yuno 绝不会自行为支付打折。如果支付的 `additional_data.order.discounts` 中没有 `quote_id` 或 `code`，即使有促销本可与之匹配，也会像现在一样全额收费。在其他任何位置发送的报价 ID 都会被忽略，支付将全额收费。
+</Note>
+
+## 为您的组织启用促销功能 {#enable-promotions-for-your-organization}
+
+1. 请联系您的技术客户经理或大客户经理为您的组织启用促销功能。先从 sandbox 开始。
+2. 启用后，为负责促销的团队成员授予 **Manage promotions** 权限（用于创建和停用促销）和 **View promotions** 权限（用于查看促销），然后在 Dashboard 中创建您的促销。每个促销属于一个 `account_id`，即您创建促销时所选的账户。如果您在多个账户上运行同一活动，请在每个账户上分别创建一次。
+3. 在 sandbox 中使用符合条件的卡测试一笔支付，然后申请开通生产环境。
+
+Yuno 也可以为某个组织关闭促销功能。关闭后，报价返回 `204`，checkout 显示常规价格，因此客户绝不会看到支付不予兑现的折扣。Yuno 也可能为所有组织临时停用促销功能。停用期间，报价同样返回 `204`，而仍携带报价的支付会被拒绝并返回 `422 PROMOTION_ENGINE_UNAVAILABLE`：请在不使用促销的情况下重新创建支付。携带促销码的支付则会被拒绝并返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `ENGINE_UNAVAILABLE`。
+
+## 创建促销 {#create-a-promotion}
+
+在 Yuno Dashboard 中创建促销，或使用 API 创建促销码促销（[创建促销](/reference/promotions/create-promotion)）。您需要设置名称、可选的描述（checkout 会同时显示两者）、时间安排、折扣和条件。[促销对象](/reference/promotions/the-promotion-object)介绍了每个字段及其限制。
+
+创建促销前需要了解的事项：
+
+* **促销无法编辑。** 唯一可做的更改是停用促销，且停用不可撤销。如需更改折扣，请停用该促销并创建新的促销。这样可以确保每笔历史支付都有据可查。
+* **无法删除。** 已停用或已过期的促销会保留在您的列表中。
+* **状态随日期变化。** 在 `starts_at` 之前为 `SCHEDULED`，在有效期内为 `ACTIVE`，在 `ends_at` 之后为 `EXPIRED`，停用后为 `DISABLED`。日期采用 UTC。
+* **必须满足所有条件。** 不同条件键之间为 AND 关系，每个键的 `values` 列表内部为 OR 关系。如果某个维度不设条件，请省略对应的键。
+* **固定折扣有币种。** `FIXED` 折扣为每个币种列出一个金额（每个金额都必须大于零）。如果您同时设置了金额条件，两者必须列出相同的币种，否则 Yuno 会拒绝该促销。
+
+## 促销码 {#promotion-codes}
+
+促销可以要求使用促销码。使用 API 创建此类促销，并将 `redemption.mode` 设置为 `CODE`。您可以发送自己的促销码，也可以发送一个前缀，由 Yuno 基于该前缀生成促销码。然后在[创建支付](/zh-hans/reference/payments/create-payment)的折扣行中发送该促销码：`additional_data.order.discounts: [{ "code": "SUMMER10" }]`。Yuno 会将促销码兑换为报价，记录一次促销码使用，并按折扣后的金额收费。促销码促销可以通过 `limits.total` 限制使用次数。完整流程请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes)，如需在支付前显示促销码对应的价格，请参阅[创建促销报价](/reference/promotions/create-promotion-quote#price-a-promotion-code)。该返回结果只是预览，不包含 `quote_id`：由支付携带促销码。使用 `X-Dry-Run: true` 发送的支付不能携带促销码。
+
+## 当多个促销同时匹配时 {#when-more-than-one-promotion-matches}
+
+一笔支付只能获得**一个**促销。促销不会叠加。
+
+当两个或多个促销与同一笔支付匹配时，Yuno 会选择**为客户节省最多的那个**。如果两个促销节省的金额相同，则最早创建的促销（`created_at` 最早）胜出；如果仍然相同，则 `id` 最小的促销胜出。每次请求的结果都相同。
+
+促销码也参与同样的选择。当支付携带促销码时，该促销码对应的促销会与匹配该支付的自动促销一起参与比较，促销码没有任何优先权。失败的促销码会以其自身的原因被拒绝，且不会由自动促销替代。请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#when-a-code-and-an-automatic-promotion-both-apply)。
+
+| USD 250 的支付 | 节省金额 | 结果 |
+| --- | --- | --- |
+| 促销 A：10% 折扣 | USD 25 | |
+| 促销 B：减 USD 30 | USD 30 | **生效** |
+
+固定折扣的上限为支付金额，但促销绝不会使收费金额为零：收费金额为零的报价会返回 `204`（不适用任何促销），而报价会导致收费为零的支付会被拒绝并返回 `422 PROMOTION_QUOTE_INVALID`。携带促销码且会导致收费为零的支付或报价请求则会被拒绝并返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `ZERO_CHARGE`；请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#uses-and-limits)。百分比折扣按四舍五入（半数进位）取整到该币种的最小单位，折扣为零的促销不会生效。
+
+## 客户在 checkout 时看到的内容 {#what-the-customer-sees-at-checkout}
+
+在支付链接的 checkout 页面中，您无需构建任何内容。checkout 一旦根据客户输入的前几位数字识别出卡片，就会向 Yuno 请求报价。当促销适用时，checkout 会：
+
+1. 在价格行上方显示促销名称。
+2. **更新订单摘要**：原价、折扣和新的总额。支付按钮仍显示“Pay”：新的总额显示在摘要中。
+
+如果客户更换了卡片，或改用不符合条件的支付方式，摘要会恢复为常规价格。没有促销适用时，checkout 与现在完全相同。如果 Yuno 因报价而拒绝支付（`PROMOTION_*` 错误，请参阅[下文](#the-customer-pays-the-quoted-price-or-the-payment-is-rejected)），checkout 会显示“The price changed. Review it and pay again.”，重新加载，并由客户重新输入卡片；在该 checkout 的剩余过程中促销保持关闭，因此订单摘要显示常规价格，客户按常规价格付款。
+
+| 订单摘要 | USD |
+| --- | --- |
+| 原价 | 250.00 |
+| 折扣 | − 25.00 |
+| **应付总额** | **225.00** |
+
+只有支付链接具备此功能。使用 Web SDK 时，checkout 不会更改价格：由您的页面更改，如下所述。
+
+## Web SDK 集成 {#web-sdk-integration}
+
+使用 Web SDK（Full 和 Lite checkout）时，SDK 一旦根据客户输入的前几位数字识别出卡片，就会使用您的公钥向 Yuno 请求报价，并为客户每张已保存的卡片请求报价。当促销适用时，SDK 会在卡片旁显示一个标签（“10% off”），但不会更改价格：由您显示价格并在支付中发送报价。Seamless 中不应用促销。目前尚不包含钱包（请参阅[下文](#whats-not-included-yet)），因此外部按钮目前永远不会获得报价。
+
+1. **显示价格。** 将 `onPromotionQuoteUpdated` 传给 `startCheckout`。它会接收适用于客户所选支付方式的促销，没有促销时接收 `null`：没有促销适用、客户更换了卡片或支付方式，或报价已过期。随后 SDK 会再次请求报价，如有适用的促销则随之返回，因此 `null` 可能恰好在其之前到达。显示其 `computed.total`（客户需支付的金额）、`computed.discount` 和 `name`，收到 `null` 时恢复为常规价格。[Web SDK 参考](/docs/sdks/resources/references/web#promotions)列出了所有字段。
+2. **在支付中发送报价。** 客户付款时，您的 `yunoCreatePayment` callback 会收到 `tokenWithInformation`。当该卡片有有效报价时，`tokenWithInformation.quote` 包含折扣行 `{ "type": "YUNO_PROMOTION", "quote_id": "…" }`。从您的服务器使用原始 `amount` 和 `additional_data.order.discounts: [tokenWithInformation.quote]` 创建支付，如[下文](#create-the-payment-with-the-quote)所示。没有该行时，支付将全额收费。
+
+报价绝不会阻塞 checkout：`204`、错误或超时都会保留常规价格，SDK 不显示标签。[Web SDK 参考](/docs/sdks/resources/references/web)列出了各个 callback。
+
+## 直接 API 集成 {#direct-api-integration}
+
+不使用支付链接的 checkout 页面或 Web SDK 时，由您自行请求报价并在支付中发送。从您的服务器使用私钥调用[创建促销报价](/reference/promotions/create-promotion-quote)（在请求体中发送 `amount`），或从浏览器使用公钥调用（用 `checkout_session` 代替 `amount`；Yuno 从结账会话中获取账户，因此此时 `account_id` 为可选，若发送该值则必须与会话的账户一致；`country` 仍会根据会话进行校验）。在 Web SDK 集成中，SDK 已为您完成第二种方式。
+
+1. **获取报价。** 发送支付上下文：账户、国家和 `payment_method`。对于卡片，在 `payment_method` 中发送其 `bin`（卡号的前 6 到 8 位）及 `card_type`，或发送一个令牌（`token` 或 `vaulted_token`），由 Yuno 据此解析卡片。两者不能同时发送：`bin` 与令牌一起、`bin` 与已保存令牌一起，或 `token` 与 `vaulted_token` 一起发送，都会被拒绝并返回 `400 INVALID_PARAMETERS`；`bin` 少于 6 位、多于 8 位（切勿发送完整卡号）或包含非数字字符时也是如此。带有 `bins` 条件的促销需要 BIN，带有 `card_types` 条件的促销需要 `card_type`（而非 BIN）；缺少这些信息时促销不会生效。6 位 BIN 只能匹配覆盖其整个 6 位号段的条件，因此当促销列出 8 位前缀或较窄的范围时，请发送 8 位数字。钱包（Apple Pay、Google Pay）不是此版本支持的对象（请参阅[下文](#whats-not-included-yet)）：暂时不要基于钱包报价进行开发。
+2. **显示价格。** 收到 `200` 时，向客户显示 `charge_amount`。收到 `204` 时，照常创建支付，折扣行中不带 `quote_id`。`204` 也可能表示 Yuno 未能及时为支付定价、Yuno 临时停用了促销功能，或某个自动促销会使收费金额为零。如果请求本身失败（`408`、`5xx` 或无响应），同样按全价创建支付：支付绝不依赖于报价。
+3. **使用报价创建支付。** 发送原始 `amount` 和 `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`，如下所示。
+
+### 使用报价创建支付 {#create-the-payment-with-the-quote}
+
+在[创建支付](/zh-hans/reference/payments/create-payment)中发送**原始**金额，以及一个包含 `type: YUNO_PROMOTION` 和 `quote_id` 的折扣行。如果支付发送的是折扣后的金额而非原始金额，Yuno 会拒绝该支付。每个折扣行都有一个 `type`：`MERCHANT`（默认值）用于您自行计算的折扣，包含 `id`、`name` 和 `unit_amount`；`YUNO_PROMOTION` 用于报价，仅包含 `quote_id`。请严格按所示的大写形式书写 `type`：任何其他写法（例如 `yuno_promotion`）都会返回 `400`。`YUNO_PROMOTION` 行不接受 `id`、`name` 和 `unit_amount`；`MERCHANT` 行不接受 `quote_id`；任何混用都会返回 `400`。包含 `quote_id` 但没有 `type` 的行会被视为 `YUNO_PROMOTION`，包含 `code` 但没有 `type` 的行也是如此（请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#send-the-code-on-the-payment)）。每笔支付只能有一个促销行（报价 ID 或促销码），折扣行总数最多为 10 个。
+
+`quote_id` 是不透明且较长的字符串：约 300 到 730 个字符，因此请完整存储（最多 1000 个字符），切勿解析或截短。如果 `quote_id` 超过 1000 个字符，或包含空格或控制字符，Yuno 会拒绝并返回 `422 PROMOTION_QUOTE_INVALID`。`YUNO_PROMOTION` 行仅在创建支付（`POST /v1/payments`）中被接受。
+
+以下是请求中与此相关的部分；其余部分是您已在发送的[创建支付](/zh-hans/reference/payments/create-payment)请求体。
+
+```json Request
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "country": "AR",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "type": "YUNO_PROMOTION", "quote_id": "qte_eyJ2IjoxLCJrIjoi…" }]
+        }
+    }
+}
+```
+
+<Warning>
+**不要自行减去折扣**
+
+发送原始 `amount` 并在折扣行中发送 `quote_id`。由 Yuno 计算收费金额。
+</Warning>
+
+### 支付中包含的内容 {#what-the-payment-carries}
+
+响应中以及每个 `payment.*` webhook 中的 `amount` 都是您发送的金额，绝不会被改写。实际收取的净额位于交易中（`transactions.amount`，以支付币种表示的数值）。Yuno 折扣总额是新增的 `discount_amount`，即所有 `YUNO_PROMOTION` 行的总和。Yuno 会填充您的 `YUNO_PROMOTION` 折扣行（`quote_id`、`id` = 促销 ID、`unit_amount` = 以支付币种表示的折扣，以及 Yuno 掌握时的 `name`）。您自己的 `MERCHANT` 行保留其 `id`、`name` 和 `unit_amount`。Yuno 会要求服务提供商按净额收费；只有在连接器映射订单折扣的情况下，折扣行（不含其 `quote_id`）才会传递给服务提供商。
+
+```json Response
+{
+    "id": "b2c9d0e1-6f0e-4c2a-9c55-7d8a0b311f2e",
+    "status": "SUCCEEDED",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [
+                {
+                    "type": "YUNO_PROMOTION",
+                    "quote_id": "qte_eyJ2IjoxLCJrIjoi…",
+                    "id": "b7c1a4f2-6e0d-4a3b-9c55-1f2e7d8a0b31",
+                    "name": "10% off with credit cards - Mother's Day",
+                    "unit_amount": 25.00,
+                    "discount_indicator": null,
+                    "discount_rate": null
+                },
+                {
+                    "type": "MERCHANT",
+                    "id": "LOYALTY-5",
+                    "name": "Loyalty 5%",
+                    "unit_amount": 12.50,
+                    "discount_indicator": null,
+                    "discount_rate": null
+                }
+            ]
+        }
+    },
+    "transactions": {
+        "type": "PURCHASE",
+        "amount": 225.00
+    }
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `amount` | 您发送的金额。绝不会被改写。 |
+| `discount_amount` | 该支付的 Yuno 折扣总额（所有 `YUNO_PROMOTION` 行的总和），以 `currency` 和 `value` 表示。在创建支付和退款的返回结果中位于顶层；在 webhook、检索支付以及捕获和取消的返回结果中位于 `payment` 内。未应用促销时不存在。 |
+| 带有 `type: YUNO_PROMOTION` 的 `additional_data.order.discounts[]` | 您的报价行，由 Yuno 在校验后填充：`quote_id`、`id`（促销 ID）、`unit_amount`（以支付币种表示的折扣），以及 Yuno 掌握时的 `name`。 |
+| 带有 `type: MERCHANT` 的 `additional_data.order.discounts[]` | 您自己的折扣，包含您发送的 `id`、`name` 和 `unit_amount`。在应用了促销的支付中，它们排在 Yuno 行之后，并带有 `type: MERCHANT`，在创建支付的返回结果、检索支付和 webhook 中均如此。 |
+| `transactions.amount` | 实际收取的净额：`amount` 减去 `discount_amount`。创建支付和 webhook 包含一个 `transactions` 对象；检索支付返回 `transactions[]`。 |
+
+* `amount − discount_amount` = 交易金额。
+* 无论结果如何，`discount_amount` 和 Yuno 折扣行描述的都是创建支付时附加的促销：已拒绝、已取消或已退款支付的检索支付结果和 webhook 中仍会显示它们（取消和退款的返回结果仅包含 `discount_amount`），且退款绝不会使它们减少。请通过 `status`、`sub_status` 和交易来判断净额是否已收取。
+* 没有促销的支付，其响应与现在逐字节相同。
+* 每个 `payment.*` webhook 都包含相同的 `discount_amount` 和相同的已填充折扣行。
+
+### 退款、捕获和取消 {#refunds-captures-and-cancellations}
+
+各项操作都基于客户实际支付的净额，而 `amount.value` 保持为原始金额。在上面的示例中，`amount` 为 250.00，净额为 225.00：
+
+* **退款。** 将 `amount` 留空，即可退还客户已支付且尚未退款的金额（225.00）。超出该金额的退款会被拒绝并返回 `400 INVALID_PARAMETERS`。净额全部退款后，支付状态变为 `REFUNDED`，此时 `amount.refunded` 等于 225.00，而不是 `amount.value`；在此之前，其 `sub_status` 为 `PARTIALLY_REFUNDED`。
+* **捕获。** 将 `amount` 留空，即可捕获已授权的金额（净额）。`amount.captured` 变为 225.00，`sub_status` 变为 `CAPTURED`；捕获较小金额时则为 `PARTIALLY_CAPTURED`。
+* **取消。** 撤销针对净额的授权；支付保留其 `discount_amount`。
+* **所有读取金额的功能都使用净额**：路由规则、欺诈检测、3D Secure 和收据。拆分支付分配的金额不能超过净额（`400`）。分期付款不是此版本支持的组合（请参阅[下文](#whats-not-included-yet)）。
+
+### 客户按报价支付，否则支付会被拒绝 {#the-customer-pays-the-quoted-price-or-the-payment-is-rejected}
+
+报价在签发后 **30 分钟**内有效（`expires_at`），适用于所有路径。在此期间，即使促销的结束日期在报价签发后已过，支付仍按报价收费。已经创建的支付会按报价完成，即使期间已超过 `expires_at`。
+
+如果 Yuno 无法兑现报价，它会**拒绝该支付**：不会创建支付，也绝不会在不告知的情况下按全价收费。请重新获取报价并显示新价格，或与客户确认按全价支付。报价不会被消耗，因此在报价有效期内，拒绝后的重试可以重复使用它，且一个报价可以支持多笔支付。重试是一个新请求：请发送新的 `X-Idempotency-Key`。因校验报价而产生的拒绝会用掉该键，重复使用它会返回 `400 IDEMPOTENCY_DUPLICATED`。创建支付的每次拒绝都使用标准错误体（`code` 和 `messages[]`），不含 `reason` 字段。请根据 `code` 进行分支处理：`messages[]` 是说明性文本，同一代码的措辞可能不同且可能变化，因此切勿解析它。
+
+| HTTP | 代码 | 触发时机 | 处理方式 |
+| --- | --- | --- | --- |
+| `422` | `PROMOTION_QUOTE_INVALID` | 报价 ID 格式错误（超过 1000 个字符，或包含空格或控制字符）、不是 Yuno 签发的报价（其签名校验未通过）、Yuno 无法将其作为单个促销应用，或该促销会使收费金额为零。 | 获取新报价。 |
+| `422` | `PROMOTION_QUOTE_EXPIRED` | 报价已超过 `expires_at`。 | 获取新报价。 |
+| `422` | `PROMOTION_ACCOUNT_MISMATCH` | 支付所在账户与报价的账户不同。 | 在报价对应的账户上使用该报价。 |
+| `422` | `PROMOTION_AMOUNT_MISMATCH` | 金额或币种与报价不同。 | 发送报价中的原始金额。 |
+| `422` | `PROMOTION_CONTEXT_MISMATCH` | 对于促销条件所使用的字段，国家、支付方式、卡类型或卡 BIN（前 6 到 8 位）与报价不同，或结账会话与创建报价时使用的会话不同。对于使用另一币种替代金额的 PayPal 支付、带有货币转换的支付，以及客户以本地币种支付的带本地价格的支付链接，也会返回此代码：促销按支付自身的币种定价。 | 针对真实上下文获取新报价。如需使用促销，请以支付自身的币种发送支付，不进行货币转换；对于带本地价格的支付链接，客户需以链接的币种支付才能获得促销。 |
+| `422` | `PROMOTION_ENGINE_UNAVAILABLE` | Yuno 未能及时校验报价（重试一次后），或 Yuno 临时停用了促销功能。未收取任何费用。 | 两种情况的处理方式相同：显示常规价格，并在不使用促销的情况下重新创建支付（不带 `YUNO_PROMOTION` 行，使用新的 `X-Idempotency-Key`）。不要猜测价格。在此期间，新的报价请求会返回 `204`。 |
+| `422` | `PROMOTION_SUBSCRIPTION_UNSUPPORTED` | 支付携带了 `subscription`、`external_subscription` 或 `external_invoice`。促销仅适用于一次性支付。 | 发送不带报价行的支付。 |
+| `400` | `INVALID_PARAMETERS` | 折扣行违反规则：混用了 `MERCHANT` 和 `YUNO_PROMOTION` 字段、`type` 不是严格的 `MERCHANT` 或 `YUNO_PROMOTION`，或 `quote_id` 为空；支付携带了两个报价行或超过 10 个折扣行；或该行位于不接受它的路由上（多支付方式支付、支付链接、结账会话、捕获）。 | 修正该行；`messages[]` 会指出相关字段。 |
+| `400` | `IDEMPOTENCY_DUPLICATED` | 您重复使用了一笔在报价校验时被拒绝的支付的 `X-Idempotency-Key`。 | 使用新的键。 |
+
+校验会比较账户、金额、有效期，以及双方都有时的结账会话，此外还会比较参与促销条件的支付信息：国家、支付方式、卡类型和卡 BIN（支付未携带的 BIN 不做比较）。金额发生变化或账户不同时，绝不会按报价支付；当促销设有卡片条件时，使用其他 BIN 或卡类型的卡片也不会按报价支付。没有卡片条件的促销接受任何卡片。
+
+## 暂不支持的内容 {#whats-not-included-yet}
+
+* **订阅和定期支付。** 促销仅适用于一次性支付；携带 `subscription`、`external_subscription` 或 `external_invoice` 的支付会被拒绝并返回 `PROMOTION_SUBSCRIPTION_UNSUPPORTED`，订阅支付链接的 checkout 页面不显示促销，并按常规价格收费。
+* **其他支付路由。** 报价行仅在创建支付中被接受，不适用于多支付方式支付、通过 API 创建的支付链接或结账会话，也不适用于捕获。促销码行遵循相同规则。在 checkout 页面中打开的支付链接，会在客户付款时应用折扣。
+* **货币转换。** 促销按支付自身的币种定价，Yuno 不会对应用了促销的支付进行货币转换。同时带有 Yuno 促销和货币转换的支付会被拒绝并返回 `422 PROMOTION_CONTEXT_MISMATCH`：请为每种币种分别设置价格，并在不进行货币转换的情况下发送支付。
+* **带本地价格的支付链接。** 对于带有 `local_pricing` 的支付链接，只有当客户以链接的币种支付时，促销才会生效。选择本地币种时，checkout 页面不显示促销，并按本地价格收费；以本地币种发送的带促销的支付会被拒绝并返回 `422 PROMOTION_CONTEXT_MISMATCH`。本地价格优先；当客户切换回链接的币种时，促销会恢复。
+* **收取税费的支付链接。** 带有 `tax_collection` 的支付链接销售的是 Stripe Billing 订阅，无论使用何种币种，促销都不会应用于此类链接：checkout 页面不显示促销，并按含税价格收费。
+* **Seamless。** SDK 会自行创建支付，因此不会请求或应用任何促销。
+* **支付方式。** 此版本仅支持卡片。PSE、银行转账、现金和凭证类支付方式以及其他替代支付方式均不是支持的对象：请勿为这些支付方式配置促销条件，也不要为使用这些支付方式的支付请求报价。
+* **钱包。** Apple Pay 和 Google Pay 不是此版本支持的对象。请勿为钱包支付方式配置促销，也不要基于 Web SDK 外部按钮请求报价的行为进行开发。Yuno 目前不会阻止这种情况：以卡片类型到达 Yuno 的钱包支付仍会应用卡片促销，因此会像其他卡片支付一样获得报价和折扣。
+* **分期付款。** 此版本不支持以分期付款方式支付应用了促销的金额，Yuno 目前也不会阻止这种情况：使用分期付款发送的促销支付会获得折扣，但向客户显示的分期付款计划是基于未打折的原始金额计算的。
+* **组合促销。** 每笔支付只能使用一个促销。
+* **自动促销的使用限制。** 只有促销码促销可以限制使用次数（`limits.total`）。自动促销没有兑换次数限制，且报价不会被消耗。任何促销都不能限制其折扣总金额。
+* **编辑促销。** 请停用后创建新的促销。
+* **优惠券。**
