@@ -1,0 +1,113 @@
+---
+hidden: true
+noindex: true
+title: "Flux de paiement"
+description: "Une vente par carte à puce et code PIN sur un terminal POS, étape par étape : où l'acquéreur est choisi, ce que changent le sans contact et les paiements échelonnés, les annulations, les remboursements, la clôture du lot, et ce qui se passe quand une vente échoue."
+---
+
+Une vente par carte à puce et code PIN, étape par étape. Un paiement sans contact en dessous du plafond de la marque suit le même parcours, sans l'étape du PIN.
+
+<Frame caption="Une vente par carte à puce et code PIN. La ligne ambre est le point de non-retour : à partir de là, la vente peut déjà exister chez l'acquéreur.">
+  <img src="/images/in-person/payment-sequence.svg" alt="Une vente par carte à puce et code PIN entre le système de checkout, le terminal POS, Yuno Cloud et l'acquéreur. La ligne ambre est le point de non-retour : à partir de là, la vente peut déjà exister chez l'acquéreur." />
+</Frame>
+
+<Steps>
+  <Step title="Début de la vente">
+    Votre système de checkout envoie le montant et une référence au terminal POS (ou votre serveur le fait, avec le type Cloud, ou le caissier saisit le montant). Le terminal affiche le montant et les moyens de paiement activés pour le magasin.
+  </Step>
+  <Step title="Lecture de la carte">
+    Par puce ou sans contact, sur le noyau certifié du terminal. La plage de la carte lue ici est l'un des éléments du choix de l'acquéreur.
+  </Step>
+  <Step title="Paiements échelonnés">
+    Les plans disponibles pour cette carte et ce magasin s'affichent ; le client en choisit un et confirme la mensualité et le total. Si votre système de checkout a déjà envoyé un plan, le terminal l'utilise et ne le demande pas.
+  </Step>
+  <Step title="PIN">
+    Saisi sur le clavier sécurisé et chiffré avec la clé de Yuno. Le terminal ne détient aucune clé d'acquéreur, donc le PIN n'est pas encore lié à un acquéreur.
+  </Step>
+  <Step title="Une autorisation vers Yuno Cloud">
+    Le terminal envoie la vente une seule fois : identifiant de vente, données EMV et bloc PIN. C'est le point de non-retour ; à partir de là, la vente peut déjà exister chez l'acquéreur.
+  </Step>
+  <Step title="Yuno Cloud choisit l'acquéreur et autorise">
+    Vos règles pour ce magasin choisissent l'acquéreur : montant, moyen de paiement, plage de la carte, plan de paiements échelonnés et santé de l'acquéreur. Un module de sécurité matériel (HSM) traduit le PIN vers la clé de cet acquéreur, et Yuno envoie une autorisation ISO 8583 dans le dialecte de cet acquéreur. Si l'acquéreur ne répond pas, la vente est annulée par extourne auprès de ce même acquéreur, car l'émetteur a peut-être déjà vu la demande.
+  </Step>
+  <Step title="Résultat">
+    Le terminal affiche le résultat et transmet le résultat et les lignes du reçu à votre système de checkout.
+  </Step>
+  <Step title="Paiement enregistré, webhook envoyé">
+    Yuno crée le paiement avec `channel: IN_PERSON`, stocke les identifiants de l'acquéreur, le relie au client et envoie les mêmes événements qu'un paiement en ligne. L'enregistrement est écrit dans Yuno Cloud au moment de l'autorisation de la vente, donc rien n'a besoin d'être déclaré ensuite.
+  </Step>
+  <Step title="Lot, règlement et rapprochement">
+    La vente rejoint le lot ouvert pour ce terminal et ce jour ouvré, que Yuno Cloud conserve. L'acquéreur effectue le règlement directement vers vous, et Yuno compare son fichier de règlement à chaque vente, par magasin. Voir [Rapprochement](/fr/docs/in-person/reconciliation).
+  </Step>
+</Steps>
+
+<Note>
+  **Une carte refusée est une nouvelle vente.** En magasin, le refus d'un émetteur est définitif : le client est présent, et une deuxième tentative lui revient. Une vente n'est renvoyée à un deuxième acquéreur que dans un seul cas, quand l'hôte du premier acquéreur est tombé en panne avant que l'émetteur ne la voie. Le routage améliore le coût et la résilience sur l'ensemble des ventes, pas le résultat d'une seule.
+</Note>
+
+## Comment l'acquéreur est choisi {#how-the-acquirer-is-chosen}
+
+Le choix est fait dans Yuno Cloud, pour chaque vente, après la lecture de la carte et avant l'envoi de la vente. La première règle qui correspond donne une liste ordonnée d'acquéreurs, et le premier qui peut prendre la vente l'emporte. Les annulations et les remboursements passent outre : ils vont à l'acquéreur d'origine de la vente.
+
+<Frame caption="L'acquéreur est choisi dans Yuno Cloud, à partir de vos règles, après la lecture de la carte et avant l'envoi de la vente.">
+  <img src="/images/in-person/routing-decision.svg" alt="Comment Yuno Cloud choisit l'acquéreur : la première règle qui correspond donne une route ordonnée ; le premier acquéreur qui passe les contrôles l'emporte ; sinon la route par défaut ; sinon la vente échoue" />
+</Frame>
+
+## Puce et sans contact {#chip-and-contactless}
+
+|  | Puce (insertion) | Sans contact (approche) |
+| --- | --- | --- |
+| **PIN** | Selon la carte | Non, en dessous du plafond sans contact de la marque ; au-dessus, la carte demande le PIN sur le clavier ou l'insertion de la carte |
+| **Paiements échelonnés** | Proposés quand la carte et les plans du magasin le permettent | Pareil ; choisis avant le PIN |
+| **Choix de l'acquéreur** | Dans Yuno Cloud, après la lecture de la carte | Dans Yuno Cloud, après la lecture de la carte |
+| **Usage typique** | Paniers plus importants, paiements échelonnés | Petits paniers, rapidité en caisse |
+
+Le plafond sans contact est fixé par marché par les marques de cartes et appliqué par la configuration du noyau du terminal.
+
+## Paiements échelonnés {#instalments}
+
+Les plans de paiements échelonnés sont proposés à partir du catalogue des acquéreurs configurés pour ce magasin : plans sans intérêts financés par le commerçant, ou plans propres à l'émetteur, selon ce que chaque acquéreur et chaque carte prennent en charge. Une vente avec paiements échelonnés n'est routée que vers un acquéreur qui propose le plan. Le plan peut être choisi dans votre système de checkout, sur le terminal avant le PIN, ou juste avant l'autorisation de la vente, et le plan choisi figure sur le paiement et sur le reçu.
+
+## Autres moyens de paiement {#other-payment-methods}
+
+En plus des cartes à puce et sans contact, le terminal POS prend les moyens locaux utilisés sur votre marché, comme les paiements par QR et les portefeuilles. Chacun est ajouté par marché, selon la spécification de l'API du prestataire, et apparaît sur le terminal comme une option de plus. Ses paiements suivent les mêmes statuts, webhooks et rapprochement que les cartes.
+
+## Annulations, remboursements et abandons {#voids-refunds-and-cancellations}
+
+| Action | Où | Résultat |
+| --- | --- | --- |
+| Abandon avant la lecture de la carte | Système de checkout, serveur ou terminal | Rien n'a quitté le terminal ; rien n'est débité |
+| Extourne après un délai dépassé | Automatique, par le terminal | Envoyée au même acquéreur ; le paiement affiche `ERROR` / `REVERSED_BY_TIMEOUT` ; aucun débit ne subsiste |
+| Annulation avant la clôture du lot | Système de checkout, même terminal POS, sans carte | Envoyée à l'acquéreur d'origine ; le paiement affiche `CANCELED` et n'est jamais réglé |
+| Remboursement au terminal | Système de checkout, avec la carte présente | Envoyé à l'acquéreur d'origine ; lié au paiement d'origine |
+| Remboursement sans la carte | Dashboard ou API | Envoyé à l'acquéreur d'origine ; lié au paiement d'origine |
+
+Les annulations et les remboursements ne suivent jamais les règles de routage : ils vont toujours à l'acquéreur qui a approuvé la vente.
+
+## Clôture du lot {#batch-close}
+
+Yuno Cloud conserve un lot ouvert par terminal et par jour ouvré. Il se clôture chaque nuit à l'heure limite définie pour le magasin, ou quand le caissier ou votre système de checkout le demande. **Un terminal éteint à l'heure limite est clôturé par Yuno en son nom**, et apprend son nouveau numéro de lot à sa prochaine connexion ; le terminal conserve localement son propre état de lot, ce qui détermine si une opération est une annulation ou un remboursement. Une fois un lot clôturé, ses ventes ne peuvent plus qu'être remboursées, pas annulées. Si les totaux de l'acquéreur diffèrent des nôtres, l'écart apparaît dans le rapprochement.
+
+## Deux cartes pour une vente {#two-cards-on-one-sale}
+
+Un panier payé avec deux cartes correspond à deux paiements avec la même référence de commande, l'un après l'autre, chacun routé et autorisé séparément. Si la deuxième carte est refusée, le premier paiement reste valide ; remboursez-le si la vente est abandonnée.
+
+## Reçus {#receipts}
+
+Le terminal produit les lignes du reçu (carte masquée, marque, libellé de l'application, montant, plan de paiements échelonnés, code d'autorisation, date et heure) et les transmet au système de checkout pour l'impression. Le texte et la mise en page du reçu relèvent de la configuration ; ils ne touchent jamais le noyau certifié.
+
+## Quand quelque chose se passe mal {#when-something-goes-wrong}
+
+<Frame caption="Deux pannes différentes. Perdre un acquéreur permet au magasin de continuer à vendre ; perdre Yuno Cloud arrête les ventes par carte via Yuno.">
+  <img src="/images/in-person/connectivity.svg" alt="Deux pannes différentes. Perdre un acquéreur permet au magasin de continuer à vendre ; perdre Yuno Cloud arrête les ventes par carte via Yuno." />
+</Frame>
+
+| Ce qui se passe | Ce que voit le client | Ce que fait Yuno |
+| --- | --- | --- |
+| L'émetteur refuse | Le motif, et « essayez une autre carte » | Enregistre le paiement refusé et envoie le webhook |
+| Aucune réponse de l'acquéreur | « Nous n'avons pas pu confirmer le paiement » | Yuno annule par extourne auprès du même acquéreur ; aucun débit ne subsiste ; la vente suivante va à un autre acquéreur |
+| Le caissier annule avant la lecture de la carte | « Paiement annulé » | Rien n'a quitté le terminal |
+| Carte retirée en cours de lecture | « Insérez à nouveau votre carte » | Rien n'a été débité |
+| Le magasin perd sa connexion à Yuno | Un refus net, avant la lecture de la carte | Aucune vente par carte via Yuno tant que la liaison n'est pas rétablie ; rien n'est débité et le caissier prend un autre moyen d'encaissement |
+| Un acquéreur est en panne | Rien, si un autre acquéreur peut prendre la vente | Yuno ignore cet acquéreur pour les nouvelles ventes jusqu'à son rétablissement |
+| Le réseau du magasin est en panne | Un refus net | Rien n'est débité ; le caissier prend un autre moyen de paiement |

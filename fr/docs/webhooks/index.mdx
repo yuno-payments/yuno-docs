@@ -1,0 +1,171 @@
+---
+title: "Recevoir les événements Yuno sur votre endpoint"
+sidebarTitle: "Webhooks"
+description: "Recevez les événements de paiement, d'abonnement et de payout sur votre endpoint HTTPS, vérifiez chaque envoi et gérez les nouvelles tentatives et les doublons."
+keywords: ["webhooks", "événements", "déclencheurs", "HMAC", "nouvelles tentatives", "idempotence"]
+---
+
+import { ExplainerVideo } from "/snippets/fr/ExplainerVideo.jsx";
+
+<div className="yd-page"><div className="yd-hub">
+
+<div className="yd-eyebrow">
+  <span className="yd-eyebrow-accent">Hub de guides</span>
+  <span className="yd-eyebrow-rule" />
+  <span className="yd-eyebrow-muted">4 pages</span>
+</div>
+
+<p className="yd-lead">Un webhook est une requête HTTP POST que Yuno envoie à votre URL dès qu'un événement se produit, par exemple un paiement autorisé, un abonnement renouvelé ou un payout terminé, afin que votre backend n'ait pas à interroger l'API. Votre endpoint doit être une URL HTTPS publique qui accepte la requête et renvoie HTTP 200, et vous vérifiez que chaque envoi provient de Yuno grâce à l'authentification HMAC ou OAuth2.</p>
+
+<div className="yd-hub-start">
+  <Card title="Commencez ici : configurer les webhooks" href="/fr/docs/webhooks/configure-webhooks">
+    <span className="yd-kind">Guide</span> Définissez l'endpoint, les déclencheurs et l'authentification des envois d'un webhook depuis le dashboard ou l'API.
+  </Card>
+</div>
+
+<ExplainerVideo src="/videos/explainers/webhooks.mp4" poster="/videos/explainers/webhooks.jpg" title="Webhooks : configuration, signatures, nouvelles tentatives, doublons" duration="80 s" />
+
+## <span className="yd-hub-num">01</span> Construire {#span-classnameyd-hub-num01span-build}
+
+<CardGroup cols={2}>
+  <Card title="Événements et déclencheurs" href="/fr/docs/webhooks/events"><span className="yd-kind">Référence</span> Chaque événement auquel un webhook peut s'abonner, par domaine, et le champ trigger qui le sélectionne.</Card>
+  <Card title="Payloads et exemples" href="/fr/docs/webhooks/object-and-examples"><span className="yd-kind">Référence</span> Attributs du payload avec des exemples JSON pour les paiements, rétrofacturations, inscriptions, payouts et abonnements.</Card>
+  <Card title="Vérifier les signatures des webhooks (HMAC)" href="/fr/docs/webhooks/verify-webhook-signatures-hmac"><span className="yd-kind">Guide</span> Validez l'en-tête de signature HMAC SHA256 avant d'agir sur un envoi.</Card>
+</CardGroup>
+
+## <span className="yd-hub-num">02</span> Exploiter {#span-classnameyd-hub-num02span-operate}
+
+<CardGroup cols={2}>
+  <Card title="Envoi et nouvelles tentatives" href="#delivery-and-retries"><span className="yd-kind">Référence</span> Le calendrier de nouvelles tentatives que Yuno suit lorsque votre endpoint ne renvoie pas HTTP 200.</Card>
+  <Card title="Déduplication" href="#de-duplication"><span className="yd-kind">Guide</span> La clé d'idempotence par type d'événement et le code qui ignore les envois en double.</Card>
+  <Card title="Notifications de mise à jour du split" href="#split-update-notifications"><span className="yd-kind">Référence</span> Quand un événement payment.split_update se déclenche et sur quels champs effectuer le rapprochement.</Card>
+</CardGroup>
+
+## API associée {#related-api}
+
+<p className="yd-hub-api"><span className="yd-kind">Référence</span> <a className="yd-pill" href="/fr/reference/webhooks/create-webhook">Créer un webhook</a> <a className="yd-pill" href="/fr/reference/webhooks/list-webhooks">Lister les webhooks</a> <a className="yd-pill" href="/fr/reference/webhooks/update-webhook">Mettre à jour un webhook</a></p>
+
+</div></div>
+
+## Envoi et nouvelles tentatives {#delivery-and-retries}
+
+Yuno attend une réponse **HTTP 200 OK** pour confirmer qu'une notification a été reçue. Aucun corps de réponse n'est requis. `201 Created` et `204 No Content` comptent également comme livrés.
+
+Les réponses d'erreur telles que `400`, `401`, `429` et `5xx`, un délai d'attente dépassé ou une erreur de connexion déclenchent le calendrier de nouvelles tentatives ci-dessous, de sorte qu'une brève panne de votre côté ne fait pas perdre d'événement. Chaque délai de nouvelle tentative est compté à partir de la tentative précédente, et le temps écoulé est approximatif et compté à partir du premier envoi.
+
+| Tentative | Délai après la tentative précédente | Temps approximatif depuis le premier envoi |
+| :------ | :------------------------------- | :------------------------------------ |
+| Envoi initial | N/A | 0 |
+| Nouvelle tentative 1 | Immédiatement | ~0 |
+| Nouvelle tentative 2 | 5 minutes | ~5 minutes |
+| Nouvelle tentative 3 | 50 minutes | ~55 minutes |
+| Nouvelle tentative 4 | 6 heures | ~6 heures 55 minutes |
+| Nouvelle tentative 5 | 24 heures | ~30 heures 55 minutes |
+| Nouvelle tentative 6 | 48 heures | ~78 heures 55 minutes |
+
+Avec ce calendrier par défaut, Yuno effectue jusqu'à 7 tentatives par événement, et le champ `retry` du payload passe de `0` à l'envoi initial à `6` à la dernière nouvelle tentative. Certaines configurations de webhook utilisent un calendrier plus long avec davantage de nouvelles tentatives, ne considérez donc pas `retry: 6` comme la dernière tentative.
+
+<Warning>
+Yuno ne réessaie pas un `404 Not Found`. Si l'URL de votre webhook a un chemin incorrect, ou si votre framework renvoie 404 pour une route inconnue, l'événement est abandonné après la première tentative. Vérifiez l'URL dans Dashboard → Developers → Webhooks et assurez-vous que la route renvoie 200.
+</Warning>
+
+## Déduplication {#de-duplication}
+
+Comme Yuno renvoie l'événement lorsqu'il ne reçoit pas de confirmation, votre endpoint peut recevoir plusieurs fois le même événement. C'est un comportement attendu, pas un bug : votre intégration doit pouvoir identifier et ignorer les doublons.
+
+### L'identifiant {#the-identifier}
+
+Pour les événements de paiement v2 ordinaires, la clé est `data.payment.idempotency_key` ; pour les événements d'abonnement, c'est `data.idempotency_key`. Elle reste stable à chaque nouvelle tentative d'un même événement, ce qui vous permet de distinguer un envoi en double d'un événement réellement nouveau.
+
+Pour `payment.split_update`, utilisez plutôt `data.split_update.idempotency_key` : elle identifie l'opération de mise à jour du split. La clé `data.payment.idempotency_key` existante du paiement peut être partagée par plusieurs mises à jour de split différentes. Définissez la portée de votre enregistrement de déduplication par compte, type d'événement et clé d'opération. Dans les payloads v1 hérités, utilisez `split_update.idempotency_key` au niveau supérieur.
+
+### Couverture {#coverage}
+
+L'emplacement de la clé dépend de l'événement :
+
+- Événements de paiement ordinaires, y compris remboursement et rétrofacturation : `data.payment.idempotency_key`
+- Événements de mise à jour du split : `data.split_update.idempotency_key`
+- Événements d'abonnement : `data.idempotency_key`
+
+<Warning>
+Pour les événements `subscription.*`, la clé identifie l'**abonnement**, pas l'événement : c'est le `X-Idempotency-Key` envoyé lors de la création de l'abonnement, et elle se répète à l'identique sur chaque événement du cycle de vie de cet abonnement. Dédupliquez les événements `subscription.*` sur `type_event` **plus** `data.idempotency_key` : si vous comparez uniquement la clé, tous les événements d'un abonnement se fondent en un seul et `subscription.active`, `subscription.cancel` et les autres sont abandonnés sans avertissement.
+</Warning>
+
+<Note>
+La prise en charge des événements `enrollment` est prévue mais pas encore disponible. D'ici là, les payloads d'inscription n'incluent pas `data.idempotency_key`.
+</Note>
+
+### Pourquoi vous pouvez voir le même événement deux fois {#why-you-might-see-the-same-event-twice}
+
+Chaque payload v2 inclut aussi un champ `retry` de premier niveau avec le nombre de tentatives d'envoi effectuées pour cet événement (`0` à la première tentative). Si votre endpoint ne renvoie pas HTTP 200 OK à temps, Yuno renvoie le même événement (même clé d'idempotence propre à l'événement, `retry` incrémenté) selon le calendrier décrit dans [Envoi et nouvelles tentatives](#delivery-and-retries) ci-dessus. Considérez comme un doublon tout événement dont vous avez déjà traité le `type_event` et la clé d'idempotence, quelle que soit la valeur de `retry`.
+
+### Traitement recommandé {#recommended-handling}
+
+Pour les payloads v2, stockez la clé propre à l'événement que vous avez traitée avec succès, avec le compte et le `type_event` de l'événement, et comparez les événements entrants à ce stockage avant d'agir :
+
+```js
+async function handleWebhookEvent(event) {
+  // Scope the key by event type: a subscription's key is the same on every
+  // one of its lifecycle events.
+  const operationKey = event.type_event === "payment.split_update"
+    ? event.data.split_update.idempotency_key
+    : event.type_event.startsWith("payment.")
+      ? event.data.payment?.idempotency_key
+      : event.data.idempotency_key;
+  if (!operationKey) {
+    throw new Error("Missing event key: use an event-specific fallback");
+  }
+  const key = `${event.account_id}:${event.type_event}:${operationKey}`;
+
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
+    return;
+  }
+
+  await processEvent(event);
+  await store.add(key);
+}
+```
+
+Gardez à l'esprit que tous les types d'événement ne portent pas encore une clé d'idempotence (voir Couverture ci-dessus). Pour les types d'événement qui n'en ont pas, utilisez votre propre clé de déduplication, par exemple la combinaison de l'ID de la ressource et du type d'événement.
+
+## Configurer un webhook {#configure-a-webhook}
+
+Les webhooks se configurent de la même manière, que vous utilisiez le dashboard ou l'API. Les deux définissent les mêmes `url`, déclencheurs et authentification des envois.
+
+<Card title="Configurer un webhook" icon="gear" href="/fr/docs/webhooks/configure-webhooks">
+  Configurez l'endpoint, les déclencheurs et l'authentification des envois d'un webhook, depuis le dashboard ou l'API.
+</Card>
+
+## Notifications de mise à jour du split {#split-update-notifications}
+
+<Note>
+`payment.split_update` exige que le déclencheur de mise à jour du split soit disponible dans le catalogue de webhooks de votre compte. La disponibilité de l'abonnement en production est en attente ; cet événement n'est pas activé par un abonnement aux achats ou aux remboursements.
+</Note>
+
+Abonnez-vous explicitement à `SPLIT_UPDATE` dans `payment_triggers` lorsque le catalogue le rend disponible. Les abonnements `PURCHASE` et `REFUND` existants et leurs payloads ne changent pas.
+
+Une notification est lancée après l'enregistrement de la mise à jour du split comme appliquée. Elle l'est aussi après qu'une résolution manuelle valide `APPLY_REQUESTED` (appliquer le split demandé) ou `SET_EMPTY` (effacer le split). `KEEP_PREVIOUS`, les mises à jour en échec ou non résolues, les rejeux de requête avec la même clé et les résolutions répétées ne lancent pas de nouvelle notification.
+
+Le payload inclut `split_update.idempotency_key`, la clé de la requête de mise à jour du split d'origine, et `split_update.updated_at`, l'horodatage d'achèvement enregistré de cette opération. Cet horodatage n'est ni l'heure d'envoi du webhook ni l'heure de mise à jour générale du paiement. Consultez les [exemples v1 et v2](/fr/docs/webhooks/object-and-examples#split-update-webhooks).
+
+Le `payment.transactions.split_marketplace` de l'événement est le split enregistré pour cette opération. Il reste le split de cette opération même si une mise à jour ultérieure se termine avant l'envoi. Les autres champs du paiement sont lus au moment de la préparation de la notification, le corps n'est donc **pas un instantané historique complet du paiement**. Pour obtenir l'état le plus récent, récupérez le paiement avec `GET /v1/payments/{payment_id}`. N'écrasez pas un split plus récent avec un événement plus ancien ; utilisez l'horodatage de l'opération lors du rapprochement, et récupérez le paiement lorsque l'ordre est ambigu.
+
+L'envoi n'est pas exactement une fois et les événements peuvent arriver dans le désordre. La mise à jour du split peut réussir même si l'envoi de la notification échoue. Une fois qu'une notification est acceptée pour l'envoi par webhook, les nouvelles tentatives normales peuvent produire des envois en double. Dédupliquez avec la clé d'opération du split, accusez réception et récupérez le paiement lorsque vous avez besoin de son état actuel.
+
+## Et ensuite {#whats-next}
+
+<CardGroup cols={2}>
+  <Card title="Événements et déclencheurs" icon="bolt" href="/fr/docs/webhooks/events">
+    Le catalogue complet des événements auxquels vous pouvez vous abonner, par domaine.
+  </Card>
+  <Card title="Payloads et exemples" icon="brackets-curly" href="/fr/docs/webhooks/object-and-examples">
+    Exemples de payloads JSON pour chaque événement.
+  </Card>
+  <Card title="Vérifier les signatures des webhooks (HMAC)" icon="shield-check" href="/fr/docs/webhooks/verify-webhook-signatures-hmac">
+    Confirmez qu'une notification provient bien de Yuno et n'a pas été altérée.
+  </Card>
+  <Card title="Référence de l'API Webhooks" icon="code" href="/fr/reference/webhooks">
+    Chaque champ, endpoint et réponse d'erreur pour gérer les webhooks par programmation.
+  </Card>
+</CardGroup>

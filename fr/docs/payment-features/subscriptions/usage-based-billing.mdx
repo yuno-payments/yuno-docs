@@ -1,0 +1,328 @@
+---
+title: "Facturation à l'usage"
+description: "Mesurez toute action de votre produit, tarifez-la sur un plan avec des crédits inclus et un dépassement par unité, et laissez Yuno facturer l'usage au renouvellement de chaque abonnement"
+hidden: true
+---
+
+<Note>
+**Activé par organisation**
+
+La facturation à l'usage doit être activée pour votre organisation avant que ces endpoints acceptent des requêtes. Contactez votre gestionnaire de compte Yuno pour l'activer. Les requêtes d'une organisation où elle n'est pas activée renvoient `403 PRODUCT_NOT_ENABLED`.
+</Note>
+
+Les abonnements facturent un prix fixe à une cadence fixe. La facturation à l'usage ajoute une partie variable : vous indiquez à Yuno *ce qu'il faut compter* (un **compteur**), *quelle quantité* un plan inclut et combien coûtent les unités supplémentaires (un **prix mesuré**), puis vous déclarez *combien chaque abonné a consommé* (les **événements d'usage**). Yuno agrège l'usage par abonnement et par cycle de facturation, et facture tout ce qui dépasse l'allocation incluse en même temps que le prélèvement de renouvellement habituel de l'abonnement.
+
+Usages typiques : un produit d'IA qui inclut 10 000 jetons par mois et facture le reste au jeton, une API qui inclut 1 000 requêtes et facture chaque appel supplémentaire, un produit de stockage facturé par gigaoctet conservé.
+
+## Comment les éléments s'articulent {#how-the-pieces-fit}
+
+1. **Compteur** : une action nommée et comptable : `ai_tokens`, `api_request`, `storage_gb`. Il définit le `event_name` que vos systèmes envoient et l'agrégation (`SUM`, `COUNT` ou `LAST`). Un compteur n'a pas de prix propre, tout au plus un `default_price` en USD que les plans peuvent hériter. Consultez [The Meter Object](/reference/meters/the-meter-object).
+2. **Prix mesuré** : le compteur rattaché à un [plan](/fr/docs/payment-features/subscriptions/plans) : combien d'unités sont incluses par cycle (`credits`) et combien coûte chaque unité au-delà (`price_per_credit`, éventuellement par pays). Un plan peut porter autant de prix mesurés que nécessaire en plus de son prix fixe. Consultez [The Metered Price Object](/reference/meters/the-metered-price-object).
+3. **Abonnement** : créé sur ce plan comme d'habitude. Il hérite de tous les prix mesurés ; rien ne change dans [Create Subscription](/fr/reference/subscriptions/create-subscription).
+4. **Événements d'usage** : un appel par unité de travail, avec le `event_name`, le `subscription_id`, un `value` et votre propre `event_id` pour l'idempotence. Consultez [Report Usage Event](/reference/meters/report-usage-event).
+5. **Renouvellement** : à la fin du cycle de facturation, Yuno calcule la quantité facturable (`max(0, usage − credits)`) et ajoute `billable × price_per_credit` au prélèvement de renouvellement de l'abonnement.
+
+<Note>
+**Les compteurs sont génériques**
+
+Rien ici n'est propre à l'IA. Un compteur peut compter des livraisons, des minutes, des messages, des sièges ou des gigaoctets aussi bien que des jetons : le `unit_label` / `plural_unit_label` du compteur est ce dans quoi l'usage s'affiche.
+</Note>
+
+## Démarrage rapide {#quick-start}
+
+L'exemple crée un plan « Max » à \$200/mois qui inclut 10 000 jetons d'IA et facture \$0.002 par jeton au-delà. Les requêtes utilisent les en-têtes standard `public-api-key` / `private-secret-key`. `X-Idempotency-Key` est accepté sur toutes les requêtes comme ailleurs dans l'API de Yuno, mais les événements d'usage ont leur propre clé de déduplication dédiée : consultez [Idempotence et horodatages](#idempotency-and-timestamps).
+
+<Steps>
+  <Step title="Créer le compteur">
+    Choisissez un `event_name` que vos systèmes enverront (minuscules, `_` et `.` autorisés) et l'agrégation. `default_price` est facultatif et doit être en USD ; il vous évite de répéter le prix unitaire sur chaque plan en USD.
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 5f1c2c1e-1a2b-4c3d-9e8f-0a1b2c3d4e5f' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "AI tokens",
+        "description": "LLM tokens consumed by model responses, reported once per response",
+        "event_name": "ai_tokens",
+        "aggregation": "SUM",
+        "unit_label": "token",
+        "plural_unit_label": "tokens",
+        "default_price": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+
+    La réponse est `201` avec le compteur, toujours `ACTIVE`. Conservez son `id` : vous en avez besoin pour rattacher le compteur à un plan.
+  </Step>
+
+  <Step title="Le rattacher à un plan">
+    Créez le plan avec le compteur en ligne, ou rattachez-le à un plan existant. Les deux prennent le même corps de prix mesuré : `meter_id`, `credits` (unités incluses par cycle), `pricing_strategy` et, sauf s'il est hérité, `price_per_credit`.
+
+    <CodeGroup>
+    ```bash New plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 8d5c9a3e-4b7f-4a2c-b1d0-2e3f4a5b6c7d' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "Max",
+        "base_amount": { "currency": "USD", "value": 200.0 },
+        "frequency": { "type": "MONTH", "value": 1 },
+        "meters": [
+          {
+            "meter_id": "55555555-5555-5555-5555-555555555555",
+            "credits": 10000,
+            "pricing_strategy": "PER_UNIT"
+          }
+        ]
+      }'
+    ```
+
+    ```bash Existing plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans/00000000-0000-4000-8000-000000000001/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 9e6d0b4f-5c8a-4b3d-a2e1-3f4a5b6c7d8e' \
+      -d '{
+        "meter_id": "55555555-5555-5555-5555-555555555555",
+        "credits": 10000,
+        "pricing_strategy": "PER_UNIT",
+        "price_per_credit": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+    </CodeGroup>
+
+    Dans l'exemple « New plan », `price_per_credit` est omis : le plan est en USD et le compteur a un `default_price`, donc \$0.002 s'applique et le prix mesuré revient avec `price_per_credit: null`. La réponse du plan et [Retrieve Plan](/fr/reference/plans/retrieve-plan) comportent désormais le prix mesuré sous `meters[]` (un tableau vide sur les plans sans compteur).
+
+    <Note>
+    Rattacher un compteur à un plan actif ne change ni le prix fixe du plan ni le montant de base d'aucun abonné existant : cela ajoute seulement une ligne variable pour l'usage au-delà de `credits`. Envoyer `{ "meters": [ ... ] }` à `PATCH /subscriptions/plans/{plan_id}` fait de même pour plusieurs compteurs à la fois, de façon atomique (une seule entrée invalide et rien n'est rattaché), et ignore tous les autres champs du plan.
+    </Note>
+  </Step>
+
+  <Step title="Abonner les clients au plan">
+    Rien de nouveau ici : appelez [Create Subscription](/fr/reference/subscriptions/create-subscription) avec le `plan_id`. L'abonnement hérite des prix mesurés du plan. Conservez l'`id` de l'abonnement : chaque événement d'usage s'y réfère.
+  </Step>
+
+  <Step title="Déclarer l'usage au fil de l'eau">
+    Envoyez un événement par unité de travail. `event_id` est votre clé d'idempotence ; `value` est obligatoire pour les compteurs `SUM` et `LAST` et vaut 1 par défaut pour `COUNT`. L'abonnement doit être `ACTIVE`, `TRIALING` ou `PAST_DUE`.
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters/events \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 3c7e8f10-2b4d-4e6a-9c1f-5a7b9d2e4f60' \
+      -d '{
+        "event_id": "11111111-1111-1111-1111-111111111111",
+        "event_name": "ai_tokens",
+        "subscription_id": "33333333-3333-3333-3333-333333333333",
+        "value": 1500,
+        "occurred_at": "2026-08-18T09:00:04Z",
+        "metadata": [{ "key": "model", "value": "llm-large" }]
+      }'
+    ```
+
+    Un `201` confirme que l'événement a été validé et enregistré :
+
+    ```json
+    {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "event_id": "11111111-1111-1111-1111-111111111111",
+      "event_name": "ai_tokens",
+      "meter_id": "55555555-5555-5555-5555-555555555555",
+      "subscription_id": "33333333-3333-3333-3333-333333333333",
+      "value": 1500,
+      "received_at": "2026-08-18T09:00:04.000000Z"
+    }
+    ```
+
+    Réessayer la même requête (même `event_id`) renvoie cette même réponse et ne compte jamais deux fois les 1 500 jetons, même si la nouvelle tentative comporte un `value` différent : l'original est conservé.
+  </Step>
+</Steps>
+
+## Choisir une agrégation {#choosing-an-aggregation}
+
+L'agrégation est fixée à la création du compteur et détermine ce que signifie la quantité d'un cycle :
+
+<Tabs>
+  <Tab title="SUM : consommation">
+    Additionne le `value` de chaque événement. Déclarez la quantité consommée par chaque unité de travail.
+
+    ```json
+    { "event_id": "resp_8f3k2", "event_name": "ai_tokens", "subscription_id": "3333…", "value": 1280 }
+    ```
+
+    Trois événements de 1 280 / 640 / 2 100 jetons → quantité du cycle : 4 020 jetons. À utiliser pour les jetons, les minutes transcrites, les messages envoyés, les livraisons effectuées.
+  </Tab>
+  <Tab title="COUNT : par appel">
+    Compte les événements ; `value` est ignoré (chaque événement compte pour 1, vous pouvez donc l'omettre).
+
+    ```json
+    { "event_id": "req_01J5Y3Q9K8ZC5G6E4Y2W7X8N9M", "event_name": "api_request", "subscription_id": "3333…" }
+    ```
+
+    1 432 événements → quantité du cycle : 1 432 requêtes. À utiliser pour les appels d'API, les tâches, les exports.
+  </Tab>
+  <Tab title="LAST : jauge">
+    Conserve le `value` le plus récent du cycle d'après `occurred_at`. Déclarez le niveau actuel, pas la variation.
+
+    ```json
+    { "event_id": "storage-2026-08-18T09:00-sub-3333", "event_name": "storage_gb", "subscription_id": "3333…", "value": 128.4, "occurred_at": "2026-08-18T09:00:00Z" }
+    ```
+
+    Relevés de 96.0 → 110.2 → 128.4 GB → quantité du cycle : 128.4 GB. À utiliser pour le stockage conservé, les sièges utilisés, les appareils actifs.
+  </Tab>
+</Tabs>
+
+## Tarifer un compteur sur un plan {#pricing-a-meter-on-a-plan}
+
+Un prix mesuré a trois paramètres de tarification :
+
+- **`credits`** : les unités incluses dans le plan à chaque cycle de facturation. Pensez « allocation » : les `credits` premières unités sont couvertes par le prix fixe du plan. `0` facture chaque unité. `credits` se mesure dans l'unité du compteur (jetons, requêtes, GB) et se réinitialise à chaque cycle : ce n'est **pas** un solde prépayé ni un portefeuille.
+- **`price_per_credit`** : le prix de chaque unité au-delà de `credits`, dans la devise de base du plan. Sur un plan en USD, vous pouvez l'omettre si le compteur a un `default_price` ; la valeur par défaut du compteur s'applique alors et le prix mesuré est renvoyé avec `price_per_credit: null`. Sur un plan qui n'est pas en USD, ou lorsque le compteur n'a pas de valeur par défaut, il est obligatoire. La devise doit toujours correspondre à la devise du `base_amount` du plan.
+- **`country_prices`** : prix unitaires facultatifs par pays de l'abonné (une entrée par pays), de la même forme que les `country_prices` du plan lui-même. Un abonné dont le pays n'est pas listé paie `price_per_credit`. Le pays de l'abonné provient de l'abonnement (les événements d'usage ne comportent ni `country` ni `account_id`), donc les `country_prices` sont résolus automatiquement par abonné.
+
+`pricing_strategy` choisit la façon dont le dépassement est tarifé, et chaque stratégie a ses propres champs de configuration au moment du rattachement :
+
+<Tabs>
+  <Tab title="PER_UNIT : tarif fixe">
+    Unités facturables × `price_per_credit` (ou l'entrée `country_prices` de l'abonné). Le choix par défaut pour les jetons, les requêtes, les minutes.
+
+    ```json
+    { "pricing_strategy": "PER_UNIT", "credits": 10000, "price_per_credit": { "currency": "USD", "value": 0.002 } }
+    ```
+  </Tab>
+  <Tab title="PACKAGE : lots">
+    Les unités facturables sont arrondies **à la hausse** au multiple entier de `package_size` le plus proche et facturées au `package_price` par lot : un lot partiel est facturé comme un lot complet. `package_size` accepte les décimales, y compris la notation scientifique (`1e3` → `1000`) ; la valeur stockée est arrondie à 4 décimales.
+
+    ```json
+    {
+      "pricing_strategy": "PACKAGE",
+      "credits": 10000,
+      "package_size": 1000,
+      "package_price": { "currency": "USD", "value": 1.50 },
+      "package_country_prices": [{ "country": "BR", "amount": { "currency": "BRL", "value": 7.50 } }]
+    }
+    ```
+
+    Exemple : 10 000 inclus + lot de 1 000 à \$1.50 → un abonné à 13 200 jetons a 3 200 unités facturables → `ceil(3200 / 1000) = 4` lots → \$6.00 d'usage.
+  </Tab>
+  <Tab title="TIERED : par paliers">
+    Les unités facturables sont réparties sur des tranches croissantes (`tiers[]`), chacune tarifée à son propre `rate` : l'usage est facturé au tarif de la tranche dans laquelle il tombe, de façon marginale (les unités de la première tranche au tarif de la première, celles de la tranche suivante au tarif suivant, et ainsi de suite), et non à un tarif moyen unique. Chaque palier sauf le dernier a besoin d'une borne supérieure `up_to` (**exclue pour le palier précédent, incluse pour lui-même**, strictement croissante) ; le `up_to` du dernier palier doit être `null` (sans limite). Tous les paliers d'un même prix mesuré doivent être tarifés dans la même devise (ou le même ensemble de pays, pour `country_rates`).
+
+    ```json
+    {
+      "pricing_strategy": "TIERED",
+      "credits": 0,
+      "tiers": [
+        { "up_to": 1000, "rate": { "currency": "USD", "value": 0.01 } },
+        { "up_to": 5000, "rate": { "currency": "USD", "value": 0.008 } },
+        { "up_to": null, "rate": { "currency": "USD", "value": 0.005 } }
+      ]
+    }
+    ```
+
+    Exemple : 6 000 unités facturables → 1 000 à \$0.01 + 4 000 à \$0.008 + 1 000 à \$0.005 = \$47.00.
+  </Tab>
+</Tabs>
+
+Pour les stratégies autres que `PER_UNIT`, le compteur doit être tarifé dans chaque devise que le plan prend en charge : un plan avec des `country_prices` dans des devises que le prix mesuré ne couvre pas est rejeté (`PLAN_METER_MISSING_CURRENCY`), et chaque devise tarifée doit correspondre à une devise que le plan utilise réellement (`PLAN_METER_BASE_CURRENCY_MISMATCH`). Tous les montants d'usage calculés (quelle que soit la stratégie) sont arrondis à la demie supérieure à 4 décimales.
+
+<Warning>
+**La configuration de tarification est définie une seule fois, au moment du rattachement.** `credits`, `price_per_credit` et `country_prices` peuvent être mis à jour sur un prix mesuré `PER_UNIT` actif avec [Update Plan Meter](/reference/meters/update-plan-meter) : les nouvelles valeurs s'appliquent à l'usage tarifé à partir du cycle de facturation suivant. `package_size`, `package_price`, `package_country_prices` et `tiers` ne peuvent pas être modifiés après le rattachement : changer le `pricing_strategy` d'un prix mesuré vérifie que la requête comporte la configuration requise par la stratégie cible et efface les champs devenus inapplicables de la stratégie précédente ; un changement sans configuration, ou avec la configuration d'une mauvaise stratégie, est rejeté. Il n'existe pas d'endpoint de détachement, donc pour corriger une configuration `PACKAGE`/`TIERED` vous ne pouvez pas rattacher de nouveau le même compteur : créez un nouveau compteur avec un nouveau `event_name`, rattachez-le avec la configuration corrigée, pointez votre intégration vers le nouveau `event_name` et archivez l'ancien compteur. Le prix fixe du plan reste [immuable](/fr/docs/payment-features/subscriptions/plans) comme auparavant.
+</Warning>
+
+## Ce qui se passe au renouvellement {#what-happens-at-renewal}
+
+<Note>
+L'usage est facturé sur le prélèvement de renouvellement de l'abonnement, avec le prix fixe du plan : il n'y a pas de facture d'usage séparée.
+</Note>
+
+Pour chaque abonnement et chaque prix mesuré de son plan, à la fin du cycle de facturation :
+
+1. **Quantité** : les événements dont le `occurred_at` tombe dans le cycle sont agrégés avec l'`aggregation` du compteur (SUM / COUNT / LAST).
+2. **Unités facturables** : `max(0, quantity − credits)`. Les crédits inutilisés ne sont pas reportés.
+3. **Montant** : `billable × price_per_credit` (ou l'entrée `country_prices` de l'abonné).
+4. **Prélèvement** : le montant est ajouté au prélèvement de renouvellement de l'abonnement avec le prix fixe du plan. Un prélèvement, un paiement, comme aujourd'hui. Un abonnement dont l'usage reste sous ses crédits ne paie que le prix fixe.
+
+Exemple, sur le plan Max (10 000 jetons inclus, \$0.002 par jeton supplémentaire) : un abonné consomme 13 500 jetons en août → 3 500 facturables → \$7.00 d'usage, donc le renouvellement facture \$207.00. Un autre abonné en consomme 8 000 → \$200.00.
+
+## Idempotence et horodatages {#idempotency-and-timestamps}
+
+- **`event_id` est obligatoire et c'est votre clé d'idempotence.** Rendez-le unique par événement (un UUID, ou l'identifiant de la requête, de la réponse ou de la tâche dont il provient) et réutilisez-le à chaque nouvelle tentative. Yuno stocke le premier événement sous cet identifiant et répond à chaque rejeu avec la même réponse, y compris le `value` d'origine (un `value` différent lors de la nouvelle tentative est écarté). L'usage n'est jamais compté en double, quel que soit le nombre de tentatives. Une requête sans `event_id` est rejetée avec `400`.
+- **Déclarez au plus près du temps réel**, mais vous pouvez antidater. `occurred_at` vaut par défaut l'heure de réception (renvoyée comme `received_at`) et peut remonter jusqu'à **35 jours** dans le passé ; les événements plus anciens sont rejetés avec `400`. C'est le `occurred_at` (et non l'heure de réception) qui détermine dans quel cycle de facturation l'événement tombe.
+- **`X-Idempotency-Key`** est accepté, comme sur le reste de l'API de Yuno (même clé + même corps → même réponse), mais il est facultatif ici et ce n'est pas lui qui déduplique l'usage : `event_id` est le mécanisme qui protège la facturation, et c'est le seul qui est obligatoire.
+- **Un événement par requête.** Agrégez de votre côté si vous produisez beaucoup de petits événements (par exemple, additionnez les jetons par réponse plutôt que par jeton) : un compteur `SUM` est conçu pour cela.
+- **L'abonnement doit être actif.** Les abonnements `ACTIVE`, `TRIALING` et `PAST_DUE` acceptent l'usage (un abonnement en nouvelles tentatives de paiement continue de mesurer) ; les événements d'un abonnement `PAUSED`, `CANCELED` ou `COMPLETED` sont rejetés avec `400 SUBSCRIPTION_NOT_ACTIVE` et rien n'est compté.
+
+## Gestion des erreurs {#error-handling}
+
+La validation est synchrone : un événement rejeté renvoie `400` immédiatement (les échecs de recherche sont aussi des `400`, jamais des `404`) et n'est jamais compté, donc considérez toute réponse autre que `201` comme « non enregistré » et réessayez avec le même `event_id` après avoir corrigé la requête. Les codes que vous rencontrerez le plus souvent :
+
+| Situation | Réponse |
+| --- | --- |
+| `event_name` ne correspond à aucun compteur `ACTIVE` de votre compte | `400 METER_NOT_FOUND` |
+| `subscription_id` inconnu | `400 SUBSCRIPTION_NOT_FOUND` |
+| L'abonnement est `PAUSED`, `CANCELED`, `COMPLETED` ou autrement inactif | `400 SUBSCRIPTION_NOT_ACTIVE` : « The subscription is not active » |
+| Facturation à l'usage non activée pour votre organisation | `403 PRODUCT_NOT_ENABLED` |
+| `value` manquant sur un compteur `SUM`/`LAST` | `400 INVALID_PARAMETERS` : « The value is required for a SUM meter » / « …for a LAST meter » |
+| `occurred_at` de plus de 35 jours | `400 INVALID_PARAMETERS` |
+| Second compteur avec le même `event_name` (même si le premier est archivé) | `409 METER_EVENT_NAME_CONFLICT` |
+| Le même compteur rattaché deux fois à un plan | `409 PLAN_METER_ALREADY_ASSIGNED` |
+| Rattachement d'un compteur archivé (`INACTIVE`) | `400 METER_NOT_FOUND` |
+| `price_per_credit` dans la mauvaise devise / manquant sur un plan qui n'est pas en USD | `400 INVALID_PARAMETERS` |
+| `package_size`/`package_price`/`package_country_prices`/`tiers` envoyés pour le mauvais `pricing_strategy` (ou sur Update Plan Meter, tout simplement, aujourd'hui) | `400 PLAN_METER_PRICING_CONFIG_UNSUPPORTED` : « Package and tier pricing configuration is not supported for this meter's pricing strategy. » |
+| Bornes de `tiers[]` non strictement croissantes, `up_to` du dernier palier différent de `null`, ou `up_to` d'un palier précédent manquant | `400 INVALID_PARAMETERS` |
+| Une devise que le plan prend en charge n'a aucune entrée `country_prices`/`package_country_prices`/`country_rates` correspondante sur un prix mesuré qui n'est pas `PER_UNIT` | `400 PLAN_METER_MISSING_CURRENCY` |
+| La devise de `package_price`/du `rate` d'un palier ne correspond pas à la devise de base du plan | `400 PLAN_METER_BASE_CURRENCY_MISMATCH` |
+
+La liste complète, avec chaque message, se trouve dans [Meter Error Codes](/reference/meters/meter-error-codes).
+
+## FAQ {#faq}
+
+<AccordionGroup>
+  <Accordion title="Ai-je besoin d'un nouveau plan pour ajouter une tarification à l'usage à un plan existant ?">
+    Non. Rattachez le compteur au plan actif avec [Attach Meter to Plan](/fr/reference/meters/attach-meter-to-plan) (ou le `PATCH /subscriptions/plans/{plan_id}` réservé au rattachement avec `meters[]`). Le prix fixe et le montant de base des abonnés existants ne changent pas ; l'usage au-delà de `credits` commence à être facturé à leur prochain renouvellement.
+  </Accordion>
+  <Accordion title="Un plan peut-il avoir plusieurs compteurs ?">
+    Oui, autant que nécessaire : par exemple des jetons (`SUM`) plus des requêtes d'API (`COUNT`) plus du stockage (`LAST`), chacun avec ses propres `credits` et son prix unitaire. Chaque compteur ne peut être rattaché qu'une fois à un plan donné.
+  </Accordion>
+  <Accordion title="Les crédits sont-ils partagés entre abonnements ou entre compteurs ?">
+    Ni l'un ni l'autre. Les `credits` s'appliquent par abonnement, par compteur et par cycle de facturation. Deux abonnés du même plan obtiennent chacun l'allocation complète ; les crédits inutilisés ne sont pas reportés.
+  </Accordion>
+  <Accordion title="Que se passe-t-il si je déclare un usage pour un abonnement dont le plan n'a pas ce compteur ?">
+    L'événement est validé uniquement par rapport au compteur et à l'abonnement, donc il est accepté et stocké, mais seul l'usage rattaché à un prix mesuré du plan de l'abonnement est tarifé et facturé. Vérifiez les `meters[]` du plan si l'usage n'apparaît pas au renouvellement.
+  </Accordion>
+  <Accordion title="Puis-je changer le event_name ou l'agrégation d'un compteur ?">
+    Non : les deux sont immuables parce que vos systèmes et les événements passés en dépendent ; un PATCH qui les comporte est ignoré silencieusement. Créez un nouveau compteur (avec un nouveau `event_name` : les noms restent réservés même après l'archivage) et archivez l'ancien avec [Update Meter](/reference/meters/update-meter) (`status: INACTIVE`). Les compteurs archivés rejettent les nouveaux événements avec `400 METER_NOT_FOUND`, ne peuvent pas être rattachés à des plans, et leurs prix mesurés existants sont figés ; vous pouvez en réactiver un à tout moment avec `status: ACTIVE`.
+  </Accordion>
+  <Accordion title="Puis-je retirer un prix mesuré d'un plan ?">
+    Il n'existe pas d'endpoint de détachement. Archivez le compteur pour arrêter l'ingestion, ou augmentez `credits` pour qu'aucun dépassement ne soit facturé.
+  </Accordion>
+  <Accordion title="Puis-je tarifer le compteur dans une devise autre que l'USD ?">
+    Oui, par plan. Le `default_price` du compteur est uniquement en USD, mais un prix mesuré sur un plan en BRL prend `price_per_credit` en BRL (obligatoire : rien n'est hérité pour les plans qui ne sont pas en USD), et `country_prices` vous permet de définir des prix unitaires par pays dans la devise de chaque pays.
+  </Accordion>
+  <Accordion title="Que se passe-t-il si je déclare un usage pour un abonnement en pause ou annulé ?">
+    L'événement est rejeté avec `400 SUBSCRIPTION_NOT_ACTIVE` et rien n'est compté : seuls les abonnements `ACTIVE`, `TRIALING` et `PAST_DUE` acceptent l'usage. Reprenez d'abord l'abonnement ([Resume Subscription](/fr/reference/subscriptions/resume-subscription)), puis déclarez l'usage ; vous pouvez antidater `occurred_at` jusqu'à 35 jours.
+  </Accordion>
+  <Accordion title="Puis-je mesurer l'usage sans abonnement ?">
+    Non. Chaque événement a besoin d'un `subscription_id` ; l'usage est facturé au renouvellement de cet abonnement.
+  </Accordion>
+</AccordionGroup>
+
+## Relire l'usage {#reading-usage-back}
+
+Appelez [Retrieve Subscription Usage](/fr/reference/subscriptions/retrieve-subscription-usage) pour lire ce qu'un abonnement a accumulé dans sa période de facturation en cours avant que le renouvellement ne le tarifie : un élément par compteur, avec la quantité facturable, le prix unitaire et le montant obtenu, plus un total pour la période. Un abonnement dont le plan n'a aucun compteur renvoie un tableau `items` vide et un total nul. La déclaration de l'usage est asynchrone, donc une lecture faite quelques instants après la déclaration d'un événement peut encore être en retard sur lui.
+
+## Référence {#reference}
+
+- [The Meter Object](/reference/meters/the-meter-object) · [Create](/reference/meters/create-meter) · [List](/reference/meters/list-meters) · [Retrieve](/reference/meters/retrieve-meter) · [Update](/reference/meters/update-meter)
+- [Report Usage Event](/reference/meters/report-usage-event)
+- [The Metered Price Object](/reference/meters/the-metered-price-object) · [Attach Meter to Plan](/fr/reference/meters/attach-meter-to-plan) · [List Plan Meters](/reference/meters/list-plan-meters) · [Update Plan Meter](/reference/meters/update-plan-meter)
+- [Meter Error Codes](/reference/meters/meter-error-codes)
+- [Plans](/fr/docs/payment-features/subscriptions/plans) · [The Plan Object](/fr/reference/plans/the-plan-object)
