@@ -1,0 +1,229 @@
+---
+title: "Obtenir une recommandation de routage"
+description: "Envoyez un contexte de paiement et vos prestataires candidats : Yuno renvoie la route recommandée, classée selon votre propre historique de transactions déclarées."
+openapi: "/openapi/organizations/routing/get-routing-recommendations.json POST /routing/recommendations"
+---
+
+Cet endpoint recommande lequel de **vos propres comptes prestataires** utiliser pour router un paiement, à partir de l'historique des résultats que vous envoyez à Yuno via la [Transaction Reporting API](/fr/reference/reporting/report-transactions). Vous envoyez le contexte du paiement et les candidats que vous pouvez réellement utiliser ; Yuno renvoie le candidat recommandé, un classement complet avec des métriques par candidat et un `recommendation_id`.
+
+La transaction elle-même ne passe jamais par Yuno. **Yuno recommande ; vous décidez et vous traitez.**
+
+<Note>
+**Activé par organisation** : cette API nécessite une activation pour votre organisation. Contactez votre Key Account Manager (KAM) pour l'activer. Jusque-là, chaque appel renvoie `403 PRODUCT_NOT_ENABLED`.
+</Note>
+
+## Comment ça fonctionne {#how-it-works}
+
+1. Vous déclarez les résultats de vos transactions hors Yuno via la [Transaction Reporting API](/fr/reference/reporting/report-transactions). Seuls les paiements avec `origin: REPORTED` alimentent les statistiques : le trafic traité par Yuno est une population différente et est volontairement exclu.
+2. Avant de router un paiement, vous appelez cet endpoint avec le contexte du paiement et vos prestataires candidats.
+3. Yuno calcule des statistiques par candidat (taux d'approbation, latence moyenne du prestataire, taille de l'échantillon) sur une fenêtre glissante de **30 jours** de vos paiements déclarés, segmentées par prestataire, pays et moyen de paiement, par BIN de carte lorsque vous en envoyez un (voir [statistiques au niveau du BIN](#bin-level-statistics)), et par initiation `CIT`/`MIT` lorsque vous en envoyez une (voir [statistiques au niveau de l'initiation](#initiation-level-statistics)), puis renvoie le classement ordonné selon votre objectif.
+4. Vous routez le paiement vous-même et déclarez son résultat avec le `recommendation_id` renvoyé ici, et Yuno attribue le résultat à cette recommandation précise. Si l'événement déclaré ne porte pas de `recommendation_id`, Yuno se rabat sur le même `merchant_order_id` que vous avez envoyé ici.
+
+Seuls les paiements déclarés dans un statut terminal alimentent le taux d'approbation : `SUCCEEDED` compte comme approuvé et `SUCCEEDED + DECLINED` comme décidé. Les paiements dans tout autre statut (par ex. `ERROR`, en attente) sont ignorés pour le taux et la latence, mais comptent quand même dans `sample_size`.
+
+## Corps de la requête {#request-body}
+
+<ParamField body="account_id" type="string (UUID)" required>
+  Le compte commerçant pour lequel la recommandation est émise. Il voyage dans le corps ; Yuno le promeut en interne vers l'en-tête de compte. Doit appartenir à l'organisation des identifiants d'API.
+</ParamField>
+
+<ParamField body="merchant_order_id" type="string">
+  Référence de commande facultative fournie par le commerçant (max 255). Conservée avec la recommandation émise comme clé de corrélation pour l'attribution en boucle fermée.
+</ParamField>
+
+<ParamField body="payment" type="object" required>
+  Le contexte du paiement sur lequel la recommandation est évaluée.
+  <Expandable title="propriétés">
+    <ParamField body="amount" type="object" required>
+      <Expandable title="propriétés">
+        <ParamField body="currency" type="string" required>
+          Code de devise ISO 4217, par ex. `USD`.
+        </ParamField>
+        <ParamField body="value" type="number" required>
+          Montant de la transaction. Doit être `≥ 0`.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField body="country" type="string" required>
+      Code pays ISO 3166-1 alpha-2, par ex. `US`. Sélectionne le segment de statistiques.
+    </ParamField>
+    <ParamField body="payment_method" type="object" required>
+      <Expandable title="propriétés">
+        <ParamField body="type" type="string" required>
+          Par ex. `CARD`, `PIX`, `WALLET`. Sélectionne le segment de statistiques.
+        </ParamField>
+        <ParamField body="details" type="object">
+          Facultatif. `card.bin` : le BIN de la carte, exactement **6 ou 8 chiffres**. Lorsque ce BIN dispose de suffisamment d'historique déclaré, le classement est évalué sur ses propres statistiques (voir [statistiques au niveau du BIN](#bin-level-statistics)) ; sinon, ou pour toute autre valeur, les statistiques se rabattent sur le pays et le moyen de paiement.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField body="initiation" type="enum">
+      Facultatif. `CIT` (initiée par le titulaire de la carte) ou `MIT` (initiée par le commerçant). Lorsque vous l'envoyez, et que la même initiation dispose de suffisamment d'historique déclaré dans le segment, le classement est évalué sur les statistiques propres à cette initiation (voir [statistiques au niveau de l'initiation](#initiation-level-statistics)) ; sinon il se rabat sur l'ensemble du segment. Omettez-le pour classer sur l'ensemble du segment exactement comme avant.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="candidates" type="object[]" required>
+  Les prestataires à classer. Entre **2 et 20** éléments : une recommandation sur un seul candidat n'a pas de sens.
+  <Expandable title="élément">
+    <ParamField body="provider_id" type="string" required>
+      Code du prestataire, par ex. `ADYEN`, `STRIPE`, `DLOCAL`.
+    </ParamField>
+    <ParamField body="merchant_connection_id" type="string">
+      Transmission facultative pour votre propre suivi : renvoyé exactement tel qu'envoyé, non validé.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="optimize_for" type="enum" default="APPROVAL_RATE">
+  L'objectif que le classement optimise. `APPROVAL_RATE` (par défaut), `LATENCY` ou `BALANCED`.
+</ParamField>
+
+## Réponse {#response}
+
+<ResponseField name="recommendation_id" type="string">
+  Identifiant unique de la recommandation émise, un UUID v4 en minuscules. Un nouvel id est généré à chaque appel. Renvoyez-le comme `recommendation_id` sur l'[événement déclaré](/fr/reference/reporting/report-transactions#recommendation-id-for-outcome-attribution) pour attribuer le résultat à cette recommandation.
+</ResponseField>
+<ResponseField name="merchant_order_id" type="string">
+  Écho du champ de la requête, lorsqu'il est fourni ; `null` sinon.
+</ResponseField>
+<ResponseField name="optimized_for" type="enum">
+  L'objectif appliqué au classement.
+</ResponseField>
+<ResponseField name="decision_source" type="enum">
+  La façon dont le classement a été décidé : `MERCHANT_HISTORY` ou `INSUFFICIENT_DATA` (voir ci-dessous).
+</ResponseField>
+<ResponseField name="recommended" type="object">
+  Le haut du classement. Toujours présent.
+  <Expandable title="propriétés">
+    <ResponseField name="provider_id" type="string">Le code du prestataire recommandé.</ResponseField>
+    <ResponseField name="merchant_connection_id" type="string">Le `merchant_connection_id` du candidat, lorsqu'il a été fourni.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="ranking" type="object[]">
+  Chaque candidat, ordonné selon l'objectif.
+  <Expandable title="élément">
+    <ResponseField name="provider_id" type="string">Code du prestataire.</ResponseField>
+    <ResponseField name="merchant_connection_id" type="string">Le `merchant_connection_id` du candidat, lorsqu'il a été fourni.</ResponseField>
+    <ResponseField name="approval_rate" type="number">`SUCCEEDED / (SUCCEEDED + DECLINED)` sur l'historique déclaré, `0`–`1`. `null` lorsqu'il n'y a pas de données.</ResponseField>
+    <ResponseField name="avg_latency_ms" type="integer">Latence moyenne d'autorisation en millisecondes sur `SUCCEEDED + DECLINED`. `null` lorsqu'il n'y a pas de données.</ResponseField>
+    <ResponseField name="sample_size" type="integer">Nombre total de paiements déclarés dans le segment sur la fenêtre, tous statuts confondus : la quantité d'historique qui étaye les métriques de ce candidat.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Lire la réponse {#reading-the-response}
+
+- **`recommended` est toujours présent**, même sans historique suffisant. Vous n'avez jamais besoin d'une branche spéciale : `decision_source` vous indique dans quelle mesure lui faire confiance.
+- **`decision_source: MERCHANT_HISTORY`** : au moins un candidat a atteint l'échantillon minimum ; le classement reflète de vraies statistiques sur vos paiements déclarés.
+- **`decision_source: INSUFFICIENT_DATA`** : aucun candidat n'a atteint l'échantillon minimum d'événements déclarés récents. Le classement complet est quand même renvoyé, et la recommandation se rabat sur les meilleures données disponibles, ou sur l'ordre de la requête en dernier recours. Lisez le `sample_size` de chaque candidat pour voir quelle quantité d'historique l'étaye avant de vous fier à l'ordre.
+- **`sample_size`** est l'honnêteté de la recommandation. Un taux d'approbation élevé sur 12 événements n'a pas la même valeur qu'un taux sur 12 000.
+- **Le `ranking` complet est toujours renvoyé**, ordonné selon votre objectif. Si le candidat recommandé refuse, prenez l'entrée suivante : nouvelle tentative en cascade sans second appel.
+
+## Statistiques au niveau du BIN {#bin-level-statistics}
+
+Si vous déclarez le BIN de la carte sur vos événements `CARD` (`payment_method_details.card.bin` dans la [Transaction Reporting API](/fr/reference/reporting/report-transactions)), envoyez le même BIN ici dans `payment.payment_method.details.card.bin`. Pour chaque candidat, le classement utilise le segment le plus précis qui atteint l'échantillon minimum, dans le pays du paiement :
+
+1. **BIN à 8 chiffres** : lorsque vous envoyez 8 chiffres et que ce BIN exact dispose de suffisamment d'historique déclaré.
+2. **BIN à 6 chiffres** : les 6 premiers chiffres (également le segment utilisé lorsque vous envoyez un BIN à 6 chiffres).
+3. **Pays** : prestataire, pays et moyen de paiement, comme sans BIN.
+4. **Moyen de paiement** : prestataire et moyen de paiement, tous pays confondus.
+
+Un BIN sans historique déclaré retombe simplement sur les segments pays et moyen de paiement : la réponse est exactement celle que vous obtiendriez sans l'envoyer. Une valeur qui n'a pas exactement 6 ou 8 chiffres est ignorée, jamais rejetée.
+
+## Statistiques au niveau de l'initiation {#initiation-level-statistics}
+
+Si vous déclarez `initiation` (`CIT` ou `MIT`) sur vos événements (dans la [Transaction Reporting API](/fr/reference/reporting/report-transactions)), envoyez le même `payment.initiation` ici. Les taux d'approbation de CIT et de MIT diffèrent fortement selon le prestataire ; ainsi, à chaque niveau de segment ci-dessus, le classement essaie d'abord l'historique avec la **même initiation**, et n'utilise le niveau entier que si celui-ci n'atteint pas l'échantillon minimum. L'ordre effectif est : BIN8 + initiation → BIN8 → BIN6 + initiation → BIN6 → pays + initiation → pays → moyen de paiement + initiation → moyen de paiement.
+
+Les événements que vous avez déclarés sans initiation ne comptent que dans les statistiques hors initiation (niveau entier). Une requête **sans** `payment.initiation` est évaluée sur l'ensemble du segment, exactement comme avant l'utilisation de ce champ : la réponse est inchangée. `approval_rate`, `avg_latency_ms` et `sample_size` reflètent toujours le segment effectivement utilisé.
+
+## Choisir un objectif {#choosing-an-objective}
+
+`optimize_for` ordonne le classement : `APPROVAL_RATE` (par défaut), `LATENCY` ou `BALANCED` (un mélange pondéré des deux). Il n'existe pas encore d'objectif de coût : la Reporting API ne collecte pas les frais, et Yuno ne classe pas sur des données qu'il n'a pas.
+
+`LATENCY` et `BALANCED` classent sur le `latency_ms` que vous déclarez sur chaque événement. Si vos événements déclarés ne portent pas `latency_ms`, il n'y a pas de latence sur laquelle classer : `LATENCY` renvoie les candidats dans l'ordre de la requête, et `BALANCED` ne pondère que le taux d'approbation. Déclarez `latency_ms` (l'aller-retour avec le prestataire tel que vous l'avez mesuré) pour utiliser l'un ou l'autre objectif.
+
+## Les candidats sont votre couche de contraintes {#candidates-are-your-constraint-layer}
+
+La recommandation est toujours l'un des `candidates` que vous envoyez : Yuno ne propose jamais un prestataire que vous n'avez pas listé. N'envoyez que les prestataires que ce paiement est réellement autorisé à utiliser (éligibilité, contrats, volumes engagés), et la recommandation respecte ces contraintes par construction.
+
+## Nouvelles tentatives {#retries}
+
+Il n'y a pas d'en-tête d'idempotence sur cet endpoint, et il n'en faut pas : chaque appel calcule une nouvelle recommandation avec un nouveau `recommendation_id`, et demander une recommandation ne modifie aucun état. Réessayer après une panne réseau est toujours sûr.
+
+## Exemples {#examples}
+
+<CodeGroup>
+```bash cURL
+curl -X POST 'https://api-sandbox.y.uno/v1/routing/recommendations' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+    "merchant_order_id": "order_45678",
+    "payment": {
+      "amount": { "currency": "USD", "value": 99.00 },
+      "country": "US",
+      "payment_method": { "type": "CARD", "details": { "card": { "bin": "45717360" } } }
+    },
+    "candidates": [
+      { "provider_id": "ADYEN", "merchant_connection_id": "acct-adyen-us-1" },
+      { "provider_id": "STRIPE" },
+      { "provider_id": "DLOCAL" }
+    ],
+    "optimize_for": "APPROVAL_RATE"
+  }'
+```
+
+```json 200 — MERCHANT_HISTORY
+{
+  "recommendation_id": "3e37f0c9-e9cd-4d85-9e1a-ec5f09af296d",
+  "merchant_order_id": "order_45678",
+  "optimized_for": "APPROVAL_RATE",
+  "decision_source": "MERCHANT_HISTORY",
+  "recommended": { "provider_id": "ADYEN", "merchant_connection_id": "acct-adyen-us-1" },
+  "ranking": [
+    { "provider_id": "ADYEN",  "merchant_connection_id": "acct-adyen-us-1", "approval_rate": 0.9987, "avg_latency_ms": 180, "sample_size": 767 },
+    { "provider_id": "STRIPE", "merchant_connection_id": null, "approval_rate": 0.9167, "avg_latency_ms": 150, "sample_size": 60 },
+    { "provider_id": "DLOCAL", "merchant_connection_id": null, "approval_rate": 0.8000, "avg_latency_ms": 210, "sample_size": 60 }
+  ]
+}
+```
+
+```json 200 — INSUFFICIENT_DATA
+{
+  "recommendation_id": "7249c858-1f0f-4654-93e7-ebe34bc5048f",
+  "merchant_order_id": "order_45678",
+  "optimized_for": "APPROVAL_RATE",
+  "decision_source": "INSUFFICIENT_DATA",
+  "recommended": { "provider_id": "ADYEN", "merchant_connection_id": null },
+  "ranking": [
+    { "provider_id": "ADYEN",  "merchant_connection_id": null, "approval_rate": null, "avg_latency_ms": null, "sample_size": 0 },
+    { "provider_id": "STRIPE", "merchant_connection_id": null, "approval_rate": null, "avg_latency_ms": null, "sample_size": 0 }
+  ]
+}
+```
+
+```json 400 — Too Few Candidates
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": ["The field 'candidates' has a value less than allowed."]
+}
+```
+</CodeGroup>
+
+## Erreurs {#errors}
+
+Les erreurs renvoient un `code` et un tableau `messages`.
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+| --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | Corps mal formé, champ obligatoire manquant, moins de 2 ou plus de 20 candidats, un `country`/`currency` non ISO, ou une enum invalide (`optimize_for`, `initiation`). |
+| `400` | `INVALID_ACCOUNT_ID` | `account_id` est mal formé ou n'appartient pas à votre organisation. |
+| `401` | `INVALID_CREDENTIALS` | En-têtes `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` manquants ou invalides. |
+| `403` | `PRODUCT_NOT_ENABLED` | La Routing Recommendations API n'est pas activée pour votre organisation. Contactez votre KAM. |
+| `502` | `ROUTING_UPSTREAM_ERROR` | Le service de routage n'a pas pu être joint. |
+
+</div>

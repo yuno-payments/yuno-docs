@@ -1,0 +1,84 @@
+---
+title: "Erreurs du checkout hébergé"
+description: "Erreurs du calcul de taxe et du paiement d'un lien de paiement hébergé, avec le champ et le message à afficher"
+---
+
+Un lien de paiement avec `tax_collection` ou `local_pricing` est payé sur le checkout hébergé. La page calcule la taxe selon l'adresse et le numéro fiscal de l'acheteur, puis effectue le paiement avec les devis enregistrés sur la session de paiement. Cette page liste les erreurs de ces deux étapes et la façon dont la page affiche chacune.
+
+## Structure d'une erreur {#error-shape}
+
+Chaque erreur contient quatre clés :
+
+| Key | Type | Description |
+| --- | --- | --- |
+| `code` | string | Un code par cas. Un code ne change jamais de signification. |
+| `field` | string ou `null` | Le champ que l'acheteur doit corriger, désigné par son nom dans son groupe `ui.required_fields` : `country`, `zip_code`, `business_name`, `tax_id_type` ou `tax_id`. `null` lorsque l'erreur ne concerne pas un champ précis. |
+| `message_id` | string ou `null` | L'identifiant de l'entrée `error_messages` de ce champ que la page affiche : `invalid`, `unsupported` ou `country_mismatch`. `null` lorsque `field` vaut `null`. |
+| `messages` | tableau de chaînes | Détail technique pour les logs. Il n'est pas affiché à l'acheteur. |
+
+```json
+{
+  "code": "TAX_LOCATION_INVALID",
+  "field": "zip_code",
+  "message_id": "invalid",
+  "messages": ["postal_code 1414142412 is not a valid US postal code."]
+}
+```
+
+`field` et `message_id` indiquent quel champ l'acheteur doit corriger et quelle entrée `error_messages` de ce champ s'applique, de sorte que l'erreur puisse être affichée à côté du champ dans la langue de l'acheteur. Une erreur sans `field` est affichée sous forme de notification.
+
+## Calcul de taxe : erreurs de champ {#tax-quote-field-errors}
+
+Toutes répondent `422`.
+
+| `code` | `field` | `message_id` | Quand |
+| --- | --- | --- | --- |
+| `TAX_COUNTRY_UNSUPPORTED` | `country` | `unsupported` | Le pays de facturation n'est pas un code ISO à deux lettres, ou la taxe ne peut pas être calculée pour ce pays. |
+| `TAX_LOCATION_INVALID` | `zip_code` | `invalid` | Le pays exige un code postal (US et CA) et il est absent ou ne correspond pas au format du pays : US `12345` ou `12345-6789`, CA `A1A 1A1`. |
+| `BUSINESS_NAME_INVALID` | `business_name` | `invalid` | L'acheteur achète en tant qu'entreprise et la raison sociale est vide ou dépasse 255 caractères. |
+| `TAX_ID_INVALID` | `tax_id` | `invalid` | Un type de numéro fiscal sans numéro fiscal (ou l'inverse), un numéro fiscal trop long, ou un numéro fiscal rejeté par le prestataire de taxe. |
+| `TAX_ID_TYPE_INVALID` | `tax_id_type` | `invalid` | Le type de numéro fiscal n'est pas un type connu. |
+| `TAX_ID_COUNTRY_MISMATCH` | `tax_id_type` | `country_mismatch` | Le type de numéro fiscal n'est pas un type du pays de facturation, par exemple `us_ein` avec une adresse allemande. |
+
+## Calcul de taxe : autres erreurs {#tax-quote-other-errors}
+
+`field` et `message_id` valent `null`.
+
+| HTTP | `code` | Quand |
+| --- | --- | --- |
+| 400 | `TAX_QUOTE_INVALID_REQUEST` | Le prestataire de taxe a rejeté la requête pour une raison qui ne correspond à aucun des champs ci-dessus. |
+| 400 | `TAX_COLLECTION_NOT_ENABLED` | Le lien de paiement ne collecte pas de taxes. |
+| 400 | `TAX_QUOTE_NOT_APPLICABLE` | La session de paiement n'a rien à calculer. |
+| 400 | `INVALID_CHECKOUT_SESSION` | La session de paiement a été utilisée ou a expiré. |
+| 400 | `INVALID_ACCOUNT_CODE` | La session de paiement appartient à un autre compte. |
+| 400 | `MERCHANT_NOT_FOUND` | Le compte n'a aucun prestataire de taxe configuré. |
+| 429 | `TOO_MANY_REQUESTS` | Plus de 20 calculs en une minute pour la même session de paiement. |
+| 502 | `TAX_QUOTE_UNAVAILABLE` | Le prestataire de taxe a échoué ou n'a pas répondu à temps. Réessayez. |
+| 502 | `SESSION_UPDATE_FAILED` | Le devis n'a pas pu être enregistré sur la session de paiement. Réessayez. |
+
+## Erreurs de paiement {#payment-errors}
+
+`field` et `message_id` valent `null`. Aucun paiement n'est créé. Lorsqu'un devis a expiré, la page recalcule le devis et demande à l'acheteur de confirmer le nouveau total.
+
+| HTTP | `code` | Quand |
+| --- | --- | --- |
+| 422 | `TAX_QUOTE_EXPIRED` | Le devis de taxe de la session de paiement a expiré (un devis de taxe est valable 30 minutes). |
+| 422 | `FX_QUOTE_EXPIRED` | Le devis en devise locale de la session de paiement a expiré alors que l'acheteur paie dans la devise locale. |
+| 422 | `TAX_QUOTE_INVALID` | La session de paiement n'a pas de devis de taxe. |
+| 422 | `FX_QUOTE_INVALID` | La session de paiement n'a pas de devis complet en devise locale. |
+| 400 | `TAX_QUOTE_INVALID` | Le devis de taxe ne correspond pas au lien de paiement : le `amount.value` du lien n'est pas le sous-total des prix de son `external_subscription`. Créez un nouveau lien avec le bon montant. |
+| 4xx | `FX_QUOTE_INVALID` | Le paiement a rejeté le devis en devise locale de la session de paiement. |
+
+```json
+{
+  "code": "TAX_QUOTE_EXPIRED",
+  "field": null,
+  "message_id": null,
+  "messages": ["The tax quote of the checkout session expired at 2026-11-06T22:02:02Z. Request a new tax quote."]
+}
+```
+
+## Voir aussi {#see-also}
+
+- [L'objet lien de paiement](/fr/reference/payment-links/the-payment-link-object)
+- [Créer un lien de paiement](/fr/reference/payment-links/create-payment-link)
