@@ -1,0 +1,768 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "promotions",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    },
+    {
+      "sec0": []
+    }
+  ],
+  "paths": {
+    "/promotions/quote": {
+      "post": {
+        "summary": "Create Promotion Quote",
+        "description": "Calcule le prix d'un paiement avant sa création. Renvoie un devis signé lorsqu'une promotion s'applique, ou `204` lorsqu'aucune ne s'applique. Rien n'est consommé : une nouvelle demande donne le même prix, avec un `expires_at` (et donc un `quote_id`) qui varie selon le moment de la requête, et un devis peut servir à plusieurs paiements. Un devis est valable 30 minutes après son émission, avec les deux identifiants. Une requête qui contient un `code` reçoit un aperçu à la place : les mêmes montants, sans `quote_id` ni `expires_at`. Rien n'est signé, stocké ni compté, et le code est appliqué lorsque le paiement le contient. Toutes les conditions de la promotion doivent déjà être remplies pour qu'un devis existe. Yuno doit activer Promotions pour votre organisation avant que vous puissiez utiliser cet endpoint. Consultez [Promotions](/docs/payment-features/promotions#enable-promotions-for-your-organization).",
+        "operationId": "create-promotion-quote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "country",
+                  "payment_method"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "amount",
+                      "account_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "checkout_session"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string",
+                    "description": "Le compte qui créera le paiement (UUID). Obligatoire avec la clé secrète. Avec la clé publique et `checkout_session`, il est facultatif : Yuno prend le compte de la session de paiement, et toute valeur que vous envoyez doit correspondre à celui-ci."
+                  },
+                  "amount": {
+                    "type": "object",
+                    "required": [
+                      "currency",
+                      "value"
+                    ],
+                    "properties": {
+                      "currency": {
+                        "type": "string",
+                        "description": "MAX 3 ; MIN 3 ; [ISO 4217](/reference/country-reference)."
+                      },
+                      "value": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "Le montant en unités principales (par exemple 250.00), avec au plus le nombre de décimales de la devise : deux pour USD, aucune pour JPY. Une valeur avec trop de décimales reçoit `204` ; une devise sans décimales avec des décimales est rejetée avec `400`."
+                      }
+                    },
+                    "description": "Le montant d'origine du paiement, avant toute promotion. Il doit être identique au `amount` que vous enverrez ensuite avec le paiement. Clé secrète uniquement : envoyez ce champ, pas `checkout_session`."
+                  },
+                  "checkout_session": {
+                    "type": "string",
+                    "description": "Identifiant de la session de paiement (UUID v4). Utilisez-le avec la clé publique à la place de `amount` ; le montant provient de la session. La session ne doit pas avoir déjà servi à payer, doit avoir au plus 2 heures et doit appartenir à votre organisation. Ne l'envoyez jamais avec la clé secrète."
+                  },
+                  "country": {
+                    "type": "string",
+                    "description": "Le pays du paiement (MAX 2 ; MIN 2 ; [ISO 3166-1](/reference/country-reference))."
+                  },
+                  "payment_method": {
+                    "type": "object",
+                    "required": [
+                      "type"
+                    ],
+                    "description": "Le moyen de paiement du paiement que vous êtes sur le point de créer. Pour une carte, identifiez-la d'UNE seule des trois façons : envoyez `bin`, ou `token`, ou `vaulted_token`. Deux d'entre eux ensemble sont rejetés avec `400 INVALID_PARAMETERS`.",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "description": "Le type de moyen de paiement choisi par le client, par exemple `CARD`. Consultez [Payment type list](/fr/reference/payment-type-list)."
+                      },
+                      "token": {
+                        "type": "string",
+                        "description": "Cartes uniquement. Le jeton à usage unique de la carte provenant du SDK Yuno. Yuno en déduit le BIN et le type de carte, donc vous n'envoyez pas `bin`. Jamais avec `bin` ou `vaulted_token`."
+                      },
+                      "vaulted_token": {
+                        "type": "string",
+                        "description": "Cartes uniquement. Le jeton enregistré d'une carte sauvegardée. Yuno en déduit le BIN et le type de carte, donc vous n'envoyez pas `bin`. Jamais avec `bin` ou `token`."
+                      },
+                      "bin": {
+                        "type": "string",
+                        "description": "Cartes uniquement. Le BIN : les 6 à 8 premiers chiffres de la carte, uniquement des chiffres. Moins de 6 chiffres, plus de 8 (un préfixe de carte plus long ou le numéro complet de la carte inclus), ou tout caractère autre qu'un chiffre est rejeté avec `400 INVALID_PARAMETERS`. N'envoyez jamais le numéro complet de la carte. Envoyez `bin` lorsque votre serveur détient le numéro de carte ; envoyez un jeton lorsqu'il détient un jeton ; jamais les deux. Nécessaire pour les promotions avec une condition `bins` (valeurs ou plages) lorsque vous n'envoyez aucun jeton. Un BIN de 6 chiffres ne correspond qu'aux conditions qui couvrent tout son bloc de 6 chiffres, donc envoyez 8 chiffres lorsqu'une promotion liste des préfixes de 8 chiffres ou des plages plus étroites."
+                      },
+                      "card_type": {
+                        "type": "string",
+                        "description": "Cartes uniquement. Le type de carte, par exemple `CREDIT` ou `DEBIT` ; il n'est pas sensible à la casse. Envoyez-le avec `bin` lorsque vous le connaissez ; nécessaire pour les promotions avec une condition `card_types`. Avec un jeton, vous pouvez l'omettre : Yuno le déduit de la carte. Un type de carte que la condition de la promotion ne liste pas reçoit `204`."
+                      }
+                    }
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "Facultatif. Un code promotionnel à évaluer : de 3 à 32 caractères, `A-Z`, `0-9`, `_` et `-`, quelle que soit la casse. Un code avec un autre caractère ou une autre longueur ne trouve aucune promotion. Cet endpoint n'envoie pas de clé d'idempotence, donc une requête avec un `code` reçoit un aperçu : les mêmes montants qu'un devis, sans `quote_id` ni `expires_at`. Yuno ne signe, ne stocke et ne compte rien : le code est appliqué lorsque le paiement le contient, et un aperçu ne peut pas être envoyé avec un paiement. Lorsqu'une promotion automatique fait économiser plus au client que le code, l'aperçu correspond à cette promotion. Un code qui ne s'applique pas renvoie `404` ou `422`, pas `204`, et un code qui laisse un montant à payer de zéro renvoie `422` avec le motif `ZERO_CHARGE`. Consultez [Promotion codes](/docs/payment-features/promotion-codes)."
+                  }
+                }
+              },
+              "examples": {
+                "Card payment with the BIN": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "bin": "457896",
+                      "card_type": "CREDIT"
+                    }
+                  }
+                },
+                "Public key with checkout session": {
+                  "value": {
+                    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "bin": "457896",
+                      "card_type": "CREDIT"
+                    }
+                  }
+                },
+                "Card payment with a vaulted token": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "vaulted_token": "330953e7-09d8-47cf-a99c-cfb7968f13f9"
+                    }
+                  }
+                },
+                "Price a promotion code": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "US",
+                    "payment_method": {
+                      "type": "CARD"
+                    },
+                    "code": "SUMMER10"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "200",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "A promotion applies": {
+                    "summary": "A promotion applies",
+                    "value": {
+                      "quote_id": "qte_eyJ2IjoxLCJrIjoi…",
+                      "promotions": [
+                        {
+                          "id": "b7c1a4f2-6e0d-4a3b-9c55-1f2e7d8a0b31",
+                          "name": "10% off with credit cards - Mother's Day",
+                          "description": "10% off with your credit card.",
+                          "discount": {
+                            "type": "PERCENTAGE",
+                            "value": 10
+                          },
+                          "discount_amount": {
+                            "currency": "USD",
+                            "value": 25.0
+                          }
+                        }
+                      ],
+                      "original_amount": {
+                        "currency": "USD",
+                        "value": 250.0
+                      },
+                      "discount_amount": {
+                        "currency": "USD",
+                        "value": 25.0
+                      },
+                      "charge_amount": {
+                        "currency": "USD",
+                        "value": 225.0
+                      },
+                      "expires_at": "2026-10-04T18:41:02Z"
+                    }
+                  },
+                  "A promotion code (preview)": {
+                    "summary": "A promotion code (preview)",
+                    "value": {
+                      "promotions": [
+                        {
+                          "id": "00000000-0000-4000-8000-0000000000b1",
+                          "name": "Summer 10",
+                          "description": null,
+                          "discount": {
+                            "type": "PERCENTAGE",
+                            "value": 10
+                          },
+                          "discount_amount": {
+                            "currency": "USD",
+                            "value": 25.0
+                          }
+                        }
+                      ],
+                      "original_amount": {
+                        "currency": "USD",
+                        "value": 250.0
+                      },
+                      "discount_amount": {
+                        "currency": "USD",
+                        "value": 25.0
+                      },
+                      "charge_amount": {
+                        "currency": "USD",
+                        "value": 225.0
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "promotions",
+                    "original_amount",
+                    "discount_amount",
+                    "charge_amount"
+                  ],
+                  "properties": {
+                    "quote_id": {
+                      "type": "string",
+                      "description": "Opaque et long : environ 300 à 730 caractères. Conservez-le en entier, jusqu'à 1000 caractères, et envoyez-le tel quel avec le paiement comme `quote_id` sur une ligne `additional_data.order.discounts` avec `type: YUNO_PROMOTION`. Ne l'analysez ni ne le raccourcissez jamais. Absent lorsque la requête contient un `code` : cette réponse est un aperçu, et un aperçu ne peut pas être payé."
+                    },
+                    "promotions": {
+                      "type": "array",
+                      "minItems": 1,
+                      "description": "Les promotions qui s'appliquent. Une seule entrée dans cette version ; une version ultérieure pourra en renvoyer plusieurs. Le `discount_amount` externe est la somme des `discount_amount` de chaque entrée.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "description",
+                          "discount",
+                          "discount_amount"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "La description de la promotion. Toujours présente ; `null` lorsque la promotion n'en a pas."
+                          },
+                          "discount": {
+                            "type": "object",
+                            "description": "La remise de la promotion : `type` et `value`. `PERCENTAGE` : `value` est le pourcentage. `FIXED` : `value` est le montant fixe dans la devise du paiement, avant d'être plafonné au montant du paiement.",
+                            "required": [
+                              "type",
+                              "value"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "PERCENTAGE",
+                                  "FIXED"
+                                ]
+                              },
+                              "value": {
+                                "type": "number"
+                              }
+                            }
+                          },
+                          "discount_amount": {
+                            "type": "object",
+                            "description": "Ce que cette promotion fait économiser sur le paiement évalué.",
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "number",
+                                "format": "float"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "original_amount": {
+                      "type": "object",
+                      "description": "Le montant que vous avez envoyé, avant la remise.",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "discount_amount": {
+                      "type": "object",
+                      "description": "Remise totale (somme de `promotions[].discount_amount`). Toujours positive.",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "charge_amount": {
+                      "type": "object",
+                      "description": "Ce que le client paie : le montant d'origine moins la remise.",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "Le devis est valable jusqu'à cet instant : 30 minutes après son émission. Absent d'un aperçu (une requête qui contient un `code`)."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "BIN not 6 to 8 digits": {
+                    "summary": "BIN not 6 to 8 digits",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'payment_method.bin' must contain 6 to 8 digits."
+                      ]
+                    }
+                  },
+                  "BIN and token together": {
+                    "summary": "BIN and token together",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The fields 'payment_method.bin' and 'payment_method.token' cannot be sent together."
+                      ]
+                    }
+                  },
+                  "Token and vaulted token together": {
+                    "summary": "Token and vaulted token together",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The fields 'payment_method.token' and 'payment_method.vaulted_token' cannot be sent together."
+                      ]
+                    }
+                  },
+                  "amount sent with a public key": {
+                    "summary": "amount sent with a public key",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'amount' is not allowed when using the public API key."
+                      ]
+                    }
+                  },
+                  "checkout_session sent with a secret key": {
+                    "summary": "checkout_session sent with a secret key",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'checkout_session' is not allowed when using the secret key."
+                      ]
+                    }
+                  },
+                  "account_id doesn't match the session": {
+                    "summary": "account_id doesn't match the session",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'account_id' must match the checkout session."
+                      ]
+                    }
+                  },
+                  "country doesn't match the session": {
+                    "summary": "country doesn't match the session",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'country' must match the checkout session."
+                      ]
+                    }
+                  },
+                  "Checkout session already used": {
+                    "summary": "Checkout session already used",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The checkout session has already been used."
+                      ]
+                    }
+                  },
+                  "Checkout session expired": {
+                    "summary": "Checkout session expired",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The checkout session has expired."
+                      ]
+                    }
+                  },
+                  "account_id is not valid": {
+                    "summary": "account_id is not valid",
+                    "value": {
+                      "code": "INVALID_ACCOUNT_ID",
+                      "messages": [
+                        "Account id is invalid"
+                      ]
+                    }
+                  },
+                  "Field with the wrong data type": {
+                    "summary": "Field with the wrong data type",
+                    "value": {
+                      "code": "BAD_REQUEST",
+                      "messages": [
+                        "The field 'payment_method.bin' wrong data type."
+                      ]
+                    }
+                  },
+                  "Body is not valid JSON": {
+                    "summary": "Body is not valid JSON",
+                    "value": {
+                      "code": "BAD_REQUEST",
+                      "messages": [
+                        "Bad request"
+                      ]
+                    }
+                  },
+                  "Checkout session not found": {
+                    "summary": "Checkout session not found",
+                    "value": {
+                      "code": "CHECKOUT_SESSION_NOT_EXISTS",
+                      "messages": [
+                        "session with code 3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77 not found"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_PARAMETERS"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "INVALID_CREDENTIALS",
+                      "messages": [
+                        "Invalid Credentials"
+                      ]
+                    }
+                  },
+                  "Not authenticated": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_CREDENTIALS"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "example": "Invalid Credentials"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Aucune promotion ne s'applique à ce contexte de paiement (une requête avec un `code` reçoit à la place un `404` ou un `422`), Promotions n'est pas activé pour votre organisation ou est temporairement désactivé par Yuno, Yuno n'a pas pu évaluer le paiement à temps, ou une promotion automatique ramènerait le montant à payer à zéro. Il n'y a pas de corps. Créez le paiement comme d'habitude, sans `quote_id` sur une ligne de remise."
+          },
+          "404": {
+            "description": "404. La requête contient un `code`, et aucune promotion du compte ne le porte, ou la promotion qui le porte n'a pas commencé, ou le code contient un caractère en dehors de `A-Z`, `0-9`, `_` et `-` ou une longueur en dehors de 3 à 32.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "code": "PROMOTION_NOT_FOUND",
+                      "messages": [
+                        "The promotion does not exist on the account."
+                      ]
+                    },
+                    "summary": "Result"
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "PROMOTION_NOT_FOUND"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422. La requête contient un `code` qu'une promotion du compte porte, et le code ne s'applique pas. Le `reason` indique pourquoi : `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` ou `ZERO_CHARGE`.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Code that reached its limit": {
+                    "summary": "Code that reached its limit",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion reached its limit of uses."
+                      ],
+                      "reason": "USAGE_LIMIT_REACHED"
+                    }
+                  },
+                  "Code outside the conditions": {
+                    "summary": "Code outside the conditions",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The payment does not meet the conditions of the promotion."
+                      ],
+                      "reason": "CONDITIONS_NOT_MET"
+                    }
+                  },
+                  "Code that expired": {
+                    "summary": "Code that expired",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion expired."
+                      ],
+                      "reason": "EXPIRED"
+                    }
+                  },
+                  "Code that leaves a charge of zero": {
+                    "summary": "Code that leaves a charge of zero",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion leaves a charge of zero on this amount."
+                      ],
+                      "reason": "ZERO_CHARGE"
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "PROMOTION_NOT_APPLICABLE"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "EXPIRED",
+                        "DISABLED",
+                        "USAGE_LIMIT_REACHED",
+                        "CONDITIONS_NOT_MET",
+                        "CURRENCY_MISMATCH",
+                        "ZERO_DISCOUNT",
+                        "ZERO_CHARGE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "408. Yuno a mis trop de temps à répondre. Traitez-le comme un `204` : créez le paiement sans promotion.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Request timeout": {
+                    "value": {
+                      "code": "REQUEST_TIMEOUT",
+                      "messages": [
+                        "Request Timeout"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "REQUEST_TIMEOUT"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "413. Le corps dépasse 16 KiB.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Request too large": {
+                    "value": {
+                      "code": "REQUEST_ENTITY_TOO_LARGE",
+                      "messages": [
+                        "Request entity too large"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "REQUEST_ENTITY_TOO_LARGE"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deprecated": false
+      }
+    }
+  },
+  "x-readme": {
+    "headers": [
+      {
+        "value": "utf-8",
+        "key": "charset"
+      }
+    ],
+    "explorer-enabled": true,
+    "proxy-enabled": true
+  },
+  "x-readme-fauxas": true
+}
