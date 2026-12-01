@@ -1,0 +1,138 @@
+---
+title: "退款"
+description: "Yuno 提供一整套退款流程，覆盖向客户退还资金的每个阶段。"
+---
+
+Yuno 提供一整套退款流程，覆盖向客户退还资金的每个阶段。共支持 3 种流程，每种流程针对不同的业务需求设计：
+
+- **[关联退款](https://docs.y.uno/zh-hans/docs/direct-integration-use-cases/refund-payments)**：通过 API 撤销一笔由 Yuno 捕获的支付。这是标准的客服退款流程。
+- **[批量退款](https://docs.y.uno/docs/using-yuno/dashboard-overview/payments#batch-refunds)**：在 Yuno Dashboard 中上传 CSV，一次处理最多 1,000 笔退款。运营团队将其用于召回事件、欺诈清查和批量退款。
+- **非关联退款**：在不引用原始 Yuno 支付的情况下，将资金推送到某个支付方式。请参阅下文的 [非关联退款](#unreferenced-refunds)。
+
+---
+
+## Yuno 支持的退款流程 {#refund-flows-yuno-supports}
+
+<div className="dense-table">
+
+| 流程 | 渠道 | 是否关联 Yuno 支付？ | 使用场景 |
+|---|---|---|---|
+| **关联退款** | `POST /v1/payments/{id}/refunds` API | 是，需要支付 `id` 和 `transaction_id` | 撤销通过 Yuno 产生的扣款。标准的客服退款流程。 |
+| **批量退款** | Dashboard CSV 上传 | 是，每一行都引用一个 Yuno `payment_id` | 一次处理最多 1,000 笔退款。运营团队将其用于召回事件、欺诈清查或批量退款。 |
+| **非关联退款** | `POST /v1/unreferenced-refunds` API | **否**，直接将资金推送到支付方式 | 为原始扣款在 Yuno 之外处理的客户退款（例如旧版计费系统、Zuora OPG、订阅更正）。也适用于善意补偿或促销抵扣。 |
+
+</div>
+
+### 关联退款（单笔，通过 API） {#referenced-refund-single-via-api}
+
+关联退款用于退还一笔由 Yuno 捕获的支付。调用 `POST /v1/payments/{id}/refunds`，并传入支付的 `id`、要退款的 `transaction_id` 以及可选的 `amount` 对象。全额退款时将 `amount` 留空，部分退款时指定 `value` 和 `currency`。退款将退回到 **最初被扣款的同一支付方式**。
+
+关联退款成功后，父支付变为 `status = REFUNDED` / `sub_status = REFUNDED`，并追加一笔 `transaction.type = REFUND` 且 `transaction.status = SUCCEEDED` 的新交易。Webhooks 会照常触发。
+
+<Tip>
+**退款处理时间**
+
+在 sandbox 中，退款会立即处理。在生产环境中，处理时间因支付方式和服务提供商而异：卡退款通常在 1 到 5 个工作日内完成结算，而 ACH 和 SEPA 可能需要 3 到 10 个工作日。
+</Tip>
+
+### 批量退款（批量，通过 Dashboard） {#batch-refund-bulk-via-dashboard}
+
+Yuno Dashboard 中的批量退款功能让您的团队可以同时为多笔交易处理退款，节省时间和人工操作。上传的 CSV 中每一行都引用一笔现有的 Yuno 支付。
+
+**使用方法**
+
+1. 前往 **All payments → Batch refunds → Upload**。
+2. 下载示例模板并填写。必填列：
+   - `Payment ID`
+   - `Transaction ID`
+   - `Amount to refund`
+   - `Currency`
+   - `Merchant reference`
+   - `Reason`：取值为 `DUPLICATE`、`FRAUDULENT`、`REQUESTED_BY_CUSTOMER` 之一
+3. 上传 CSV。Yuno 会验证每一行并将退款加入队列。
+4. 在 **All payments → Batch refunds → Overview** 中监控进度。
+
+**限制**：每批最多 1,000 笔支付。如需处理更大的量，请拆分为多个批次，或联系您的客户经理。
+
+### 非关联退款（独立贷记，通过 API） {#unreferenced-refund-standalone-credit-via-api}
+
+非关联退款也称为 **Credit** 或 **独立退款**，它会 **在不引用原始 Yuno 支付的情况下** 将资金推回到某个支付方式。当被退款的扣款发生在 Yuno 之外，或商户需要发放促销或善意补偿抵扣时，这一功能必不可少。
+
+本页其余部分将完整介绍非关联退款的运作方式。
+
+---
+
+## 非关联退款 {#unreferenced-refunds}
+
+Yuno **非关联退款** 是一种 API 解决方案，用于在不引用原始支付交易的情况下直接向支付方式发放退款。在 gateway 术语中，它对应 `operation_type: "Credit"` 操作。
+
+它让您可以将资金发送到卡、银行账户、授权委托或钱包，而这些不一定曾通过 Yuno 扣款，从而在单一 API 约定之后统一 28 个以上的支付服务提供商。
+
+### 非关联退款的运作方式 {#how-unreferenced-refunds-work}
+
+非关联退款会经过一个小型状态机，该状态机与 Yuno 标准的支付生命周期相对应。
+
+1. **`CREATED`**：Yuno 在验证请求并路由到兼容的服务提供商后保存该退款。
+2. **`PENDING`**：服务提供商已接受退款，正在等待异步结算（ACH 清算、SEPA 结算等出款）。
+3. **最终状态**：
+   - **`SUCCEEDED`**：资金已在目标支付方式上确认到账（同步结算，例如 Stripe；或通过服务提供商 webhook 异步结算）。
+   - **`FAILED`**：服务提供商拒绝了退款、退回了资金、触发了 OFAC 或制裁筛查、超出了 SLA，或出现任何其他不可恢复的错误。详细信息见 `provider.response_code` 和 `provider.response_message`。
+
+Webhook 事件仅在 `status` 发生转换时触发：
+
+| 事件 | 在 `status` 进入以下状态时触发 |
+|---|---|
+| `unreferenced_refund.created` | `CREATED` |
+| `unreferenced_refund.succeeded` | `SUCCEEDED` |
+| `unreferenced_refund.failed` | `FAILED` |
+
+### 使用 Yuno 非关联退款 {#using-yuno-unreferenced-refunds}
+
+要发放非关联退款，请调用 `POST /v1/unreferenced-refunds` endpoint，并传入：
+
+- `account_id`、`merchant_order_id`、`description`、`country`、`amount`
+- 描述目标的 `payment_method`（已存储的令牌、原始卡数据、银行转账或钱包）
+- 包含收款方身份信息的 `customer_payer` 块（ACH、SEPA、PayPal 必填，以满足 OFAC 和 AML 筛查要求）
+- 可选的 `provider_data.id`，用于固定到特定的 gateway
+
+示例：将一笔重复的订阅扣款退还到已存储的 Stripe 卡：
+
+```json
+{
+  "account_id": "9f6e0a4c-1d2b-4e3f-8a9b-1c2d3e4f5a6b",
+  "merchant_order_id": "REFUND-2026-05-14-001",
+  "description": "Subscription correction — duplicate charge",
+  "country": "US",
+  "amount": { "value": 25.00, "currency": "USD" },
+  "provider_data": { "id": "STRIPE" },
+  "payment_method": {
+    "vaulted_token": "vt_01HX2Y3ZP4Q5R6S7T8U9V0W1X2"
+  },
+  "customer_payer": {
+    "id": "cus_01HX2K9PQR3S4T5U6V7W8X9Y0Z"
+  }
+}
+```
+
+您将收到一个 `201 Created` 响应，其中包含以 `urf_*` 为前缀的 `id`，并且当退款达到最终状态时会触发 webhook。
+
+#### 支持的目标 {#supported-destinations}
+
+| 目标 | Yuno `payment_method_type` | 必填字段 |
+| ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 原始卡数据 | `CARD` | `payment_method.detail.card.card_data.{number, holder_name, expiration_month, expiration_year, brand}` |
+| 已存储的卡 | `VAULTED_TOKEN` | `payment_method.vaulted_token` |
+| SEPA / IBAN | `BANK_TRANSFER` | `payment_method.detail.bank_transfer.{bank_account, account_type: "IBAN", beneficiary_name}` |
+| ACH | `BANK_TRANSFER` | `payment_method.detail.bank_transfer.{bank_account, bank_id, account_type, beneficiary_name, beneficiary_document}` + `customer_payer.billing_address` |
+| PayPal | `WALLET` | `payment_method.detail.wallet.payment_token` + `customer_payer.email` |
+| GoCardless 授权委托 | `BANK_TRANSFER` | `payment_method.detail.bank_transfer.{provider_token, account_type: "MANDATE", beneficiary_name}` |
+
+---
+
+## 选择合适的退款流程 {#choosing-the-right-refund-flow}
+
+| 问题 | 推荐流程 |
+|---|---|
+| 原始支付是否通过 Yuno 捕获？ | **关联退款** |
+| 您是否需要一次撤销数百或数千笔 Yuno 支付？ | **批量退款**（Dashboard CSV） |
+| 原始扣款是否在 Yuno 之外产生，或者根本没有原始扣款（善意补偿抵扣、促销抵扣、来自外部计费系统的订阅更正）？ | **非关联退款** |
