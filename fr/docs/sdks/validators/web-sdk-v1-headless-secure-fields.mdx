@@ -85,7 +85,7 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 
 #### 1. Un seul `Yuno.initialize` par page, attendu, instance conservée (H1, H) {#1-one-yunoinitialize-per-page-awaited-instance-kept-h1-h}
 - Regardez `Yuno.initialize(` et `loadScript(` dans les corps de composants, les effets non gardés, les gestionnaires de clic, les helpers
-  par tentative, et sans `await`.
+  par tentative, ainsi que les appels sans `await`.
 - FAIL sur : plus d'un chemin d'appel par chargement de page ; pas de `await` ; l'instance non conservée dans la portée du module, un contexte ou une ref.
 - Pourquoi : sans `await`, `yuno` est une Promise et le premier appel lève `TypeError: yuno.secureFields is not a
   function` (ou `apiClientPayment`) ; chaque `initialize` remplace le client d'API global, donc les appels côté hôte (antifraude,
@@ -163,13 +163,13 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 - Cherchez `device_fingerprint:` ou `third_party_session_id:` dans `payment_method`.
 - FAIL sur : présents sans les formes `device_fingerprints` (tableau de `{ provider_id, id }`) ou `third_party_data` (tableau
   de `{ provider_id, session_id }`).
-- Pourquoi : le SDK ne lit jamais ces deux noms, donc la valeur est abandonnée (une empreinte perdue a fait refuser par Mercado Pago
+- Pourquoi : le SDK ne lit jamais ces deux noms, donc la valeur est ignorée (une empreinte perdue a fait refuser par Mercado Pago
   tous les paiements d'un commerçant).
 
 #### 13. PAN brut : numéro complet non masqué, validé par vous, jamais journalisé (H13, H) {#13-raw-pan-full-unmasked-number-validated-by-you-never-logged-h13-h}
 - Regardez ce qui alimente `card.detail.number` : `maskedPan`, `lastFour`, des caractères `*` ou puces, des espaces ou des tirets ;
   aucune vérification Luhn ni de longueur ; `console.log`, analytics, Sentry ou journaux serveur de l'argument de l'appel.
-- Pourquoi (FAIL sur tout cas) : le headless transmet le numéro tel que reçu sans vérification Luhn ni de longueur selon la marque, donc un PAN masqué ou
+- Pourquoi (FAIL dans chacun de ces cas) : le headless transmet le numéro tel que reçu sans vérification Luhn ni de longueur selon la marque, donc un PAN masqué ou
   mal formé est refusé chez le prestataire (`CardNumber: Invalid parameter size`) ; la journalisation écrit des données de carte dans les journaux.
 - Espaces dans le PAN ou année sur 2 chiffres en chaîne : non confirmé dans le code, vérifiez à l'exécution. La documentation indique SAQ A seulement pour
   Full, Lite et Secure Fields ; avec Headless le PAN passe par votre page (signalez-le comme information).
@@ -181,13 +181,13 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 - Pourquoi : `vaulted_token` remplace tout le moyen de paiement, empreinte comprise ; un `callback_url` sans protocole
   a cassé la page 3DS, et un null a laissé le challenge vide (constats d'incident, pas du code du SDK : vérifiez à l'exécution).
 
-#### 15. Challenge 3DS : protégez `url`, gardez-la intacte, vérifiez l'origine (H15, B) {#15-3ds-challenge-guard-url-keep-it-intact-check-the-origin-h15-b}
+#### 15. Challenge 3DS : contrôlez `url`, gardez-la intacte, vérifiez l'origine (H15, B) {#15-3ds-challenge-guard-url-keep-it-intact-check-the-origin-h15-b}
 - Regardez `getThreeDSecureChallenge(`, le code qui définit le `src` de l'iframe, et `addEventListener('message'`.
 - FAIL sur : (a) aucune vérification de `url === null` ou du littéral `'work in progress'` ; (b) l'URL analysée puis reconstruite,
   perdant `session`, `challenge-url` ou `access-token` ; (c) `embedded=true` manquant pour l'usage en iframe ; (d) un écouteur
   qui accepte n'importe quelle origine ou fait correspondre `includes('sdk-3ds')` sur une configuration en marque blanche, au lieu de vérifier
   `data.origin === 'CHALLENGE'` et `data.status` depuis l'origine 3DS ; (e) un argument objet (`{ checkoutSession }`)
-  au lieu de la chaîne ; (f) une page qui encadre sur une autre origine que celle d'où la session a été créée.
+  au lieu de la chaîne ; (f) une page parente de l'iframe sur une autre origine que celle depuis laquelle la session a été créée.
 - Pourquoi : `{ url: null }` est la réponse normale sans challenge, donc `null&embedded=true` affiche une page d'erreur ; le challenge
   publie son résultat uniquement vers l'origine signée dans son jeton `session` (comment elle est dérivée : vérifiez à l'exécution).
 
@@ -214,7 +214,7 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 - FAIL sur : une `customer_session` réutilisée entre inscriptions ; `apiClientEnroll` sans `await` ; succès supposé
   sans `status === 'ENROLLED'` ; `ENROLL_IN_PROCESS` ou `PENDING` traités comme un échec ; aucune session sur l'un ou l'autre appel
   (lève `customer_session is required`).
-- Pourquoi : `DECLINED`, `REJECTED`, `ERROR` ne sont pas une carte inscrite ; `ENROLL_IN_PROCESS` et `PENDING` se règlent par webhook,
+- Pourquoi : `DECLINED`, `REJECTED`, `ERROR` ne sont pas une carte inscrite ; `ENROLL_IN_PROCESS` et `PENDING` se résolvent par webhook,
   donc les traiter comme des échecs fait perdre une carte qui s'inscrit plus tard. Une session réutilisée qui fait échouer l'appel vault : vérifiez à l'exécution.
 
 ### Secure Fields {#secure-fields}
@@ -225,7 +225,7 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 - FAIL sur : `yuno.secureFields()` pouvant s'exécuter deux fois par montage ; `generateToken` sur une autre instance que celle qui
   a créé les champs.
 - Pourquoi : chaque instance possède son propre médiateur caché et sa propre table de champs, donc un jeton de la seconde instance envoie une carte
-  vide que l'API rejette (vérifiez la réponse à l'exécution) ; elle reprend aussi le hook de nouvel essai et l'écouteur de session.
+  vide que l'API rejette (vérifiez la réponse à l'exécution) ; elle prend aussi le contrôle du hook de nouvel essai et de l'écouteur de session.
 
 #### 21. Chaque champ créé une fois, affiché dans son propre élément visible existant, `render` attendu (H21, B) {#21-each-field-created-once-rendered-into-its-own-existing-visible-element-render-awaited-h21-b}
 - Regardez `.create({ name:` répété pour un même nom ; `.render('#...')` ciblant un élément que le framework crée
@@ -256,7 +256,7 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
   nettoyage (la démo React de Yuno le fait ; ne la copiez pas) ; des dépendances qui changent à chaque rendu ; aucune garde `cancelled` ;
   des callbacks qui capturent un état périmé ; `create` sur une instance morte ; un changement de route qui laisse l'ancien formulaire monté.
 - Pourquoi : un premier montage qui fuit ajoute un second jeu d'iframes et de médiateur (des formulaires concurrents après une navigation SPA ont perdu
-  la saisie et les paiements échelonnés) ; `render()` attend le médiateur, donc un nettoyage antérieur peut laisser une iframe derrière lui ;
+  la saisie et les paiements échelonnés) ; `render()` attend le médiateur, donc un nettoyage exécuté trop tôt peut laisser une iframe derrière lui ;
   les appels après `sf.unmountSync()` sont rejetés avec `bridge closed`. Un `unmountSync` par champ qui laisse le médiateur actif relève de
   la lecture du code : vérifiez à l'exécution en comptant les iframes dans `document.body` après le démontage.
 
@@ -295,7 +295,7 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 - FAIL sur : `designType` hors de `float-label`, `float-label-static`, `label-placeholder` ; un CSS de page censé
   atteindre l'intérieur de l'iframe ; des données `onChange` lues sans `?.`. `validateOnBlur` fonctionne encore (traité comme `on_blur`) :
   signalez-le comme information, puisque la page de documentation du paiement le dit déprécié au profit de `validationType`.
-- Pourquoi : `designType=<value> is not valid` est levé ; `styles` est une chaîne CSS injectée uniquement dans l'iframe ; stylez
+- Pourquoi : `designType=<value> is not valid` est levé ; `styles` est une chaîne CSS injectée uniquement dans l'iframe ; stylisez
   l'enveloppe via ses classes `focus`, `hover`, `error` (le SDK définit `font-size:0`, `margin:-1px`).
 
 #### 28. Inscription Secure Fields : `customerSession` seulement, `cardHolderName` transmis (H28, H) {#28-secure-fields-enrollment-customersession-only-cardholdername-passed-h28-h}
@@ -320,12 +320,12 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
   `payment_method must be an object or an array of payment methods`, `total.currency=<v> is not valid`,
   `total.value=<v> is not valid`. `total` est facultatif dans le SDK et le core ; la documentation dit que `POST /v2/payments` rejette un
   paiement sans lui : vérifiez à l'exécution, comme pour un troisième élément. Les `device_fingerprints` et
-  `third_party_data` par élément sont aujourd'hui abandonnés par la route de jeton v2, donc les jetons fractionnés ne portent aucune donnée antifraude du commerçant.
+  `third_party_data` par élément sont aujourd'hui ignorés par la route de jeton v2, donc les jetons fractionnés ne portent aucune donnée antifraude du commerçant.
 
 #### 30. Jeton composite utilisé sur la v2, challenges exécutés un par un (H30, B) {#30-composite-token-redeemed-on-v2-challenges-run-one-by-one-h30-b}
 - Lisez le code serveur qui reçoit le jeton composite et la boucle autour de `getThreeDSecureChallenge`.
-- FAIL sur : le jeton envoyé à `/v1/payments` ; pas de `callback_url` ; le challenge suivant demandé avant que la transaction de la carte précédente
-  `THREE_D_SECURE` ait quitté `PENDING` (webhook ou `GET /v2/payments/{id}`) ou avant son message `CHALLENGE` ;
+- FAIL sur : le jeton envoyé à `/v1/payments` ; pas de `callback_url` ; le challenge suivant demandé avant que la transaction
+  `THREE_D_SECURE` de la carte précédente ait quitté `PENDING` (webhook ou `GET /v2/payments/{id}`) ou avant son message `CHALLENGE` ;
   une boucle à nombre fixe au lieu de s'arrêter sur `url === null` ; l'autre carte proposée après `status ===
   'ERROR'` ; `card_data` lu depuis le résultat composite.
 - Pourquoi : un appel prématuré renvoie à nouveau la même carte (la première carte attend encore), et après `ERROR` le SDK remet quand même
@@ -335,10 +335,10 @@ valid` ; citez-les exactement lorsque vous expliquez un FAIL.
 #### 31. La version du SDK prend en charge le paiement fractionné et les correctifs référencés ici (H31, M) {#31-sdk-version-supports-split-and-the-fixes-referenced-here-h31-m}
 - Lisez `@yuno-payments/sdk-web` dans `package.json` et le lockfile, et les URL de script (`sdk-web.y.uno/v1.xx/main.js`,
   `loadScript`).
-- FAIL sur : paiement fractionné utilisé sur une ligne antérieure à 1.11.43 ; un patch plus ancien épinglé là où un correctif référencé est arrivé (par exemple
+- FAIL sur : paiement fractionné utilisé sur une ligne antérieure à 1.11.43 ; une version de patch épinglée antérieure à celle qui apporte un correctif référencé (par exemple
   la garde `clearValueElement` de Secure Fields).
 - Pourquoi : en 1.11.42 et antérieur, le tableau passe par le validateur à carte unique et lève
-  `type=undefined is not valid` avant toute requête. L'URL `v1.11` sert déjà 1.11.43 ou plus récent.
+  `type=undefined is not valid` avant toute requête. L'URL `v1.11` sert déjà la version 1.11.43 ou une version ultérieure.
 
 ## Format du rapport {#report-format}
 
@@ -381,5 +381,5 @@ Lorsque la documentation publique et le code divergent, suivez le code et dites 
 | `checkoutSession` dans les appels de jeton Secure Fields | interdit seulement pour `generateTokenWithInformation` | remplace la session de nouvel essai dans les deux appels de jeton |
 | Nettoyage React | `field.unmountSync()` par champ | seul `secureFields.unmountSync()` sans arguments ferme le médiateur |
 
-Sources : le code source du SDK Web 1.11.47 (bundle `v1.11` servi 1.11.45), le formulaire de carte 1.93.0,
+Sources : le code source du SDK Web 1.11.47 (le bundle `v1.11` servi est en version 1.11.45), le formulaire de carte 1.93.0,
 `@yuno-payments/sdk-web-types` 5.8.1 et la documentation publique de Yuno. Recherche du 2026-10-29.
