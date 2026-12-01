@@ -1,0 +1,324 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "checkout-builder",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "publicApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PUBLIC-API-KEY",
+        "description": "Clé d'API publique du commerçant. Disponible dans le Dashboard Yuno → Settings → API Keys."
+      },
+      "privateSecretKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PRIVATE-SECRET-KEY",
+        "description": "Clé secrète privée du commerçant, associée à la clé publique. Ne l'intégrez jamais dans du code côté client."
+      },
+      "accountCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Account-Code",
+        "description": "UUID du compte commerçant concerné par la requête. Le tenant est déterminé uniquement à partir de cet en-tête."
+      }
+    },
+    "schemas": {
+      "CheckoutMutationResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Identifiant du checkout (UUID)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Nom du checkout."
+          },
+          "description": {
+            "type": "string",
+            "description": "Description du checkout."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "Indique s'il s'agit du checkout par défaut du compte."
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Indique si le checkout est actif (il traite du trafic)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Horodatage de création (ISO-8601)."
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "publicApiKey": [],
+      "privateSecretKey": [],
+      "accountCode": []
+    }
+  ],
+  "paths": {
+    "/checkouts/{checkout_code}": {
+      "patch": {
+        "summary": "Gérer le cycle de vie d'un checkout",
+        "description": "Renomme, publie, dépublie, archive, restaure ou promeut le checkout. Le corps contient n'importe quelle combinaison de `name`, `description`, `status` et `is_default` ; au moins un champ est obligatoire (un corps vide est rejeté avec une erreur 400). Les transitions de statut suivent la machine à états du cycle de vie : la publication (`PUBLISHED`) n'est valide que depuis `NOT_PUBLISHED` ; un checkout ARCHIVED se restaure en deux étapes (d'abord `status: NOT_PUBLISHED`, puis `status: PUBLISHED`) ; une mise à jour vers le statut actuel est rejetée. Les métadonnées (`name`/`description`) restent modifiables lorsque le checkout est ARCHIVED. `is_default` n'accepte que `true` : il promeut le checkout par défaut du compte, en le publiant de force depuis n'importe quel état, et rétrograde atomiquement l'ancien checkout par défaut ; lorsque `is_default: true` est envoyé avec `status`, la promotion l'emporte et `status` est ignoré. Le checkout par défaut ne peut pas être archivé ni dépublié.",
+        "operationId": "manage-checkout-lifecycle",
+        "parameters": [
+          {
+            "name": "checkout_code",
+            "in": "path",
+            "description": "L'identifiant unique du checkout à mettre à jour (UUID, 36 caractères). Les valeurs qui ne sont pas des UUID sont rejetées avec une erreur 400 avant tout traitement.",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "description": "Clé client facultative, jusqu'à 64 caractères. Au mieux : renvoyer la même clé ne garantit pas la déduplication.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Nouveau nom du checkout. Unique par compte (un nom en double est rejeté avec une erreur 409). Modifiable dans n'importe quel statut, y compris ARCHIVED."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Nouvelle description du checkout. Modifiable dans n'importe quel statut, y compris ARCHIVED."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "PUBLISHED",
+                      "NOT_PUBLISHED",
+                      "ARCHIVED"
+                    ],
+                    "description": "Statut cible du cycle de vie. PUBLISHED n'est accessible que depuis NOT_PUBLISHED ; NOT_PUBLISHED est accessible depuis PUBLISHED (dépublication) ou ARCHIVED (restauration) ; ARCHIVED est accessible depuis PUBLISHED ou NOT_PUBLISHED. Toute autre transition (y compris une mise à jour vers le statut actuel) est rejetée avec une erreur 400. Les valeurs inconnues sont rejetées avec une erreur 400."
+                  },
+                  "is_default": {
+                    "type": "boolean",
+                    "description": "Seul `true` est accepté : il promeut ce checkout par défaut du compte, en le publiant de force depuis n'importe quel état et en rétrogradant atomiquement l'ancien checkout par défaut. `false` est rejeté avec une erreur 400 ; pour rétrograder, promouvez un autre checkout."
+                  }
+                }
+              },
+              "examples": {
+                "Rename": {
+                  "value": {
+                    "name": "Promo Checkout (renamed)"
+                  }
+                },
+                "Publish": {
+                  "value": {
+                    "status": "PUBLISHED"
+                  }
+                },
+                "Unpublish": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Archive": {
+                  "value": {
+                    "status": "ARCHIVED"
+                  }
+                },
+                "Restore an archived checkout (step 1 of 2)": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Promote to default": {
+                  "value": {
+                    "is_default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Le résumé du checkout mis à jour. L'identifiant est exposé dans le champ `id` de premier niveau. Lisez le `status` obtenu avec l'endpoint de récupération.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutMutationResponse"
+                },
+                "examples": {
+                  "Updated": {
+                    "value": {
+                      "id": "0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19",
+                      "name": "Promo Checkout (renamed)",
+                      "description": "Seasonal promo storefront",
+                      "is_default": false,
+                      "is_active": true,
+                      "created_at": "2026-07-17T10:02:33.000Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Corps vide, transition invalide ou vers le même statut, valeur de `status` inconnue, `is_default: false`, `checkout_code` qui n'est pas un UUID, ou corps JSON mal formé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Invalid transition (e.g. direct ARCHIVED → PUBLISHED)": {
+                    "value": {
+                      "code": "INVALID_STATUS_TRANSITION",
+                      "messages": [
+                        "Cannot transition from 'ARCHIVED' via this operation"
+                      ]
+                    }
+                  },
+                  "Empty body": {
+                    "value": {
+                      "code": "INVALID_PATCH_BODY",
+                      "messages": [
+                        "body is empty"
+                      ]
+                    }
+                  },
+                  "is_default false": {
+                    "value": {
+                      "code": "INVALID_OPERATION",
+                      "messages": [
+                        "isDefault: false direct demotion is not allowed; promote another checkout instead"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Non authentifié, ou le compte ne figure pas dans la liste d'accès à la bêta.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Le checkout est introuvable pour ce compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Checkout not found": {
+                    "value": {
+                      "code": "CHECKOUT_NOT_FOUND",
+                      "messages": [
+                        "No Custom Checkout found for checkout_code: 0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nom en double, ou le checkout est celui par défaut du compte et ne peut pas être archivé ni dépublié.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  },
+                  "Archive the default": {
+                    "value": {
+                      "code": "CANNOT_ARCHIVE_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot archive the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  },
+                  "Unpublish the default": {
+                    "value": {
+                      "code": "CANNOT_UNPUBLISH_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot unpublish the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

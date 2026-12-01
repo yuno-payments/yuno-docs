@@ -1,0 +1,431 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "meters",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/subscriptions/meters": {
+      "post": {
+        "summary": "Créer un compteur",
+        "description": "La facturation à l'usage doit être activée pour votre organisation avant que cet endpoint n'accepte des requêtes (sinon `403 PRODUCT_NOT_ENABLED`). Crée un compteur : une action nommée et dénombrable que votre produit effectue (jetons, requêtes d'API, gigaoctets conservés). Le compteur définit l'`event_name` que vos systèmes envoient et la manière dont les valeurs rapportées sont agrégées par cycle de facturation. Associez-le à un plan sous forme de prix mesuré pour facturer l'usage.",
+        "operationId": "create-meter",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "description": "Identifiant unique utilisé dans les en-têtes HTTP pour garantir qu'une requête n'est traitée qu'une seule fois, même si elle est renvoyée à cause de problèmes réseau ou de délais d'attente. Optionnel, comme sur le reste de l'API Yuno."
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "account_id",
+                  "name",
+                  "event_name",
+                  "aggregation"
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string",
+                    "description": "L'identifiant unique du compte auquel appartient le compteur (UUID, 36 caractères)."
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "Le nom d'affichage du compteur (MAX 255 ; MIN 3). Les espaces au début et à la fin sont supprimés."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Ce que le compteur compte et comment. Optionnel mais recommandé : c'est ainsi que votre équipe et le support Yuno comprennent le compteur."
+                  },
+                  "event_name": {
+                    "type": "string",
+                    "description": "La clé que vos systèmes envoient à chaque événement d'usage pour référencer ce compteur (MAX 100 ; lettres minuscules, chiffres, `_` et `.` uniquement : `^[a-z0-9_.]+$`). Doit être unique parmi tous les compteurs du compte, `ACTIVE` ou `INACTIVE`, sinon `409 METER_EVENT_NAME_CONFLICT`. Immuable après la création."
+                  },
+                  "aggregation": {
+                    "type": "string",
+                    "enum": [
+                      "SUM",
+                      "COUNT",
+                      "LAST"
+                    ],
+                    "description": "Comment les événements rapportés sont cumulés en quantité pour le cycle. `SUM` additionne chaque `value` d'événement (jetons, minutes). `COUNT` compte les événements, en ignorant `value` (requêtes d'API). `LAST` conserve la `value` la plus récente (une jauge, comme des gigaoctets conservés). Immuable après la création."
+                  },
+                  "unit_label": {
+                    "type": "string",
+                    "description": "Libellé de l'unité au singulier utilisé lorsque l'usage est affiché. Exemple : `token`."
+                  },
+                  "plural_unit_label": {
+                    "type": "string",
+                    "description": "Libellé de l'unité au pluriel utilisé lorsque l'usage est affiché. Exemple : `tokens`."
+                  },
+                  "default_price": {
+                    "type": "object",
+                    "required": [
+                      "currency",
+                      "value"
+                    ],
+                    "properties": {
+                      "currency": {
+                        "type": "string",
+                        "description": "MAX 3 ; MIN 3. Doit être `USD` : toute autre devise est rejetée avec `400 INVALID_PARAMETERS`."
+                      },
+                      "value": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "Prix par défaut par unité au-delà des crédits inclus (multiple de 0.0001). Hérité par les plans en USD qui associent ce compteur sans `price_per_credit` explicite."
+                      }
+                    }
+                  },
+                  "metadata": {
+                    "type": "array",
+                    "description": "Paires clé-valeur optionnelles associées au compteur (MAX 48 entrées ; les clés doivent être uniques par compteur).",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "key",
+                        "value"
+                      ],
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "description": "MAX 48."
+                        },
+                        "value": {
+                          "type": "string",
+                          "description": "MAX 512."
+                        }
+                      }
+                    }
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "ACTIVE",
+                      "INACTIVE"
+                    ],
+                    "description": "Ignoré à la création : un nouveau compteur est toujours `ACTIVE`. Utilisez Update Meter pour l'archiver."
+                  }
+                }
+              },
+              "examples": {
+                "Meter": {
+                  "value": {
+                    "account_id": "00000000-0000-4000-8000-000000000002",
+                    "name": "AI tokens",
+                    "description": "LLM tokens consumed by model responses, reported once per response",
+                    "event_name": "ai_tokens",
+                    "aggregation": "SUM",
+                    "unit_label": "token",
+                    "plural_unit_label": "tokens",
+                    "default_price": {
+                      "currency": "USD",
+                      "value": 0.002
+                    },
+                    "metadata": [
+                      {
+                        "key": "team",
+                        "value": "platform"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "201",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "id": "55555555-5555-5555-5555-555555555555",
+                      "account_id": "00000000-0000-4000-8000-000000000002",
+                      "name": "AI tokens",
+                      "description": "LLM tokens consumed by model responses, reported once per response",
+                      "event_name": "ai_tokens",
+                      "aggregation": "SUM",
+                      "unit_label": "token",
+                      "plural_unit_label": "tokens",
+                      "default_price": {
+                        "currency": "USD",
+                        "value": 0.002
+                      },
+                      "metadata": [
+                        {
+                          "key": "team",
+                          "value": "platform"
+                        }
+                      ],
+                      "status": "ACTIVE",
+                      "created_at": "2026-08-18T09:00:04.000000Z",
+                      "updated_at": "2026-08-18T09:00:04.000000Z"
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "L'identifiant unique du compteur."
+                    },
+                    "account_id": {
+                      "type": "string",
+                      "description": "L'identifiant unique du compte propriétaire du compteur."
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "event_name": {
+                      "type": "string"
+                    },
+                    "aggregation": {
+                      "type": "string",
+                      "enum": [
+                        "SUM",
+                        "COUNT",
+                        "LAST"
+                      ]
+                    },
+                    "unit_label": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "plural_unit_label": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "default_price": {
+                      "type": "object",
+                      "nullable": true,
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "metadata": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "key": {
+                            "type": "string"
+                          },
+                          "value": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ACTIVE",
+                        "INACTIVE"
+                      ],
+                      "example": "ACTIVE"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "description": "Défini par Yuno à la création."
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "description": "Défini par Yuno à chaque mise à jour."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Invalid event_name": {
+                    "summary": "Invalid event_name",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'event_name' has an invalid value, it must contain only lowercase letters, numbers, underscores and dots."
+                      ]
+                    }
+                  },
+                  "Missing account_id": {
+                    "summary": "Missing account_id",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The account_id is required"
+                      ]
+                    }
+                  },
+                  "Non-USD default_price": {
+                    "summary": "Non-USD default_price",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The default_price currency must be USD"
+                      ]
+                    }
+                  },
+                  "Invalid aggregation": {
+                    "summary": "Invalid aggregation",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The aggregation must be one of SUM, COUNT, LAST"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Product not enabled": {
+                    "summary": "Product not enabled",
+                    "value": {
+                      "code": "PRODUCT_NOT_ENABLED",
+                      "messages": [
+                        "Usage-based billing is not enabled for this organization"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "PRODUCT_NOT_ENABLED"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "409",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "code": "METER_EVENT_NAME_CONFLICT",
+                      "messages": [
+                        "A meter with event_name ai_tokens already exists for this account"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deprecated": false
+      }
+    }
+  },
+  "x-readme": {
+    "headers": [
+      {
+        "value": "utf-8",
+        "key": "charset"
+      }
+    ],
+    "explorer-enabled": true,
+    "proxy-enabled": true
+  },
+  "x-readme-fauxas": true
+}
