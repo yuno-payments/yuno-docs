@@ -1,0 +1,275 @@
+---
+title: Headless SDK (inscription Android)
+description: "Inscrivez des moyens de paiement avec le Headless SDK sur Android et générez un vaulted token pour les données de carte"
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Cette page présente un guide du Yuno Headless SDK pour l'inscription sur Android.
+
+Le Yuno Headless SDK pour Android offre une solution flexible, sans interface utilisateur, pour inscrire des moyens de paiement et tokeniser des cartes.
+
+Ce SDK offre un contrôle complet sur le processus d'inscription d'un moyen de paiement, ce qui le rend idéal pour les commerçants qui :
+
+* ont besoin d'un contrôle total sur l'interface et l'expérience utilisateur
+* souhaitent mettre en place des flux d'inscription personnalisés
+* exigent des capacités d'intégration avancées
+
+Le Headless SDK inclut des fonctionnalités de base comme :
+
+* la tokenisation de cartes
+* l'inscription sécurisée de moyens de paiement
+* l'accès direct à l'API
+* la gestion personnalisée des erreurs
+
+Si vous avez besoin d'une interface prête à l'emploi ou d'une intégration plus simple, pensez à utiliser les autres implémentations de SDK de Yuno :
+
+* [Full Checkout SDK](/fr/docs/sdks/full-checkout/android-payments)
+* [Lite SDK](/fr/docs/sdks/lite-android/enrollment)
+
+## Prérequis {#requirements}
+
+Avant de commencer l'intégration du Yuno Android SDK, assurez-vous que votre projet respecte les prérequis techniques :
+
+* **Minimum SDK Version** : `minSdkVersion` 23 ou supérieur (Android 6.0). Requis depuis le Yuno Android SDK 2.24.0
+* **Java** : Java 8 activé
+* **AndroidX** : utilisez AndroidX à la place des anciennes bibliothèques de support
+* **Android Gradle Plugin** : 4.0.0 ou supérieur
+* **ProGuard** : 6.2.2 ou supérieur
+* **Kotlin Gradle Plugin** : 1.4.0 ou supérieur
+* **ELF Page Size Support** : conforme aux exigences d'alignement de page ELF de 16 Ko de Google (compatible Android 15 / ARMv9)
+
+### Configuration de ProGuard / R8 {#proguard--r8-configuration}
+
+Si votre projet utilise `minifyEnabled = true`, ajoutez ces règles à votre fichier `proguard-rules.pro` pour que le SDK fonctionne correctement, en particulier avec le **mode complet de R8 d'AGP 8.x et versions ultérieures**.
+
+<Accordion title="Règles officielles de Yuno pour ProGuard / R8">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Pourquoi ces règles sont-elles nécessaires ?
+
+  AGP 8.x et versions ultérieures activent par défaut le **mode complet de R8**, qui supprime de façon agressive les signatures de types génériques. Sans `-keepattributes Signature`, le `TypeToken<T>` de Gson peut échouer à l'exécution avec `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType`.
+</Accordion>
+
+<Info>
+**Informations sur la version du SDK**
+
+Vérifiez la version actuelle du SDK en consultant les notes de version ou le [dépôt du Yuno Android SDK](https://github.com/yuno-payments/yuno-sdk-android).
+</Info>
+
+## Étape 1 : créer un client {#step-1-create-a-customer}
+
+Créez un client avec l'endpoint [Create Customer](/fr/reference/customers/create-customer) avant d'inscrire des moyens de paiement.
+
+## Étape 2 : créer une session client {#step-2-create-a-customer-session}
+
+Créez une nouvelle `customer_session` avec l'endpoint [Create Customer Session](/fr/reference/customer-sessions-enrollment/create-customer-session) :
+
+* Incluez l'ID du client dans la requête
+* Conservez l'ID `customer_session` renvoyé
+* Générez une nouvelle `customer_session` pour chaque inscription d'un moyen de paiement.
+
+## Étape 3 : ajouter le SDK à votre projet {#step-3-add-the-sdk-to-your-project}
+
+1. Ajoutez la source du dépôt :
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+2. Ajoutez la dépendance du SDK :
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+<Info>
+**Permission Internet requise**
+
+Le Yuno SDK inclut automatiquement la permission `INTERNET`, nécessaire pour les requêtes réseau. Vérifiez que votre AndroidManifest.xml contient :
+
+`<uses-permission android:name="android.permission.INTERNET" />`
+</Info>
+
+## Étape 4 : initialiser le Headless SDK avec la clé publique {#step-4-initialize-headless-sdk-with-the-public-key}
+
+Récupérez vos clés d'API publiques dans le [Dashboard Yuno](https://dashboard.y.uno/).
+
+Si vous n'avez pas encore d'application personnalisée, créez-en une. Dans la méthode `onCreate()` de votre classe d'application, appelez la fonction d'initialisation (`Yuno.initialize`) :
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      PUBLIC_API_KEY,
+      config = YunoConfig(),
+    )
+  }
+}
+```
+
+## Étape 5 : créer un objet de moyen de paiement pour l'inscription {#step-5-create-an-enrollment-payment-method-object}
+
+Créez un objet de moyen de paiement pour l'inscription avec l'endpoint [Enroll Payment Method](/fr/reference/payment-methods-checkout/enroll-payment-method-checkout) afin de configurer l'intégration du Headless SDK pour l'inscription. Lors de la création de cet objet, indiquez le type de moyen de paiement que votre client peut inscrire. Actuellement, le Headless SDK ne prend en charge que le type de moyen de paiement CARD.
+
+<Info>
+**Vérification de la carte**
+
+Pour vérifier les cartes (autorisation d'un montant nul) avant l'inscription, incluez l'objet `verify` lors de la création de l'objet de moyen de paiement pour la session client.
+</Info>
+
+## Étape 6 : démarrer le processus d'inscription {#step-6-start-the-enrollment-process}
+
+Utilisez la fonction `apiClientEnroll` pour démarrer le processus d'inscription. Cette fonction exige des paramètres de configuration qui définissent la manière dont l'inscription sera traitée. Le tableau suivant décrit les paramètres requis :
+
+| Paramètre | Description |
+| --- | --- |
+| `country_code` | Ce paramètre détermine le pays pour lequel le processus de paiement est configuré. La liste complète des pays pris en charge et de leur `country_code` est disponible sur la page [Country coverage](/fr/docs/sdks/resources/country-coverage). |
+| `customer_session` | Désigne la session client de l'inscription en cours, reçue en réponse de l'endpoint [Create Customer Session](/fr/reference/customer-sessions-enrollment/create-customer-session). Exemple : `438413b7-4921-41e4-b8f3-28a5a0141638` |
+
+Le bloc de code suivant montre un exemple de configuration des paramètres :
+
+```kotlin
+override fun onCreate(savedInstanceState: Bundle?) {
+	val apiClientEnroll = Yuno.apiClientEnroll(
+    countryCode = "CO",
+    customerSession = "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+    context = this 
+  )
+ }
+```
+
+
+## Étape 7 : générer un vaulted token {#step-7-generate-a-vaulted-token}
+
+Après avoir collecté toutes les informations requises sur le client, créez un `vaulted_token` avec la fonction `apiClientEnroll.continueEnrollment`. Comme il s'agit d'une fonction asynchrone, utilisez un bloc `try/catch` pour gérer les erreurs éventuelles. L'exemple suivant montre comment créer un `vaulted_token` :
+
+```kotlin
+apiClientEnroll.continueEnrollment( 
+ collectedData = EnrollmentCollectedData(
+    customerSession = "customer_session",
+    paymentMethod = EnrollmentMethod(
+           type = "CARD",
+           card = CardData(
+               save = true,
+               detail = Detail(
+                   expirationMonth = 11,
+                   expirationYear = 55,
+                   number = "4111111111111111",
+                   securityCode = "123",
+                   holderName = "Firstname Lastname",
+                   type = CardType.CREDIT
+               ),
+           ),
+           customer = Customer(
+               id = "id",
+               merchantCustomerId = "merchant_customer_id",
+               firstName = "firstName",
+               email = "email@email.com",
+               country = "CO",
+               document = Document(
+                   documentType = "PAS",
+                   documentNumber = "PAS12312"
+               ),
+             phone = Phone(
+                   number = "321123321123",
+                   countryCode = "57"
+               )
+            )
+      )
+  ),
+  context = this
+ )
+
+```
+
+`type` dans `Detail` est facultatif. Si vous l'omettez, Yuno détecte le type de carte à partir du numéro de carte. Si vous l'envoyez, il est enregistré avec la carte et utilisé lors des paiements suivants : un type incorrect peut donc provoquer des refus.
+
+La fonction `apiClientEnroll.continueEnrollment` est une fonction `suspend`. Appelez-la depuis une coroutine (par exemple, `lifecycleScope.launch`). Elle renvoie un `Map<String, Any?>` contenant la réponse complète. Voici un exemple de réponse obtenue en appelant `apiClientEnroll.continueEnrollment` :
+
+```json
+{
+  "vaulted_token": "9104911d-5df9-429e-8488-ad41abea1a4b",
+  "status": "SUCCEEDED",
+  "customer": {
+    "session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+  }
+}
+```
+
+Le bloc de code suivant montre un exemple de lecture de la réponse. `continueEnrollment` est déclarée sur l'objet compagnon `ApiClientEnroll`, importez-la donc explicitement :
+
+```kotlin
+import com.yuno.sdk.ApiClientEnroll.Companion.continueEnrollment
+
+lifecycleScope.launch {
+   val response = apiClientEnroll.continueEnrollment(data, context)
+   val status = response["status"] as String?
+   val vaultedToken = response["vaulted_token"] as String?
+}
+```
+
+### États du flux d'inscription {#enrollment-flow-states}
+
+La fonction `apiClientEnroll.continueEnrollment` renvoie une réponse qui inclut un champ `status` indiquant l'état actuel du processus d'inscription. Voici les états possibles renvoyés :
+
+```kotlin
+const val ENROLLMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val ENROLLMENT_STATE_FAIL = "FAIL"
+const val ENROLLMENT_STATE_PROCESSING = "PROCESSING"
+const val ENROLLMENT_STATE_REJECT = "REJECT"
+const val ENROLLMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val ENROLLMENT_STATE_CANCELED_BY_USER = "CANCELED"
+```
+
+Le tableau suivant fournit des informations supplémentaires sur les états possibles :
+
+| État | Description | Action supplémentaire requise |
+| --- | --- | --- |
+| `SUCCEEDED` | Le processus d'inscription s'est terminé avec succès, sans aucune erreur. | Non. |
+| `FAIL` | La tentative d'inscription a échoué à cause d'erreurs telles que des problèmes de validation des données, des échecs de connexion au serveur ou des problèmes techniques. | Oui. Recherchez la cause de l'échec (validation, réseau, serveur) et prenez des mesures correctives. |
+| `PROCESSING` | L'inscription est en cours, en attente d'approbation ou de vérification. | Non. |
+| `REJECT` | L'inscription a été rejetée pour des raisons telles que des exigences manquantes ou des incohérences détectées. | Oui. Informez l'utilisateur du rejet, indiquez le motif si possible et suggérez les prochaines étapes. |
+| `INTERNAL_ERROR` | Une erreur interne inattendue s'est produite dans le système qui gère le processus d'inscription. | Oui. Une intervention technique est nécessaire pour examiner le système, corriger les problèmes internes, puis réessayer ou en informer l'utilisateur. |
+| `CANCELED` | L'utilisateur a annulé volontairement le processus d'inscription ou l'a quitté avant la fin. | Non. |
+
+<Info>
+**Suivi du statut via les webhooks**
+
+Pensez à utiliser le statut d'inscription reçu via les [webhooks](/fr/docs/webhooks/index). Yuno recommande de toujours fonder les décisions métier sur votre plateforme sur ce statut.
+</Info>
+
+## Gestion des erreurs {#error-handling}
+
+Gérez dans votre application les erreurs renvoyées par le SDK, comme les paiements échoués ou les erreurs de validation. Pour les statuts HTTP et les codes de réponse, consultez [Status and response codes](/fr/reference/payments/status-and-response-codes/payment) dans la référence de l'API.

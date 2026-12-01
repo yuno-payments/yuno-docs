@@ -1,0 +1,171 @@
+---
+title: "Mode Full"
+description: "Migrez les intégrations React Native Full (YunoPaymentMethods + YunoSdk.startPayment) vers l'API Transaction unifiée."
+---
+
+Le mode Full affichait la liste des moyens de paiement de Yuno avec le composant `<YunoPaymentMethods>`, et `YunoSdk.startPayment()` payait avec le moyen choisi par l'acheteur. Dans l'API unifiée, la liste est une vue que vous demandez à la transaction avec `getPaymentMethodsViews` et que vous affichez avec `<YunoView>`. Le choix de l'acheteur arrive dans `onPaymentSelected`, et vous le passez à `transaction.start()`.
+
+## Avant de commencer {#before-you-start}
+
+- Mettez à niveau `@yuno-payments/yuno-sdk-react-native` vers la version 2.0.0 et exécutez `pod install`. Votre clé d'API publique et les sessions de paiement que crée votre backend ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Sur Android, `minSdkVersion` vaut désormais 23. Si votre `android/build.gradle` applique le plugin du compilateur Compose au module Yuno (un contournement de la 1.x), supprimez ce bloc : avec la 2.0.0, la compilation échoue avec « The Compose Compiler requires the Compose Runtime to be on the class path ».
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Full vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `onOneTimeToken`, votre appel backend, puis `continuePayment` | Implémenter `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Aucun équivalent dans Full | Ne pas implémenter `createPayment` | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans `createPayment` dans le contrôleur se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Full mode
+import { YunoSdk, YunoPaymentMethods } from '@yuno-payments/yuno-sdk-react-native';
+
+function PaymentScreen({ checkoutSession }) {
+  const [isMethodSelected, setIsMethodSelected] = useState(false);
+
+  useEffect(() => {
+    const tokenSubscription = YunoSdk.onOneTimeToken(async (token) => {
+      await myBackend.createPayment(token);
+      await YunoSdk.continuePayment(checkoutSession, 'CO', true);
+    });
+    const statusSubscription = YunoSdk.onPaymentStatus((state) => {
+      console.log('Final status:', state.status);
+    });
+    return () => {
+      tokenSubscription.remove();
+      statusSubscription.remove();
+    };
+  }, [checkoutSession]);
+
+  return (
+    <>
+      <YunoPaymentMethods
+        checkoutSession={checkoutSession}
+        countryCode="CO"
+        onPaymentMethodSelected={(event) => setIsMethodSelected(event.isSelected)}
+        onPaymentMethodError={(event) => console.warn(event.message)}
+      />
+      <Button
+        title="Pay"
+        disabled={!isMethodSelected}
+        onPress={() => YunoSdk.startPayment(true)}
+      />
+    </>
+  );
+}
+```
+
+```tsx After. Unified Transaction
+import {
+  Transaction,
+  YunoView,
+  type PaymentMethodSelected,
+  type YunoViewHandle,
+} from '@yuno-payments/yuno-sdk-react-native';
+
+function PaymentScreen({ checkoutSession }) {
+  const [transaction, setTransaction] = useState<Transaction | null>(null);
+  const [listView, setListView] = useState<YunoViewHandle | null>(null);
+  const [selected, setSelected] = useState<PaymentMethodSelected | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const created = new Transaction({
+      checkoutSession,
+      countryCode: 'CO',
+      showStatusScreen: true,
+      controller: {
+        createPayment: async (token) => {
+          await myBackend.createPayment(token);
+        },
+        onStatus: (status) => {
+          console.log('Final status:', status.status);
+        },
+      },
+    });
+    setTransaction(created);
+    created
+      .getPaymentMethodsViews([{ kind: 'PAYMENT_METHOD_LIST' }], {
+        onPaymentSelected: setSelected,
+      })
+      .then((views) => {
+        if (active) setListView(views[0]?.view ?? null);
+      })
+      .catch((error) => {
+        if (active) console.warn('Could not load the payment methods', error);
+      });
+    return () => {
+      active = false;
+      created.dispose();
+    };
+  }, [checkoutSession]);
+
+  return (
+    <>
+      {listView ? <YunoView view={listView} /> : null}
+      <Button
+        title="Pay"
+        disabled={!transaction || !selected}
+        onPress={() => selected && transaction?.start(selected)}
+      />
+    </>
+  );
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : sans équivalent hérité. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Full | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig, iosConfig, androidConfig })` | `SdkPayments.initialize(apiKey)` | Renommé | Il ne prend plus que la clé. Les autres arguments passent dans `TransactionConfig` ou disparaissent (lignes suivantes). |
+| `countryCode` de `initialize` et de `<YunoPaymentMethods>` | `TransactionConfig.countryCode` | Déplacé | Passez-le une fois par transaction. |
+| `checkoutSession` de `<YunoPaymentMethods>` | `TransactionConfig.checkoutSession` | Déplacé | La liste lit la session de la transaction qui la demande. |
+| `yunoConfig.language`, `yunoConfig.saveCardEnabled` | `TransactionConfig.language`, `TransactionConfig.saveCardEnabled` | Déplacé | Passez-les par transaction au lieu d'une seule fois au démarrage. |
+| `yunoConfig.keepLoader`, `isDynamicViewEnabled`, `cardFormDeployed`, `iosConfig`, `androidConfig`, l'enum `CardFlow` | *(supprimé)* | Supprimé | Supprimez-les. Le SDK conserve son loader sauf si vous implémentez `showLoading`, il n'a qu'un seul formulaire de carte, et la liste dépliée se règle dans le Checkout Builder de votre Dashboard. |
+| Argument `showPaymentStatus` de `startPayment` | `TransactionConfig.showStatusScreen` | Déplacé | Désactivé par défaut désormais : définissez `showStatusScreen: true` pour conserver l'écran de résultat du SDK. |
+
+### Liste des moyens de paiement {#payment-methods-list}
+
+| Full | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `<YunoPaymentMethods checkoutSession countryCode />` | `transaction.getPaymentMethodsViews([{ kind: 'PAYMENT_METHOD_LIST' }], listController)` + `<YunoView view={view} />` | Renommé | Demandez la liste à la transaction, puis affichez la vue qu'elle renvoie. Les boutons de wallet viennent du même appel : `{ kind: 'GOOGLE_PAY' }` sur Android, `{ kind: 'APPLE_PAY' }` sur iOS. Voir [Payment Methods List](/fr/docs/yuno-sdk/features/payment-methods-list). |
+| `onPaymentMethodSelected({ isSelected })` | `listController.onPaymentSelected(paymentSelected)` | Renommé | Vous recevez désormais le `PaymentMethodSelected` lui-même, avec `selectionSource` valant `'AUTO'` pour la présélection du SDK et `'USER'` pour un appui. Conservez-le et passez-le à `start()`. |
+| `onSizeChanged({ height })` | dimensionnement de `<YunoView>`, `listController.onHeightChange(height)` | Renommé | `<YunoView>` se dimensionne selon le contenu natif. N'implémentez `onHeightChange` que si vous mettez la liste en page vous-même. |
+| `onPaymentMethodError({ message })` | `controller.onStatus(status)` | Déplacé | Une liste qui ne se charge pas signale `INTERNAL_ERROR` via `onStatus`. |
+| *(aucun)* | `listController.onUnenroll(success)` | Nouveau | Facultatif. Signale la suppression d'un moyen enregistré de la liste. |
+
+### Contrôleur {#controller}
+
+| Full | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| Abonnements aux événements (`onPaymentStatus`, `onOneTimeToken`) | `TransactionConfig.controller` | Renommé | Les écouteurs deviennent un simple objet avec des méthodes, passé dans la configuration. Il n'y a aucun abonnement à supprimer : appelez `transaction.dispose()` quand l'écran disparaît. |
+| `YunoSdk.onPaymentStatus((state) => …)` | `onStatus(status)` | Renommé | `state.status` devient `status.status`, avec `substatus` et `message` à côté. `status` et `substatus` viennent du backend : gérez `DECLINED`, `REJECTED`, `ERROR` et `PENDING` à la place des `FAILED` et `PROCESSING` de la 1.x, et `USER_CANCEL` à la place de `CANCELLED_BY_USER`. Le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `onOneTimeToken(listener)` + votre appel backend + `YunoSdk.continuePayment(…)` | `createPayment(token)` | Renommé | Créez le paiement et résolvez la Promise renvoyée : le SDK poursuit de lui-même (3DS, statut). `token` est l'objet jeton à usage unique complet : envoyez `token.token` à votre backend. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| `getLastOneTimeToken*`, `clearLast*` | *(supprimé)* | Supprimé | Le jeton arrive dans `createPayment` et le résultat dans `onStatus`. |
+| `YunoSdk.hideLoader()` | `showLoading(isLoading)` | Renommé | Facultatif. Implémentez-le pour afficher votre propre loader. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Points d'entrée {#entry-points}
+
+| Full | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.startPayment(showPaymentStatus)` | `transaction.start(selected)` | Renommé | Passez le `PaymentMethodSelected` reçu par votre contrôleur de liste. Les boutons de wallet express lancent eux-mêmes le paiement lorsqu'on appuie dessus. |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | Renommé | Voir [Handle deeplinks](/fr/docs/yuno-sdk/features/handle-deeplinks). |
+
+## Voir aussi {#related}
+
+- [Payment Methods List](/fr/docs/yuno-sdk/features/payment-methods-list). Types, contrôleur de liste et boutons express.
+- [Get Started](/fr/docs/yuno-sdk/get-started). Guide complet de l'API unifiée.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et substatus.

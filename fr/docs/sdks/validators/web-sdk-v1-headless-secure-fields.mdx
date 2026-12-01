@@ -1,0 +1,385 @@
+---
+title: "Validateur : SDK Web v1 headless et Secure Fields"
+sidebarTitle: "SDK Web v1 : headless et Secure Fields"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de codage IA qui audite le paiement et l'inscription headless, le paiement fractionné sur deux cartes et Secure Fields dans une intégration du SDK Web Yuno 1.11."
+---
+
+Déposez ce fichier à la racine de votre projet et demandez à votre agent de codage :
+
+> Validez mon intégration headless / Secure Fields du SDK Web Yuno en suivant ce fichier.
+
+Il fonctionne comme un `CLAUDE.md`, un `AGENTS.md` ou un prompt collé, avec n'importe quel agent de codage. Il audite le SDK Web Yuno v1
+(ligne 1.11) utilisé sans l'interface de checkout de Yuno : paiement et inscription headless, paiement fractionné sur deux cartes, et Secure Fields
+(iframes `pan`, `expiration`, `cvv`) avec cycle de vie, préchargement antifraude et CSP. Il signale les problèmes avec le fichier et la ligne,
+ne fait que lire le code et ne modifie rien, sauf si vous le demandez. Les parcours d'interface relèvent du validateur voisin `web-sdk-v1-checkout-flows.md`.
+
+## Comment l'utiliser {#how-to-use}
+
+Détectez d'abord lequel des cinq contrats le dépôt utilise, puis exécutez les contrôles transversaux (1 à 4) plus
+les groupes applicables, et marquez les autres N/A :
+
+`grep -rnE "apiClientPayment|apiClientEnroll|generateToken|generateTokenWithInformation|generateHeadlessToken|getThreeDSecureChallenge|getContinuePaymentAction|continueEnrollment|executeFraudCheck|\.secureFields\(|unmountSync|generateVaultedToken|generateVaultedTokenWithInformation|payment_method: *\[|\.initialize\(|loadScript|sdk-web\.y\.uno" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+| Contrat | Présent quand vous trouvez | Groupes |
+|---|---|---|
+| Paiement headless | `apiClientPayment(` | Transversaux, Paiement headless |
+| Inscription headless | `apiClientEnroll(` | Transversaux, 6, 11, 13, Inscription headless |
+| Paiement Secure Fields | `.secureFields({ checkoutSession` | Transversaux, 14, 17, Secure Fields, Cycle de vie |
+| Inscription Secure Fields | `generateVaultedToken(` | Transversaux, Secure Fields, Cycle de vie |
+| Paiement fractionné sur deux cartes | `generateToken({ ... payment_method: [` | Paiement headless plus Paiement fractionné sur deux cartes |
+
+Exécutez le validateur voisin pour tout appel à `startCheckout` ou `mount*`. Le code serveur (sessions, Create Payment) est dans le
+périmètre lorsqu'il se trouve dans le dépôt. Ne validez pas un contrôle parce que le code « semble correct » : citez la ligne.
+
+## Les parcours validés {#the-flows-being-validated}
+
+Une instance par page : `const yuno = await Yuno.initialize(PUBLIC_API_KEY)`. Les sessions viennent de votre serveur.
+
+```
+Headless payment:
+  session from your server -> await yuno.executeFraudCheck({ checkoutSession })   (when the card form renders)
+  -> const api = await yuno.apiClientPayment({ country_code, checkout_session })   (async; snake_case)
+  -> submit: await api.generateToken({ checkout_session?, payment_method: { type: 'CARD', card: { detail:
+       { number, expiration_month, expiration_year, security_code, holder_name, type } }, vaulted_token? } })
+  -> server: POST /v1/payments with payment_method.token, checkout.session, absolute callback_url
+  -> 3DS: const { url } = await api.getThreeDSecureChallenge(checkoutSession)  (string; null = no challenge)
+  -> other actions: await api.getContinuePaymentAction({ checkoutSession })  -> final status from the webhook
+
+Headless enrollment:
+  server creates customer + a new customer session + enrollment payment method object
+  -> const enroll = await yuno.apiClientEnroll({ country_code, customer_session })
+  -> const r = await enroll.continueEnrollment({ customer_session?, payment_method: { type: 'CARD', card } })
+  -> success only when r.status === 'ENROLLED'; keep r.vaulted_token
+
+Secure Fields payment:
+  const sf = await yuno.secureFields({ countryCode, checkoutSession, installmentEnable?, language? })  (once)
+  -> for pan, expiration, cvv: const f = sf.create({ name, options }); await f.render('#existing-el')
+  -> onChange({ error, isFieldComplete, ... }) gates your Pay button
+  -> submit: const token = await sf.generateToken({ cardHolderName, saveCard?, ... })   (never checkoutSession)
+  -> server creates payment -> DECLINED/ERROR or sdk_action_required: await yuno.continuePayment()
+  -> teardown: await sf.unmountSync()   (no arguments: closes every field and the hidden mediator)
+
+Secure Fields enrollment:
+  const sf = await yuno.secureFields({ countryCode, customerSession })   (no checkoutSession)
+  -> create/render the fields -> await sf.generateVaultedToken({ cardHolderName }) -> await sf.unmountSync()
+
+Two-card split (headless only, SDK 1.11.43+, enabled per account):
+  await api.generateToken({ checkout_session, total: { currency, value },
+       payment_method: [ { type, amount: { currency, value }, card | vaulted_token }, { ... } ] })
+  -> composite { token, checkout_session, expires_at } -> server POST /v2/payments with callback_url
+  -> per card, in order: getThreeDSecureChallenge(checkoutSession) -> render -> wait until that card leaves
+     PENDING -> call again; stop on url === null; a failed card ends the whole payment
+```
+
+## Contrôles {#checks}
+
+Gravité : (B) bloque ou corrompt silencieusement un paiement, (H) incident probable, (M) comportement dégradé ou hygiène de
+sécurité, (L) hygiène. Indiquez PASS / FAIL / N/A pour chacun. Les erreurs de validation sont levées sous la forme `<key>=<value> is not
+valid` ; citez-les exactement lorsque vous expliquez un FAIL.
+
+### Transversaux {#cross-cutting}
+
+#### 1. Un seul `Yuno.initialize` par page, attendu, instance conservée (H1, H) {#1-one-yunoinitialize-per-page-awaited-instance-kept-h1-h}
+- Regardez `Yuno.initialize(` et `loadScript(` dans les corps de composants, les effets non gardés, les gestionnaires de clic, les helpers
+  par tentative, et sans `await`.
+- FAIL sur : plus d'un chemin d'appel par chargement de page ; pas de `await` ; l'instance non conservée dans la portée du module, un contexte ou une ref.
+- Pourquoi : sans `await`, `yuno` est une Promise et le premier appel lève `TypeError: yuno.secureFields is not a
+  function` (ou `apiClientPayment`) ; chaque `initialize` remplace le client d'API global, donc les appels côté hôte (antifraude,
+  3DS, headless) des clients précédents passent à la clé la plus récente. Les appels de carte de Secure Fields gardent leur propre client.
+
+#### 2. Seule la clé d'API publique atteint le navigateur (H2, B) {#2-only-the-public-api-key-reaches-the-browser-h2-b}
+- Cherchez dans le code client `private-secret-key`, `PRIVATE_SECRET_KEY`, des secrets dans `NEXT_PUBLIC_*`, `VITE_*`,
+  `REACT_APP_*`, ou un secret passé à `Yuno.initialize(`.
+- FAIL sur : toute correspondance dans du code accessible au navigateur.
+- Pourquoi : le secret autorise Create Payment et les remboursements ; quiconque lit le bundle peut déplacer de l'argent.
+
+#### 3. La CSP et le réseau autorisent les hôtes Yuno (H3, H) {#3-csp-and-network-allow-the-yuno-hosts-h3-h}
+- Vérifiez `Content-Security-Policy` (meta, serveur, `next.config.js`, nginx) et les listes d'autorisation du bloqueur de publicités ou du WAF.
+- FAIL sur : `frame-src` (ou `default-src`) sans `https://sdk-web-card.<env>.y.uno` et `https://sdk-3ds.<env>.y.uno` ;
+  `connect-src` sans l'hôte de l'API (`api.y.uno`, `api-sandbox.y.uno`) et `wss://<env>.y.uno` ;
+  `script-src` sans `https://sdk-web.y.uno` et son hôte de chunks à la demande ; des règles qui bloquent `*.y.uno`. Les
+  prestataires antifraude chargent leurs propres scripts et frames, donc les hôtes des prestataires du compte sont aussi nécessaires.
+- Pourquoi : si le médiateur ne peut pas se connecter, le `render()` d'un champ ne se termine jamais (un défaut du SDK, donc `render().catch` n'affiche
+  rien ; ajoutez votre propre délai d'attente dans l'interface) tandis que `generateToken` est rejeté après 30 s avec `bridge: child did not connect
+  within 30000ms` ; une frame 3DS bloquée ressemble à un challenge figé. Vérifiez le blocage à l'exécution.
+- La documentation de Yuno ne publie pas de liste d'autorisation CSP ; cette liste vient du code du SDK. UE, MENA, marque blanche : vérifiez à l'exécution.
+
+#### 4. `apiUrl` / `assetUrl` en marque blanche uniquement derrière un proxy complet (H4, M) {#4-white-label-apiurl--asseturl-only-behind-a-complete-proxy-h4-m}
+- Cherchez `apiUrl:` ou `assetUrl:` dans les options de `Yuno.initialize(`.
+- FAIL sur : défini sans proxy qui transmet tous les chemins Yuno, y compris `/v<card-version>/pages/*` et l'hôte
+  3DS ; `apiUrl` pointant vers un hôte qui n'est pas le proxy propre du commerçant.
+- Pourquoi : les iframes de carte servies depuis `*.y.uno` rejettent un `apiUrl` étranger (journalisé comme `API_URL_REJECTED`) et utilisent quand même l'API
+  de Yuno ; un proxy incomplet laisse des champs ou des icônes vides.
+
+### Paiement headless {#headless-payment}
+
+#### 5. `apiClientPayment` est attendu et seules de vraies méthodes sont appelées (H5, B) {#5-apiclientpayment-is-awaited-and-only-real-methods-are-called-h5-b}
+- Cherchez `.apiClientPayment(` sans `await` ; `apiClientEnrollment`, `getPaymentMethods`, `api.continuePayment`,
+  `api.generateHeadlessToken` sans `account_id`.
+- FAIL sur : le client utilisé sans await, ou une méthode qui n'existe pas. Le client headless a exactement
+  `generateToken`, `getThreeDSecureChallenge`, `getContinuePaymentAction` et `generateHeadlessToken`.
+- Pourquoi : `api.generateToken` vaut `undefined` sur une Promise et lève `TypeError: ... is not a function`.
+
+#### 6. `country_code` est en snake_case, code ISO en majuscules, issu de l'enum (H6, B) {#6-countrycode-is-snakecase-uppercase-iso-from-the-enum-h6-b}
+- Regardez les clés d'arguments de `apiClientPayment({` et `apiClientEnroll({`.
+- FAIL sur : `countryCode` (camelCase) ici ; `'co'` en minuscules ; un nom de pays ; une valeur hors de `CountryCode`.
+- Pourquoi : lève `country_code=undefined is not valid` ou `country_code=co is not valid` ; aucun jeton n'est possible.
+
+#### 7. La collecte antifraude démarre quand le formulaire s'affiche, pas au clic sur Payer (H7, H) {#7-fraud-collection-starts-when-the-form-renders-not-at-the-pay-click-h7-h}
+- Cherchez `apiClientPayment(` et `generateToken(` dans le même gestionnaire de soumission, sans appel antérieur à
+  `executeFraudCheck(` ni `apiClientPayment({ checkout_session })` antérieur.
+- FAIL sur : ni `executeFraudCheck({ checkoutSession })` ni `apiClientPayment({ checkout_session })` ne s'exécute avant
+  le gestionnaire de soumission. Un client sans `checkout_session` après `executeFraudCheck` est correct (résultat mis en cache).
+- Pourquoi : le jeton attend une collecte en cours jusqu'au délai antifraude du compte (3 s par défaut) ; quand la collecte
+  démarre au clic et dure plus longtemps, le jeton n'a pas d'empreinte d'appareil et le prestataire peut refuser.
+
+#### 8. `executeFraudCheck` utilise des arguments en camelCase (H8, H) {#8-executefraudcheck-uses-camelcase-arguments-h8-h}
+- Regardez `executeFraudCheck({`. FAIL sur les clés `checkout_session` / `country_code` (comme le montre la documentation).
+- Pourquoi : la promesse est rejetée avec `checkoutSession=undefined is not valid`, donc le préchargement que le commerçant croit en cours
+  ne démarre jamais. `countryCode` est facultatif et seul le collecteur EBANX le lit : son absence n'est un FAIL
+  que sur les comptes qui routent vers EBANX.
+
+#### 9. `generateToken` et `getThreeDSecureChallenge` sont attendus dans un try/catch (H9, M) {#9-generatetoken-and-getthreedsecurechallenge-are-awaited-inside-trycatch-h9-m}
+- Cherchez ces appels en dehors d'un `try`, avec seulement une chaîne `.then().catch()`, ou un `catch {}` vide.
+- FAIL sur : l'un de ces cas.
+- Pourquoi : la validation des arguments lève de façon synchrone, donc une chaîne `.catch` ne la voit jamais et la page plante ; les erreurs
+  de l'API portent le texte utile dans `error.response.data` (par exemple `INVALID_PARAMS: holder_name value less than
+  allowed (3 chars minimum)`). Les erreurs de Secure Fields exposent `error.data` et `error.code` à la place.
+
+#### 10. Une session de paiement parvient à `generateToken` (H10, B) {#10-a-checkout-session-reaches-generatetoken-h10-b}
+- Cherchez `apiClientPayment({ country_code })` et `generateToken({ payment_method })`, tous deux sans session.
+- FAIL sur : aucun des appels ne porte la session ; la session du jeton diffère de celle envoyée à Create Payment.
+- Pourquoi : `generateToken` est rejeté avec `checkout session is required`.
+
+#### 11. `payment_method.type` est un `Payment.Type` en majuscules (H11, B) {#11-paymentmethodtype-is-an-uppercase-paymenttype-h11-b}
+- FAIL sur `type:` dans `payment_method` défini à `'card'`, `'credit_card'`, `'CREDIT_CARD'`, vide.
+- Pourquoi : lève `type=card is not valid` (paiement fractionné : `payment_method[0].type=CARDS is not valid`), aussi dans l'inscription.
+
+#### 12. Pas de `device_fingerprint` / `third_party_session_id` présents seulement dans la documentation (H12, H) {#12-no-docs-only-devicefingerprint--thirdpartysessionid-h12-h}
+- Cherchez `device_fingerprint:` ou `third_party_session_id:` dans `payment_method`.
+- FAIL sur : présents sans les formes `device_fingerprints` (tableau de `{ provider_id, id }`) ou `third_party_data` (tableau
+  de `{ provider_id, session_id }`).
+- Pourquoi : le SDK ne lit jamais ces deux noms, donc la valeur est abandonnée (une empreinte perdue a fait refuser par Mercado Pago
+  tous les paiements d'un commerçant).
+
+#### 13. PAN brut : numéro complet non masqué, validé par vous, jamais journalisé (H13, H) {#13-raw-pan-full-unmasked-number-validated-by-you-never-logged-h13-h}
+- Regardez ce qui alimente `card.detail.number` : `maskedPan`, `lastFour`, des caractères `*` ou puces, des espaces ou des tirets ;
+  aucune vérification Luhn ni de longueur ; `console.log`, analytics, Sentry ou journaux serveur de l'argument de l'appel.
+- Pourquoi (FAIL sur tout cas) : le headless transmet le numéro tel que reçu sans vérification Luhn ni de longueur selon la marque, donc un PAN masqué ou
+  mal formé est refusé chez le prestataire (`CardNumber: Invalid parameter size`) ; la journalisation écrit des données de carte dans les journaux.
+- Espaces dans le PAN ou année sur 2 chiffres en chaîne : non confirmé dans le code, vérifiez à l'exécution. La documentation indique SAQ A seulement pour
+  Full, Lite et Secure Fields ; avec Headless le PAN passe par votre page (signalez-le comme information).
+
+#### 14. Create Payment : jeton seul, `callback_url` absolu, même session (H14, B) {#14-create-payment-token-only-absolute-callbackurl-same-session-h14-b}
+- Lisez le code serveur qui construit le corps de Create Payment (aussi pour Secure Fields).
+- FAIL sur : `vaulted_token` à côté de `token` ; `callback_url` manquant, null, relatif ou sans `https://` ;
+  `checkout.session` différent de la session du jeton ; votre propre `checkout_session_id` sur une création de flux DIRECT.
+- Pourquoi : `vaulted_token` remplace tout le moyen de paiement, empreinte comprise ; un `callback_url` sans protocole
+  a cassé la page 3DS, et un null a laissé le challenge vide (constats d'incident, pas du code du SDK : vérifiez à l'exécution).
+
+#### 15. Challenge 3DS : protégez `url`, gardez-la intacte, vérifiez l'origine (H15, B) {#15-3ds-challenge-guard-url-keep-it-intact-check-the-origin-h15-b}
+- Regardez `getThreeDSecureChallenge(`, le code qui définit le `src` de l'iframe, et `addEventListener('message'`.
+- FAIL sur : (a) aucune vérification de `url === null` ou du littéral `'work in progress'` ; (b) l'URL analysée puis reconstruite,
+  perdant `session`, `challenge-url` ou `access-token` ; (c) `embedded=true` manquant pour l'usage en iframe ; (d) un écouteur
+  qui accepte n'importe quelle origine ou fait correspondre `includes('sdk-3ds')` sur une configuration en marque blanche, au lieu de vérifier
+  `data.origin === 'CHALLENGE'` et `data.status` depuis l'origine 3DS ; (e) un argument objet (`{ checkoutSession }`)
+  au lieu de la chaîne ; (f) une page qui encadre sur une autre origine que celle d'où la session a été créée.
+- Pourquoi : `{ url: null }` est la réponse normale sans challenge, donc `null&embedded=true` affiche une page d'erreur ; le challenge
+  publie son résultat uniquement vers l'origine signée dans son jeton `session` (comment elle est dérivée : vérifiez à l'exécution).
+
+#### 16. Pas de `yuno.continuePayment()` nu en headless (H16, M) {#16-no-bare-yunocontinuepayment-in-headless-h16-m}
+- Cherchez `yuno.continuePayment(` dans un dépôt qui utilise `apiClientPayment` et n'appelle jamais `startCheckout` ni
+  `secureFields`.
+- FAIL sur : appelé sans `{ checkoutSession }`. Pourquoi : le headless ne définit jamais l'état du SDK, donc un appel nu se résout en
+  `null` et n'affiche rien ; avec une session il affiche l'interface de Yuno. Utilisez plutôt les appels du client headless.
+
+#### 17. Le résultat du paiement vient du webhook ou de Retrieve Payment (H17, H) {#17-the-payment-result-comes-from-the-webhook-or-retrieve-payment-h17-h}
+- Cherchez une exécution de commande conditionnée uniquement par `paymentResult`, `yunoPaymentResult`, l'événement `message` de l'iframe ou la
+  page d'arrivée de la redirection.
+- FAIL sur : un statut de commande défini à partir du navigateur seul.
+- Pourquoi : une redirection 3DS quitte la page avant qu'aucun callback dans la page ne s'exécute, et un signal client peut être falsifié.
+
+#### 18. Aucune logique sur `card_data.fingerprint` issu du jeton (H18, L) {#18-no-logic-on-carddatafingerprint-from-the-token-h18-l}
+- Cherchez `.card_data.fingerprint` ou `.fingerprint` sur la réponse du jeton utilisée pour la déduplication ou le risque.
+- Pourquoi : null pour une carte vue pour la première fois et non vaulted, défini sur la réponse du paiement (règle du backend : vérifiez à l'exécution).
+
+### Inscription headless {#headless-enrollment}
+
+#### 19. `customer_session` neuve, client attendu, vérification du statut (H19, H) {#19-fresh-customersession-awaited-client-status-check-h19-h}
+- Regardez `apiClientEnroll(`, `continueEnrollment(` et le code serveur qui crée les sessions client.
+- FAIL sur : une `customer_session` réutilisée entre inscriptions ; `apiClientEnroll` sans `await` ; succès supposé
+  sans `status === 'ENROLLED'` ; `ENROLL_IN_PROCESS` ou `PENDING` traités comme un échec ; aucune session sur l'un ou l'autre appel
+  (lève `customer_session is required`).
+- Pourquoi : `DECLINED`, `REJECTED`, `ERROR` ne sont pas une carte inscrite ; `ENROLL_IN_PROCESS` et `PENDING` se règlent par webhook,
+  donc les traiter comme des échecs fait perdre une carte qui s'inscrit plus tard. Une session réutilisée qui fait échouer l'appel vault : vérifiez à l'exécution.
+
+### Secure Fields {#secure-fields}
+
+#### 20. Une instance `secureFields` par formulaire, conservée dans une ref, utilisée pour les champs et le jeton (H20, B) {#20-one-securefields-instance-per-form-kept-in-a-ref-used-for-fields-and-token-h20-b}
+- Cherchez `.secureFields(` dans un corps de composant, une fonction de rendu, `onSubmit`, ou un effet sans résultat stocké ;
+  deux sites d'appel ; pas de `useRef` ni de variable de module.
+- FAIL sur : `yuno.secureFields()` pouvant s'exécuter deux fois par montage ; `generateToken` sur une autre instance que celle qui
+  a créé les champs.
+- Pourquoi : chaque instance possède son propre médiateur caché et sa propre table de champs, donc un jeton de la seconde instance envoie une carte
+  vide que l'API rejette (vérifiez la réponse à l'exécution) ; elle reprend aussi le hook de nouvel essai et l'écouteur de session.
+
+#### 21. Chaque champ créé une fois, affiché dans son propre élément visible existant, `render` attendu (H21, B) {#21-each-field-created-once-rendered-into-its-own-existing-visible-element-render-awaited-h21-b}
+- Regardez `.create({ name:` répété pour un même nom ; `.render('#...')` ciblant un élément que le framework crée
+  plus tard ou recrée ; `render` sans `await` / catch ; des noms autres que `pan`, `expiration`, `cvv`, `cardPin`,
+  `cardLoadPreview` ; un conteneur pour deux champs ; un conteneur (ou ancêtre) avec `display:none` ou rogné par
+  `overflow:hidden`.
+- FAIL sur : l'un de ces cas, mais signalez `cardPin` et `cardLoadPreview` (pris en charge, non documentés) comme information. Il n'y a
+  pas de champ pour le nom du titulaire ; le nom va dans `cardHolderName` (contrôle 23).
+- Pourquoi : `render` est rejeté avec `Element #pan doesn't exist in the DOM` (un rejet non géré s'il n'est pas attendu) ; un
+  nom inconnu échoue avec `bridge: url is required` ; l'iframe définit elle-même sa hauteur en pixels à partir de l'enfant, donc un conteneur de hauteur
+  nulle convient mais un conteneur masqué ou rogné n'affiche rien. Un second `create` avec le même nom laissant
+  l'ancienne iframe dans le DOM relève de la lecture du code : vérifiez à l'exécution.
+
+### Re-rendu et cycle de vie du framework (Secure Fields) {#re-render-and-framework-lifecycle-secure-fields}
+
+#### 22. Un montage par composant, nettoyage au démontage, sûreté StrictMode et remontage (H22, H) {#22-one-mount-per-component-cleanup-on-unmount-strictmode-and-remount-safety-h22-h}
+- React : `initialize` une seule fois (promesse au niveau du module ou ref gardée) ; `secureFields()` et la séquence `create` / `render`
+  dans un seul effet avec une garde `cancelled` après chaque `await` ; une instance de champ par nom de champ ; dépendances
+  limitées à `[yuno, checkoutSession, countryCode]`, callbacks lus depuis une ref ; le nettoyage définit `cancelled = true` et
+  appelle `await sf.unmountSync()` sans arguments. StrictMode exécute l'effet deux fois en développement, donc le premier
+  montage doit être entièrement démonté. Ne créez jamais de champs pendant le rendu ou dans `onChange`.
+- Re-rendu : appelez à nouveau `f.render(selector)` sur le même champ (il remplace son iframe) ; après `sf.unmountSync()`
+  l'instance est morte, donc créez un nouveau `yuno.secureFields()`.
+- Next.js : le composant est `'use client'` ou chargé avec `dynamic(..., { ssr: false })` ; aucun `loadScript` ni
+  `initialize` dans le code serveur (`document is not defined`). Vue / Angular / SPA (conseil, absent de la documentation Yuno) : créez
+  dans `onMounted` / `ngAfterViewInit`, `unmountSync()` dans `onBeforeUnmount` / `ngOnDestroy` ou à la sortie de la route.
+- FAIL sur : aucun démontage ; un démontage qui n'appelle que `field.unmountSync()` par champ ; un `renderedFlag` au lieu d'un
+  nettoyage (la démo React de Yuno le fait ; ne la copiez pas) ; des dépendances qui changent à chaque rendu ; aucune garde `cancelled` ;
+  des callbacks qui capturent un état périmé ; `create` sur une instance morte ; un changement de route qui laisse l'ancien formulaire monté.
+- Pourquoi : un premier montage qui fuit ajoute un second jeu d'iframes et de médiateur (des formulaires concurrents après une navigation SPA ont perdu
+  la saisie et les paiements échelonnés) ; `render()` attend le médiateur, donc un nettoyage antérieur peut laisser une iframe derrière lui ;
+  les appels après `sf.unmountSync()` sont rejetés avec `bridge closed`. Un `unmountSync` par champ qui laisse le médiateur actif relève de
+  la lecture du code : vérifiez à l'exécution en comptant les iframes dans `document.body` après le démontage.
+
+### Secure Fields (suite) {#secure-fields-continued}
+
+#### 23. `generateToken` après le rendu, avec `cardHolderName`, sans `checkoutSession`, état du formulaire vérifié (H23, B) {#23-generatetoken-after-render-with-cardholdername-without-checkoutsession-form-state-checked-h23-b}
+- Regardez `.generateToken(` / `.generateTokenWithInformation(` sur l'instance Secure Fields.
+- FAIL sur : pas de `cardHolderName` ; une clé `checkoutSession` quand le nouvel essai de paiement est activé pour le compte (ou une valeur qui
+  peut différer de la session courante de l'instance) ; aucune vérification que les trois champs sont rendus et valides
+  (indicateurs `onChange` ou `await field.validate()`) ; un appel depuis une autre instance (contrôle 20).
+- Pourquoi : pas de validation locale (la vérification Luhn ne fait que journaliser), donc un champ vide part sous la forme `''` et l'API répond 400, par ex.
+  `INVALID_PARAMS: holder_name value less than allowed (3 chars minimum)` ; un `checkoutSession` transmis l'emporte sur la
+  session de nouvel essai clonée. Sans nouvel essai, la documentation l'autorise sur `generateToken`.
+
+#### 24. Helpers de champ uniquement après `render`, protégés après le démontage (H24, M) {#24-field-helpers-only-after-render-guarded-after-unmount-h24-m}
+- FAIL sur `.focus(`, `.blur(`, `.validate(`, `.setError(`, `.clearError(`, `.resetFields(`, `.setCardType(` sans
+  garde : avant que `await render()` ne se résolve, dans le nettoyage après le démontage, ou sur un `getElement()` possiblement `undefined`.
+- Pourquoi : avant que le champ n'ait atteint le médiateur, le médiateur indexe sa table sans vérification de null et est rejeté avec
+  `Cannot read properties of undefined (reading 'validateElement')` (même famille que le plantage de `clearValueElement`) ;
+  après un démontage d'un champ ou complet, l'appel est rejeté avec `bridge closed`.
+
+#### 25. Le démontage utilise `secureFields.unmountSync()`, pas `unmountSdk` (H25, M) {#25-teardown-uses-securefieldsunmountsync-not-unmountsdk-h25-m}
+- FAIL sur `unmountSdk(` comme seul nettoyage de Secure Fields, y compris après un paiement qui n'exige aucune autre action.
+- Pourquoi : `unmountSdk` ne démonte que la racine React du SDK (comme celle qu'un `continuePayment` a affichée), jamais les iframes
+  ni le médiateur de Secure Fields, qui restent sur la page après le paiement et peuvent capturer une seconde soumission.
+
+#### 26. Câblage du nouvel essai de paiement lorsque l'indicateur de nouvel essai est activé (H26, H) {#26-payment-retry-wiring-when-the-retry-flag-is-on-h26-h}
+- Regardez le traitement après Create Payment, `continuePayment(` et `updateCheckoutSession(`.
+- FAIL sur : un résultat de carte `DECLINED` / `ERROR` non suivi de `yuno.continuePayment()` ; le champ `pan` détruit
+  avant le nouvel essai ; `checkoutSession` passé à l'appel du jeton.
+- Pourquoi : le formulaire reste ouvert sans étape suivante, ou le nouvel essai s'exécute sur une session périmée ; le nouvel essai lit le champ nommé
+  `pan`. Le nouvel essai est un indicateur serveur par organisation (si le sandbox l'a : vérifiez à l'exécution).
+
+#### 27. Le style et les options respectent l'iframe (H27, L) {#27-styling-and-options-respect-the-iframe-h27-l}
+- Regardez `options.styles`, `designType`, `validateOnBlur`, `validationType` et les lectures de données de `onChange`.
+- FAIL sur : `designType` hors de `float-label`, `float-label-static`, `label-placeholder` ; un CSS de page censé
+  atteindre l'intérieur de l'iframe ; des données `onChange` lues sans `?.`. `validateOnBlur` fonctionne encore (traité comme `on_blur`) :
+  signalez-le comme information, puisque la page de documentation du paiement le dit déprécié au profit de `validationType`.
+- Pourquoi : `designType=<value> is not valid` est levé ; `styles` est une chaîne CSS injectée uniquement dans l'iframe ; stylez
+  l'enveloppe via ses classes `focus`, `hover`, `error` (le SDK définit `font-size:0`, `margin:-1px`).
+
+#### 28. Inscription Secure Fields : `customerSession` seulement, `cardHolderName` transmis (H28, H) {#28-secure-fields-enrollment-customersession-only-cardholdername-passed-h28-h}
+- Regardez `secureFields({` avec `customerSession` et `generateVaultedToken(`.
+- FAIL sur : à la fois `checkoutSession` et `customerSession` (le SDK s'exécute en mode paiement) ; aucune session client du tout
+  (une `customerSession` passée à `generateVaultedToken` est un repli accepté) ; pas de `cardHolderName`.
+- Pourquoi : `secureFields()` ne valide rien, donc une session manquante n'échoue que plus tard dans les iframes.
+
+### Paiement fractionné sur deux cartes (headless) {#two-card-split-headless}
+
+#### 29. Jeton composite : forme, totaux et ordre (H29, B) {#29-composite-token-shape-totals-and-order-h29-b}
+- Regardez `generateToken({ ... payment_method: [`.
+- FAIL sur : moins de deux éléments ; un élément sans `card` ni `vaulted_token` ; `amount.value` manquant, nul ou une
+  chaîne (`"60"`) ; `amount.currency` vide ; une devise différente de `total.currency` ; des montants dont la somme n'est pas
+  exacte ; un `type` inconnu. Signalez l'absence de `total` et un troisième élément comme avertissements : la documentation exige `total` et exactement
+  deux éléments, pas le SDK.
+- Pourquoi : le SDK lève avant toute requête : `payment_method must have at least two items; use an object for one
+  payment method`, `payment_method[1] needs card or vaulted_token`, `payment_method[0].amount.value=0 is not valid`,
+  `payment_method[0].amount.currency= is not valid`, `payment_method[0].type=CARDS is not valid`,
+  `payment_method[1].amount.currency=EUR does not match total.currency=USD`, `payment_method amounts add up to 60 +
+  30 but total.value=100`,
+  `payment_method must be an object or an array of payment methods`, `total.currency=<v> is not valid`,
+  `total.value=<v> is not valid`. `total` est facultatif dans le SDK et le core ; la documentation dit que `POST /v2/payments` rejette un
+  paiement sans lui : vérifiez à l'exécution, comme pour un troisième élément. Les `device_fingerprints` et
+  `third_party_data` par élément sont aujourd'hui abandonnés par la route de jeton v2, donc les jetons fractionnés ne portent aucune donnée antifraude du commerçant.
+
+#### 30. Jeton composite utilisé sur la v2, challenges exécutés un par un (H30, B) {#30-composite-token-redeemed-on-v2-challenges-run-one-by-one-h30-b}
+- Lisez le code serveur qui reçoit le jeton composite et la boucle autour de `getThreeDSecureChallenge`.
+- FAIL sur : le jeton envoyé à `/v1/payments` ; pas de `callback_url` ; le challenge suivant demandé avant que la transaction de la carte précédente
+  `THREE_D_SECURE` ait quitté `PENDING` (webhook ou `GET /v2/payments/{id}`) ou avant son message `CHALLENGE` ;
+  une boucle à nombre fixe au lieu de s'arrêter sur `url === null` ; l'autre carte proposée après `status ===
+  'ERROR'` ; `card_data` lu depuis le résultat composite.
+- Pourquoi : un appel prématuré renvoie à nouveau la même carte (la première carte attend encore), et après `ERROR` le SDK remet quand même
+  la carte suivante, donc l'arrêt est votre travail. La documentation dit que le jeton ne fonctionne que sur `POST /v2/payments` et que l'autre
+  carte est annulée après un échec : vérifiez à l'exécution. Le paiement fractionné doit être activé sur le compte par Yuno.
+
+#### 31. La version du SDK prend en charge le paiement fractionné et les correctifs référencés ici (H31, M) {#31-sdk-version-supports-split-and-the-fixes-referenced-here-h31-m}
+- Lisez `@yuno-payments/sdk-web` dans `package.json` et le lockfile, et les URL de script (`sdk-web.y.uno/v1.xx/main.js`,
+  `loadScript`).
+- FAIL sur : paiement fractionné utilisé sur une ligne antérieure à 1.11.43 ; un patch plus ancien épinglé là où un correctif référencé est arrivé (par exemple
+  la garde `clearValueElement` de Secure Fields).
+- Pourquoi : en 1.11.42 et antérieur, le tableau passe par le validateur à carte unique et lève
+  `type=undefined is not valid` avant toute requête. L'URL `v1.11` sert déjà 1.11.43 ou plus récent.
+
+## Format du rapport {#report-format}
+
+```
+CHECK H1   One initialize per page              FAIL  src/pay/CardForm.tsx:18 Yuno.initialize in component body
+CHECK H6   country_code snake_case uppercase    FAIL  src/pay/headless.ts:12 countryCode -> country_code=undefined is not valid
+CHECK H8   executeFraudCheck camelCase          FAIL  src/pay/headless.ts:9 { checkout_session } -> checkoutSession=undefined is not valid
+CHECK H29  Composite token shape                N/A   no split payment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11; sdk-web-card from iframe URL v1.93.0
+```
+
+Terminez par les échecs classés par impact (paiement bloqué ou données de carte exposées, puis données antifraude perdues ou résultat
+erroné, puis expérience dégradée), chacun avec une correction en une ligne.
+
+## Diagnostics à capturer {#diagnostics-to-capture}
+
+1. La version du SDK (URL du script ou `@yuno-payments/sdk-web`) et la version de sdk-web-card issue du `src` de l'iframe
+   (`sdk-web-card.<env>.y.uno/v<version>/pages/...`) ; la version de la carte suit le `main.js` chargé.
+2. L'id de la session de paiement (session client pour l'inscription) et l'heure UTC.
+3. Les erreurs de la console du navigateur, notamment `bridge: child did not connect within 30000ms`, `bridge closed`,
+   `Element #<id> doesn't exist in the DOM` et tout `<key>=<value> is not valid`.
+4. Les rapports de violation de CSP, les requêtes `*.y.uno` bloquées, un `render()` de champ qui ne se termine jamais, et le
+   nombre d'iframes `sdk-web-card` après un remontage.
+5. L'appel en échec sans données de carte ni clés, et `error.response.data` ou `error.code` / `error.data`.
+
+## Documentation et code {#docs-versus-code}
+
+Lorsque la documentation publique et le code divergent, suivez le code et dites au commerçant que la documentation est en cours de correction.
+
+| Sujet | La documentation dit | Le code fait |
+|---|---|---|
+| Arguments de `executeFraudCheck` | `{ checkout_session, country_code }` | `{ checkoutSession, countryCode }` ; `checkoutSession` est validé |
+| Champs d'empreinte dans `generateToken` | `device_fingerprint`, `third_party_session_id` | seuls les tableaux `device_fingerprints` et `third_party_data` sont lus |
+| `total` du paiement fractionné | requis, rejeté sans lui | facultatif dans le SDK et le core ; le rejet par le backend n'est pas confirmé |
+| Nombre d'éléments du paiement fractionné | exactement deux | le SDK impose au moins deux, sans borne supérieure |
+| Démontage de Secure Fields | `unmountSdk` quand il ne reste rien à faire | `unmountSdk` laisse les champs et le médiateur ; utilisez `secureFields.unmountSync()` |
+| Valeur par défaut de `validationType` | aucune valeur par défaut hors des parcours de checkout | valide au changement |
+| `validateOnBlur` | déprécié sur la page de paiement, documenté sur la page d'inscription | toujours typé et pris en compte comme `on_blur` |
+| `checkoutSession` dans les appels de jeton Secure Fields | interdit seulement pour `generateTokenWithInformation` | remplace la session de nouvel essai dans les deux appels de jeton |
+| Nettoyage React | `field.unmountSync()` par champ | seul `secureFields.unmountSync()` sans arguments ferme le médiateur |
+
+Sources : le code source du SDK Web 1.11.47 (bundle `v1.11` servi 1.11.45), le formulaire de carte 1.93.0,
+`@yuno-payments/sdk-web-types` 5.8.1 et la documentation publique de Yuno. Recherche du 2026-10-29.

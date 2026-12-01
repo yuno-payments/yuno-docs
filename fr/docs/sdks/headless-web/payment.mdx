@@ -1,0 +1,769 @@
+---
+title: Headless SDK (paiement Web)
+excerpt: ''
+deprecated: false
+hidden: false
+metadata:
+  title: Headless SDK (paiement Web)
+  description: >-
+    Guide étape par étape pour intégrer le Headless SDK de Yuno (paiement Web)
+    dans votre application web, avec la génération de jetons et la gestion de 3DS.
+  robots: index
+description: "Créez des paiements avec le Headless SDK sur Web, en générant des jetons à usage unique et en gérant les actions 3DS"
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+<br />
+
+Le Headless SDK de Yuno vous permet de créer des paiements. Avec le Headless SDK, notez que vous devez demander et envoyer via l'API tous les champs obligatoires exigés par le prestataire de paiement. Ces champs sont nécessaires pour générer le paiement dans son API.
+
+Le Headless SDK de Yuno vous permet de créer des paiements dans deux scénarios différents :
+
+* Créer un [jeton à usage unique](/fr/docs/basic-concepts/tokens) à partir des informations d'une carte de crédit, puis créer un paiement.
+* Créer un [jeton à usage unique](/fr/docs/basic-concepts/tokens) à partir d'un `vaulted_token` d'une carte de crédit précédemment inscrite, puis créer un paiement.
+
+Les étapes suivantes décrivent la création d'un paiement avec le Headless SDK de Yuno.
+
+## Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+Avant de poursuivre l'implémentation du Headless SDK, consultez la [Présentation de l'intégration du SDK](/fr/docs/sdks/overview/quickstart) pour obtenir des instructions détaillées sur l'intégration correcte du SDK dans votre projet.
+
+Le guide d'intégration propose trois méthodes flexibles :
+
+1. Inclusion directe du script HTML
+2. Injection dynamique de JavaScript
+3. Installation du module NPM
+
+Choisissez la méthode d'intégration qui convient le mieux à votre flux de développement et à vos exigences techniques. Une fois l'intégration du SDK terminée, vous pouvez passer aux étapes suivantes pour implémenter la fonctionnalité de checkout Headless.
+
+<Note>
+**Bibliothèque TypeScript**
+
+Si vous utilisez TypeScript, Yuno fournit une [bibliothèque](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) qui vous permet de voir toutes les méthodes disponibles dans le Web SDK de Yuno.
+</Note>
+
+## Étape 2 : initialiser le Headless SDK avec la clé publique {#step-2-initialize-headless-sdk-with-the-public-key}
+
+Dans votre application JavaScript, créez une instance de la classe `Yuno` en fournissant une `PUBLIC_API_KEY` valide.
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+```
+
+<Note>
+**Identifiants**
+
+Consultez la page des identifiants pour plus d'informations : [/reference/getting-started/authentication](/fr/reference/getting-started/authentication)
+</Note>
+
+## Étape 3 : démarrer le processus de checkout {#step-3-start-the-checkout-process}
+
+Vous allez ensuite démarrer le processus de checkout avec la fonction `apiClientPayment`, en fournissant les paramètres de configuration nécessaires.
+
+### Paramètres {#parameters}
+
+Configurez le paiement avec les options suivantes :
+
+| Paramètre | Description |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `country_code`     | Ce paramètre indique le pays pour lequel le processus de paiement est configuré. Utilisez une valeur `ENUM` représentant le code pays souhaité. Vous trouverez la liste complète des pays pris en charge et de leurs codes sur la page [Couverture par pays](/fr/docs/sdks/resources/country-coverage). |
+| `checkout_session` | Désigne la session de paiement du paiement en cours, créée avec l'endpoint [Create Checkout Session](/fr/reference/checkout-sessions/create-checkout-session). Exemple : `'438413b7-4921-41e4-b8f3-28a5a0141638'` |
+
+```javascript
+const apiClientPayment = await yuno.apiClientPayment({
+  country_code: "US",
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+});
+```
+
+### Préchargement des empreintes antifraude {#preloading-fraud-fingerprints}
+
+Si votre compte utilise le [filtrage antifraude](/fr/docs/basic-concepts/fraud) avec un prestataire dont le script d'empreinte peut prendre plus de temps que le délai d'expiration antifraude configuré, appelez `executeFraudCheck` lorsque le formulaire de paiement s'affiche, et non au moment où votre client clique sur « Payer ». Dans certaines régions, le script d'empreinte de certains prestataires met plus de temps à se charger que le délai d'expiration. Appeler `apiClientPayment` puis `generateToken` l'un après l'autre au moment du clic peut générer le jeton à usage unique avant la fin du chargement de l'empreinte. Le jeton serait alors créé sans empreinte de l'appareil.
+
+```javascript
+// Wrong: calling everything at "Pay" click time
+payButton.onclick = async () => {
+  const apiClientPayment = await yuno.apiClientPayment({ country_code, checkout_session });
+  const oneTimeToken = await apiClientPayment.generateToken({ checkout_session, payment_method });
+};
+// The fraud provider's beacon may not have loaded in time, so the fingerprint can be missing from the token
+```
+
+```javascript
+// Correct: preload the fraud fingerprint when the form renders
+await yuno.executeFraudCheck({ checkout_session, country_code });
+
+// Later, when the customer clicks "Pay":
+payButton.onclick = async () => {
+  const apiClientPayment = await yuno.apiClientPayment({ country_code, checkout_session });
+  const oneTimeToken = await apiClientPayment.generateToken({ checkout_session, payment_method });
+  // The fingerprint is already cached, no race condition
+};
+```
+
+## Étape 4 : générer le jeton {#step-4-generate-token}
+
+Après avoir collecté toutes les informations de l'utilisateur, vous pouvez démarrer le paiement. Vous devez d'abord créer un jeton à usage unique (OTT) avec la fonction `apiClientpayment.generateToken`. Comme il s'agit d'une fonction asynchrone, vous pouvez utiliser `try/catch` pour gérer correctement les erreurs déclenchées. Les exemples suivants montrent différents scénarios de création du jeton à usage unique :
+
+1. **Exemple 1** : créer un jeton à usage unique en utilisant une carte comme moyen de paiement et en incluant toutes les informations de carte requises.
+2. **Exemple 2** : créer un jeton à usage unique à partir des informations du `vaulted_token`.
+
+Pour répartir un paiement sur deux cartes, transmettez un tableau dans `payment_method`. Consultez [Répartir un paiement sur deux cartes](#split-one-payment-across-two-cards).
+
+<Note>
+**Avantages de l'utilisation d'un vaulted token**
+
+Lorsque vous utilisez un vaulted token avec le SDK, toutes les informations antifraude des prestataires configurés dans votre routage des cartes sont collectées. Ces informations sont associées au jeton à usage unique. Vous pouvez en outre ajouter des informations sur les paiements échelonnés et un code de sécurité si le prestataire l'exige.
+</Note>
+
+```javascript Example 1
+const oneTimeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  payment_method: {
+    type: "CARD",
+    vaulted_token: null,
+    card: {
+      save: false,
+      detail: {
+        expiration_month: 11,
+        expiration_year: 25,
+        number: "4111111111111111",
+        security_code: "123",
+        holder_name: "ANDREA B",
+        type: "CREDIT"
+      },
+      installment: {
+        id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+        value: 1
+      }
+    },
+    customer: {},
+    device_fingerprint: "0753b47f-bb43-86ab-647b-d735b67baac6",
+    third_party_session_id: "QbJU2KolVUm1fhQR0s9qgrS0ArEQmEfE"
+  }
+});
+```
+
+### Paramètres de l'exemple 1 {#parameters-for-example-1}
+
+| Paramètre | Description |
+| ------------------------------ | ----------------------------------------------------------------------------- |
+| `checkout_session`             | La session de paiement créée avec l'endpoint Create Checkout Session |
+| `payment_method.type`          | Type de moyen de paiement, défini sur "CARD" |
+| `payment_method.vaulted_token` | Facultatif : à utiliser si vous disposez d'un moyen de paiement précédemment inscrit |
+| `card.save`                    | Facultatif : définissez sur "true" pour générer un vaulted token pour la carte |
+| `card.detail`                  | Informations de la carte, dont le numéro, l'expiration, le code de sécurité et le nom du titulaire |
+| `card.detail.type`             | Facultatif : "CREDIT" ou "DEBIT". Si vous l'omettez, Yuno détecte le type à partir du numéro de carte. Envoyez-le uniquement si vous en êtes sûr, car un type erroné peut provoquer un refus |
+| `card.installment`             | Facultatif : requis uniquement si un plan de paiements échelonnés est configuré |
+| `customer`                     | Facultatif : objet contenant les informations du client |
+| `device_fingerprint`           | Facultatif : requis uniquement si le filtrage antifraude est configuré |
+| `third_party_session_id`       | Facultatif : requis uniquement s'il existe une configuration tierce |
+
+```javascript Example 2
+const oneTimeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  payment_method: {
+    type: "CARD",
+    vaulted_token: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+    card: {
+      detail: {
+        security_code: "123"
+      },
+      installment: {
+        id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+        value: 1
+      }
+    }
+  }
+});
+```
+
+### Paramètres de l'exemple 2 {#parameters-for-example-2}
+
+| Paramètre | Description |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `checkout_session`             | La session de paiement créée avec l'endpoint Create Checkout Session |
+| `payment_method.type`          | Type de moyen de paiement, défini sur "CARD" |
+| `payment_method.vaulted_token` | Utilisez le vaulted token d'un moyen de paiement précédemment inscrit |
+| `card.detail.security_code`    | Code de sécurité de la carte inscrite |
+| `card.installment`             | Facultatif : requis uniquement si un plan de paiements échelonnés est configuré |
+
+Le bloc de code suivant montre les réponses de la fonction `apiClientPayment.generateToken` pour les deux exemples ci-dessus :
+
+```json Example 1
+{
+  "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+  "vaulted_token": null,
+  "vault_on_success": false,
+  "type": "CARD",
+  "card_data": {
+    "holder_name": "ANDREA B",
+    "iin": "41111111",
+    "lfd": "1111",
+    "number_length": 16,
+    "security_code_length": 3,
+    "brand": "VISA",
+    "type": "CREDIT",
+    "category": "CREDIT",
+    "issuer_name": "JPMORGAN CHASE BANK N A",
+    "issuer_code": null
+  },
+  "customer": {
+    "first_name": "Cesar",
+    "last_name": "Sanchez",
+    "email": "cesar.sanchez@y.uno",
+    "gender": "",
+    "phone": null,
+    "billing_address": null,
+    "document": null,
+    "browser_info": {
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+      "accept_header": "*/*",
+      "accept_content": "*/*",
+      "accept_browser": "*/*",
+      "color_depth": "24",
+      "screen_height": "1080",
+      "screen_width": "2560",
+      "javascript_enabled": true,
+      "java_enabled": false,
+      "browser_time_difference": "300",
+      "language": "en-US"
+    },
+    "device_fingerprint": "19764508-c9df-a90b-a365-83b2d718c12e"
+  },
+  "installment": null,
+  "country": "CO"
+}
+```
+
+```json Example 2
+{
+  token: 'ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d',
+  vaulted_token: aad8578e-ac2f-40a0-8065-25b5957f6555,
+  vault_on_success: false,
+  type: 'CARD',
+  card_data: {
+    holder_name: 'ANDREA B',
+    iin: '41111111',
+    lfd: '1111',
+    number_length: 16,
+    security_code_length: 3,
+    brand: 'VISA',
+    type: 'CREDIT',
+    category: 'CREDIT',
+    issuer_name: 'JPMORGAN CHASE BANK N A',
+    issuer_code: null,
+  },
+  customer: {
+    first_name: 'Cesar',
+    last_name: 'Sanchez',
+    email: 'cesar.sanchez@y.uno',
+    gender: '',
+    phone: null,
+    billing_address: null,
+    document: null,
+    browser_info: {
+      user_agent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+      accept_header: '*/*',
+      accept_content: '*/*',
+      accept_browser: '*/*',
+      color_depth: '24',
+      screen_height: '1080',
+      screen_width: '2560',
+      javascript_enabled: true,
+      java_enabled: false,
+      browser_time_difference: '300',
+      language: 'en-US',
+    },
+    device_fingerprint: '19764508-c9df-a90b-a365-83b2d718c12e',
+  },
+  installment: null,
+  country: 'CO',
+}
+```
+
+## Étape 5 : créer le paiement {#step-5-create-the-payment}
+
+Après avoir reçu le jeton à usage unique, vous pouvez créer le paiement avec l'[endpoint Create Payment](/fr/reference/payments/create-payment) pour obtenir le résultat final du paiement. Vous transmettez le jeton à usage unique reçu à l'[Étape 4](#step-4-generate-token) dans le paramètre `payment_method.token` de la requête. Le bloc de code suivant montre un exemple de requête pour créer un paiement :
+
+```json
+{
+  "merchant_order_id": "0000022",
+  "country": "US",
+  "account_id": "<Your account_id>",
+  "description": "Test",
+  "amount": {
+    "currency": "USD",
+    "value": 500
+  },
+  "customer_payer": {
+    "id": "cfae0941-7234-427a-a739-ef4fce966c79"
+  },
+  "checkout": {
+    "session": "<checkout session>"
+  },
+  "workflow": "SDK_CHECKOUT",
+  "payment_method": {
+    "type": "CARD",
+    "token": "2cd31999-e44e-4de3-bbe4-179981ff4295"
+  }
+}
+```
+
+La réponse de l'endpoint fournit le paramètre `sdk_action_required`, qui indique si des actions supplémentaires sont nécessaires pour conclure le paiement :
+
+* Si votre client sélectionne un moyen de paiement synchrone, le paiement est finalisé instantanément. Dans ce scénario, le champ `sdk_action_required` de la réponse de l'API sera `false`, et le processus de paiement se termine à cette étape.
+* Lorsqu'une interaction supplémentaire du SDK est nécessaire pour terminer le flux de paiement, `sdk_action_required` sera `true`. Dans ce cas, vous devez suivre les instructions de l'[Étape 6](#step-6-get-the-3ds-challenge-url).
+
+## Étape 6 : obtenir l'URL du challenge 3DS {#step-6-get-the-3ds-challenge-url}
+
+Comme décrit sur la page [Vérification de carte 3DS](/fr/docs/security-and-compliance/3d-secure), un paiement avec 3DS peut nécessiter un challenge supplémentaire pour vérifier l'identité du client. Si une étape de vérification supplémentaire est nécessaire pour un challenge de vérification 3DS, la réponse de l'endpoint [Create Payment](/fr/reference/payments/create-payment) contiendra les informations suivantes :
+
+* Un type de transaction `THREE_D_SECURE `.
+* Un statut égal à `PENDING` et un sous-statut égal à `WAITING_ADDITIONAL_STEP`.
+* Le paramètre `sdk_action_required` défini sur `true`.
+
+Pour obtenir l'URL du challenge 3DS, vous devez appeler la fonction `getThreeDSecureChallenge` en fournissant le `checkoutSession` utilisé pour créer le paiement.
+
+```javascript
+const data = await apiClientPayment.getThreeDSecureChallenge(checkoutSession?: string): Promise<{url: string}>
+```
+
+Si la carte ne nécessite pas de challenge pour vérifier l'identité du client, l'`url` renverra `null`.
+
+Pour un paiement réparti sur deux cartes, appelez cette fonction une fois par carte. Consultez [Exécuter le challenge 3DS de chaque carte](#run-the-3ds-challenge-of-each-card).
+
+Dans un navigateur web, vous pouvez ouvrir l'URL dans un nouvel onglet ou dans une IFrame. Pour ouvrir l'URL dans une iframe, vous devez définir le paramètre `embedded = true`. Sinon, vous pouvez omettre ce paramètre, dont la valeur par défaut est `false`. Le bloc de code suivant montre un exemple d'affichage du contenu du challenge 3DS dans une IFrame :
+
+```javascript
+document.querySelector('#element').innerHTML = `
+   <iframe
+     src="${data.url}&embedded=true"
+     height="700px"
+     width="100%"
+     border="0"
+     frameBorder="0">
+   </iframe>
+ `;
+
+window.addEventListener('message', (event) => {
+   if (
+        !event.origin.toLocaleLowerCase().includes('sdk-3ds') ||
+        event?.data?.origin !== 'CHALLENGE'
+   ) {
+     return
+   }
+   document.querySelector('#element').innerHTML = '';
+   if (event.data.status === 'ERROR') {
+     document.querySelector('#element').innerHTML = 'There was an error';
+   } else {
+     document.querySelector('#element').innerHTML = 'Challenge was finished';
+   }
+});
+```
+
+Il vous incombe de rediriger vos clients vers l'URL fournie par `redirect_url` pour qu'ils terminent le challenge. Une fois que le client a réussi le challenge 3DS, il est automatiquement redirigé vers le `callback_url`. Vous avez fourni ce `callback_url` lors de la création de la `checkout_session` avec l'endpoint [Create Checkout Session](/fr/reference/checkout-sessions/create-checkout-session).
+
+Pour terminer le flux de paiement du Headless SDK, vous devez utiliser les [webhooks de Yuno](/fr/docs/webhooks/configure-webhooks). Les webhooks vous informent rapidement du résultat du challenge 3DS et du statut final du paiement, ce qui vous garantit des mises à jour en temps réel sur l'avancement de la transaction de paiement. En plus des webhooks, vous pouvez récupérer les informations du paiement avec l'endpoint [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id).
+
+## Étape 7 : obtenir les actions de paiement {#step-7-get-payment-actions}
+
+Parfois, le paiement peut nécessiter une action supplémentaire pour poursuivre le flux de paiement. Pour déterminer quelle action est nécessaire, vous devez appeler la méthode `getContinuePaymentAction` en fournissant le `checkoutSession` utilisé pour créer le paiement.
+
+```javascript
+const data = await apiClientPayment.getContinuePaymentAction({ checkoutSession: string }): Promise<ContinuePaymentAction>
+```
+
+La méthode `getContinuePaymentAction` renvoie un objet `ContinuePaymentAction`. Cet objet décrit l'action spécifique requise pour poursuivre le flux de paiement, selon le prestataire et l'étape concernée.
+
+### Structure de la réponse `ContinuePaymentAction` {#continuepaymentaction-response-structure}
+
+La réponse contient des informations sur le type d'action requis et les données nécessaires pour l'exécuter :
+
+```typescript
+type ContinuePaymentAction = {
+  type: Provider.Type;
+  action: Provider.Action;
+  payment_code?: {
+    code: string;
+    reference: string;
+    expiration_time?: number;
+  };
+  image?: {
+    type: string;
+    value: string;
+    reference: string;
+    expiration_time?: number;
+    additional_data?: Record<string, undefined>;
+  };
+  redirect?: {
+    init_url: string;
+    success_url: string;
+    error_url: string;
+  };
+  otp?: {
+    length: number;
+    expiration_time: number;
+    retries: {
+      accepts: boolean;
+      number: number;
+    };
+    resend: {
+      timer: number;
+      number: number;
+    };
+    payment_instructions: string;
+  };
+  three_d_secure_redirect?: {
+    init_url: string;
+    access_token: string;
+    redirect_url?: string;
+  };
+  transaction_id?: string;
+  request_html?: {
+    body?: Record<string, string>;
+    headers?: Record<string, string>;
+    method?: "POST" | "GET" | "PUT" | "PATCH" | "DELETE";
+    url: string;
+  };
+  sdk_provider?: {
+    client_id?: string;
+    intent?: string;
+    components?: string;
+    gateway: string;
+    init_url?: string;
+    merchant_id: string;
+    amount: {
+      currency: string;
+      value: number;
+    };
+    protocol_version?: string;
+    provider_id?: string;
+    payment_methods?: string[];
+    supported_networks?: string[];
+    session?: {
+      epoch_timestamp: number;
+      expires_at: number;
+      merchant_session_identifier: string;
+      nonce: string;
+      merchant_identifier: string;
+      domain_name: string;
+      display_name: string;
+      signature: string;
+      operational_analytics_identifier: string;
+      retries: number;
+      psp_id: string;
+    };
+    provider_token_id?: string;
+  };
+  render_html?: {
+    content?: string;
+    redirect_url?: string;
+  };
+  info?: {
+    screen_info?: string;
+  };
+  render_iframe: {
+    init_url: string;
+    access_token: string;
+    redirect_url?: string;
+  };
+};
+```
+
+### Champs de `ContinuePaymentAction` {#continuepaymentaction-fields}
+
+| Champ | Description |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| `type`                    | Type de prestataire de paiement (par exemple, MERCADO_PAGO, DLOCAL, etc.) |
+| `action`                  | Action spécifique requise pour poursuivre le paiement (par exemple, REDIRECT_URL, OTP, etc.) |
+| `payment_code`            | Utilisé lorsque le prestataire de paiement émet un code de paiement pour les paiements en espèces |
+| `image`                   | Utilisé lorsqu'une image (par exemple, un code QR) doit être affichée à l'utilisateur |
+| `redirect`                | Utilisé lorsqu'une redirection est requise pour les flux de paiement de tiers |
+| `otp`                     | Utilisé lorsque le flux exige une validation par OTP (One-Time Password, mot de passe à usage unique) |
+| `three_d_secure_redirect` | Utilisé pour les flux 3DS qui redirigent l'utilisateur vers une étape de vérification sécurisée |
+| `transaction_id`          | Identifiant unique de la transaction, s'il est disponible |
+| `request_html`            | Utilisé pour afficher un formulaire de paiement avec du HTML dynamique et des en-têtes |
+| `sdk_provider`            | Utilisé pour les prestataires basés sur un SDK (par exemple, Apple Pay, Google Pay) |
+| `render_html`             | Utilisé pour afficher du contenu HTML directement dans l'application |
+| `info`                    | Informations générales ou messages (par exemple, afficher un message de confirmation) |
+| `render_iframe`           | Utilisé lorsque le prestataire doit afficher une iframe pour l'interaction de l'utilisateur |
+
+### Types de prestataires et actions {#provider-types-and-actions}
+
+Les enums suivants définissent les prestataires de paiement pris en charge et les actions possibles :
+
+```typescript
+export declare namespace Provider {
+  enum Type {
+    MERCADO_PAGO = "MERCADO_PAGO",
+    WOMPI = "WOMPI",
+    PAYMENTEZ = "PAYMENTEZ",
+    GETNET = "GETNET",
+    TRANSFEERA = "TRANSFEERA",
+    CYBERSOURCE_3DS = "CYBERSOURCE_3DS",
+    NETCETERA_3DS = "NETCETERA_3DS",
+    XENDIT_3DS = "XENDIT_3DS",
+    DLOCAL = "DLOCAL",
+    CIELO = "CIELO",
+    INSWITCH = "INSWITCH",
+    PAGALEVE = "PAGALEVE",
+    UNLIMINT_3DS = "UNLIMINT_3DS"
+  }
+
+  enum Action {
+    PAYMENT_CODE = "PAYMENT_CODE",
+    IMAGE = "IMAGE",
+    REDIRECT_URL = "REDIRECT_URL",
+    FORM = "FORM",
+    INFO = "INFO",
+    OTP = "OTP",
+    SDK_PROVIDER = "SDK_PROVIDER",
+    THREE_D_SECURE_REDIRECT_URL = "THREE_D_SECURE_REDIRECT_URL",
+    REQUEST_HTML = "REQUEST_HTML",
+    RENDER_HTML = "RENDER_HTML",
+    RENDER_IFRAME = "RENDER_IFRAME"
+  }
+}
+```
+
+### Référence des types de prestataires et des actions {#provider-types-and-actions-reference}
+
+| Type de prestataire | Description |
+| ----------------- | ----------------------------- |
+| `MERCADO_PAGO`    | Prestataire de paiement Mercado Pago |
+| `WOMPI`           | Prestataire de paiement Wompi |
+| `PAYMENTEZ`       | Prestataire de paiement Paymentez |
+| `GETNET`          | Prestataire de paiement Getnet |
+| `TRANSFEERA`      | Prestataire de paiement Transfeera |
+| `CYBERSOURCE_3DS` | Prestataire 3DS Cybersource |
+| `NETCETERA_3DS`   | Prestataire 3DS Netcetera |
+| `XENDIT_3DS`      | Prestataire 3DS Xendit |
+| `DLOCAL`          | Prestataire de paiement DLocal |
+| `CIELO`           | Prestataire de paiement Cielo |
+| `INSWITCH`        | Prestataire de paiement Inswitch |
+| `PAGALEVE`        | Prestataire de paiement Pagaleve |
+| `UNLIMINT_3DS`    | Prestataire 3DS Unlimint |
+
+| Type d'action | Description |
+| ----------------------------- | ----------------------------------- |
+| `PAYMENT_CODE`                | Afficher le code de paiement à l'utilisateur |
+| `IMAGE`                       | Afficher une image (par exemple, un code QR) |
+| `REDIRECT_URL`                | Rediriger l'utilisateur vers une page externe |
+| `FORM`                        | Afficher un formulaire pour collecter la saisie de l'utilisateur |
+| `INFO`                        | Afficher un écran d'information |
+| `OTP`                         | Demander la saisie d'un OTP à l'utilisateur |
+| `SDK_PROVIDER`                | Utiliser le SDK pour traiter le paiement |
+| `THREE_D_SECURE_REDIRECT_URL` | Démarrer l'authentification 3DS |
+| `REQUEST_HTML`                | Soumettre une requête de formulaire HTML |
+| `RENDER_HTML`                 | Afficher du HTML statique dans l'application |
+| `RENDER_IFRAME`               | Afficher une iframe pour l'interface du prestataire |
+
+### Gérer les différents types d'action {#handling-different-action-types}
+
+En fonction du champ `action` de la réponse, vous devez gérer chaque type d'action de manière appropriée :
+
+#### Action `REDIRECT_URL` {#redirecturl-action}
+
+Lorsque l'action est `REDIRECT_URL`, vous devez rediriger l'utilisateur vers l'URL fournie dans `data.redirect.init_url` :
+
+```javascript
+if (data.action === "REDIRECT_URL") {
+  window.location.href = data.redirect.init_url;
+}
+```
+
+#### Autres types d'action {#other-action-types}
+
+Chaque type d'action nécessite un traitement spécifique selon les données fournies :
+
+* **PAYMENT_CODE** : afficher le code de paiement et la référence à l'utilisateur
+* **IMAGE** : afficher un code QR ou une autre image à l'utilisateur
+* **OTP** : présenter un formulaire de saisie d'OTP à l'utilisateur
+* **SDK_PROVIDER** : initialiser le SDK du prestataire concerné
+* **RENDER_IFRAME** : afficher une iframe avec l'interface du prestataire
+
+<Note>
+**Gestion des actions de paiement**
+
+L'implémentation spécifique du traitement de chaque type d'action dépendra du framework d'interface de votre application et de vos exigences. Veillez à gérer tous les types d'action possibles que vos prestataires de paiement configurés peuvent renvoyer.
+</Note>
+
+<Note>
+**Application de démonstration**
+
+En plus des exemples de code fournis, vous pouvez consulter l'[application de démonstration](https://github.com/yuno-payments/yuno-sdk-web) pour une implémentation complète des SDK de Yuno (à cloner depuis le dépôt).
+</Note>
+
+## Répartir un paiement sur deux cartes {#split-one-payment-across-two-cards}
+
+À partir du Web SDK 1.11.43, `generateToken` peut créer un seul jeton pour un paiement financé conjointement par deux cartes. Chaque carte paie sa propre part du montant. Le flux est uniquement headless : il n'existe pas d'interface de checkout pour ce cas. Pour l'activation, les statuts, les annulations, les opérations et les erreurs, consultez [Payer avec deux cartes](/fr/docs/payment-features/pay-with-two-cards).
+
+<Note>
+**Version**
+
+Vous avez besoin du Web SDK 1.11.43 ou d'une version ultérieure. Si vous chargez le SDK depuis `https://sdk-web.y.uno/v1.11/main.js`, vous l'avez déjà. Si vous l'installez depuis npm, exécutez `npm install @yuno-payments/sdk-web@^9` : le package 9.x charge la ligne `v1.11` depuis le CDN, qui sert la version 1.11.43 ou ultérieure. La version 10.x du package charge le Web SDK v2.
+</Note>
+
+### Générer un jeton pour les deux cartes {#generate-one-token-for-both-cards}
+
+Transmettez `payment_method` sous forme de tableau contenant exactement deux éléments, un par carte, au lieu d'un objet unique. Chaque élément accepte les mêmes champs qu'un moyen de paiement unique (`type`, `card` ou `vaulted_token`, `customer`, `device_fingerprints`, `third_party_data`) ainsi que l'`amount` que cette carte paie. Envoyez `total` à côté de `payment_method` : sans lui, le paiement est rejeté par la suite.
+
+```javascript
+const compositeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  total: { currency: "USD", value: 100 },
+  payment_method: [
+    {
+      type: "CARD",
+      amount: { currency: "USD", value: 60 },
+      card: {
+        detail: {
+          expiration_month: 11,
+          expiration_year: 29,
+          number: "4111111111111111",
+          security_code: "123",
+          holder_name: "ANDREA B",
+          type: "CREDIT"
+        }
+      }
+    },
+    {
+      type: "CARD",
+      amount: { currency: "USD", value: 40 },
+      vaulted_token: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+      card: {
+        detail: {
+          security_code: "123"
+        }
+      }
+    }
+  ]
+});
+```
+
+| Paramètre | Description |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `payment_method`                  | Un tableau d'exactement deux éléments, un par carte. L'ordre des éléments est l'ordre dans lequel les cartes passent par 3DS. |
+| `payment_method[].type`           | Type de moyen de paiement, défini sur "CARD". |
+| `payment_method[].card`           | Informations de la carte, comme dans l'exemple 1. Chaque élément nécessite `card` ou `vaulted_token`. |
+| `payment_method[].vaulted_token`  | Utilisez le vaulted token d'une carte précédemment inscrite, comme dans l'exemple 2. |
+| `payment_method[].amount.currency`| Devise de la part payée par cette carte. Ne doit pas être vide. |
+| `payment_method[].amount.value`   | Montant payé par cette carte, sous forme de nombre supérieur à zéro. |
+| `total`                           | Requis pour créer le paiement. Chaque élément doit utiliser `total.currency` et la somme des montants des éléments doit être égale à `total.value`. Yuno le compare aussi au montant de la session de paiement. |
+
+Le SDK collecte les données antifraude et les informations du navigateur pour chaque élément, comme il le fait pour une carte unique. Lorsque vous transmettez un tableau, la fonction renvoie un seul jeton composite :
+
+```json
+{
+  "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+  "checkout_session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  "expires_at": "2026-10-22T15:30:00Z"
+}
+```
+
+Lorsque vous transmettez un objet, `generateToken` se comporte comme avant et renvoie la réponse présentée à l'[Étape 4](#step-4-generate-token). Les intégrations existantes ne changent pas.
+
+Le SDK vérifie le tableau avant d'envoyer toute requête et lève une erreur qui désigne l'élément fautif. Encadrez l'appel avec `try/catch`.
+
+| Entrée | Message d'erreur |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Moins de deux éléments                                    | `payment_method must have at least two items; use an object for one payment method`   |
+| Un élément sans `card` ni `vaulted_token`                 | `payment_method[1] needs card or vaulted_token`                                        |
+| Un `amount.value` manquant, nul ou négatif                | `payment_method[0].amount.value=0 is not valid`                                        |
+| Un `amount.currency` vide                                 | `payment_method[0].amount.currency= is not valid`                                      |
+| Un `type` inconnu                                         | `payment_method[0].type=CARDS is not valid`                                            |
+| Une devise d'élément différente de `total.currency`       | `payment_method[1].amount.currency=EUR does not match total.currency=USD`              |
+| Des montants d'éléments dont la somme n'est pas égale à `total.value` | `payment_method amounts add up to 60 + 30 but total.value=100`                         |
+
+### Créer le paiement {#create-the-payment}
+
+Créez le paiement depuis votre serveur avec `POST /v2/payments` (`https://api.y.uno/v2/payments` en production, ou `https://api-sandbox.y.uno/v2/payments` en sandbox). Utilisez les mêmes en-têtes d'authentification que les autres endpoints de paiement. L'[endpoint Create Payment](/fr/reference/payments/create-payment) v1 de l'[Étape 5](#step-5-create-the-payment) est destiné à un jeton d'un seul moyen de paiement ; un jeton composite est envoyé à `POST /v2/payments`.
+
+```json
+{
+  "merchant_order_id": "0000023",
+  "country": "US",
+  "account_id": "<Your account_id>",
+  "description": "Order paid with two cards",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "customer_payer": {
+    "first_name": "Andrea",
+    "last_name": "B",
+    "email": "andrea.b@example.com"
+  },
+  "checkout": {
+    "session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+  },
+  "workflow": "SDK_CHECKOUT",
+  "payment_method": {
+    "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+    "capture": true
+  },
+  "callback_url": "https://merchant.example.com/checkout/return"
+}
+```
+
+| Champ | Description |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `amount.value`          | Le total du paiement : la somme des montants des cartes. |
+| `amount.currency`       | La même devise que les montants des cartes. |
+| `checkout.session`      | La session de paiement pour laquelle vous avez créé le jeton composite. |
+| `workflow`              | Défini sur `SDK_CHECKOUT`. |
+| `payment_method.token`  | Le jeton composite. `payment_method.type` n'est pas nécessaire : le jeton identifie déjà les cartes. |
+| `payment_method.capture`| Indique si le paiement doit être capturé. |
+| `callback_url`          | Facultatif. L'endroit où le challenge 3DS de chaque carte renvoie votre client. Envoyez-le lorsqu'une carte peut nécessiter 3DS. |
+
+Pour lire le résultat de chaque carte, appelez `GET /v2/payments/{payment_id}` depuis votre serveur avec les mêmes en-têtes d'authentification. Son tableau `payment_method.payment_methods` contient une entrée par carte, chacune avec son `sequence` (la position de la carte dans le jeton), son `type`, son `amount` et ses `transactions`. Une carte n'a pas de statut propre : lisez le résultat de chaque carte dans ses transactions, où la transaction `THREE_D_SECURE` de la carte porte le résultat de son challenge. Le `status` et le `sub_status` au niveau du paiement résument les deux cartes. L'endpoint Retrieve Payment v1 présente le paiement dans son ensemble, et non carte par carte. Consultez [Payer avec deux cartes](/fr/docs/payment-features/pay-with-two-cards) pour la réponse complète, les statuts et les opérations, ainsi que la référence [Retrieve Payment (two cards)](/fr/reference/payments/retrieve-payment-two-cards).
+
+### Exécuter le challenge 3DS de chaque carte {#run-the-3ds-challenge-of-each-card}
+
+Lorsque les cartes nécessitent 3DS, appelez `getThreeDSecureChallenge` une fois par carte, dans l'ordre du tableau `payment_method`. Affichez chaque URL renvoyée comme décrit à l'[Étape 6](#step-6-get-the-3ds-challenge-url), et attendez la fin de ce challenge avant de rappeler la fonction. Chaque appel renvoie le challenge de la première carte, dans l'ordre du tableau, qui attend encore 3DS. Une carte qui ne nécessite aucun challenge est ignorée, de sorte que l'appel suivant renvoie directement la carte suivante qui en nécessite un. Lorsqu'aucune carte n'attend plus 3DS, l'appel se résout avec `url: null` : c'est le signal pour s'arrêter, et jamais l'indication qu'une carte était exemptée. Yuno enregistre le résultat d'un challenge quelques secondes après que le client l'a terminé ; attendez donc que la transaction `THREE_D_SECURE` de la carte quitte `PENDING` (via votre webhook ou `GET /v2/payments/{payment_id}`) avant d'appeler `getThreeDSecureChallenge` pour la carte suivante ; un appel effectué avant peut renvoyer à nouveau le challenge de la même carte.
+
+```javascript
+// showChallenge renders the URL in an iframe, as in Step 6,
+// and resolves with event.data.status when the CHALLENGE message arrives.
+// waitForCardResult asks your server to poll GET /v2/payments/{payment_id}
+// until the THREE_D_SECURE transaction of that card is no longer PENDING.
+async function runCardChallenges(checkoutSession, paymentId, cardCount) {
+  for (let sequence = 1; sequence <= cardCount; sequence++) {
+    const { url } = await apiClientPayment.getThreeDSecureChallenge(checkoutSession);
+
+    if (!url) {
+      return; // No card is waiting for 3DS
+    }
+
+    const status = await showChallenge(url);
+
+    if (status === 'ERROR') {
+      return; // The payment has ended: do not offer the other card
+    }
+
+    await waitForCardResult(paymentId, sequence);
+  }
+}
+```
+
+Un paiement réglé avec une seule carte se comporte comme avant : un appel, un challenge.
+
+### Comment Yuno traite les deux cartes {#how-yuno-processes-the-two-cards}
+
+* Une carte qui nécessite 3DS est débitée dès la fin de son propre challenge. Une carte qui ne nécessite pas 3DS est débitée à la création du paiement.
+* Si le challenge d'une carte échoue ou si son émetteur la refuse, le paiement entier prend fin. Yuno annule le débit d'une carte déjà débitée et annule le 3DS en attente de l'autre carte. Ne demandez pas à votre client de continuer avec la carte restante : démarrez plutôt un nouveau paiement.
+* Le paiement final contient une entrée par carte dans `payment_method.payment_methods`, chacune avec son `sequence`, son `type`, son `amount` et ses `transactions`. Il n'y a pas de statut par carte : lisez le résultat de chaque carte dans ses transactions. Lisez-le depuis vos [webhooks](/fr/docs/webhooks/configure-webhooks) ou avec `GET /v2/payments/{payment_id}`.
+
+## Gestion des erreurs {#error-handling}
+
+Gérez dans votre application les erreurs renvoyées par le SDK, comme les paiements échoués ou les erreurs de validation. Pour les statuts HTTP et les codes de réponse, consultez [Statuts et codes de réponse](/fr/reference/getting-started/response-codes) dans la référence de l'API. Pour rembourser un paiement, consultez [Rembourser des paiements](/fr/docs/direct-integration-use-cases/refund-payments) et l'API [Refund payment](/fr/reference/payments/refund-payment).
+
+## Rester à jour {#stay-updated}
+
+Consultez le [changelog](/fr/changelog/web#v1-6-0) pour connaître les dernières mises à jour du SDK et l'historique des versions.

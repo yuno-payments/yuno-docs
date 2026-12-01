@@ -1,0 +1,182 @@
+---
+title: "Liste d'autorisation des destinations"
+description: "Enregistrez les hôtes tiers que votre PCI Proxy est autorisé à appeler. Chaque destination doit figurer dans votre liste d'autorisation avant que le proxy lui envoie des données de carte."
+keywords: ["pci proxy", "allowlist", "destination", "sécurité"]
+---
+
+Le PCI Proxy n'envoie les données de carte qu'aux hôtes que vous avez explicitement enregistrés. Il s'agit
+d'un contrôle de sécurité délibéré : même si vos identifiants d'API étaient volés, un attaquant ne pourrait pas
+transférer vos cartes stockées vers un serveur que vous n'avez jamais approuvé. Il n'existe aucun mode « tout hôte ».
+
+La gestion de votre liste d'autorisation est en libre-service : un nom d'hôte que vous ajoutez est utilisable en quelques minutes, sans
+ticket de support.
+
+<Warning>
+**Une destination absente de votre liste d'autorisation est rejetée**
+
+Une requête proxy vers un hôte non enregistré renvoie `403 DESTINATION_NOT_ALLOWED`. Enregistrez d'abord
+l'hôte avec les endpoints ci-dessous.
+</Warning>
+
+## Fonctionnement de la correspondance {#how-matching-works}
+
+Le proxy ne transfère qu'aux hôtes qui sont enregistrés **et activés** dans votre liste d'autorisation.
+La correspondance est exacte sur le nom d'hôte :
+
+* **Insensible à la casse :** `API.Stripe.com` et `api.stripe.com` sont le même hôte.
+* **Aucun caractère générique :** `api.example.com` n'autorise pas `sandbox.example.com`.
+* **Les sous-domaines s'enregistrent séparément.**
+
+Une requête vers un hôte qui n'est pas enregistré, ou qui est enregistré mais `DISABLED`, est rejetée avec
+`403 DESTINATION_NOT_ALLOWED` avant que la moindre donnée de carte soit lue.
+
+## Enregistrer une destination {#register-a-destination}
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hostname": "api.example-processor.com",
+    "purpose": "Direct acquiring — Processor X",
+    "account_id": null
+  }'
+```
+
+Renvoie `201` avec l'entrée créée, qui démarre dans l'état `ENABLED`. Un nom d'hôte déjà
+enregistré renvoie `409 DESTINATION_EXISTS` ; une valeur qui n'est pas un nom d'hôte public simple
+(une URL, un hôte avec un port ou un chemin, une adresse IP ou un caractère générique) renvoie `422 INVALID_HOSTNAME` ;
+un `account_id` qui n'est pas un compte valide pour votre organisation renvoie `400 INVALID_ACCOUNT_ID`.
+
+`account_id` est facultatif. Laissé à `null` (valeur par défaut), la destination est autorisée pour **tous les
+comptes** de votre organisation. Définissez-le sur l'identifiant d'un compte précis pour limiter la destination à
+ce compte uniquement : l'hôte n'est alors utilisable que pour les requêtes proxy effectuées sous ce compte.
+
+L'objet destination renvoie `id`, `hostname`, `purpose`, `account_id`, `status`
+(`ENABLED` / `DISABLED`), `created_at` et `updated_at`. Lorsque vous appelez via l'API, l'acteur
+est votre clé d'API, donc l'objet ne contient pas d'e-mail d'utilisateur.
+
+<Tip>
+**Authentifier les transferts vers cette destination**
+
+Une destination peut aussi porter une authentification persistante (un profil de signature HMAC dLocal ou un certificat
+client mTLS) afin que le proxy authentifie chaque transfert à votre place, sans que vous
+envoyiez d'identifiants à chaque requête. Ajoutez un tableau `authentication` lors de l'enregistrement, ou gérez-le
+plus tard. Consultez [Authentification des destinations](/fr/docs/security-and-compliance/pci-proxy/destination-authentication).
+</Tip>
+
+## Lister vos destinations {#list-your-destinations}
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+Renvoie `{"destinations": [ ... ]}`. Sans l'en-tête ci-dessous, cet appel ne renvoie que vos destinations
+valables pour toute l'organisation (`account_id: null`).
+
+<Warning>
+**Les destinations limitées à un compte nécessitent l'en-tête `X-account-code`**
+
+Comme indiqué dans [Enregistrer une destination](#register-a-destination) ci-dessus, une destination enregistrée
+avec `account_id` défini est limitée à ce compte. Cet appel ne la renvoie que si vous passez
+`X-account-code: {account_id}` dans la requête :
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "X-account-code: $ACCOUNT_ID"
+```
+
+L'en-tête est additif, et non un filtre strict : avec lui, vous obtenez les destinations de ce compte
+plus celles valables pour toute l'organisation. Sans lui, vous n'obtenez que celles valables pour toute l'organisation (`account_id: null`). Une
+destination limitée à un compte n'est pas supprimée lorsqu'elle manque dans une liste simple, sans en-tête, elle est
+simplement omise. C'est la cause la plus fréquente d'une destination enregistrée avec succès
+mais qui ne semble jamais apparaître.
+</Warning>
+
+<Note>
+**L'appel de transfert utilise un autre en-tête de compte**
+
+Les endpoints ci-dessus (lister, enregistrer, supprimer, activer, désactiver) utilisent `X-account-code`. L'appel de
+[proxy de transfert](/fr/docs/security-and-compliance/pci-proxy/forward-proxy) lui-même utilise un
+en-tête différent, `yuno-account-id` : les deux portent le même `account_id`. Si vous omettez
+`yuno-account-id` lors d'un transfert vers une destination limitée à un compte, vous obtenez le même
+`403 DESTINATION_NOT_ALLOWED` que pour un hôte non enregistré.
+</Note>
+
+## Supprimer une destination {#remove-a-destination}
+
+```sh
+curl -X DELETE "https://api.y.uno/v1/pci-proxy/destinations/{id}" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+Renvoie `204`. La suppression d'une destination prend effet immédiatement : la prochaine requête proxy vers
+cet hôte est rejetée.
+
+Si la destination a été enregistrée avec `account_id` défini, passez aussi `X-account-code: {account_id}` dans
+cet appel, comme pour [lister vos destinations](#list-your-destinations),
+sinon elle est traitée comme introuvable.
+
+## Activer ou désactiver une destination {#enable-or-disable-a-destination}
+
+Au lieu de supprimer un hôte, vous pouvez le **désactiver** : l'enregistrement (et son historique d'audit) est conservé,
+mais le chemin de transfert cesse de l'utiliser. **Réactivez**-le pour le remettre en service. C'est utile pour
+suspendre temporairement une destination sans perdre sa configuration.
+
+```sh
+# Turn a destination off (keeps the record)
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/disable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+
+# Re-enable a disabled destination
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/enable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+Chacun renvoie `200` avec l'objet destination mis à jour (son `status` défini sur `DISABLED` ou
+`ENABLED`). Seules les destinations `ENABLED` sont utilisées par le chemin de transfert ; une requête vers un hôte
+`DISABLED` renvoie `403 DESTINATION_NOT_ALLOWED`.
+
+Le même en-tête `X-account-code: {account_id}` s'applique ici : si la destination a été enregistrée
+avec `account_id` défini, incluez-le, sinon l'appel traite la destination comme introuvable.
+
+Une destination passe par trois états :
+
+```text
+      create
+        │
+        ▼
+   ┌───────────┐   disable    ┌────────────┐
+   │  ENABLED  │ ───────────► │  DISABLED  │
+   │ (usable)  │ ◄─────────── │ (blocked)  │
+   └───────────┘    enable    └────────────┘
+        │                           │
+        └──────────── delete ───────┘
+                       │
+                       ▼
+                   (removed)
+```
+
+## Piste d'audit {#audit-trail}
+
+Chaque modification de la liste d'autorisation (**ajout, suppression, activation et désactivation**) est écrite dans un journal
+d'audit en ajout seul qui consigne qui a effectué la modification, quand, et quel nom d'hôte. L'enregistrement d'audit persiste
+même après la suppression d'une destination, donc une suppression n'est jamais invisible : vous pouvez toujours voir qui
+a supprimé un hôte et quand. Il n'existe aucun moyen de modifier ou d'effacer ces enregistrements d'audit via l'API.
+
+<Note>
+**Prenez au sérieux les alertes de nouvelle destination et de suppression**
+
+Ajouter ou supprimer une destination est une action sensible : elle change l'endroit où vos cartes peuvent être envoyées.
+Yuno recommande de restreindre qui peut gérer la liste d'autorisation, d'activer les notifications sur les modifications
+de la liste d'autorisation et d'examiner tout ajout ou toute suppression inattendu : ce sont les signaux d'alerte d'un
+compte de Dashboard compromis.
+</Note>

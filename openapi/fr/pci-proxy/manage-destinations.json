@@ -1,0 +1,548 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "pci-proxy-manage-destinations",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/pci-proxy/destinations": {
+      "get": {
+        "summary": "Lister les destinations",
+        "description": "Renvoie les destinations enregistrées dans la liste d'autorisation de votre compte. Seuls les hôtes de cette liste peuvent être atteints par le [forward proxy](/fr/reference/pci-proxy/invoke-forward-proxy) ; une requête vers tout autre hôte est rejetée avec `403 DESTINATION_NOT_ALLOWED`.",
+        "operationId": "listPciProxyDestinations",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Le `account_id` avec lequel une destination a été enregistrée. Transmettez-le pour voir les destinations limitées à ce compte, ainsi que vos destinations valables pour toute l'organisation (`account_id: null`). Si l'en-tête est omis, seules les destinations valables pour toute l'organisation sont renvoyées ; celles limitées à un compte ne sont pas incluses."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les destinations enregistrées pour votre compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "destinations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Destination"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "destinations": [
+                    {
+                      "id": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4",
+                      "hostname": "api.example-processor.com",
+                      "status": "ENABLED",
+                      "purpose": "Direct acquiring — Processor X",
+                      "created_at": "2026-07-09T13:05:36Z",
+                      "updated_at": "2026-07-09T13:05:36Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      },
+      "post": {
+        "summary": "Enregistrer une destination",
+        "description": "Ajoute un hôte à la liste d'autorisation de votre compte afin que le forward proxy puisse lui envoyer des données de carte. La correspondance porte sur le nom d'hôte exact, sans distinction de casse ; les sous-domaines et les caractères génériques ne sont pas sous-entendus. Un hôte nouvellement enregistré est utilisable en quelques minutes.",
+        "operationId": "registerPciProxyDestination",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationInput"
+              },
+              "example": {
+                "hostname": "api.example-processor.com",
+                "purpose": "Direct acquiring — Processor X"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "La destination a été enregistrée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                },
+                "example": {
+                  "id": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4",
+                  "account_id": null,
+                  "hostname": "api.example-processor.com",
+                  "status": "ENABLED",
+                  "purpose": "Direct acquiring — Processor X",
+                  "created_at": "2026-07-09T13:05:36Z",
+                  "updated_at": "2026-07-09T13:05:36Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Le corps de la requête n'a pas pu être analysé, ou le `account_id` n'est pas un compte valide pour votre organisation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "invalid body"
+                      ]
+                    }
+                  },
+                  "Invalid account id": {
+                    "value": {
+                      "code": "INVALID_ACCOUNT_ID",
+                      "messages": [
+                        "account_id is not a valid account"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "Le nom d'hôte est déjà enregistré dans votre liste d'autorisation (pour cette portée de compte).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Destination exists": {
+                    "value": {
+                      "code": "DESTINATION_EXISTS",
+                      "messages": [
+                        "destination already registered"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Le nom d'hôte n'est pas un nom d'hôte public simple (une URL, un hôte avec schéma, port ou chemin, une adresse IP, ou un caractère générique).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid hostname": {
+                    "value": {
+                      "code": "INVALID_HOSTNAME",
+                      "messages": [
+                        "hostname must be a bare public FQDN with no scheme, port, path, or wildcard"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}": {
+      "delete": {
+        "summary": "Supprimer une destination",
+        "description": "Supprime un hôte de la liste d'autorisation de votre compte. Cela prend effet immédiatement : la prochaine requête du proxy vers cet hôte est rejetée avec `403 DESTINATION_NOT_ALLOWED`.",
+        "operationId": "removePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le `id` (UUID) de la destination à supprimer, tel que renvoyé par [Lister les destinations](/fr/reference/pci-proxy/list-destinations).",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Obligatoire si la destination a été enregistrée avec un `account_id` : transmettez ce même `account_id`. Sans lui, une destination limitée à un compte est traitée comme introuvable."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "La destination a été supprimée. Pas de corps de réponse."
+          },
+          "400": {
+            "description": "Le paramètre de chemin `id` n'est pas un UUID valide.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid id": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "invalid id"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "Aucune destination avec ce `id` n'est enregistrée pour votre compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Not found": {
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "messages": [
+                        "destination not found"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}/enable": {
+      "post": {
+        "summary": "Activer une destination",
+        "description": "Réactive une destination désactivée. Seules les destinations `ENABLED` sont utilisées par le chemin de transmission.",
+        "operationId": "enablePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le `id` (UUID) de la destination à activer.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Obligatoire si la destination a été enregistrée avec un `account_id` : transmettez ce même `account_id`. Sans lui, une destination limitée à un compte est traitée comme introuvable."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La destination a été activée ; l'objet mis à jour est renvoyé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidId"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationNotFound"
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}/disable": {
+      "post": {
+        "summary": "Désactiver une destination",
+        "description": "Désactive une destination sans la supprimer : l'enregistrement et son historique d'audit sont conservés, mais le chemin de transmission la rejette avec `403 DESTINATION_NOT_ALLOWED` jusqu'à sa réactivation.",
+        "operationId": "disablePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le `id` (UUID) de la destination à désactiver.",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Obligatoire si la destination a été enregistrée avec un `account_id` : transmettez ce même `account_id`. Sans lui, une destination limitée à un compte est traitée comme introuvable."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La destination a été désactivée ; l'objet mis à jour est renvoyé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidId"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationNotFound"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Échec de l'authentification. Identifiants d'API manquants ou invalides.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Not authenticated": {
+                "value": {
+                  "code": "NOT_AUTHENTICATED",
+                  "messages": [
+                    "not authenticated"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "InvalidId": {
+        "description": "Le paramètre de chemin `id` n'est pas un UUID valide.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Invalid id": {
+                "value": {
+                  "code": "INVALID_REQUEST",
+                  "messages": [
+                    "invalid id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "DestinationNotFound": {
+        "description": "Aucune destination avec ce `id` n'est enregistrée pour votre portée.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Not found": {
+                "value": {
+                  "code": "NOT_FOUND",
+                  "messages": [
+                    "destination not found"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "DestinationInput": {
+        "type": "object",
+        "required": [
+          "hostname"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "description": "Le nom d'hôte public simple à autoriser, sans schéma, port ni chemin (par exemple `api.example-processor.com`). Comparé à l'identique, sans distinction de casse.",
+            "example": "api.example-processor.com"
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Un libellé facultatif, lisible par un humain, décrivant pourquoi cet hôte est autorisé. Affiché lorsque vous listez les destinations.",
+            "example": "Direct acquiring — Processor X"
+          },
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "Facultatif. Limite cette destination à un seul compte (un UUID). Omettez-le (ou envoyez `null`) pour autoriser l'hôte pour toute l'organisation.",
+            "example": null
+          }
+        }
+      },
+      "Destination": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Identifiant unique de la destination. Utilisez-le pour supprimer la destination.",
+            "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+          },
+          "account_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "Le compte auquel cette destination est limitée, ou `null` lorsqu'elle s'applique à toute l'organisation.",
+            "example": null
+          },
+          "hostname": {
+            "type": "string",
+            "description": "Le nom d'hôte enregistré.",
+            "example": "api.example-processor.com"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ENABLED",
+              "DISABLED"
+            ],
+            "description": "Indique si la destination est active. Seules les destinations ENABLED sont utilisées par le chemin de transmission.",
+            "example": "ENABLED"
+          },
+          "purpose": {
+            "type": "string",
+            "description": "Le libellé que vous avez fourni lors de l'enregistrement de la destination.",
+            "example": "Direct acquiring — Processor X"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Date d'enregistrement de la destination.",
+            "example": "2026-07-09T13:05:36Z"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Date de la dernière modification de la destination.",
+            "example": "2026-07-09T13:05:36Z"
+          }
+        }
+      },
+      "DestinationError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Code d'erreur lisible par une machine.",
+            "enum": [
+              "NOT_AUTHENTICATED",
+              "AuthenticationFail",
+              "INVALID_REQUEST",
+              "INVALID_HOSTNAME",
+              "INVALID_ACCOUNT_ID",
+              "DESTINATION_EXISTS",
+              "NOT_FOUND",
+              "INTERNAL_ERROR"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

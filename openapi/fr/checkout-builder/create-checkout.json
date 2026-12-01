@@ -1,0 +1,240 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "checkout-builder",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "publicApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PUBLIC-API-KEY",
+        "description": "Clé d'API publique du commerçant. Disponible dans le Dashboard Yuno → Settings → API Keys."
+      },
+      "privateSecretKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PRIVATE-SECRET-KEY",
+        "description": "Clé secrète privée du commerçant, associée à la clé publique. Ne l'intégrez jamais dans du code côté client."
+      },
+      "accountCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Account-Code",
+        "description": "UUID du compte commerçant concerné par la requête. Le tenant est déterminé uniquement à partir de cet en-tête."
+      }
+    },
+    "schemas": {
+      "CheckoutMutationResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Identifiant du checkout (UUID). Utilisez-le comme checkout_code dans les endpoints de récupération, de publication et de cycle de vie."
+          },
+          "name": {
+            "type": "string",
+            "description": "Nom du checkout."
+          },
+          "description": {
+            "type": "string",
+            "description": "Description du checkout."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "Indique si ce checkout est celui par défaut du compte. Un checkout nouvellement créé n'est jamais celui par défaut."
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Indique si le checkout est actif (il traite du trafic)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Horodatage de création (ISO-8601)."
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "publicApiKey": [],
+      "privateSecretKey": [],
+      "accountCode": []
+    }
+  ],
+  "paths": {
+    "/checkouts": {
+      "post": {
+        "summary": "Créer un checkout",
+        "description": "Crée un nouveau checkout personnalisé sous la forme d'un clone publié du checkout par défaut du compte : les moyens de paiement (y compris les remplacements d'icône et de nom, et les ensembles de conditions de champs obligatoires) sont copiés depuis le checkout par défaut ; les paramètres généraux et le style héritent de la base du compte jusqu'à la première publication du checkout. Le nouveau checkout naît avec le statut PUBLISHED et n'est jamais celui par défaut du compte. L'identifiant est exposé dans le champ `id` de premier niveau.",
+        "operationId": "create-checkout",
+        "parameters": [
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "description": "Clé client facultative, jusqu'à 64 caractères. Au mieux : renvoyer la même clé ne garantit pas la déduplication.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Nom du checkout. Obligatoire, non vide et unique par compte (un nom en double est rejeté avec une erreur 409)."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Description libre facultative."
+                  }
+                }
+              },
+              "examples": {
+                "Name only": {
+                  "value": {
+                    "name": "Promo Checkout"
+                  }
+                },
+                "Name and description": {
+                  "value": {
+                    "name": "Promo Checkout",
+                    "description": "Seasonal promo storefront"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Le checkout créé. Il naît PUBLISHED, comme clone du checkout par défaut du compte ; `is_default` vaut toujours false à la création. Utilisez `id` comme checkout_code dans les autres endpoints de Checkout Builder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutMutationResponse"
+                },
+                "examples": {
+                  "Created": {
+                    "value": {
+                      "id": "0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19",
+                      "name": "Promo Checkout",
+                      "description": "Seasonal promo storefront",
+                      "is_default": false,
+                      "is_active": true,
+                      "created_at": "2026-07-17T10:02:33.000Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`name` absent ou vide, ou corps JSON mal formé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Missing name": {
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "name is required"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Non authentifié, ou le compte ne figure pas dans la liste d'accès à la bêta.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Le compte n'a aucun checkout par défaut à cloner.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "No default checkout": {
+                    "value": {
+                      "code": "DEFAULT_CHECKOUT_NOT_FOUND",
+                      "messages": [
+                        "No default Custom Checkout found for account: 78163a7c-c63c-4fdd-b72b-d5f77093a927"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Un checkout portant le même nom existe déjà pour le compte.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,990 @@
+---
+title: "Changelog de l'API"
+description: "Dernières mises à jour et historique des versions de l'API de Yuno"
+---
+
+import { ChangelogBadge } from '/snippets/ChangelogBadge.jsx';
+
+## v2026-11
+*10 novembre 2026*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Approbations partielles sur les paiements par carte**  
+  Create Payment accepte un nouveau champ optionnel `payment_method.detail.card.partial_approval` (`false` par défaut) pour les achats et les autorisations par carte ; il est ignoré lors d'une vérification. Avec `true`, le paiement peut être approuvé pour un montant inférieur à `amount.value`. Un nouveau champ `amount.authorized` dans l'objet paiement, les réponses des opérations et les webhooks de paiement renvoie le montant approuvé par le prestataire, net de toute promotion Yuno et augmenté des autorisations incrémentales approuvées ; après une approbation partielle, le paiement conserve le statut d'une approbation complète, il est donc partiellement approuvé lorsque `amount.authorized` est inférieur à `amount.value` moins `discount_amount` (lorsqu'il n'y a pas de promotion, inférieur à `amount.value`). Pour un paiement partiellement approuvé, une capture sans `amount` capture `amount.authorized`, une capture supérieure est rejetée avec `400 INVALID_PARAMETERS`, et les remboursements sont limités à ce montant. Les paiements envoyés sans ce champ, ou traités par un prestataire qui ne prend pas en charge les approbations partielles, se comportent exactement comme avant.
+  *Voir aussi: [L'objet paiement](/fr/reference/payments/the-payment-object), [Create Payment](/fr/reference/payments/create-payment), [Capture Authorization](/fr/reference/payments/capture-authorization)*
+
+*5 novembre 2026*
+
+**Paiements**
+
+- <ChangelogBadge type="changed" /> **Numéro de téléphone du payeur masqué pour certains prestataires et pays**  
+  Lorsque le masquage est activé pour un prestataire et un pays (en raison de règles locales de protection des données), `customer_payer.phone.number` dans la réponse de paiement peut être renvoyé masqué, avec uniquement les quatre derniers chiffres visibles (par exemple, `*****3456`). Partout ailleurs, le numéro complet est renvoyé comme avant. Une valeur masquée n'est pas un numéro de téléphone valide : ne la renvoyez pas dans des requêtes ultérieures (remboursements, annulations ou nouveaux paiements).
+  *Voir aussi: [L'objet paiement](/fr/reference/payments/the-payment-object), [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id-v2)*
+
+## v2026-10
+*19 octobre 2026*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Conditions de routage de devise avec NOT_EQUAL, ONE_OF et NOT_ONE_OF**  
+  Les conditions de routage acceptent `CURRENCY` avec `EQUAL`, `NOT_EQUAL`, `ONE_OF` ou `NOT_ONE_OF` et les devises dans `values` (code ISO 4217 en majuscules, sans champ `currency`), de sorte qu'un routage peut cibler « la devise n'est pas USD » ou « la devise est EUR ou GBP » via l'API. Retrieve a Routing et List Routings renvoient `NOT_EQUAL`, `ONE_OF` et `NOT_ONE_OF` tels qu'envoyés ; `CURRENCY` avec `EQUAL` est renvoyé sous la forme de la condition `AMOUNT` limitée à la devise. Les conditions de devise créées dans le dashboard sans montant peuvent désormais être mises à jour via l'API.
+  *Voir aussi: [Conditions de routage](/fr/reference/organizations/routing/routing-conditions)*
+
+- <ChangelogBadge type="fixed" /> **Groupes de Merchant Advice Code renvoyés sous la forme `DECLINE_GROUP` dans l'API de routage**  
+  Update a Routing et Create a Routing acceptent une sortie `DECLINE_GROUP` qui référence un groupe de Merchant Advice Code, soit la forme enregistrée par le dashboard et renvoyée par Retrieve a Routing. Un cycle de récupération puis de mise à jour de ces routages n'échoue donc plus avec `400 INVALID_ROUTE_CONFIGURATION`. Le statut est conservé tel qu'envoyé, et `DECLINE_GROUP` et `MAC_CODE_GROUP` associent les refus de manière différente. `retry: true` sur une telle entrée n'est accepté que lorsque le routage enregistré réessaie déjà ce groupe.
+  *Voir aussi: [Structure de la ressource de routage](/fr/reference/organizations/routing/routing-resource-shape#outcome-groups)*
+
+- <ChangelogBadge type="added" /> **Nonce du prestataire sur les paiements directs par wallet**  
+  `POST /v1/payments` accepte un nouveau champ optionnel `payment_method.detail.wallet.provider_payment_token` dans le workflow `DIRECT` : un nonce à usage unique issu du SDK client du prestataire, tel qu'un nonce PayPal Braintree. Yuno le transmet à la connexion du prestataire et ne le stocke pas. Combiné avec `vault_on_success`, le paiement renvoie un `vaulted_token`, et les réponses de création et de Retrieve Payment renvoient l'identifiant enregistré du prestataire dans `payment_method.payment_method_detail.wallet.provider_token` (également dans Retrieve Payment Method sous `provider.token`). `wallet.provider_token` est renvoyé pour les paiements `PAYPAL_BRAINTREE` lorsque Braintree a enregistré le compte, et omis dans les autres cas. Le champ est rejeté avec `400 INVALID_REQUEST` sur les autres workflows, lorsqu'il est vide, ou lorsqu'il est combiné avec un autre jeton de wallet ou de moyen de paiement. Les requêtes sans ce champ se comportent exactement comme avant.
+  *Voir aussi: [PayPal & Venmo](/fr/docs/wallets/paypal#direct-integration-with-a-braintree-nonce), [Create Payment](/fr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Groupes de résultats, nouvelles tentatives et étapes d'action dans l'API de routage**  
+  Les sorties de routage acceptent `MAC_CODE_GROUP` et `SUCCEEDED_GROUP` en plus de `DECLINE_GROUP`, référencent les groupes du compte par `group_id` et portent `retry` pour tenter une fois de plus le même prestataire avant le repli. Les étapes acceptent `action` avec `CAPTURE` (avec `action_delay`) et `HOLD_FOR_REVIEW` après une sortie `APPROVED` ou `SUCCEEDED_GROUP`, en plus de `CANCEL`. Deux endpoints en lecture seule, `GET /v1/routing/decline-groups` et `GET /v1/routing/succeeded-groups`, listent les groupes d'un compte. Retrieve a Routing renvoie `retry`, `group_id`, `group_name`, `action` et `action_delay`, de sorte qu'un cycle de récupération puis de mise à jour conserve le routage tel qu'il est configuré dans le dashboard.
+  *Voir aussi: [Structure de la ressource de routage](/fr/reference/organizations/routing/routing-resource-shape), [List Decline Groups](/fr/reference/organizations/routing/list-decline-groups), [List Succeeded Groups](/fr/reference/organizations/routing/list-succeeded-groups)*
+
+- <ChangelogBadge type="added" /> **Étapes de fraude, 3DS et de routage intelligent dans l'API de routage**  
+  Une étape de prestataire indique désormais son `provider_type` ; les étapes de fraude portent leur configuration (`fraud` : règles, listes de blocage, listes d'autorisation, listes de révision, préréglage, `report_only`) et le résultat `PENDING`, sur lequel les étapes de fraude, de 3DS et d'authentification peuvent se brancher ; `REVERT` est une action de fin après un contrôle antifraude post-paiement ; et une étape de routage intelligent (`provider_id: "SMART_ROUTING"` avec `smart_routing`) peut être créée, mise à jour et lue sur les routages de cartes. Avec les entrées précédentes, un routage créé dans le dashboard peut être lu et réécrit via l'API sans perte.
+  *Voir aussi: [Structure de la ressource de routage](/fr/reference/organizations/routing/routing-resource-shape)*
+
+- <ChangelogBadge type="added" /> **Jeton réseau et exemptions 3DS par étape de routage**  
+  Les étapes de prestataire d'un routage acceptent `network_token_on` sur les prestataires de paiement d'un routage `CARD` et `three_d_secure_exemptions` sur les prestataires 3DS, soit les paramètres par étape que le dashboard enregistre déjà. Retrieve a Routing les renvoie avec les champs en lecture seule `timeout` et `network_token_enable` de chaque étape de prestataire. Lors d'une mise à jour, une étape envoyée sans l'un de ces champs conserve la valeur enregistrée ; `network_token_on: false` et `three_d_secure_exemptions: []` l'effacent.
+  *Voir aussi: [Structure de la ressource de routage](/fr/reference/organizations/routing/routing-resource-shape), [SCA Exemptions](/fr/docs/payment-features/sca-exemptions)*
+
+- <ChangelogBadge type="added" /> **Plannings, limites de volume, champs supplémentaires et conditions limitées à la devise dans le routage**  
+  Les conditions de routage prennent en charge `TIME_PERIOD` (plage de dates avec récurrence, jours de la semaine et plage horaire), `VOLUME_PAYMENTS_LIMIT` (limite du nombre ou du volume de paiements par jour, par mois ou par trimestre, avec `limit_by` et `payments_count`) et `ADDITIONAL_FIELD` (champs client, adresse, commande, compagnie aérienne et carte par `key`). Une condition `AMOUNT` avec `currency` et une liste `values` vide correspond à tout montant dans cette devise. Les champs de planning et de limite sont renvoyés lors de la récupération et conservés lors de la mise à jour.
+  *Voir aussi: [Conditions de routage](/fr/reference/organizations/routing/routing-conditions)*
+
+- <ChangelogBadge type="added" /> **Recommendation ID sur les transactions déclarées**  
+  `POST /v1/reporting/transactions` accepte un nouveau champ optionnel `recommendation_id` sur chaque événement : la valeur renvoyée par `POST /v1/routing/recommendations` pour ce paiement, sous forme d'UUID v4 en minuscules. Yuno la stocke pour attribuer le résultat déclaré à cette recommandation ; elle n'est pas validée par rapport aux recommandations existantes. Les événements sans ce champ se comportent exactement comme avant ; toute autre valeur est rejetée pour l'événement concerné avec `INVALID_EVENT` et le message « The field 'recommendation_id' must be a UUID. ».
+  *Voir aussi: [Report Off-Yuno Transactions](/fr/reference/reporting/report-transactions)*
+
+## v2026-09
+*14 septembre 2026*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Initiation CIT/MIT sur les transactions déclarées**  
+  `POST /v1/reporting/transactions` accepte un nouveau champ optionnel `initiation` sur chaque événement : `CIT` (initiée par le titulaire de la carte) ou `MIT` (initiée par le commerçant). Yuno l'enregistre sur le paiement déclaré et l'utilise pour établir des statistiques par type d'initiation. Les événements sans ce champ se comportent exactement comme avant ; toute autre valeur est rejetée pour l'événement concerné avec `INVALID_EVENT` et le message « The field 'initiation' must be CIT or MIT. ».
+  *Voir aussi: [Report Off-Yuno Transactions](/fr/reference/reporting/report-transactions)*
+
+- <ChangelogBadge type="changed" /> **Recommandations de routage par type d'initiation**  
+  `POST /v1/routing/recommendations` classe désormais les candidats sur le segment de même type d'initiation lorsque `payment.initiation` correspond à l'historique déclaré : à chaque niveau, il essaie d'abord l'historique propre à l'initiation, puis se rabat sur l'ensemble du niveau. Une requête sans `payment.initiation` renvoie donc le même classement qu'avant.
+  *Voir aussi: [Get a Routing Recommendation](/fr/reference/organizations/routing/get-routing-recommendations)*
+
+## v2026-08
+*31 août 2026*
+
+**Sécurité**
+
+- <ChangelogBadge type="added" /> **Mode cryptogramme seul pour l'API Network Token Cryptogram**  
+  Un nouveau champ optionnel `include_network_token` (`true` par défaut) est disponible sur `POST /v1/network-tokens/cryptograms`. Avec `false`, la réponse omet `network_token.number` (DPAN) et `network_token.token_data` tout en conservant les métadonnées qui ne sont pas équivalentes à un PAN. Les commerçants sans certification PCI peuvent ainsi effectuer des paiements par jeton réseau en associant le cryptogramme au PCI Proxy, qui résout le DPAN au moment de la transmission.
+  *Voir aussi: [Generate Network Token Cryptogram](/fr/reference/network-tokens/generate-network-token-cryptogram)*
+
+- <ChangelogBadge type="changed" /> **Erreur explicite pour les organisations non PCI qui demandent le jeton réseau**  
+  Sur `POST /v1/network-tokens/cryptograms`, une organisation sans certification PCI qui demande le jeton réseau complet (`include_network_token` à `true` ou omis) reçoit désormais `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED` avec des indications pour utiliser le mode cryptogramme seul, au lieu de l'erreur générique `PCI_MERCHANT_REQUIRED`.
+  *Voir aussi: [Generate Network Token Cryptogram](/fr/reference/network-tokens/generate-network-token-cryptogram)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **BIN de carte sur les transactions déclarées**  
+  `POST /v1/reporting/transactions` accepte un nouveau champ optionnel `payment_method_details.card.bin` sur les événements `CARD` : le BIN de la carte, composé d'exactement 6 ou 8 chiffres. Yuno l'enregistre sur le paiement déclaré et l'utilise pour établir des statistiques par BIN. Les événements sans ce champ se comportent exactement comme avant ; une valeur qui ne compte pas 6 ou 8 chiffres est rejetée pour l'événement concerné avec `INVALID_EVENT`.
+  *Voir aussi: [Report Off-Yuno Transactions](/fr/reference/reporting/report-transactions)*
+
+- <ChangelogBadge type="changed" /> **Recommandations de routage par BIN**  
+  `POST /v1/routing/recommendations` classe désormais les candidats sur le segment du BIN lorsque `payment.payment_method.details.card.bin` correspond à l'historique déclaré (BIN à 8 chiffres d'abord, puis à 6 chiffres), et se rabat sinon sur les segments du pays et du moyen de paiement. Un BIN sans historique renvoie donc le même classement qu'avant.
+  *Voir aussi: [Get a Routing Recommendation](/fr/reference/organizations/routing/get-routing-recommendations)*
+
+## v2026-07
+*11 juillet 2026*
+
+**Sécurité**
+
+- <ChangelogBadge type="added" /> **PCI Proxy**  
+  Vous pouvez désormais envoyer des données de carte stockées à n'importe quelle API tierce via l'environnement PCI DSS Niveau 1 de Yuno, grâce au nouvel endpoint `/v1/pci-proxy/forward`, sans faire entrer vos systèmes dans le périmètre PCI.
+  *Voir aussi: [Présentation de PCI Proxy](/fr/docs/security-and-compliance/pci-proxy/overview)*
+
+## v2025-06
+*30 juin 2025*
+
+- <ChangelogBadge type="changed" /> **Prénom et nom facultatifs pour les clients**  
+  Les champs `first_name` et `last_name` sont désormais facultatifs lors de la création d'un client via l'API. Si un prestataire de paiement les exige, le formulaire du SDK les demandera à l'utilisateur. Si vous n'utilisez pas le SDK Yuno, assurez-vous que ces champs sont fournis lors de la création du paiement lorsque le prestataire les exige.
+  *Voir aussi: [Référence Create customer](/fr/reference/customers/create-customer)*
+
+**Sécurité**
+
+- <ChangelogBadge type="added" /> **Prise en charge des exemptions SCA 3DS**  
+  Un nouveau champ optionnel `strong_customer_authentication_exemptions` est désormais disponible sous `payment_method.detail.card.three_d_secure`. Yuno propage également les recommandations d'exemption de votre prestataire de lutte contre la fraude sur toute la route du paiement jusqu'à la passerelle 3DS, et le type d'exemption apparaît dans la réponse de paiement, l'API GET et les webhooks.
+  *Voir aussi: [Guide des exemptions SCA](/fr/docs/payment-features/sca-exemptions)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champ du type de trajet aérien**  
+  Un nouveau champ enum `type` a été ajouté dans `additional_data.airline` pour préciser le type de trajet : `ONE_WAY`, `ROUNDTRIP` ou `MULTIPLE_DESTINATIONS`. Aucune modification de l'intégration n'est nécessaire si vous n'utilisez pas les données aériennes.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Champs d'ordre des segments aériens**  
+  Deux nouveaux champs entiers, `order` et `route_order`, ont été ajoutés dans `additional_data.airline.legs` pour décrire respectivement l'ordre des segments au sein d'un itinéraire et entre itinéraires. Aucune modification de l'intégration n'est nécessaire si vous n'utilisez pas les données de segments aériens.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Structure des données de transport**  
+  Un nouveau tableau `transportations` d'objets est disponible dans `additional_data` pour les réservations de voyage hors transport aérien, comme le bus, le train, le bateau, le tramway et la voiture. Chaque entrée prend en charge les sous-objets legs, passengers et tickets avec les détails de départ et d'arrivée.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+## v2025-05
+*31 mai 2025*
+
+**Sécurité**
+
+- <ChangelogBadge type="changed" /> **Jetons réseau pour les cartes enregistrées**  
+  Lorsque la fonctionnalité de jetons réseau est activée, Yuno génère désormais des jetons réseau pour toutes les cartes inscrites et stockées dans le Vault. Les cartes à usage unique sont exclues. Cela est conforme aux normes de tokenisation réseau de Visa et Mastercard et améliore la sécurité et la fiabilité des paiements récurrents.
+  *Voir aussi: [Guide des jetons réseau](/fr/docs/security-and-compliance/network-tokens)*
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Contrôle de la date de facturation des abonnements**  
+  Une nouvelle structure `billing_date` est disponible lors de la création d'un abonnement. Elle vous permet de définir le moment de la facturation avec `PREPAID`, `POSTDATE` ou un `DAY` précis du mois. Ce champ est mutuellement exclusif avec l'objet `frequency`.
+  *Voir aussi: [Guide des abonnements](/fr/docs/payment-features/subscriptions)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champ de date d'expiration du moyen de paiement**  
+  Un nouveau champ d'horodatage `expirates_at` est désormais renvoyé dans `payment_method_detail.wallet` pour les moyens de paiement asynchrones qui le prennent en charge. La disponibilité dépend de la prise en charge par le prestataire.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+<Accordion title="expirates_at dans la réponse wallet">
+
+```json
+"payment_method": {
+  "type": "NU_PAY",
+  "payment_method_detail": {
+    "wallet": {
+      "expirates_at": "2025-05-14T15:06:48.383418Z"
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Géolocalisation du client dans les paiements**  
+  Un nouvel objet `geolocation` avec les champs `latitude` et `longitude` est désormais disponible dans `customer_payer` lors de la création d'un paiement.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+<Accordion title="geolocation dans customer_payer">
+
+```json
+"customer_payer": {
+  "id": "b080db73-b12d-4710-a604-d659bce26f01",
+  "geolocation": {
+    "latitude": "-34.4720",
+    "longitude": "-58.5300"
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Annulation des paiements APM PENDING**  
+  Vous pouvez désormais annuler un paiement `PENDING` créé avec un moyen de paiement alternatif (APM) via l'endpoint d'annulation. Auparavant, cette possibilité était réservée aux transactions par carte. La disponibilité dépend de la prise en charge par le prestataire.
+  *Voir aussi: [Référence Cancel payment](/fr/reference/payments/cancel-payment)*
+
+**Webhooks**
+
+- <ChangelogBadge type="added" /> **Prise en charge de l'URL de webhook des abonnements**  
+  Vous pouvez désormais définir un `webhook_url` dans la section Developers du dashboard pour recevoir les événements du cycle de vie des abonnements. Chaque type d'événement produit un payload de webhook distinct.
+  *Voir aussi: [Documentation des webhooks](/fr/docs/webhooks/configure-webhooks)*
+
+## v2025-04
+*30 avril 2025*
+
+**Sécurité**
+
+- <ChangelogBadge type="changed" /> **Suppression du service de configuration 3DS**  
+  L'appel distinct au service de configuration pour l'implémentation directe du 3DS n'est plus nécessaire. La collecte des données et la configuration sont désormais gérées automatiquement lors de la création du paiement, ce qui simplifie le flux d'intégration.
+  *Voir aussi: [Guide 3D Secure](/fr/docs/security-and-compliance/3d-secure)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champs étendus des segments aériens**  
+  De nouveaux champs ont été ajoutés dans `additional_data.airline.legs` : `arrival_airport_country`, `arrival_airport_city`, `departure_airport_country` et `departure_airport_city`. De plus, `booking_system_code` et `booking_system_name` sont désormais disponibles dans `airline.tickets[].issue`. Aucune modification de l'intégration n'est nécessaire si vous n'utilisez pas les données aériennes.
+  *Voir aussi: [Référence Create payment](/fr/reference/payments/create-payment)*
+
+<Accordion title="Segments aériens avec de nouveaux champs">
+
+```json
+"additional_data": {
+  "airline": {
+    "legs": [
+      {
+        "arrival_airport": "AMS",
+        "arrival_airport_country": "AR",
+        "arrival_airport_city": "BUE",
+        "departure_airport": "EZE",
+        "departure_airport_country": "AR",
+        "departure_airport_city": "BUE"
+      }
+    ],
+    "tickets": [
+      {
+        "issue": {
+          "booking_system_code": "TT01",
+          "booking_system_name": "booking system"
+        }
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+## v2025-03
+*31 mars 2025*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Tableau des remises dans les données de commande**  
+  Un nouveau tableau `discounts` d'objets est disponible dans `additional_data.order`. Chaque remise prend en charge les champs `id`, `name` et `unit_amount`.
+  *Voir aussi: [Guide des détails du montant du paiement](/fr/docs/payment-features/payment-amount-details#discounts)*
+
+<Accordion title="discounts dans additional_data.order">
+
+```json
+"additional_data": {
+  "order": {
+    "discounts": [
+      {
+        "id": "XYZ",
+        "name": "Offer",
+        "unit_amount": "100"
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Indicateur Monitors dans les règles de routage**  
+  Un nouveau champ booléen `monitors` a été ajouté dans l'objet `routing_rules` de la réponse de paiement. Il indique si une transaction a été traitée via la fonctionnalité Monitors. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="monitors dans la réponse routing_rules">
+
+```json
+"routing_rules": {
+  "smart_routing": false,
+  "monitors": true,
+  "condition": {
+    "id": 133892,
+    "name": null,
+    "description": null
+  }
+}
+```
+
+</Accordion>
+
+**Remboursements**
+
+- <ChangelogBadge type="added" /> **Informations client dans les demandes de remboursement**  
+  Un nouvel objet `customer_payer` est désormais accepté dans les demandes de remboursement, ce qui vous permet de transmettre des données client supplémentaires (par exemple, `document`) aux prestataires qui les exigent.
+  *Voir aussi: [Référence Refund payment](/fr/reference/payments/refund-payment)*
+
+<Accordion title="customer_payer dans la demande de remboursement">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "customer_payer": {
+    "document": {
+      "document_type": "DNI",
+      "document_number": "38919283"
+    }
+  }
+}
+```
+
+</Accordion>
+
+## v2025-02
+*28 février 2025*
+
+**Webhooks**
+
+- <ChangelogBadge type="added" /> **Authentification OAuth2 pour les webhooks**  
+  Les webhooks prennent désormais en charge l'authentification OAuth2. Configurez `authentication_url`, `client_secret_key`, `client_id` et `grant_type` dans la section Developers/Webhooks du dashboard afin que Yuno puisse obtenir des jetons pour une livraison sécurisée des webhooks.
+  *Voir aussi: [Guide de configuration des webhooks](/fr/docs/webhooks/configure-webhooks)*
+
+- <ChangelogBadge type="added" /> **URL dédiée pour les webhooks de rétrofacturation**  
+  Vous pouvez désormais configurer une URL de webhook dédiée aux événements de rétrofacturation. Auparavant, les rétrofacturations étaient regroupées avec le déclencheur Purchase. Mettez à jour la configuration de vos webhooks dans le dashboard pour utiliser la nouvelle URL dédiée aux rétrofacturations.
+  *Voir aussi: [Guide de configuration des webhooks](/fr/docs/webhooks/configure-webhooks)*
+
+## v2025-01
+*31 janvier 2025*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Données de billets dans les commandes de paiement**  
+  Un nouveau tableau `tickets` d'objets est disponible dans `additional_data.order`, avec des champs tels que `id`, `name`, `description`, `type`, `amount` et un objet `event` imbriqué contenant les détails de l'adresse.
+  *Voir aussi: [Référence de l'API de paiement](/fr/reference/payments/status-and-response-codes/payment)*
+
+<Accordion title="tickets dans additional_data.order">
+
+```json
+"additional_data": {
+  "order": {
+    "tickets": [
+      {
+        "id": "XYZ",
+        "name": "Music",
+        "type": "VIRTUAL",
+        "amount": {
+          "currency": "COP",
+          "value": 5000
+        },
+        "event": {
+          "id": "ADMKASLMD",
+          "name": "Music festival",
+          "type": "FESTIVAL",
+          "date": "1990-02-28"
+        }
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Validation du paiement initial des abonnements**  
+  Un nouveau champ booléen `initial_payment_validation` est disponible lors de la création d'un abonnement. Définissez-le sur `true` pour ne poursuivre l'abonnement qu'après un premier paiement réussi, ou sur `false` pour le poursuivre quel que soit le résultat du premier paiement.
+  *Voir aussi: [Référence Create subscription](/fr/reference/subscriptions/create-subscription)*
+
+<Accordion title="initial_payment_validation dans l'abonnement">
+
+```json
+{
+  "initial_payment_validation": true
+}
+```
+
+</Accordion>
+
+## v2024-12
+*31 décembre 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Sélection du type de carte pour les jetons enregistrés**  
+  Lorsque vous utilisez un jeton enregistré pour un paiement, vous pouvez désormais indiquer `card_data.type` avec `CREDIT` ou `DEBIT` dans `payment_method.detail.card`. Utile pour des marchés comme le Brésil, où la même carte peut servir aux deux types de transaction.
+  *Voir aussi: [Référence de l'API de paiement](/fr/reference/payments/create-payment)*
+
+<Accordion title="Indiquer DEBIT ou CREDIT pour un jeton enregistré">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "e2961d37-9898-4bac-8408-cc9f02c11cc2",
+  "detail": {
+    "card": {
+      "card_data": {
+        "type": "DEBIT"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Détails des transactions de financement de compte**  
+  Un nouvel objet `account_funding` est disponible dans `additional_data`, avec les sous-objets `sender` et `beneficiary` contenant le nom, l'e-mail et les champs de document requis pour les Account Funding Transactions (AFT).
+  *Voir aussi: [Guide AFT](/fr/docs/payment-features/account-funding-transactions-afts)*
+
+<Accordion title="account_funding dans additional_data">
+
+```json
+"additional_data": {
+  "account_funding": {
+    "sender": {
+      "first_name": "John",
+      "last_name": "Doe",
+      "email": "john.doe@mail.com"
+    },
+    "beneficiary": {
+      "first_name": "Chris",
+      "last_name": "Martin",
+      "document": {
+        "document_number": "38192019",
+        "document_type": "CC"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Identifiant de transaction réseau pour les identifiants stockés**  
+  Un nouveau champ `network_transaction_id` est désormais disponible dans `payment_method.detail.card.stored_credentials`. Il est recommandé pour les paiements d'abonnement avec des cartes inscrites afin d'assurer la traçabilité sur tout le cycle de vie du paiement.
+  *Voir aussi: [Guide des identifiants stockés](/fr/docs/payment-features/stored-credentials)*
+
+<Accordion title="network_transaction_id dans stored_credentials">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "eb8caa17-6407-457b-960e-125d8d7a90c1",
+  "detail": {
+    "card": {
+      "stored_credentials": {
+        "reason": "CARD_ON_FILE",
+        "usage": "USED",
+        "network_transaction_id": "583103536844189"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Indicateur de routage intelligent dans la réponse de paiement**  
+  Un nouveau champ booléen `smart_routing` a été ajouté dans l'objet `routing_rules` de la réponse de paiement. Il indique si la transaction a été traitée via la fonctionnalité de routage intelligent. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'API de paiement](/fr/reference/payments/create-payment)*
+
+<Accordion title="smart_routing dans la réponse routing_rules">
+
+```json
+"routing_rules": {
+  "smart_routing": false,
+  "condition": {
+    "id": 133892,
+    "name": null,
+    "description": null
+  }
+}
+```
+
+</Accordion>
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Période d'essai pour les abonnements**  
+  Un nouvel objet `trial_period` est disponible lors de la création d'un abonnement. Définissez `billing_cycles` et un `amount` réduit pour proposer des périodes d'essai partielles ou complètes (gratuites) avant le début de la facturation complète.
+  *Voir aussi: [Référence Create subscription](/fr/reference/subscriptions/create-subscription)*
+
+<Accordion title="trial_period dans la demande d'abonnement">
+
+```json
+"trial_period": {
+  "billing_cycles": "1",
+  "amount": {
+    "currency": "COP",
+    "value": 2500
+  }
+}
+```
+
+</Accordion>
+
+## v2024-11
+*30 novembre 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champs d'expiration de la carte dans la réponse de transaction**  
+  Deux nouveaux champs, `expiration_month` et `expiration_year`, sont désormais renvoyés dans `transactions.card_data` dans la réponse de paiement. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="expiration_month et expiration_year dans card_data">
+
+```json
+"card_data": {
+  "holder_name": "Paco",
+  "iin": "48710499",
+  "brand": "VISA",
+  "fingerprint": "71000db4-f8e7-4ea0-a2cc-9d9ebb76a955",
+  "expiration_month": 3,
+  "expiration_year": 30
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Bénéficiaires pour les paiements fractionnés de marketplace**  
+  Une nouvelle API Recipients vous permet d'enregistrer des bénéficiaires avec plusieurs correspondances de prestataires avant d'envoyer des paiements fractionnés. Utilisez `recipient_id` dans le tableau `split_marketplace` à la place des identifiants propres à chaque prestataire lorsque plusieurs prestataires sont impliqués.
+  *Voir aussi: [Guide des paiements fractionnés de marketplace](/fr/docs/payment-features/split-payments-marketplace)*
+
+<Accordion title="Utiliser recipient_id dans split_marketplace">
+
+```json
+"split_marketplace": [
+  {
+    "amount": { "currency": "BRL", "value": 500 },
+    "recipient_id": "09d8bad7-4efe-47e2-b9ee-f4028460bab1",
+    "type": "PURCHASE"
+  },
+  {
+    "amount": { "currency": "BRL", "value": 500 },
+    "recipient_id": "d94e02c1-cc47-4e60-a20a-2b17fe58992d",
+    "type": "PURCHASE"
+  }
+]
+```
+
+</Accordion>
+
+**Remboursements**
+
+- <ChangelogBadge type="added" /> **Prise en charge des reçus pour les transactions de remboursement**  
+  Les demandes de remboursement acceptent désormais un booléen `response_additional_data.receipt` et un champ optionnel `receipt_language`. Lorsqu'il est défini, une URL de reçu est renvoyée dans `payment.transaction.receipt_url` une fois le remboursement traité.
+  *Voir aussi: [Référence Refund payment](/fr/reference/payments/refund-payment)*
+
+<Accordion title="Demander un reçu lors d'un remboursement">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "response_additional_data": {
+    "receipt": true,
+    "receipt_language": "ES"
+  }
+}
+```
+
+</Accordion>
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Données d'articles pour les abonnements**  
+  Un nouveau tableau `additional_data.order.items` est désormais disponible lors de la création d'un abonnement, ce qui vous permet de transmettre aux prestataires des détails au niveau des articles (category, id, name, quantity, unit_amount).
+  *Voir aussi: [Référence Create subscription](/fr/reference/subscriptions/create-subscription)*
+
+<Accordion title="items dans additional_data de l'abonnement">
+
+```json
+"additional_data": {
+  "order": {
+    "items": [
+      {
+        "category": "art",
+        "id": "AA01",
+        "name": "Test item",
+        "quantity": 1,
+        "unit_amount": 10
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **Payouts vers des jetons enregistrés**  
+  L'API Payouts permet désormais d'envoyer des payouts directement vers des cartes de crédit ou de débit inscrites, à l'aide d'un `vaulted_token` dans `withdrawal_method`. Prise en charge par le prestataire requise.
+  *Voir aussi: [Référence Create payout](/fr/reference/payouts/create-payout)*
+
+<Accordion title="Payout vers une carte inscrite">
+
+```json
+"withdrawal_method": {
+  "type": "CARD",
+  "provider_id": "UNLIMINT",
+  "vaulted_token": "your-vaulted-token"
+}
+```
+
+</Accordion>
+
+## v2024-10
+*31 octobre 2024*
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Schéma de nouvelles tentatives intelligent pour les abonnements**  
+  Les transactions d'abonnement refusées prennent désormais en charge les Smart Retries, qui utilisent le machine learning pour déterminer le moment optimal des nouvelles tentatives. Le calendrier de nouvelles tentatives comprend sept tentatives sur 96 heures. Configurez-le depuis le dashboard Subscriptions.
+  *Voir aussi: [Guide des nouvelles tentatives de transaction](/fr/docs/payment-features/transaction-retries)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champ du type de moyen de paiement parent**  
+  Un nouveau champ `parent_payment_method_type` est renvoyé dans `transactions.payment_method` et indique le prestataire de wallet (`APPLE_PAY`, `GOOGLE_PAY` ou `CLICK_TO_PAY`) utilisé dans une intégration directe de wallet. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="parent_payment_method_type dans la transaction">
+
+```json
+"transactions": {
+  "payment_method": {
+    "vaulted_token": "29b44e45-57fe-41b0-81c8-586deeb699b2",
+    "type": "CARD",
+    "parent_payment_method_type": "CLICK_TO_PAY"
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Identifiant de connexion dans les données de transaction**  
+  Un nouveau champ `connection_data.id` est renvoyé dans chaque objet de transaction et fournit l'identifiant unique de la connexion de paiement utilisée pour traiter la transaction. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="connection_data.id dans la transaction">
+
+```json
+"connection_data": {
+  "id": "88292fd3-bf5b-4b23-bb95-7186ba4e7f88"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Prise en charge des reçus pour les transactions d'annulation**  
+  Les demandes d'annulation acceptent désormais un booléen `response_additional_data.receipt`. Lorsqu'il est défini, une URL de reçu est renvoyée dans `payment.transaction.receipt_url` une fois l'annulation traitée.
+  *Voir aussi: [Référence Cancel payment](/fr/reference/payments/cancel-payment)*
+
+<Accordion title="Demander un reçu lors d'une annulation">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "response_additional_data": {
+    "receipt": true
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Objet d'expédition dans la demande de paiement**  
+  Un nouvel objet `shipping` est disponible lors de la création d'un paiement, avec les champs `type`, `description`, `carrier` et `deliver_at` pour préciser les détails de l'expédition.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="shipping dans la demande de paiement">
+
+```json
+"shipping": {
+  "type": "STANDARD",
+  "description": "Test shipment",
+  "carrier": "UPS",
+  "deliver_at": "2024-09-17T20:43:54.786342Z"
+}
+```
+
+</Accordion>
+
+## v2024-09
+*30 septembre 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Flux d'inscription par lien de paiement**  
+  Les liens de paiement prennent désormais en charge l'inscription de carte après un paiement réussi. Définissez `one_time_use=true` et `vault_on_success=true` lors de la création d'un lien de paiement pour générer un nouveau `vaulted_token` pour le client une fois le paiement réussi.
+  *Voir aussi: [Guide d'inscription de cartes avec des liens de paiement](/fr/docs/payment-features/enrollment/enroll-cards-with-payment-link)*
+
+- <ChangelogBadge type="added" /> **Paiements fractionnés de marketplace**  
+  Un nouveau tableau `split_marketplace` est désormais disponible dans la demande de paiement. Il permet aux commerçants de répartir un paiement entre plusieurs bénéficiaires avec des montants, des types (`PURCHASE`, `COMMISSION`) et des paramètres de responsabilité configurables. Prise en charge par le prestataire requise.
+  *Voir aussi: [Guide des paiements fractionnés de marketplace](/fr/docs/payment-features/split-payments-marketplace)*
+
+<Accordion title="split_marketplace dans la demande de paiement">
+
+```json
+"split_marketplace": [
+  {
+    "provider_recipient_id": "recipient_123",
+    "type": "PURCHASE",
+    "amount": { "value": 7500, "currency": "COP" },
+    "liability": {
+      "processing_fee": "MERCHANT",
+      "chargebacks": false
+    }
+  },
+  {
+    "provider_recipient_id": "recipient_456",
+    "type": "COMMISSION",
+    "amount": { "percentage": 30, "currency": "COP" },
+    "liability": {
+      "processing_fee": "RECIPIENT",
+      "chargebacks": true
+    }
+  }
+]
+```
+
+</Accordion>
+
+## v2024-08
+*31 août 2024*
+
+**Abonnements**
+
+- <ChangelogBadge type="added" /> **Champ d'identifiant de l'accord d'abonnement**  
+  Un nouveau champ `subscription_agreement_id` est disponible dans `payment_method.detail.card.stored_credentials`. Certains marchés et processeurs (par exemple, le Mexique) l'exigent pour inclure l'identifiant de l'accord avec le client dans les paiements liés aux abonnements.
+  *Voir aussi: [Guide des identifiants stockés](/fr/docs/payment-features/stored-credentials#subscription-agreement)*
+
+<Accordion title="subscription_agreement_id dans stored_credentials">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "eb8caa17-6407-457b-960e-125d8d7a90c1",
+  "detail": {
+    "card": {
+      "stored_credentials": {
+        "reason": "CARD_ON_FILE",
+        "usage": "USED",
+        "subscription_agreement_id": "AA0001"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **Payouts référencés à partir de transactions**  
+  Les payouts vers des moyens de paiement par carte prennent désormais en charge un champ `original_transaction_id` dans `withdrawal_method`. Les commerçants peuvent ainsi lancer un payout à partir des données de carte d'une transaction précédente, sans avoir besoin de conformité PCI.
+  *Voir aussi: [Guide des Payouts](/fr/docs/payouts-and-disputes/payouts)*
+
+<Accordion title="Payout référençant une transaction d'origine">
+
+```json
+"withdrawal_method": {
+  "type": "STP_PAYOUT",
+  "provider_id": "STP",
+  "original_transaction_id": "9104911d-5df9-429e-8488-ad41abea1a4b"
+}
+```
+
+</Accordion>
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Conversion de devise dans les paiements**  
+  Un nouvel objet `currency_conversion` est disponible dans la structure `amount`. Il vous permet de transmettre `provider_currency_conversion_id`, `cardholder_currency` et `cardholder_amount` pour un règlement en deux devises. Contactez votre responsable de compte technique pour l'activer.
+  *Voir aussi: [Guide de la conversion de devise](/fr/docs/additional-services/currency-conversion)*
+
+<Accordion title="currency_conversion dans amount">
+
+```json
+"amount": {
+  "currency": "COP",
+  "value": 5000,
+  "currency_conversion": {
+    "provider_currency_conversion_id": "AAA01SADOIAJSDLAKSJM",
+    "cardholder_currency": "ARS",
+    "cardholder_amount": 1146.55
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Code et message de réponse ISO 8583**  
+  Deux nouveaux champs, `iso8583_response_code` et `iso8583_response_message`, sont désormais renvoyés dans `transactions.provider_data` et fournissent la réponse ISO 8583 directe du prestataire. Les codes ABECS sont également présentés dans ces champs pour les prestataires brésiliens.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="Champs iso8583 dans provider_data">
+
+```json
+"provider_data": {
+  "id": "ADYEN",
+  "transaction_id": "FLX4WSXF7SFZDV65",
+  "iso8583_response_code": "05",
+  "iso8583_response_message": "Approved or completed successfully"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Annuler ou rembourser un paiement par identifiant de paiement**  
+  Un nouvel endpoint permet d'annuler ou de rembourser un paiement en fournissant uniquement le `payment_id`, sans avoir besoin du `transaction_id`. L'endpoint existant au niveau de la transaction reste disponible.
+  *Voir aussi: [Référence Cancel or refund payment](/fr/reference/payments/cancel-or-refund-a-payment)*
+
+- <ChangelogBadge type="changed" /> **L'historique des transactions devient optionnel**  
+  Le tableau `transactions_history` de l'objet paiement n'est désormais renseigné que lorsque le paiement est créé avec `response_additional_data.transactions_history: true`. Lorsque l'indicateur n'est pas envoyé, les webhooks et les réponses de paiement livrent `transactions_history` sous la forme d'un tableau vide `[]` afin de limiter la taille des payloads. Les événements de rétrofacturation continuent d'inclure automatiquement l'historique complet.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object) · [Objet webhook et exemples](/fr/docs/webhooks/object-and-examples)*
+
+## v2024-07
+*31 juillet 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Cryptogramme de wallet pour le paiement natif**  
+  Un nouveau champ `cryptogram` est disponible dans `payment_method.detail.wallet` lors de la création d'un paiement, ce qui permet des intégrations directes des API Apple Pay et Google Pay sans utiliser le SDK Yuno.
+  *Voir aussi: [Guide de l'intégration directe d'Apple Pay](/fr/docs/wallets/apple-pay/apple-pay-direct-integration)*
+
+- <ChangelogBadge type="added" /> **Tableau des taxes dans les données de commande**  
+  Un nouveau tableau `taxes` d'objets est disponible dans `additional_data.order` et prend en charge plusieurs lignes de taxe par paiement. L'objet `tax` de premier niveau existant reste pris en charge, mais le nouveau tableau est recommandé pour une meilleure gestion des taxes.
+  *Voir aussi: [Guide des détails du montant du paiement](/fr/docs/payment-features/payment-amount-details#taxes)*
+
+**Remboursements**
+
+- <ChangelogBadge type="added" /> **Mode simplifié pour les nouvelles tentatives de remboursement**  
+  L'indicateur `simplified_mode: true` est désormais pris en charge dans les demandes de remboursement. Yuno renvoie un statut `DECLINED` et relance automatiquement le remboursement jusqu'à cinq fois en 24 heures, en maintenant le paiement au statut `PENDING`/`RETRY_IN_PROCESS`.
+  *Voir aussi: [Guide des nouvelles tentatives de transaction](/fr/docs/payment-features/transaction-retries)*
+
+<Accordion title="simplified_mode dans la demande de remboursement">
+
+```json
+{
+  "simplified_mode": true,
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AA01"
+}
+```
+
+</Accordion>
+
+## v2024-06
+*30 juin 2024*
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **Lancement du produit Payouts**  
+  Yuno Payouts est désormais disponible comme nouveau produit d'API pour envoyer des fonds à des bénéficiaires (utilisateurs, commerçants, prestataires, clients) vers des banques, des cartes et des wallets via plusieurs prestataires. Consultez la documentation de Payouts pour commencer.
+  *Voir aussi: [Guide des Payouts](/fr/docs/payouts-and-disputes/payouts)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champ d'empreinte du moyen de paiement**  
+  Un nouveau champ `fingerprint` est renvoyé dans l'objet moyen de paiement et dans la réponse de paiement pour les transactions par carte. Il identifie de manière unique une carte parmi plusieurs `vaulted_tokens` au sein de votre organisation.
+  *Voir aussi: [Guide d'inscription des moyens de paiement](/fr/docs/payment-features/enrollment/enroll-payment-methods#step-5-retrieve-payment-methods)*
+
+## v2024-05
+*31 mai 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Mode simplifié pour les nouvelles tentatives de capture**  
+  Un nouveau booléen `simplified_mode` est disponible dans les demandes de capture. Lorsqu'il est défini sur `true`, Yuno renvoie immédiatement un statut `SUCCEEDED` et relance automatiquement les transactions échouées jusqu'à cinq fois sur une période de 24 heures.
+  *Voir aussi: [Guide des nouvelles tentatives de transaction](/fr/docs/payment-features/transaction-retries)*
+
+<Accordion title="simplified_mode dans la demande de capture">
+
+```json
+{
+  "amount": { "currency": "COP", "value": "5000" },
+  "simplified_mode": true,
+  "reason": "PRODUCT_CONFIRMED",
+  "merchant_reference": "AA01"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Champ du type d'avantage pour les paiements Pluxee**  
+  Un nouveau champ `benefity_type` a été ajouté à l'objet paiement pour le moyen de paiement Pluxee au Chili. Il est obligatoire lorsque vous utilisez le workflow `DIRECT`.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+## v2024-04
+*30 avril 2024*
+
+- <ChangelogBadge type="added" /> **Règles de routage dans la réponse de paiement**  
+  Un nouvel objet `routing_rules` est désormais renvoyé dans la réponse de paiement. Il contient un sous-objet `condition` avec l'`id`, le `name` et la `description` de la règle de routage appliquée lors de la création du paiement. Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="routing_rules dans la réponse de paiement">
+
+```json
+"routing_rules": {
+  "condition": {
+    "id": 76152,
+    "name": "PAYMENTS_COLOMBIA",
+    "description": "This condition is set for payments made only in Colombia"
+  }
+}
+```
+
+</Accordion>
+
+## v2024-03
+*31 mars 2024*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Champ de date de création du client chez le commerçant**  
+  Un nouveau champ `merchant_customer_created_at` (format ISO 8601) est disponible dans les objets Customer et `customer_payer`. Il représente la date d'inscription du client sur la plateforme du commerçant.
+  *Voir aussi: [Référence de l'objet client](/fr/reference/customers/the-customer-object)*
+
+- <ChangelogBadge type="added" /> **Plan de paiements échelonnés dans la session de paiement**  
+  Un nouveau tableau `installments.plan` et un nouveau champ `installments.plan_id` sont disponibles dans l'objet session de paiement, ce qui vous permet de définir un plan de paiements échelonnés personnalisé par session. S'il est omis, le plan au niveau du compte est utilisé.
+  *Voir aussi: [Référence Create checkout session](/fr/reference/checkout-sessions/create-checkout-session)*
+
+- <ChangelogBadge type="added" /> **URL de rappel pour les liens de paiement**  
+  Un nouveau champ `callback_url` est disponible lors de la création d'un lien de paiement. Il indique l'URL vers laquelle le client est redirigé une fois le paiement terminé.
+  *Voir aussi: [Référence de l'objet lien de paiement](/fr/reference/payment-links/the-payment-link-object)*
+
+## v2024-02
+*29 février 2024*
+
+- <ChangelogBadge type="added" /> **Champ de quartier dans les objets d'adresse**  
+  Un nouveau champ `neighborhood` (de 3 à 255 caractères) a été ajouté à `shipping_address` et `billing_address` dans l'objet Customer.
+  *Voir aussi: [Référence de l'objet client](/fr/reference/customers/the-customer-object)*
+
+**Paiements**
+
+- <ChangelogBadge type="added" /> **Tableau de l'historique des transactions**  
+  Un nouveau tableau `transactions_history` est désormais renvoyé dans l'objet paiement. Il liste toutes les transactions associées à un paiement, y compris celles passant par plusieurs routes de prestataires.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+- <ChangelogBadge type="added" /> **Champ du montant du pourboire dans les données de commande**  
+  Un nouveau champ `tip_amount` est disponible dans `additional_data.order`. Il est purement informatif : le montant du pourboire est déjà inclus dans la valeur totale de la transaction et n'est pas ajouté séparément.
+  *Voir aussi: [Guide des détails du montant du paiement](/fr/docs/payment-features/payment-amount-details)*
+
+<Accordion title="tip_amount dans additional_data.order">
+
+```json
+"additional_data": {
+  "order": {
+    "tip_amount": 50.00
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Message d'erreur pour une capture déjà en cours**  
+  L'API renvoie désormais une réponse d'erreur spécifique lorsqu'une capture est tentée alors qu'une autre capture est déjà en cours : `INVALID_STATUS` avec le message « Invalid transaction status. Transaction already in progress ». Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+<Accordion title="Réponse d'erreur INVALID_STATUS">
+
+```json
+{
+  "code": "INVALID_STATUS",
+  "messages": [
+    "Invalid transaction status. Transaction already in progress"
+  ]
+}
+```
+
+</Accordion>
+
+## v2024-01
+*31 janvier 2024*
+
+- <ChangelogBadge type="added" /> **Champs de données du prestataire dans la transaction**  
+  Trois nouveaux champs sont désormais renvoyés dans `transactions.provider_data` : `response_code` (code de résultat du prestataire), `third_party_account_id` (identifiant du compte du processeur) et `third_party_transaction_id` (identifiant de la transaction du processeur). Aucune modification de l'intégration n'est nécessaire.
+  *Voir aussi: [Référence de l'objet paiement](/fr/reference/payments/the-payment-object)*
+
+**Sécurité**
+
+- <ChangelogBadge type="added" /> **Prise en charge des identifiants stockés**  
+  Yuno prend désormais en charge les règles des identifiants stockés de Visa et Mastercard, ce qui permet aux commerçants de marquer les paiements comme Customer Initiated Transactions (CIT) ou Merchant Initiated Transactions (MIT) via la structure `stored_credentials` dans `payment_method.detail.card`.
+  *Voir aussi: [Guide des identifiants stockés](/fr/docs/payment-features/stored-credentials)*

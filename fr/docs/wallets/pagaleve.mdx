@@ -1,0 +1,192 @@
+---
+title: "PagaLeve"
+description: "Acceptez des paiements Pix Parcelado (Pix échelonné) et des paiements Pix uniques avec PagaLeve, avec le SDK de Yuno ou les workflows Direct API."
+---
+
+Ce guide explique comment intégrer PagaLeve, un prestataire de paiement basé sur Pix pour le Brésil, à votre checkout. Yuno prend en charge le **Yuno SDK** (recommandé) et les workflows **Direct API**. Vous allez apprendre à :
+
+* Effectuer des paiements Pix uniques avec PagaLeve
+* Effectuer des paiements Pix Parcelado (Pix échelonné) avec PagaLeve
+
+## Prérequis {#requirements}
+
+Avant de commencer, vous avez besoin de :
+
+* Un compte Yuno avec accès au Dashboard
+* Des clés d'API et d'un `account_id` (disponible dans le dashboard)
+* Une connexion PagaLeve configurée dans votre compte Yuno (voir [Connexions](/fr/docs/using-yuno/dashboard-overview/connections))
+
+## Créer et gérer des clients {#create-and-manage-customers}
+
+Créez le client une seule fois avec votre `merchant_customer_id` externe, puis récupérez-le par `id` Yuno ou par `merchant_customer_id` selon vos besoins.
+
+1. Utilisez l'endpoint [Create Customer](/fr/reference/customers/create-customer) et fournissez votre propre `merchant_customer_id` (l'identifiant unique du client dans votre système). La réponse renvoie `id`, qui est l'identifiant client Yuno.
+2. Utilisez [Retrieve Customer](/fr/reference/customers/retrieve-customer) avec l'`id` Yuno.
+3. Utilisez [Retrieve Customer by External Id](/fr/reference/customers/retrieve-customer-by-external-id) avec le paramètre de requête `merchant_customer_id`.
+
+<Tip>
+Il n'est pas obligatoire de créer d'abord un enregistrement client Yuno. PagaLeve accepte les informations du client (CPF, email, nom, téléphone, date de naissance, adresse) directement dans l'appel Create Payment, comme pour un Pix classique. Il reste recommandé de créer le client au préalable, par cohérence avec vos autres moyens de paiement.
+</Tip>
+
+## Paiement Pix unique {#one-time-pix-payment}
+
+Utilisez PagaLeve pour accepter un paiement Pix standard et unique.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    ### Étape 1 : créer une session de paiement
+    Commencez par créer une session de paiement avec l'endpoint [Create Checkout Session](/fr/reference/checkout-sessions/create-checkout-session).
+
+    ```json
+    {
+      "account_id": "{{account_id}}",
+      "country": "BR",
+      "customer_id": "{{customer_id}}",
+      "merchant_order_id": "order-0000024",
+      "payment_description": "One-time Pix Payment with PagaLeve",
+      "amount": {
+        "currency": "BRL",
+        "value": 15000
+      }
+    }
+    ```
+
+    La réponse renvoie un ID `checkout_session`.
+
+    ### Étape 2 : initialiser le SDK
+    Initialisez le SDK de Yuno (Web, Android ou iOS) avec l'ID `checkout_session`. PagaLeve s'affiche comme option de paiement disponible dans l'interface du SDK, avec le type de moyen de paiement `"PIX"` pour un paiement unique.
+
+    <Tip>
+    Le client effectue le paiement sur la page de checkout hébergée de PagaLeve. Si votre connexion PagaLeve a `TRANSPARENT_CHECKOUT` activé, le client l'effectue dans le SDK, via une URL de checkout. Dans les deux cas, PagaLeve confirme le résultat à Yuno par un webhook. Voir [Transitions de statut](#status-transitions) ci-dessous.
+    </Tip>
+  </Tab>
+
+  <Tab title="Direct API">
+    ### Étape 1 : créer un paiement
+    Utilisez [Create payment](/fr/reference/payments/create-payment) avec le workflow Direct.
+
+    ```json
+    {
+      "description": "One-time Pix Payment with PagaLeve",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "callback_url": "https://your-callback.com",
+      "workflow": "DIRECT",
+      "payment_method": {
+        "type": "PIX"
+      }
+    }
+    ```
+
+    <Tip>
+    La réponse renvoie le `redirect_url` du checkout dans le détail du moyen de paiement. Redirigez le client vers cette URL pour qu'il termine le paiement ; PagaLeve confirme le résultat à Yuno par webhook. Voir [Transitions de statut](#status-transitions) ci-dessous pour la correspondance entre les états de PagaLeve et ceux de Yuno.
+    </Tip>
+
+    ### Étape 2 : confirmer le paiement
+    Utilisez [Retrieve payment by id](/fr/reference/payments/retrieve-payment-by-id) pour confirmer le statut final.
+  </Tab>
+</Tabs>
+
+## Paiement Pix Parcelado (échelonné) {#pix-parcelado-installment-payment}
+
+PagaLeve prend en charge Pix Parcelado, qui permet aux clients de fractionner un paiement Pix en paiements échelonnés. Le client choisit le plan de paiement échelonné sur la page de checkout propre à PagaLeve : Yuno ne renvoie pas les plans disponibles à l'avance, et aucune donnée de plan ou de paiements échelonnés n'est envoyée dans l'appel Create Payment.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    ### Étape 1 : créer le paiement
+    Créez le paiement avec `payment_method.type` `"PIX_PARCELADO"`. Transmettez les lignes de la commande dans `additional_data.order.items` afin que PagaLeve puisse construire l'offre de paiement échelonné.
+
+    ```json
+    {
+      "description": "Pix Parcelado Payment with PagaLeve",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "PIX_PARCELADO"
+      },
+      "additional_data": {
+        "order": {
+          "items": [
+            {
+              "id": "{{sku}}",
+              "name": "{{item_name}}",
+              "quantity": 1,
+              "unit_amount": 250,
+              "category": "{{item_category}}"
+            }
+          ]
+        }
+      }
+    }
+    ```
+
+    <Tip>
+    La réponse renvoie la redirection dans `payment_method.payment_method_detail.bank_transfer.redirect_url` : Pix Parcelado est catégorisé en interne comme `BANK_TRANSFER`, il utilise donc le même objet de détail que les autres moyens de paiement par virement bancaire. `installments` et `installments_plan_id` reviennent vides à la création ; le client choisit le nombre de paiements échelonnés sur la page de checkout hébergée de PagaLeve après la redirection. Le paiement démarre à l'état `Created`, et le statut final `Successful` ou refusé arrive par le webhook. Voir [Transitions de statut](#status-transitions) ci-dessous.
+    </Tip>
+  </Tab>
+
+  <Tab title="Direct API">
+    ### Étape 1 : créer le paiement
+    Utilisez [Create payment](/fr/reference/payments/create-payment) avec le workflow Direct et `payment_method.type` `"PIX_PARCELADO"`. Transmettez les lignes de la commande dans `additional_data.order.items`, avec la même structure que dans l'onglet SDK ci-dessus.
+
+    <Tip>
+    Voir [Transitions de statut](#status-transitions) ci-dessous pour savoir comment PagaLeve signale les changements de statut, et l'onglet SDK ci-dessus pour savoir où l'URL de redirection est renvoyée dans la réponse et où le client choisit le plan de paiement échelonné.
+    </Tip>
+
+    ### Étape 2 : récupérer le paiement
+    Utilisez [Retrieve payment by id](/fr/reference/payments/retrieve-payment-by-id) pour confirmer le statut final.
+  </Tab>
+</Tabs>
+
+<Info>
+**Limites**
+
+* La devise est limitée au BRL.
+* Pix et Pix Parcelado partagent le même flux de remboursement, les deux sont remboursables de la même manière, y compris pour les motifs `DUPLICATE`, `FRAUDULENT` et `REQUESTED_BY_CUSTOMER`.
+* PagaLeve n'utilise pas de schéma d'inscription ou de vaulting, contrairement à NuPay. Chaque paiement est un checkout unique.
+</Info>
+
+## Transitions de statut {#status-transitions}
+
+PagaLeve signale le statut des paiements par des webhooks, traités de manière asynchrone. Pour `CANCELED` et `EXPIRED`, le webhook publie directement le statut. Pour les autres états de réussite, il capture d'abord le paiement via l'endpoint `ProcessPayment`.
+
+| État PagaLeve | Statut Yuno |
+| --- | --- |
+| `NEW` | Created |
+| `ACCEPTED` | Pending provider confirmation |
+| `AUTHORIZED` | Successful |
+| `COMPLETED` | Successful |
+| `RELEASED` | Successful |
+| `CAPTURED` | Successful |
+| `CANCELED` | Cancelled by user |
+| `EXPIRED` | Expired by provider |
+| `PAYMENT_DECLINED` | Declined by provider |
+
+## Endpoints {#endpoints}
+
+* [Créer un client](/fr/reference/customers/create-customer)
+* [Récupérer un client](/fr/reference/customers/retrieve-customer)
+* [Récupérer un client par id externe](/fr/reference/customers/retrieve-customer-by-external-id)
+* [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session)
+* [Créer un paiement](/fr/reference/payments/create-payment)
+* [Récupérer un paiement par id](/fr/reference/payments/retrieve-payment-by-id)
