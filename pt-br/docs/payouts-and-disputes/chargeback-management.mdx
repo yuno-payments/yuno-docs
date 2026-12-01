@@ -84,7 +84,7 @@ Detalhes adicionais:
 * Mapeamento do ID da disputa: o ID da disputa é igual ao ID da transação de chargeback
 * Campos opcionais: os webhooks de chargeback podem incluir `provider_dispute_id` e `is_pre_dispute` para indicar casos originados de pré-disputa
 
-`PREVENTED` é usado apenas em transações do tipo `CHARGEBACK`. Não é um estado final: se o emissor reverter o resultado depois e o provedor informar a disputa como ganha, a transação passa para `WON` e o pagamento volta para `status = SUCCEEDED`.
+Em uma transação `CHARGEBACK`, `PREVENTED` não é um estado final: se o emissor reverter o resultado depois e o provedor informar a disputa como ganha, a transação passa para `WON` e o pagamento volta para `status = SUCCEEDED`.
 
 ### Exemplo de pré-disputa {#example-predispute}
 
@@ -107,6 +107,37 @@ Detalhes adicionais:
   }
 }
 ```
+
+## Alertas de pre-chargeback (Ethoca e Verifi) {#pre-chargeback-alerts-ethoca-and-verifi}
+
+A Ethoca (Mastercard) e a Verifi (Visa) alertam você quando um titular do cartão contesta um pagamento junto ao banco, antes que isso se torne um chargeback. Se você responder a tempo, geralmente com um reembolso, a disputa termina ali e não conta como chargeback.
+
+Como um alerta chega até você:
+
+1. A Yuno associa o alerta ao seu pagamento e adiciona uma transação do tipo `PRE_CHARGEBACK` no status `PENDING_REVIEW`.
+2. Você recebe o webhook `payment.pre_chargeback`. Nessas transações, ele traz `alert_source` (`ETHOCA` ou `VERIFI`) e `deadline` (ISO 8601, o momento em que a rede deixa de esperar a sua resposta).
+3. Você responde antes do prazo, de uma de duas formas:
+   * Reembolsando pelo [endpoint de reembolso](/pt-br/reference/payments/refund-payment). Um reembolso que cobre o valor alertado fecha o alerta como `REFUNDED`, e a Yuno responde à rede por você. Você pode enviar o id da transação do alerta em `pre_chargeback_id` no reembolso para vincular os dois explicitamente.
+   * Chamando [Resolver um alerta de pre-chargeback](/pt-br/reference/payments/settle-pre-chargeback) com o seu resultado. Com `REFUNDED`, a própria Yuno emite o reembolso que falta, então uma chamada basta.
+
+| Rede | Prazo de resposta | A Yuno responde por você em |
+| --- | --- | --- |
+| Ethoca | 24 horas | 23 horas depois que o alerta chegou à Yuno |
+| Verifi | 72 horas | 66 horas depois que a Verifi recebeu o caso |
+
+Quando o alerta traz o próprio prazo, a Yuno responde antes se esse prazo estiver mais próximo: Ethoca em 23 horas ou 1 hora antes do prazo, Verifi em 66 horas ou 6 horas antes do prazo, o que ocorrer primeiro. Se ninguém tiver respondido até lá:
+
+* Quando um reembolso confirmado cobre o alerta, a Yuno responde `REFUNDED` e a transação passa para `SUCCEEDED`.
+* Quando o reembolso ainda está pendente, a Yuno aguarda e tenta novamente até o prazo. Se ele ainda estiver pendente no prazo, a Yuno não envia nada e o alerta permanece em `PENDING_REVIEW`.
+* Nos demais casos, incluindo um reembolso com falha ou parcial, a Yuno responde `MISSED` e a transação passa para `EXPIRED`.
+
+Um pagamento que já estava totalmente reembolsado quando o alerta chegou é fechado imediatamente.
+
+### Alertas RDR da Verifi já resolvidos pelo emissor {#verifi-rdr-alerts-already-resolved-by-the-issuer}
+
+Alguns alertas da Verifi chegam já resolvidos: por uma regra de Rapid Dispute Resolution (RDR), o emissor creditou o titular do cartão antes de você ficar sabendo. Nesses casos, a Yuno adiciona a transação `PRE_CHARGEBACK` no status `PREVENTED` com `resolution` `ISSUER_CREDITED` e `is_pre_dispute` definido como `true`. Não há prazo nem nada a responder: o endpoint de resolução o recusa com `INVALID_STATUS`. O status do próprio pagamento não muda.
+
+Os alertas de pre-chargeback existem apenas em produção. Hoje não há gatilho de sandbox para eles.
 
 ## Principais benefícios de gerenciar chargebacks com a Yuno {#key-benefits-of-managing-chargebacks-with-yuno}
 
