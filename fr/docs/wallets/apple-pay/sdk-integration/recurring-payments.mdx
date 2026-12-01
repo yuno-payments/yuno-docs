@@ -1,0 +1,184 @@
+---
+title: "Paiements récurrents"
+description: "Configurez des abonnements Apple Pay avec le SDK Yuno : une transaction initiée par le client qui enregistre le jeton, puis des prélèvements initiés par le commerçant."
+---
+
+Les paiements récurrents utilisent à la fois des transactions initiées par le client (CIT) et des transactions initiées par le commerçant (MIT). Le flux global est le suivant :
+
+1. Créez une session de paiement avec l'objet `recurring_payment`.
+2. Effectuez une CIT pour autoriser et enregistrer le moyen de paiement du client.
+3. Utilisez ensuite le `vaulted_token` renvoyé pour les prélèvements MIT suivants.
+
+## Créer une session de paiement pour les paiements récurrents {#create-checkout-session-for-recurring-payments}
+
+Avant de créer la transaction, vous devez créer la session de paiement avec l'objet `recurring_payment` renseigné dans votre requête de session de paiement :
+
+**Période d'essai gratuite :** lorsque vous proposez une période d'essai gratuite, définissez `amount.value` à la racine sur `0` et incluez l'objet `trial_billing` comme dans l'exemple ci-dessous. Le prélèvement récurrent réel est défini dans `regular_billing`, qui informe le client du montant qui lui sera facturé à la fin de la période d'essai.
+
+```json
+{
+  "account_id": "123444",
+  "merchant_order_id": "12333",
+  "country": "US",
+  "callback_url": "https://your-callback-url.com",
+  "customer_id": "12333",
+  "amount": {
+    "currency": "EUR",
+    "value": 2000
+  },
+  "checkout_session": {
+    "payment_description": "Basic Plan — 3-day free trial",
+    "workflow": "SDK_CHECKOUT"
+  },
+  "recurring_payment": {
+    "description": "Basic Plan",
+    "management_url": "https://yourURL.com/subscriptions",
+    "billing_agreement": "After your 3-day free trial ends, you will be charged EUR 11.99/month until you cancel. Cancel anytime via account settings or by contacting support@test.com.",
+    "regular_billing": {
+      "label": "Monthly Plan",
+      "amount": 11.99,
+      "interval_unit": "month",
+      "interval_count": 1
+    },
+    "trial_billing": {
+      "label": "3-Day Free Trial",
+      "amount": 0,
+      "interval_unit": "day",
+      "interval_count": 3
+    },
+    "availability": {
+      "start_at": "2026-09-13T20:00:00Z",
+      "finish_at": "2026-09-30T16:10:00Z"
+    }
+  }
+}
+```
+
+## Transaction initiée par le client (CIT) {#customer-initiated-transaction-cit}
+
+La CIT est la transaction initiale par laquelle le client autorise les paiements récurrents, par exemple lorsqu'il souscrit à un service mensuel. Cette transaction nécessite une interaction du client et génère un jeton pour les futures transactions MIT.
+
+L'exemple suivant montre une requête CIT complète :
+
+```json
+{
+  "account_id": "62fa3145-1408-4044-a599-caa0c2159782",
+  "amount": {
+    "currency": "USD",
+    "value": 2000
+  },
+  "checkout": {
+    "session": "0793c7a5-79c6-40d6-aa5f-13e4e9bdf169"
+  },
+  "payment_method": {
+    "vault_on_success": true,
+    "type": "APPLE_PAY",
+    "token": "684f1f66-5322-4c84-a0b63d",
+    "detail": {
+      "wallet": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "FIRST"
+        },
+        "verify": true
+      }
+    }
+  },
+  "customer_payer": {
+    "id": "070a34cb-4649-4a4e-b231-065a53060379",
+    "nationality": "CO",
+    "browser_info": {
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15",
+      "accept_header": "application/json",
+      "accept_content": "*/*",
+      "accept_browser": "*/*",
+      "color_depth": "5",
+      "screen_height": "8",
+      "screen_width": "8",
+      "javascript_enabled": true,
+      "java_enabled": false,
+      "browser_time_difference": "300",
+      "language": "en",
+      "platform": "WEB"
+    }
+  },
+  "merchant_order_id": "merchant-order-123",
+  "country": "US",
+  "description": "Apple Pay recurring setup",
+  "workflow": "SDK_CHECKOUT"
+}
+```
+
+Les paramètres clés d'une CIT sont :
+
+- **`vault_on_success: true`** : ce paramètre indique qu'il s'agit de la mise en place d'un paiement récurrent et génère le jeton pour les futures transactions MIT
+- **`customer_payer.id`** : requis avec `vault_on_success`. Il doit référencer un client existant (créez-le d'abord avec [Créer un client](/fr/reference/customers/create-customer)). Sans lui, le paiement réussit quand même mais rien n'est enregistré : la réponse contient un `vaulted_token` vide et aucune erreur
+- **`detail.wallet.stored_credentials.usage: "FIRST"`** : indique qu'il s'agit de la première transaction d'une série récurrente
+- **`verify`** : lorsque la valeur est `true`, active un flux de vérification de carte via le portefeuille (par exemple, une autorisation à zéro dollar) au lieu d'un prélèvement de paiement classique.
+
+<Note>
+  Définissez `verify: true` pour les flux d'essai gratuit où `amount` vaut `0`. Omettez le champ pour les CIT payantes standard.
+</Note>
+
+<Warning>
+  Ne placez pas `stored_credentials` sous `detail.card` dans la CIT. Il n'est pas validé pour un paiement par portefeuille, et le flux Apple Pay en deux étapes ne le reporte pas dans le moyen de paiement enregistré, ce qui laisse l'enregistrement sans indicateurs d'identifiants stockés et sans `network_transaction_id`.
+</Warning>
+
+<Note>
+  Le `vaulted_token` n'est renvoyé que dans la réponse de paiement de la CIT. Les instruments enregistrés par portefeuille ne sont volontairement pas inclus dans [Récupérer les moyens de paiement inscrits](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) ; ne comptez donc pas sur la liste des moyens de paiement du client pour retrouver le jeton : conservez-le (avec les métadonnées d'affichage dont vous avez besoin) lorsque la CIT réussit. Un jeton conservé peut quand même être résolu individuellement avec [Récupérer un moyen de paiement inscrit par ID](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api). Consultez [Identifiants stockés](/fr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay).
+</Note>
+
+## Transaction initiée par le commerçant (MIT) {#merchant-initiated-transaction-mit}
+
+Les transactions MIT sont traitées automatiquement pour les cycles de facturation suivants, avec le jeton généré lors de la CIT.
+
+L'exemple suivant montre une requête MIT complète :
+
+```json
+{
+  "account_id": "account-id",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "payment_method": {
+    "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6",
+    "detail": {
+      "card": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "USED"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "customer_payer": {
+    "id": "customer-id"
+  },
+  "merchant_order_id": "recurring-order-456",
+  "country": "US",
+  "description": "Apple Pay recurring payment",
+  "workflow": "DIRECT"
+}
+```
+
+Les paramètres clés d'une MIT sont :
+
+- **`vaulted_token`** : le jeton renvoyé dans la réponse de la CIT ; utilisé pour prélever le client lors des cycles de facturation suivants sans nouvelle autorisation
+- **`type: "CARD"`** : l'instrument enregistré correspond à une carte. `"APPLE_PAY"` est également accepté avec un `vaulted_token`
+- **`detail.card.stored_credentials.usage: "USED"`** : indique qu'il s'agit d'une transaction ultérieure dans une série récurrente
+- **`workflow: "DIRECT"`** : un prélèvement de serveur à serveur ; aucune session de paiement ni `payment_token` n'est nécessaire
+
+Surveillez le statut du paiement via les [webhooks](/fr/docs/webhooks) pour gérer les cas limites et notifier les clients.
+
+## URL de gestion de l'abonnement {#subscription-management-url}
+
+Pour les paiements récurrents via le SDK, vous devez fournir une URL de gestion de l'abonnement où les clients peuvent gérer et annuler leur abonnement. Incluez-la dans vos communications avec les clients.
+
+## Documentation associée {#related-documentation}
+
+- [Configuration et paiements uniques](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Identifiants stockés](/fr/docs/payment-features/stored-credentials)
+- [Gestion des abonnements](/fr/docs/payment-features/subscriptions)
+- [Webhooks](/fr/docs/webhooks)

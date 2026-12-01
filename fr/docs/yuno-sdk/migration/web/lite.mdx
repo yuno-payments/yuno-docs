@@ -1,0 +1,111 @@
+---
+title: "Mode Lite"
+description: "Migrez les intégrations Web Lite (yuno.startCheckout + yuno.mountCheckoutLite) vers l'API Transaction unifiée."
+---
+
+Le mode Lite présélectionnait le moyen de paiement côté commerçant, puis passait la main au SDK pour afficher le formulaire de ce moyen de paiement, tokeniser, créer le paiement, gérer 3DS et renvoyer le résultat. Dans l'API unifiée, c'est le **comportement par défaut** de `transaction.start({ paymentMethod })`. Aucune surcharge du contrôleur n'est nécessaire au-delà de `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Lite, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `yunoCreatePayment` implémenté | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Pas de `yunoCreatePayment` | Pas de surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine par `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Lite mode
+// 1. Initialize once at page startup
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+// 2. Configure the checkout
+await yuno.startCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    renderMode: { type: 'modal' },
+    yunoPaymentResult: (status) => {
+        console.log('Final status:', status)
+    },
+    yunoError: (error) => {
+        console.log('Error', error)
+    },
+})
+
+// 3. Mount Lite for the pre-selected payment method
+await yuno.mountCheckoutLite({
+    paymentMethodType: 'PIX',
+    vaultedToken: null,
+})
+```
+
+```typescript After. Unified Transaction
+// 1. Initialize once at page startup
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+// 2. Build the transaction and start with the pre-selected method
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#root',
+    onStatus: (result) => {
+        console.log('Final status:', result.status)
+    },
+})
+
+await transaction.start({
+    paymentMethod: { type: 'PIX' },
+})
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| `checkoutSession`, `countryCode`, `language` dans la configuration de `startCheckout` | Les mêmes champs dans la configuration de la transaction | Déplacé | Mêmes champs, une seule fabrique : `sdkPayments.transaction({ checkoutSession, countryCode, language, … })`. |
+| `elementSelector` dans la configuration de `startCheckout` | `elementSelector` dans la configuration de la transaction | Déplacé | Obligatoire pour un formulaire de paiement. `start({ paymentMethod })` affiche le formulaire dans cet élément et lève une erreur s'il est absent. Il accepte un sélecteur CSS ou un `HTMLElement`. Les flux headless l'ignorent. Les vues de portefeuilles et de listes reçoivent leur propre `elementSelector` dans `.mount()` (voir [`getPaymentMethodsViews`](/fr/docs/yuno-sdk/features/payment-methods-list)). |
+| `renderMode: { type: 'modal' \| 'element', elementSelector }` | `elementSelector` dans la configuration de la transaction | Déplacé | Le mode modal n'existe plus. Le formulaire s'affiche dans l'élément que vous transmettez dans la configuration de la transaction. |
+| `card: CardConfig` | `card: CardConfig` dans la configuration de la transaction | Déplacé | Même structure. |
+| `showPayButton` dans la configuration de `startCheckout` | `showPayButton` dans la configuration de la transaction | Déplacé | Même signification. Flux de paiement uniquement. |
+
+### Callbacks {#callbacks}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Renommé | Toujours l'unique callback de résultat, désormais un champ de la configuration de la transaction. Il reçoit un seul objet `TransactionStatus` (`status`, `substatus`, `message`) au lieu de deux arguments positionnels : `status` n'est plus l'union Lite. `result.status` porte le statut du paiement tel que l'API le renvoie (`READY_TO_PAY`, `CREATED`, `SUCCEEDED`, `REFUNDED`, `REJECTED`, `CANCELED`, `ERROR`, `DECLINED`, `PENDING`, `EXPIRED`, `VERIFIED`) plus deux valeurs du SDK : `INTERNAL_ERROR` (une erreur du SDK ou du backend, détails dans `result.message`) et `USER_CANCEL` (vous avez démonté le formulaire avant d'obtenir un résultat). Associez vos branches `SUCCEEDED`, `REJECT`, `FAIL`, `PROCESSING` et `READY` à ces valeurs. `subStatus` devient `result.substatus`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `yunoCreatePayment(ott, info)` | `createPayment(token) => Promise<void>` | Renommé | Facultatif. Basé sur une Promise, un seul argument : `token` est le `OneTimeToken` plus `checkout_session`, la session à laquelle le jeton appartient (elle change après un refus réessayable). Créez le paiement avec `token.token` et `token.checkout_session`, puis résolvez la Promise : la résolution correspond à l'ancien `continuePayment()`, le SDK orchestre ensuite 3DS et l'interrogation du statut. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| `yunoError(message, data?)` | *(supprimé)* | Supprimé | Tous les résultats terminaux passent par `onStatus` (un `TransactionStatus` avec `message` renseigné) ou par une Promise `start()` rejetée. |
+| `onLoading({ isLoading, type })` | `showLoading(isLoading)` | Renommé | Facultatif. Abandonne le champ `type`, obsolète. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Points d'entrée {#entry-points}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.startCheckout(config)` | `sdkPayments.transaction(config)` | Renommé | Fabrique unique : construisez la transaction avec la configuration (champs et callbacks ci-dessus), puis appelez `start`. |
+| `yuno.mountCheckoutLite({ paymentMethodType, vaultedToken })` | `transaction.start({ paymentMethod: { type: paymentMethodType, vaultedToken } })` | Renommé | La présélection Lite devient l'argument `paymentMethod` de `start()`. |
+| `yuno.submitOneTimeTokenForm()` | `transaction.submit()` | Renommé | Envoie le formulaire monté par `start()`, depuis votre propre bouton. Utilisez-le avec `showPayButton: false`. Voir [Web : envoyer depuis votre propre bouton](/fr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button). |
+| `yuno.continuePayment()` | *(supprimé)* | Supprimé | Supprimez l'appel. Lite exigeait de l'appeler depuis `yunoCreatePayment` pour faire avancer le flux ; le SDK orchestre désormais automatiquement 3DS et l'interrogation du statut lorsque `createPayment` est résolu. |
+
+## Voir aussi {#related}
+
+- [Prise en main](/fr/docs/yuno-sdk/get-started). Présentation complète de l'API unifiée.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et sous-statuts.

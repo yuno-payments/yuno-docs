@@ -1,0 +1,509 @@
+---
+title: "Campagnes de communication"
+description: "Présente l'API Campaigns pour automatiser les communications de récupération des paiements refusés via WhatsApp ou téléphone."
+---
+
+Découvrez comment vous intégrer à l'API Yuno Campaigns pour automatiser des communications personnalisées de récupération des paiements refusés.
+
+## Endpoints {#endpoints}
+
+**URL de base** : `https://api-sandbox.y.uno/v1`
+
+* [Créer une campagne](/fr/reference/communications-campaigns/create-campaign)
+* [Obtenir une campagne](/fr/reference/communications-campaigns/get-campaign)
+* [Lister les campagnes](/fr/reference/communications-campaigns/list-campaigns)
+* [Mettre à jour le statut d'une campagne](/fr/reference/communications-campaigns/update-campaign-status)
+* [Créer des règles](/fr/reference/communications-campaigns/create-rules)
+* [Obtenir une règle](/fr/reference/communications-campaigns/get-rule)
+* [Mettre à jour une règle](/fr/reference/communications-campaigns/update-rule)
+* [Mettre à jour le statut d'une règle](/fr/reference/communications-campaigns/update-rule-status)
+
+## Vue d'ensemble {#overview}
+
+L'API Campaigns vous permet de créer des campagnes de communication automatisées qui se déclenchent lorsque le paiement d'un client est refusé. Lorsqu'un événement de paiement correspond aux règles de ciblage de votre campagne, Yuno envoie automatiquement un message personnalisé au client via le canal configuré (WhatsApp ou appel téléphonique), ce qui aide à récupérer la transaction échouée.
+
+### Concepts clés {#key-concepts}
+
+* **Campagne** : définit qui cibler, via quel canal et quand envoyer les communications.
+* **Règles** : conditions rattachées à une campagne qui déterminent quels paiements refusés sont éligibles. Toutes les règles actives doivent être satisfaites pour qu'un paiement déclenche la campagne (logique AND).
+* **Planification** : contrôle la plage horaire quotidienne et le fuseau horaire d'envoi des communications.
+* **Durée** : les dates de début et de fin pendant lesquelles la campagne est active.
+
+## Fonctionnement {#how-it-works}
+
+```mermaid
+flowchart TD
+    1[Payment declined] --> 2[Evaluate against<br/>active campaigns]
+    2 --> 3[Check all rules<br/>using AND logic]
+    3 --> 4{Rules pass?}
+    4 -->|Yes| 5[Send communication<br/>via channel]
+    4 -->|No| 6[Skip]
+    5 --> 7[Customer receives<br/>message or call]
+```
+
+**Exemple** : vous créez une campagne ciblant les paiements refusés en Colombie pour des montants supérieurs à 50 000 COP. Lorsque le paiement de 80 000 COP d'un client colombien est refusé, Yuno lui envoie automatiquement un message WhatsApp avec une suggestion de récupération personnalisée.
+
+## Authentification {#authentication}
+
+Toutes les requêtes API nécessitent les en-têtes suivants :
+
+| En-tête                | Description                                        | Requis |
+| ---------------------- | -------------------------------------------------- | -------- |
+| `X-Public-Api-Key`     | La clé d'API publique de votre commerçant          | Oui      |
+| `X-Private-Secret-Key` | La clé secrète privée de votre commerçant          | Oui      |
+| `Content-Type`         | Doit être `application/json` pour les requêtes POST/PATCH | Oui      |
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+## Modèles de données {#data-models}
+
+### Objet campagne {#campaign-object}
+
+<div className="code-nowrap-table dense-table">
+
+| Champ               | Type   | Description                                            |
+| ------------------- | ------ | ------------------------------------------------------ |
+| `id`                | UUID   | Identifiant unique de la campagne                      |
+| `name`              | string | Nom de la campagne                                     |
+| `account_id`        | UUID   | ID du compte Yuno                                      |
+| `organization_code` | UUID   | Identifiant de l'organisation                          |
+| `country`           | string | Code pays ISO 3166-1 alpha-2                           |
+| `channel`           | enum   | `WHATSAPP_MESSAGE` ou `PHONE_CALL`                     |
+| `focus`             | string | Descripteur facultatif de l'objectif de la campagne    |
+| `schedule`          | object | Configuration de la planification                      |
+| `duration`          | object | Période d'activité de la campagne                      |
+| `status`            | string | `ACTIVE`, `PAUSED`, `COMPLETED` ou `CANCELLED`         |
+| `rules`             | array  | Règles rattachées à la campagne (incluses dans le GET par ID) |
+| `created_at`        | string | Horodatage de création ISO 8601                        |
+| `updated_at`        | string | Horodatage de dernière mise à jour ISO 8601            |
+
+</div>
+
+### Objet règle {#rule-object}
+
+<div className="code-nowrap-table dense-table">
+
+| Champ          | Type   | Description                                     |
+| -------------- | ------ | ----------------------------------------------- |
+| `id`           | UUID   | Identifiant unique de la règle                  |
+| `campaign_id`  | UUID   | ID de la campagne à laquelle cette règle appartient |
+| `rule_type`    | string | Type de règle (voir la référence ci-dessous)    |
+| `values`       | array  | Tableau de valeurs de chaîne à comparer         |
+| `conditional`  | string | Opérateur de comparaison (voir la référence ci-dessous) |
+| `metadata_key` | string | Nom du champ de métadonnées (uniquement pour les règles `METADATA`) |
+| `status`       | string | `ACTIVE` ou `INACTIVE`                          |
+| `created_at`   | string | Horodatage de création ISO 8601                 |
+| `updated_at`   | string | Horodatage de dernière mise à jour ISO 8601     |
+
+</div>
+
+### Référence des types de règles {#rule-types-reference}
+
+Les règles définissent quels paiements refusés sont éligibles à une campagne. Toutes les règles actives d'une campagne doivent être satisfaites (logique AND) pour qu'une communication soit déclenchée.
+
+#### Règles sur les données de paiement {#payment-data-rules}
+
+Ces règles évaluent les données directement disponibles dans l'événement de paiement.
+
+<div className="code-nowrap-table dense-table">
+
+| Type de règle | Format des valeurs | Exemple |
+| --------------------- | ------------------------ | ------------------ |
+| `AMOUNT`<br />Filtrer par montant du paiement | `["number"]` | `["50000"]` |
+| `CURRENCY`<br />Filtrer par code de devise | `["code"]` | `["COP"]` |
+| `AMOUNT_AND_CURRENCY`<br />Vérification combinée du montant et de la devise | `["amount", "currency"]` | `["50000", "COP"]` |
+| `PAYMENT_STATUS`<br />Filtrer par statut du paiement | `["status"]` | `["DECLINED"]` |
+
+</div>
+
+#### Règles sur les données enrichies {#enriched-data-rules}
+
+Ces règles évaluent les données de transaction enrichies (moyen de paiement, prestataire, détails de la carte, etc.).
+
+<div className="code-nowrap-table dense-table">
+
+| Type de règle | Format des valeurs | Exemple |
+| ------------------- | ----------------- | ---------------------- |
+| `PAYMENT_METHOD`<br />Filtrer par type de moyen de paiement | `["method"]` | `["CARD"]` |
+| `PROVIDER`<br />Filtrer par ID du prestataire de paiement | `["provider_id"]` | `["stripe"]` |
+| `CARD_BIN`<br />Filtrer par préfixe BIN/IIN de la carte | `["bin_prefix"]` | `["411111", "552345"]` |
+| `RESPONSE_CODE`<br />Filtrer par code de réponse du prestataire | `["code"]` | `["05", "51"]` |
+| `ISO_RESPONSE_CODE`<br />Filtrer par code de réponse ISO 8583 | `["code"]` | `["51", "05"]` |
+| `CATEGORY`<br />Filtrer par catégorie de transaction | `["category"]` | `["ecommerce"]` |
+
+</div>
+
+#### Règles sur les métadonnées {#metadata-rules}
+
+Évaluent les champs de métadonnées personnalisés rattachés au paiement.
+
+<div className="code-nowrap-table dense-table">
+
+| Type de règle | Format des valeurs | Nécessite `metadata_key` |
+| ---------- | ------------- | ----------------------- |
+| `METADATA`<br />Filtrer par paire clé-valeur de métadonnées personnalisée | `["value"]` | Oui |
+
+</div>
+
+**Exemple** : cibler les paiements d'un secteur d'activité spécifique :
+
+```json
+{
+  "rule_type": "METADATA",
+  "metadata_key": "vertical",
+  "values": ["restaurant", "grocery"],
+  "conditional": "ONE_OF"
+}
+```
+
+#### Règles de limitation de fréquence {#rate-limiting-rules}
+
+Contrôlent la fréquence des communications afin d'éviter d'envoyer trop de messages au même utilisateur.
+
+<div className="code-nowrap-table dense-table">
+
+| Type de règle | Format des valeurs | Exemple |
+| -------------------- | -------------- | ------- |
+| `USER_COMMS_PER_DAY`<br />Nombre maximal de communications par utilisateur et par jour | `["limit"]` | `["3"]` |
+| `UNIQUE_BY_USER`<br />Une communication par utilisateur et par campagne | Sans objet | - |
+
+</div>
+
+**Remarques importantes sur les règles de limitation de fréquence** :
+
+* `USER_COMMS_PER_DAY` et `UNIQUE_BY_USER` nécessitent tous deux la présence d'un champ `user_id` dans les métadonnées du paiement.
+* `USER_COMMS_PER_DAY` ne nécessite **pas** de champ `conditional`. Fournissez uniquement `values` avec la limite quotidienne.
+* `UNIQUE_BY_USER` ne nécessite **ni** `values` **ni** `conditional`. Incluez simplement le `rule_type`.
+
+### Référence des opérateurs conditionnels {#conditional-operators-reference}
+
+<div className="code-nowrap-table dense-table">
+
+| Conditionnel | Types de règles applicables | Nombre de valeurs |
+| ----------------------- | ------------------------------------------- | ---------------------------------- |
+| `EQUAL`<br />Correspondance exacte | Tous | 1 |
+| `NOT_EQUAL`<br />Ne correspond pas | Tous | 1 |
+| `ONE_OF`<br />Correspond à l'une des valeurs de la liste | Tous | 1+ |
+| `NOT_ONE_OF`<br />Ne correspond à aucune des valeurs | Tous | 1+ |
+| `IN`<br />Identique à `ONE_OF` | Tous | 1+ |
+| `GREATER_THAN`<br />Supérieur à (numérique) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `GREATER_THAN_OR_EQUAL`<br />Supérieur ou égal à (numérique) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN`<br />Inférieur à (numérique) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN_OR_EQUAL`<br />Inférieur ou égal à (numérique) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `BETWEEN`<br />Entre deux valeurs, bornes incluses (numérique) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 2 (ou 3 pour `AMOUNT_AND_CURRENCY`) |
+| `CONTAINS`<br />Contient une sous-chaîne (insensible à la casse) | `METADATA` | 1+ |
+| `STARTS_WITH`<br />Commence par le préfixe | `CARD_BIN`, `METADATA` | 1+ |
+
+</div>
+
+<Note>
+Ces opérateurs appartiennent au moteur de règles propre à Communications Campaigns. Ils ne sont **pas** les opérateurs de routage :
+dans le routage, `AMOUNT` avec `BETWEEN` prend **deux** valeurs plus un champ
+`currency` distinct, et rejette une troisième valeur. Consultez [Conditions de routage](/fr/reference/organizations/routing/routing-conditions).
+</Note>
+
+> **Remarque sur `BETWEEN` avec `AMOUNT_AND_CURRENCY`** : lorsque vous utilisez `BETWEEN` avec `AMOUNT_AND_CURRENCY`, fournissez 3 valeurs : `["min", "max", "currency"]`. Pour les autres types de règles, fournissez 2 valeurs : `["min", "max"]`.
+
+## Premiers pas {#getting-started}
+
+### Étape 1 : créer une campagne {#step-1-create-a-campaign}
+
+Définissez qui cibler, quel canal utiliser et quand les communications doivent être envoyées.
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Declined Payment Recovery - Colombia",
+    "account_id": "YOUR_ACCOUNT_ID",
+    "organization_code": "YOUR_ORGANIZATION_CODE",
+    "country": "CO",
+    "channel": "WHATSAPP_MESSAGE",
+    "schedule": {
+      "daily_start_time": "08:00",
+      "daily_end_time": "21:00",
+      "time_zone": "America/Bogota"
+    },
+    "duration": {
+      "start_at": "2025-07-01T00:00:00Z",
+      "end_at": "2026-07-01T00:00:00Z"
+    }
+  }'
+```
+
+> **Remarque** : la campagne est créée avec le statut `ACTIVE` par défaut. Enregistrez l'`id` renvoyé pour l'étape suivante.
+
+### Étape 2 : ajouter des règles de ciblage {#step-2-add-targeting-rules}
+
+Définissez quels paiements refusés doivent déclencher cette campagne. Utilisez l'`id` de la campagne de l'étape 1.
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns/{campaign_id}/rules \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {
+      "rule_type": "PAYMENT_STATUS",
+      "values": ["DECLINED"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "CURRENCY",
+      "values": ["COP"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "AMOUNT",
+      "values": ["50000"],
+      "conditional": "GREATER_THAN"
+    },
+    {
+      "rule_type": "USER_COMMS_PER_DAY",
+      "values": ["2"]
+    }
+  ]'
+```
+
+Cette campagne déclenchera désormais un message WhatsApp lorsque :
+
+* Le statut du paiement est `DECLINED` **ET**
+* La devise est `COP` **ET**
+* Le montant est supérieur à 50 000 **ET**
+* L'utilisateur a reçu moins de 2 communications aujourd'hui
+
+### Étape 3 : vérifier votre campagne {#step-3-verify-your-campaign}
+
+Confirmez que la campagne est correctement configurée avec ses règles.
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns/{campaign_id} \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+### Étape 4 : surveiller et gérer {#step-4-monitor-and-manage}
+
+* **Mettre en pause** une campagne temporairement : `PATCH` avec `{"status": "PAUSED"}`
+* **Reprendre** une campagne en pause : `PATCH` avec `{"status": "ACTIVE"}`
+* **Désactiver une règle spécifique** sans la supprimer : `PATCH /rules/{rule_id}/status` avec `{"status": "INACTIVE"}`
+* **Terminer** une campagne définitivement : `PATCH` avec `{"status": "COMPLETED"}`
+
+## Exemples de cas d'usage {#use-case-examples}
+
+### 1. Récupération de base des paiements refusés {#1-basic-declined-payment-recovery}
+
+Envoyez un message WhatsApp aux clients au Mexique dont les paiements par carte sont refusés.
+
+**[Campagne](/fr/reference/communications-campaigns/create-campaign)** :
+
+```json
+{
+  "name": "Mexico Card Recovery",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "MX",
+  "channel": "WHATSAPP_MESSAGE",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "20:00",
+    "time_zone": "America/Mexico_City"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[Règles](/fr/reference/communications-campaigns/create-rules)** :
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PAYMENT_METHOD",
+    "values": ["CARD"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 2. Récupération des transactions de montant élevé par appel téléphonique {#2-high-value-transaction-recovery-via-phone-call}
+
+Appelez les clients dont les transactions supérieures à 500 USD ont été refusées.
+
+**[Campagne](/fr/reference/communications-campaigns/create-campaign)** :
+
+```json
+{
+  "name": "High Value Recovery - Phone",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "CO",
+  "channel": "PHONE_CALL",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "18:00",
+    "time_zone": "America/Bogota"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[Règles](/fr/reference/communications-campaigns/create-rules)** :
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "AMOUNT_AND_CURRENCY",
+    "values": ["500", "USD"],
+    "conditional": "GREATER_THAN"
+  },
+  {
+    "rule_type": "USER_COMMS_PER_DAY",
+    "values": ["1"]
+  }
+]
+```
+
+### 3. Récupération par prestataire avec plage de montants {#3-provider-specific-recovery-with-amount-range}
+
+Ciblez les paiements refusés d'un prestataire spécifique dans une plage de montants.
+
+**[Règles](/fr/reference/communications-campaigns/create-rules)** :
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PROVIDER",
+    "values": ["stripe", "adyen"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "AMOUNT",
+    "values": ["10000", "500000"],
+    "conditional": "BETWEEN"
+  },
+  {
+    "rule_type": "CURRENCY",
+    "values": ["COP"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 4. Segmentation basée sur les métadonnées {#4-metadata-based-segmentation}
+
+Ciblez des segments de clients spécifiques à l'aide des métadonnées du paiement (par exemple, le secteur d'activité ou le niveau du client).
+
+**[Règles](/fr/reference/communications-campaigns/create-rules)** :
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "vertical",
+    "values": ["restaurant", "grocery"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "customer_tier",
+    "values": ["premium", "gold"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "UNIQUE_BY_USER"
+  }
+]
+```
+
+### 5. Exclure des codes de réponse spécifiques {#5-exclude-specific-response-codes}
+
+Envoyez des messages de récupération pour tous les paiements refusés, sauf ceux dont des codes de réponse spécifiques indiquent une fraude ou des problèmes permanents.
+
+**[Règles](/fr/reference/communications-campaigns/create-rules)** :
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "ISO_RESPONSE_CODE",
+    "values": ["14", "43", "59"],
+    "conditional": "NOT_ONE_OF"
+  }
+]
+```
+
+> **Remarque** : les codes ISO `14` (numéro de carte non valide), `43` (carte volée) et `59` (fraude suspectée) sont exclus, car ces cas ne doivent pas recevoir de communications de récupération.
+
+## Gestion des erreurs {#error-handling}
+
+Toutes les réponses d'erreur suivent un format cohérent :
+
+```json
+{
+  "code": 400,
+  "message": "Descriptive error message",
+  "details": "Additional context (optional)"
+}
+```
+
+### Codes de statut HTTP {#http-status-codes}
+
+| Code  | Description           | Causes courantes                                                                                              |
+| ----- | --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `400` | Requête incorrecte    | UUID non valide, champs obligatoires manquants, paramètres de requête non valides                          |
+| `404` | Introuvable           | La campagne ou la règle n'existe pas                                                                       |
+| `422` | Entité non traitable  | Échec de la validation (par exemple, type de règle non valide, conditionnel non valide pour le type de règle, `end_at` antérieur à `start_at`) |
+| `500` | Erreur interne du serveur | Erreur serveur inattendue                                                                              |
+
+### Erreurs de validation courantes {#common-validation-errors}
+
+<div className="code-nowrap-table dense-table">
+
+| Erreur                    | Cause                                       | Solution                                                                                                  |
+| ------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| campaign\_id non valide   | Paramètre de chemin qui n'est pas un UUID   | Utilisez l'UUID renvoyé lors de la création de la campagne                                                |
+| rule\_type non valide     | Valeur de type de règle non reconnue        | Consultez la [Référence des types de règles](#rule-types-reference)                                       |
+| Conditionnel non valide   | Conditionnel non valide pour le type de règle | Consultez la [Référence des opérateurs conditionnels](#conditional-operators-reference)                 |
+| BETWEEN nécessite 2 valeurs | Le tableau `values` contient un nombre d'éléments incorrect | Fournissez exactement 2 valeurs : `["min", "max"]` (ou 3 pour `AMOUNT_AND_CURRENCY` : `["min", "max", "currency"]`) |
+| metadata\_key requis      | Règle `METADATA` sans `metadata_key`        | Ajoutez le champ `metadata_key`                                                                           |
+| Transition de statut non valide | Tentative de changement depuis un statut terminal | `COMPLETED` et `CANCELLED` sont des états finaux                                                    |
+
+</div>

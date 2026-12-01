@@ -1,0 +1,786 @@
+---
+title: Référence Web
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Référence de tous les paramètres du SDK Web, de l'intégration SRI, de la nouvelle tentative de paiement et des options d'inscription"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Paramètres, personnalisations et fonctionnalités avancées pour tous les flux du SDK Web. Consultez le [Guide de démarrage rapide](/fr/docs/sdks/overview/quickstart) et [Choisir l'intégration qui vous convient](/fr/docs/sdks/overview/choose-integration) pour une première présentation.
+
+## Prise en charge de TypeScript {#typescript-support}
+
+TypeScript : Yuno fournit une [bibliothèque TypeScript](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) pour toutes les méthodes disponibles.
+
+## Subresource Integrity (SRI) {#subresource-integrity-sri}
+
+Cette fonctionnalité de sécurité du navigateur vous permet de vous assurer qu'un script chargé n'a pas été altéré. Vous fournissez un hash cryptographique avec l'URL du script. Le navigateur vérifie que les octets téléchargés correspondent au hash déclaré avant d'exécuter le code.
+
+* **Intégrité** : garantit que le code exécuté dans le navigateur est exactement celui qui a été construit et publié.
+* **Immuabilité** : associée à des URL avec version sémantique complète, elle garantit des intégrations stables et reproductibles.
+* **Défense en profondeur** : atténue les risques de compromission de la chaîne d'approvisionnement ou de la couche de transport.
+
+### Formats d'URL {#url-formats}
+
+Lorsque vous mettez en place la SRI, utilisez le format d'URL avec version sémantique complète pour garantir des intégrations immuables et dont toute altération est détectable.
+
+* **URL complète (immuable) avec SRI** : chemin avec version sémantique complète, utilisé pour des intégrations verrouillées et vérifiables avec un hash SRI.
+* **URL partielle (modifiable)** : version avec majeure et mineure (par exemple, v1.9). Cette version reçoit les correctifs. C'est utile si vous souhaitez éviter les mises à jour dans votre base de code.
+
+### Comment intégrer le SDK avec la SRI {#how-to-integrate-the-sdk-with-sri}
+
+Remplacez `src` et `integrity` par l'environnement et la version que vous ciblez. `crossorigin="anonymous"` permet au navigateur de valider la SRI pour les scripts cross-origin.
+
+Le hash se trouve dans [versions-sri.json](https://sdk-web.y.uno/versions-sri.json), dans `latest.integrity` ou dans le tableau `history`.
+
+```html
+<script
+  src="https://sandbox.y.uno/sdk-static-bundles-ms/sdk-web/v1.9.4/main.js"
+  integrity="sha384-<paste-hash-here>"
+  crossorigin="anonymous"></script>
+```
+
+L'exemple ci-dessus cible sandbox. Pour la production, utilisez l'`url` publiée avec le hash dans [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) : chaque entrée associe une `url` à version complète à l'`integrity` correspondante, par exemple `https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.10.6/main.js`.
+
+<Note>
+La SRI ne fonctionne qu'avec ces URL à version complète. Les chemins globaux tels que `https://sdk-web.y.uno/v1.10/main.js` sont republiés à chaque version de correctif ; aucun hash ne reste donc valide pour eux et aucun n'est publié.
+</Note>
+
+### Utiliser le package NPM {#using-npm-package}
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web'
+
+const yuno = await loadScript({
+  sri: true
+})
+```
+
+### Notes de validation {#validation-notes}
+
+* Ouvrez l'onglet Réseau des DevTools et vérifiez que main.js renvoie `200` depuis le chemin à version complète.
+* Vérifiez que les en-têtes de la réponse autorisent les requêtes cross-origin pour les ressources statiques si elles sont servies depuis une origine distincte (`crossorigin="anonymous"` est défini).
+* Assurez-vous que l'attribut integrity correspond exactement au hash généré, préfixe sha384- compris.
+* Toute modification de main.js change le hash. Lorsque vous changez de version, régénérez ou récupérez toujours la nouvelle valeur sha384 et mettez à jour l'attribut integrity.
+
+### Dépannage de la SRI {#sri-troubleshooting}
+
+* Une différence de hash fait échouer l'exécution du script avec une erreur d'intégrité (par exemple, vous avez mis à jour le fichier mais pas le hash). Pour corriger le problème, reconstruisez, récupérez le nouveau sha384 dans [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) et mettez à jour integrity.
+
+* Le navigateur bloque la SRI sur une requête cross-origin lorsque l'attribut crossorigin est absent ou que le CORS est restrictif. Pour corriger le problème, ajoutez `crossorigin="anonymous"` et configurez l'hébergement statique pour autoriser les requêtes cross-origin sur les ressources JS.
+
+## Précharger le script du SDK {#preload-the-sdk-script}
+
+Lorsque vous utilisez le package NPM, le navigateur ne commence à télécharger `main.js` que lorsque votre application appelle `loadScript()`. Dans une application monopage, cet appel s'exécute souvent plusieurs secondes après la navigation, une fois que votre propre bundle a été téléchargé et exécuté. Sur une connexion mobile lente, ce délai, plus le téléchargement lui-même, peut ajouter plusieurs secondes avant l'exécution du SDK.
+
+Indiquez au navigateur le script et les hôtes Yuno depuis le `<head>` de votre HTML, afin que le téléchargement et les connexions démarrent pendant que la page est encore en cours d'analyse.
+
+### Configuration recommandée {#recommended-setup}
+
+Ajoutez ces balises comme premiers éléments de `<head>`, avant le bundle de votre application. Cet exemple concerne un compte de production dans la région US, avec `@yuno-payments/sdk-web` 9.x :
+
+```html
+<head>
+  <link rel="preload" as="script" href="https://sdk-web.y.uno/v1.11/main.js">
+  <link rel="preconnect" href="https://api.y.uno" crossorigin>
+  <link rel="preconnect" href="https://sdk-web-card.prod.y.uno">
+  <link rel="dns-prefetch" href="https://sdk.prod.y.uno">
+  <link rel="dns-prefetch" href="https://icons.prod.y.uno">
+</head>
+```
+
+Conservez votre appel à `loadScript()` tel quel :
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript();
+```
+
+`loadScript()` injecte toujours la balise `<script>`. Comme le fichier se trouve déjà dans le cache de préchargement du navigateur, le navigateur utilise cette copie au lieu de le télécharger à nouveau.
+
+### Faire correspondre l'URL de préchargement à vos options de `loadScript` {#match-the-preload-url-to-your-loadscript-options}
+
+Le préchargement n'est utile que si son `href` correspond exactement à l'URL que demande `loadScript()`. Cette URL dépend des options que vous passez. Pour `@yuno-payments/sdk-web` 9.x (SDK `v1.11`) :
+
+| `loadScript(...)` | `href` de préchargement | Hôtes de préconnexion |
+| :--- | :--- | :--- |
+| `loadScript()` | `https://sdk-web.y.uno/v1.11/main.js` | `https://api.y.uno` et `https://sdk-web-card.prod.y.uno` |
+| `loadScript({ env: 'sandbox' })` | `https://sdk-web.sandbox.y.uno/v1.11/main.js` | `https://api-sandbox.y.uno` et `https://sdk-web-card.sandbox.y.uno` |
+| `loadScript({ sri: true })` | `https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js`, avec la valeur `integrity` utilisée par le package et `crossorigin="anonymous"` | Identiques à `loadScript()` |
+| `loadScript({ sri: true, env: 'sandbox' })` | `https://sandbox.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js`, avec la valeur `integrity` sandbox utilisée par le package et `crossorigin="anonymous"` | Identiques à `loadScript({ env: 'sandbox' })` |
+
+L'hôte de l'API suit l'environnement et la région de votre clé d'API publique ; c'est donc le même hôte que celui appelé par votre backend. L'hôte du formulaire de carte suit l'hôte depuis lequel `main.js` a été chargé.
+
+Avec `sri: true`, la balise de préchargement ressemble à ceci :
+
+```html
+<link
+  rel="preload"
+  as="script"
+  href="https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js"
+  integrity="sha384-<same-hash-the-package-uses>"
+  crossorigin="anonymous">
+```
+
+<Note>
+Avec `sri: true`, le package fixe une version précise du SDK et son hash. Utilisez cette version dans le préchargement, et non l'entrée `latest` de [versions-sri.json](https://sdk-web.y.uno/versions-sri.json), qui est généralement plus récente que la version chargée par votre package.
+</Note>
+
+Pour trouver l'URL et le hash exacts demandés par votre application, ouvrez les DevTools, allez dans **Elements** et inspectez la balise `<script id="sdk-payments-script">` ajoutée par `loadScript()`. Copiez son `src`, et son `integrity` lorsqu'il est présent.
+
+Règles :
+
+* **Conservez `crossorigin` sur la préconnexion à l'API.** Le SDK ouvre la même préconnexion lorsqu'il s'initialise. Sans l'attribut, le navigateur ouvre une connexion que ses requêtes CORS vers l'API ne peuvent pas réutiliser.
+* **Avec `sri: true`, ajoutez `crossorigin="anonymous"` au préchargement.** Le script injecté utilise ce mode. Si le préchargement et le script utilisent des modes différents, le navigateur télécharge le fichier deux fois.
+* **Une différence ne casse rien.** Si l'URL ou le mode ne correspond pas, le navigateur télécharge `main.js` deux fois et les DevTools consignent un avertissement indiquant que la ressource préchargée n'a pas été utilisée. Vous perdez le gain de vitesse, rien d'autre.
+
+### Garder l'URL de préchargement à jour {#keep-the-preload-url-up-to-date}
+
+L'URL de préchargement est écrite dans votre HTML ; elle ne change donc pas lorsque vous mettez à niveau le package. Mettez-la à jour vous-même :
+
+* **Sans SRI**, l'URL ne contient que la version majeure et mineure du SDK (`v1.11`). Les versions de correctif ne demandent aucun changement. Mettez-la à jour lorsqu'une version du package passe à une nouvelle version mineure du SDK (par exemple, 7.x charge `v1.9`, 8.x charge `v1.10`, 9.x charge `v1.11`) ; le README de la version que vous installez indique laquelle elle charge.
+* **Avec la SRI**, l'URL et le hash fixent la version complète du SDK (par exemple `v1.11.1`). Mettez à jour les deux à chaque mise à niveau du package qui change cette version.
+
+<Note>
+Lorsque vous mettez à niveau `@yuno-payments/sdk-web`, mettez à jour le `href` de préchargement (et `integrity` si vous utilisez la SRI) vers l'URL que charge la nouvelle version. Le [README sur npm](https://www.npmjs.com/package/@yuno-payments/sdk-web) du package indique la version du SDK qu'il charge. Pour le hash, utilisez l'entrée de cette version dans la liste `history` de [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) (sandbox : [sdk-web.sandbox.y.uno/versions-sri.json](https://sdk-web.sandbox.y.uno/versions-sri.json)), ou copiez les deux valeurs depuis la balise `<script id="sdk-payments-script">` dans les DevTools.
+</Note>
+
+### Vérifier que cela fonctionne {#check-that-it-works}
+
+Ouvrez les DevTools, allez dans le panneau **Network** et rechargez la page. `main.js` doit apparaître une seule fois, avec **Initiator** défini sur la balise de préchargement de votre HTML et une heure de début proche du début du chargement de la page. Si `main.js` apparaît deux fois, ou si la **Console** indique que la ressource préchargée n'a pas été utilisée, le `href` de préchargement ou le mode `crossorigin` ne correspond pas à ce que demande `loadScript()`.
+
+<Warning>
+Ne remplacez pas le préchargement par votre propre balise `<script id="sdk-payments-script">`. `loadScript()` ignore alors sa propre injection, mais il ne vérifie que l'`id` et jamais l'URL ; une version obsolète du SDK continue donc de s'exécuter après la mise à niveau du package. Si ce script ne se charge pas, `loadScript()` n'est par ailleurs jamais résolu ni rejeté.
+</Warning>
+
+## Paramètres clés (création de la session de paiement) {#key-parameters-checkout-session-creation}
+
+Lorsque vous créez une session de paiement sur votre backend, les paramètres suivants sont couramment utilisés dans les SDK Web :
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Obligatoire | Description |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `amount` | Oui | L'objet du montant principal de la transaction, contenant `currency` (code ISO 4217) et `value` (montant numérique dans cette devise). |
+| `alternative_amount` | Non | Une représentation du montant de la transaction dans une autre devise, avec la même structure que `amount` (`currency` et `value`). Utile pour les scénarios multidevises. Par exemple, vous pouvez afficher les prix aux clients dans leur devise préférée (par exemple, USD) tout en traitant le paiement dans la devise locale (par exemple, COP). |
+
+</div>
+
+## Paramètres de paiement et de checkout (référence complète) {#payment-and-checkout-parameters-full-reference}
+
+Paramètres pour `await yuno.startCheckout()`, `await yuno.mountCheckout()` et les flux de paiement associés. Tous les paramètres utilisés dans les [Flux de paiement (Web)](/fr/docs/sdks/full-checkout/web-payments) sont listés ici avec leur détail complet.
+
+### Paramètres principaux {#core-parameters}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| ------------------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `checkoutSession` | string | Oui | ID de la session de paiement renvoyé par votre backend (API Create checkout session). Obligatoire pour tous les flux de paiement. |
+| `elementSelector` | string | Non* | Sélecteur CSS de l'élément dans lequel le SDK se monte (par exemple, `#root`). Déprécié lorsqu'il est utilisé seul ; préférez l'objet `renderMode.elementSelector` pour contrôler séparément les zones APM et d'action. *Obligatoire lorsque `renderMode.type` vaut `'element'` et que la forme objet est utilisée. |
+| `countryCode` | string | Oui | Code ISO du pays dans lequel le paiement est effectué (par exemple, `FR`, `US`). Détermine les moyens de paiement disponibles et la conformité. |
+| `language` | string | Non | Code de langue de l'interface (par exemple, `fr-FR`, `en-US`). Utilise par défaut la langue du navigateur lorsqu'elle est disponible. Consultez les [langues prises en charge](/fr/docs/sdks/resources/languages-supported). |
+| `showLoading` | boolean | Non | Lorsque la valeur est `true`, affiche le spinner de chargement du SDK. `true` par défaut. Reste visible jusqu'à l'appel de `hideLoader()` ou de `await yuno.continuePayment()`. |
+| `showPaymentStatus` | boolean | Non | Lorsque la valeur est `true`, affiche l'écran de résultat du paiement à la fin du flux. Facultatif. |
+| `issuersFormEnable` | boolean | Non | Lorsque la valeur est `true`, affiche le formulaire de la liste des émetteurs (banques). `true` par défaut. Facultatif. |
+| `savePaymentMethodEnabled` | boolean | Non | Lorsque la valeur est `true`, affiche une case à cocher « Enregistrer le moyen de paiement pour les paiements futurs » sur les moyens de paiement par prélèvement qui permettent l'enregistrement (les champs obligatoires du moyen incluent `save_on_success`) lorsque la session a un client. `false` par défaut. Lorsque l'acheteur coche la case, le jeton à usage unique porte `vault_on_success: true` ; la clé est omise lorsque la case reste décochée. Ne couvre pas la carte ; la carte conserve son propre `card.cardSaveEnable`. Consultez [Consentement au prélèvement](#direct-debit-consent) et [Inscription de moyens de paiement](#enrolling-payment-methods). *Disponible depuis le SDK Web v1.10.12* |
+
+</div>
+
+### Callbacks {#callbacks}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| --------------------------------- | -------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createPayment(oneTimeToken, tokenWithInformation)` | function | Oui | Callback appelé lorsque l'utilisateur termine l'étape carte/APM. Reçoit le jeton à usage unique et le payload facultatif `tokenWithInformation` (correspondant à la [réponse du jeton du SDK checkout](/fr/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)) ; envoyez le jeton à votre backend pour créer le paiement via l'API ; puis appelez `await yuno.continuePayment()` pour reprendre le flux. Lorsqu'un devis de promotion est actif, `tokenWithInformation` porte aussi `quote` (consultez [Promotions](#promotions)). |
+| `paymentResult(status, subStatus)` | function | Non | Callback appelé lorsque le flux de paiement se termine. Reçoit le [statut du paiement](/fr/reference/payments/status-and-response-codes/payment) (par exemple, `SUCCEEDED`, `DECLINED`, `PENDING`, `REJECTED`, `CANCELED`, `ERROR`) et un `subStatus` facultatif qui le précise. À utiliser pour mettre à jour l'interface ou pour l'analytique. Consultez [Étapes annulées par l'acheteur](#shopper-cancelled-steps). |
+| `error(message, data)` | function | Non | Callback appelé lorsqu'une erreur survient pendant le flux. Reçoit un message d'erreur et un objet de données facultatif pour le débogage. |
+| `onLoading` | function | Non | Callback appelé lorsque l'état de chargement change (par exemple, le SDK récupère la configuration, traite le paiement, la nouvelle tentative de paiement clone une session). À utiliser pour afficher ou masquer votre propre loader. |
+| `onChange` | function | Non | Callback appelé lorsque l'état de complétude du formulaire change. Reçoit `{ form: { isValid } }`. À utiliser avec `showPayButton: false` pour contrôler votre propre bouton de paiement. Couvre tous les champs obligatoires, y compris les champs de carte dans l'iframe sécurisée. > **Disponible depuis le SDK Web v1.10.11** |
+| `onPromotionQuoteUpdated(offer)` | function | Non | Callback appelé avec la promotion qui s'applique au moyen de paiement sélectionné par l'acheteur, et avec `null` lorsqu'il n'y en a pas (aucune promotion ne s'applique, ou le SDK interroge à nouveau). Utilisez-le pour afficher le prix remisé, et traitez `null` comme le prix normal. Consultez [Promotions](#promotions). |
+
+</div>
+
+<Note>
+**Nom des callbacks.** Ces callbacks ont été renommés avec des noms neutres, adaptés à la marque blanche, dans le SDK Web **v1.9.0** (consultez les [notes de version](/fr/changelog/web)). Les anciens noms préfixés par `yuno` (`yunoCreatePayment`, `yunoPaymentMethodSelected`, `yunoPaymentResult`, `yunoError` et `yunoEnrollmentStatus`) fonctionnent toujours comme alias ; les intégrations existantes n'ont donc besoin d'aucun changement. Ils sont dépréciés et seront supprimés dans une future version majeure. Sur les versions du SDK antérieures à la v1.9.0, utilisez les noms préfixés par `yuno`.
+</Note>
+
+### Promotions {#promotions}
+
+Lorsque les [Promotions](/fr/docs/payment-features/promotions) sont activées pour votre organisation, le SDK demande à Yuno un devis de promotion pendant que l'acheteur saisit ses informations de paiement, indique à l'acheteur qu'une remise est disponible et transmet la promotion à votre page. Le SDK ne modifie pas le prix : votre page l'affiche, et votre serveur envoie le devis avec le paiement. Consultez le [guide des Promotions](/fr/docs/payment-features/promotions) pour le flux complet.
+
+* **Où elle s'applique.** Le checkout Full (`mountCheckout`) et le checkout Lite (`mountCheckoutLite`), cartes uniquement : une carte saisie par l'acheteur et les cartes enregistrées de l'acheteur. Seamless ne demande pas de devis et n'applique pas de promotions. Les wallets et les boutons externes (`mountExternalButtons`) ne reçoivent pas de devis dans cette version.
+* **Quand elle est demandée.** Dès que le SDK a identifié la carte à partir des premiers chiffres saisis par l'acheteur, et à nouveau lorsque le type de carte est connu. Un devis est demandé une seule fois pour chaque carte enregistrée, avec son propre jeton, jusqu'à 5 cartes enregistrées. La requête contient votre clé publique, la session de paiement et le `countryCode` que vous avez transmis, sans montant ; `countryCode` doit donc correspondre au pays de la session.
+* **Ce que voit l'acheteur.** Un libellé, jamais un prix : une note dans le formulaire de carte (« Votre carte bénéficie d'une remise de 10 %. ») ou une étiquette sur le moyen de paiement ou la carte enregistrée concernée (« 10 % de remise »). Yuno décide de l'emplacement du libellé ; il n'y a rien à configurer.
+* **Quand rien ne s'applique.** Le SDK n'affiche aucun libellé et votre page garde le prix normal : aucune promotion (`204`, qui couvre aussi les Promotions temporairement désactivées par Yuno et une promotion qui rendrait le montant à payer nul), une erreur, une réponse qui prend plus de 600 ms, ou un devis déjà expiré à son arrivée. Un devis ne bloque jamais le checkout.
+* **Conversion de devise.** Un paiement avec une promotion Yuno ne peut pas comporter de conversion de devise : Yuno le rejette avec `422 PROMOTION_CONTEXT_MISMATCH`, car une promotion est tarifée dans la devise du paiement. N'utilisez pas les deux sur le même paiement.
+
+`onPromotionQuoteUpdated(offer)` reçoit la promotion qui s'applique au moyen de paiement sélectionné par l'acheteur (pour une carte enregistrée, à cette carte). Il reçoit `null` chaque fois qu'il n'y en a pas pour la sélection actuelle de l'acheteur : aucune promotion ne s'applique, l'acheteur change le numéro de carte ou le moyen de paiement, le devis expire ou le checkout est démonté. Lorsque le SDK interroge à nouveau (plus de chiffres de la carte, le type de carte, un devis sur le point d'expirer), une nouvelle promotion suit si elle s'applique ; `null` peut donc arriver juste avant : mettez à jour votre prix à partir du dernier appel et n'animez pas un changement à chaque callback.
+
+```javascript
+yuno.startCheckout({
+  checkoutSession,
+  countryCode: "AR",
+  onPromotionQuoteUpdated(offer) {
+    if (offer?.computed) {
+      showPrice(offer.computed.total, offer.computed.original, offer.name);
+    } else {
+      showRegularPrice();
+    }
+  },
+  async createPayment(oneTimeToken, tokenWithInformation) {
+    // Send tokenWithInformation.quote (when present) to your server with the token
+  },
+});
+```
+
+La promotion que reçoit votre callback :
+
+| Champ | Type | Description |
+| --- | --- | --- |
+| `quoteId` | string | L'identifiant signé du devis. |
+| `promotionId` | string | L'identifiant de la promotion. |
+| `name` | string | Le nom de la promotion. |
+| `discount` | object | `{ type, value }`, comme dans [Create Promotion Quote](/fr/reference/promotions/create-promotion-quote). Peut être absent. |
+| `paymentMethodTypes` | array | Les moyens de paiement auxquels elle s'applique, par exemple `["CARD"]`. |
+| `expiresAt` | string | Horodatage ISO 8601 UTC, 30 minutes après l'émission du devis. |
+| `computed` | object or `null` | Les montants : `original` (avant la remise), `discount` et `total` (ce que paie l'acheteur), chacun `{ currency, value }`. Le total n'est jamais nul : une promotion qui le rendrait nul ne s'applique pas. |
+
+**Envoyez le devis avec le paiement.** Lorsqu'un devis est actif pour le moyen de paiement du jeton (pour une carte, un devis dont le BIN correspond à la carte ; pour une carte enregistrée, cette carte), `tokenWithInformation.quote` contient la ligne de remise, prête à être envoyée : `{ "type": "YUNO_PROMOTION", "quote_id": "…" }`. Sinon, elle est absente et vous créez le paiement au prix normal. Créez le paiement depuis votre serveur avec l'`amount` d'origine et `additional_data.order.discounts: [tokenWithInformation.quote]`. Le devis ne voyage pas avec le jeton : sans la ligne, le paiement est débité en totalité.
+
+**Quand Yuno rejette le devis.** Un paiement qui porte un devis expiré est rejeté avec `422 PROMOTION_QUOTE_EXPIRED`, et un paiement que Yuno ne peut pas vérifier à temps, ou envoyé après que les Promotions ont été temporairement désactivées par Yuno, avec `422 PROMOTION_ENGINE_UNAVAILABLE`. Lorsque votre serveur reçoit le rejet, le SDK a déjà fermé le checkout (il le fait juste après vous avoir remis le jeton) ; il ne peut donc pas demander un nouveau devis de lui-même. Vous pouvez soit monter à nouveau le checkout (le SDK demande un nouveau devis lorsque l'acheteur ressaisit la carte, et une nouvelle promotion arrive via `onPromotionQuoteUpdated` si elle s'applique encore), soit créer à nouveau le paiement sans la ligne de promotion et avec un nouveau `X-Idempotency-Key`, au prix normal.
+
+### Étapes annulées par l'acheteur {#shopper-cancelled-steps}
+
+Certaines étapes s'affichent dans une modale que l'acheteur peut fermer : le challenge 3DS (en la fermant avec le **X** ou en appuyant sur le bouton de retour du navigateur) et les écrans d'instructions de paiement tels que les bons ou les codes de paiement. Lorsque cela se produit, le SDK signale :
+
+```javascript
+paymentResult('PENDING', 'CANCELLED_BY_USER')
+```
+
+Aucun `error` n'est émis pour ces étapes. Fermer la modale ferme l'interface du SDK, mais n'annule **pas** le paiement. Le paiement reste en cours et est résolu par le prestataire et par le backend de Yuno. Le backend de Yuno reste la source de vérité pour le statut final. Un challenge 3DS en particulier s'exécute dans l'iframe de l'émetteur lui-même ; le SDK ne peut donc pas déterminer si l'authentification était déjà terminée au moment où l'acheteur ferme la modale. Signaler une annulation définitive à ce stade pourrait contredire un paiement qui sera finalement approuvé.
+
+<Note>
+`CANCELLED_BY_USER` est produit par le SDK pour décrire le geste de l'acheteur. Ce n'est **pas** un sous-statut de paiement et il n'apparaît pas dans la [référence des statuts de paiement](/fr/reference/payments/status-and-response-codes/payment).
+</Note>
+
+Utilisez `subStatus` pour détecter ce cas :
+
+```javascript
+paymentResult(status, subStatus) {
+  if (subStatus === 'CANCELLED_BY_USER') {
+    // The shopper dismissed the step. The payment is still being resolved.
+    // Wait for the webhook or query the payment before showing a final outcome.
+    return;
+  }
+  // ...handle the final status
+}
+```
+
+### Options du formulaire de carte (`card`) {#card-form-options-card}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| --------------------------------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `card.styles` | string | Non | Chaîne CSS personnalisée injectée dans l'iframe pour styliser le formulaire de carte. À utiliser pour correspondre à votre marque. |
+| `card.fonts` | array | Non | Polices à charger dans l'iframe du formulaire de carte : `[{ familyName, files: [{ weight, url }] }]`. Ne charge que les fichiers ; référencez `familyName` depuis `font-family` dans `card.styles`. L'hôte des polices doit autoriser les requêtes cross-origin. Consultez [Personnalisation de l'apparence Web](/fr/docs/sdks/customization/web/styling#custom-fonts). |
+| `card.cardSaveEnable` | boolean | Non | Lorsque la valeur est `true`, affiche une case à cocher pour enregistrer ou inscrire la carte pour un usage futur. `false` par défaut. Nécessite la prise en charge du vaulting côté backend. |
+| `card.texts` | object | Non | Textes personnalisés pour les boutons et les libellés du formulaire de carte. Les clés dépendent de la version du SDK (par exemple, placeholders, libellés des boutons). |
+| `card.onChange` | function | Non | Callback appelé lorsque l'état du formulaire de carte change (chargement, terminé, réseau sélectionné, réinitialisation). Reçoit `{ error, data }` ; `data` peut inclure l'IIN/BIN et les options de paiements échelonnés. Utilisez le BIN pour des calculs de taxes en temps réel. |
+| `card.isCreditCardProcessingOnly` | boolean | Non | Lorsque la valeur est `true`, force le traitement des transactions par carte en crédit uniquement. Utile lorsque la carte peut servir à la fois de crédit et de débit. |
+
+</div>
+
+### Mode de rendu {#render-mode}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| ---------------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `renderMode` | object | Non | Contrôle l'affichage des formulaires de paiement. Omettez-le pour utiliser les valeurs par défaut. |
+| `renderMode.type` | string | Non | `'modal'` (par défaut) ou `'element'`. Modal affiche les formulaires dans une superposition ; element les intègre dans l'élément DOM indiqué. |
+| `renderMode.elementSelector` | object | Non* | Obligatoire si `type` vaut `'element'`. Fournissez `apmForm` (sélecteur où l'interface APM est rendue) et `actionForm` (sélecteur du bouton ou de la zone qui ouvre les étapes propres au prestataire, par exemple le QR PIX). |
+
+</div>
+
+### Textes personnalisés {#custom-texts}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| --------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts` | object | Non | Textes personnalisés pour les boutons et les libellés du formulaire de paiement (par exemple, `customerForm.submitButton`, `paymentOtp.sendOtpButton`). À utiliser pour correspondre à la langue ou à l'image de marque de votre application. |
+
+</div>
+
+### Style des boutons express (`externalButtons`) {#express-button-styling-externalbuttons}
+
+La propriété `externalButtons` de `startCheckout` et `startSeamlessCheckout` *(SDK 1.6+)* permet aux commerçants de personnaliser l'apparence des boutons express Google Pay, Apple Pay et PayPal. Toutes les propriétés sont facultatives ; des valeurs par défaut adaptées sont utilisées lorsqu'elles ne sont pas fournies. Elle est aussi acceptée par `mountEnrollmentLite` *(SDK 1.10.13+)* pour le bouton d'inscription PayPal : consultez [Inscription PayPal avec le mode de rendu element](/fr/docs/sdks/lite-web/enrollment#paypal-enrollment-with-element-render-mode), qui a ses propres valeurs par défaut.
+
+```js
+await yuno.startCheckout({
+  // ... other config
+  externalButtons: {
+    googlePay: { /* Google Pay options */ },
+    applePay: { /* Apple Pay options */ },
+    paypal: { /* PayPal options */ },
+  },
+})
+```
+
+<Note>
+La configuration `externalButtons` s'applique à tous les flux qui affichent des boutons express (y compris `mountCheckout`, `mountExternalButtons` et `mountSeamlessExternalButtons`), à condition que `startCheckout` ou `startSeamlessCheckout` ait d'abord été appelé avec la configuration. Pour le flux d'inscription, transmettez-la directement à `mountEnrollmentLite`.
+</Note>
+
+#### Google Pay {#google-pay}
+
+```js
+externalButtons: {
+  googlePay: {
+    buttonColor: 'default',
+    buttonType: 'pay',
+    buttonRadius: 30,
+    buttonLocale: 'en',
+    buttonSizeMode: 'fill',
+    buttonWidth: 240,
+    buttonHeight: 48,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| Propriété | Type | Par défaut | Description |
+| ---------------- | ------------------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------------------------------ |
+| `buttonColor` | `'default'` \| `'black'` \| `'white'` | Google décide | Couleur d'arrière-plan du bouton |
+| `buttonType` | `'book'` \| `'buy'` \| `'checkout'` \| `'donate'` \| `'order'` \| `'pay'` \| `'plain'` \| `'subscribe'` | `'pay'` | Texte du libellé du bouton |
+| `buttonRadius` | `number` | `30` | Rayon de bordure en px |
+| `buttonLocale` | `string` | Langue du SDK | ISO 639-1 alpha-2 en minuscules (par exemple, `'en'`, `'es'`, `'pt'`) |
+| `buttonSizeMode` | `'fill'` \| `'static'` | `'fill'` | Indique si le bouton remplit son conteneur ou utilise une taille fixe |
+| `buttonWidth` | `number` | `100%` | Largeur du conteneur en px |
+| `buttonHeight` | `number` | `40` | Hauteur du conteneur en px |
+
+</div>
+
+#### Apple Pay {#apple-pay}
+
+```js
+externalButtons: {
+  applePay: {
+    buttonType: 'buy',
+    buttonStyle: 'black',
+    locale: 'en',
+    buttonWidth: 200,
+    buttonHeight: 48,
+    buttonBorderRadius: 4,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| Propriété | Type | Par défaut | Description |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------- |
+| `buttonType` | `'plain'` \| `'add-money'` \| `'book'` \| `'buy'` \| `'check-out'` \| `'contribute'` \| `'donate'` \| `'order'` \| `'pay'` \| `'reload'` \| `'rent'` \| `'set-up'` \| `'subscribe'` \| `'support'` \| `'tip'` \| `'top-up'` | `'plain'` | Texte du libellé du bouton |
+| `buttonStyle` | `'black'` \| `'white'` \| `'white-outline'` | `'black'` | Style d'arrière-plan du bouton |
+| `locale` | `string` | Langue du SDK | ISO 639-1 alpha-2 en minuscules (par exemple, `'en'`, `'es'`, `'pt'`) |
+| `buttonWidth` | `number` | `100%` | Largeur du conteneur en px |
+| `buttonHeight` | `number` | `40` | Hauteur du conteneur en px |
+| `buttonBorderRadius` | `number` | `30` | Rayon de bordure en px |
+| `topLevelDomain` | `string` \| `boolean` | Détecté automatiquement | *(SDK Web 1.11.31+)* Dans les iframes cross-origin, remplace le domaine détecté de la page parente pour la validation de session Apple Pay. Définissez-la sur `false` pour désactiver la détection. Sans effet en dehors d'une iframe. |
+
+</div>
+
+#### PayPal {#paypal}
+
+```js
+externalButtons: {
+  paypal: {
+    color: 'gold',
+    shape: 'rect',
+    label: 'paypal',
+    layout: 'vertical',
+    height: 45,
+    width: 200,
+    borderRadius: 4,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| Propriété | Type | Par défaut | Description |
+| -------------- | ---------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------- |
+| `color` | `'gold'` \| `'blue'` \| `'silver'` \| `'white'` \| `'black'` | PayPal décide | Couleur d'arrière-plan du bouton |
+| `shape` | `'rect'` \| `'pill'` \| `'sharp'` | `'pill'` | Forme du bouton |
+| `label` | `'paypal'` \| `'checkout'` \| `'buynow'` \| `'pay'` \| `'installment'` | PayPal décide | Texte du libellé du bouton |
+| `layout` | `'vertical'` \| `'horizontal'` | PayPal décide | Direction de la disposition du bouton |
+| `height` | `number` | `40` | Hauteur du bouton en px (plage valide : 25–55) |
+| `width` | `number` | `100%` | Largeur du conteneur en px |
+| `borderRadius` | `number` | PayPal décide (selon la forme) | Rayon de bordure en px |
+| `locale` | `string` | PayPal décide à partir du navigateur de l'acheteur | Langue du bouton, au format `language_COUNTRY` de PayPal (par exemple `en_US`, `es_ES`, `pt_BR`). Consultez les [paramètres régionaux pris en charge](https://developer.paypal.com/sdk/js/configuration/#locale) par PayPal. |
+
+</div>
+
+#### PayPal Braintree {#paypal-braintree}
+
+Pour les commerçants qui utilisent PayPal traité via Braintree, personnalisez le style des boutons et les callbacks de livraison via `externalButtons.paypalBraintree` :
+
+```js
+externalButtons: {
+  paypalBraintree: {
+    style: {
+      type: 'pay', // 'pay' | 'checkout' | 'buynow' | 'subscribe'
+      color: 'gold', // 'gold' | 'blue' | 'white'
+      borderRadius: 4,
+      height: 45,
+    },
+    onShippingAddressChange: async ({ shippingAddress, paypalOrderId }) => {
+      // Return { action: 'UPDATE_PRICE', amount: '120.00' } or { action: 'ACCEPT' } or { action: 'REJECT' }
+      return { action: 'ACCEPT' }
+    },
+  }
+}
+```
+
+`onShippingAddressChange` reçoit `{ shippingAddress: { city, state, postalCode, countryCode }, paypalOrderId }` et renvoie une promesse avec l'une des valeurs suivantes :
+
+- `{ action: 'ACCEPT' }`
+- `{ action: 'UPDATE_PRICE', amount, breakdown?: { itemTotal, shipping?, tax? } }`
+- `{ action: 'REJECT', reason?: 'COUNTRY' | 'STATE' | 'POSTAL_CODE' | 'ADDRESS' }`
+
+`paypalBraintree` accepte aussi `shippingAddressOverride`, une fonction qui renvoie l'adresse à préremplir, ou `undefined`.
+
+#### Exemple complet {#full-example}
+
+```js
+const yuno = await window.Yuno.initialize(publicApiKey)
+
+await yuno.startCheckout({
+  checkoutSession,
+  countryCode: 'CO',
+  language: 'es',
+  renderMode: {
+    type: 'element',
+    elementSelector: {
+      apmForm: '#apm-root',
+      actionForm: '#action-root',
+    },
+  },
+  externalButtons: {
+    googlePay: {
+      buttonColor: 'black',
+      buttonType: 'pay',
+      buttonRadius: 4,
+      buttonSizeMode: 'fill',
+    },
+    applePay: {
+      buttonType: 'buy',
+      buttonStyle: 'black',
+      buttonBorderRadius: 4,
+    },
+    paypal: {
+      color: 'blue',
+      shape: 'rect',
+      label: 'pay',
+      height: 45,
+      borderRadius: 4,
+    },
+  },
+  // ... rest of config
+})
+```
+
+## Nouvelle tentative de paiement {#payment-retry}
+
+La nouvelle tentative de paiement permet à un acheteur de corriger et de soumettre à nouveau un paiement par **carte** lorsqu'il revient avec le statut `DECLINED` ou `ERROR`, sans redémarrer le checkout. Au lieu de détruire le formulaire de carte, le SDK le garde ouvert et affiche le refus (erreurs au niveau des champs et bandeau d'erreur en haut). Il clone aussi la session de paiement afin que la tentative suivante réutilise le même flux.
+
+La nouvelle tentative est **désactivée par défaut**. Yuno l'active par organisation sur demande via un indicateur côté serveur : ce n'est pas un réglage du Dashboard ou de Checkout Builder. C'est un paramètre contrôlé par le serveur, pas un argument de `startCheckout()`. Elle ne s'applique qu'aux paiements par carte non inscrite. Les cartes inscrites, les cartes stockées dans le vault et les paiements par bouton externe sont exclus.
+
+La nouvelle tentative de paiement est prise en charge dans les quatre intégrations Web : **Seamless**, **Full Checkout**, **Lite** et **Secure Fields**.
+
+<Note>La nouvelle tentative dans Lite a été livrée dans le SDK v1.9.11.</Note>
+
+### Comportement selon l'intégration {#behavior-by-integration}
+
+| Intégration | Ce que vous devez faire |
+| ----------- | ------------------- |
+| **Seamless** | Automatique. Le SDK garde le formulaire de carte ouvert et pilote lui-même la nouvelle tentative. Aucune intégration supplémentaire n'est nécessaire. |
+| **Full Checkout** | Manuel. Après avoir créé le paiement sur votre backend, vérifiez la réponse et appelez `continuePayment` (voir ci-dessous). |
+| **Lite** | Manuel. Comme pour Full Checkout. |
+| **Secure Fields** | Manuel. Comme pour Full Checkout. |
+
+### Déclencher la nouvelle tentative dans Full Checkout, Lite et Secure Fields {#triggering-retry-in-full-checkout-lite-and-secure-fields}
+
+Pour ces trois flux, une fois que votre backend a créé le paiement, vous devez examiner la réponse du paiement et piloter le SDK en conséquence :
+
+- **Paiement par carte qui a échoué** (`payment_method.type === 'CARD'` et `status` vaut `DECLINED` ou `ERROR`) : appelez `continuePayment` pour lancer la nouvelle tentative. Le formulaire de carte reste ouvert avec le refus affiché.
+- **Action supplémentaire requise** (`checkout.sdk_action_required === true`) : appelez `continuePayment` pour que le SDK puisse afficher les écrans requis (par exemple, 3DS ou une redirection).
+- **Plus rien à faire pour le SDK** (le statut n'est pas `DECLINED`/`ERROR` **et** `checkout.sdk_action_required === false`) : le SDK ne se démontera pas de lui-même ; vous devez donc le démonter manuellement avec `unmountSdk`.
+
+```javascript
+// In your createPayment callback:
+// For ACH bank transfers, read the bank name if needed: tokenWithInformation.bank_transfer?.bank_name
+const payment = await createPaymentOnYourBackend(oneTimeToken);
+
+const isCard = payment.payment_method?.type === 'CARD';
+const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+const actionRequired = payment.checkout?.sdk_action_required === true;
+
+if (isCard && failed) {
+  // Runs the retry flow: keeps the card form open with the decline shown.
+  await yuno.continuePayment();
+} else if (actionRequired) {
+  // Additional action needed (for example, 3DS or redirect).
+  await yuno.continuePayment({ showPaymentStatus: true });
+} else {
+  // No retry and no action required: clean up the SDK yourself.
+  await yuno.unmountSdk();
+}
+```
+
+<Warning>
+Si le moyen de paiement est `CARD` et que le statut est `DECLINED` ou `ERROR`, vous **devez** appeler `continuePayment`. Sinon, le formulaire de carte ne se fermera **pas** automatiquement. L'acheteur reste sur le formulaire ouvert sans étape suivante.
+
+Lorsque le statut est autre que `DECLINED`/`ERROR` **et** que `checkout.sdk_action_required` vaut `false`, appelez `unmountSdk` pour retirer le SDK du DOM. Il ne se démonte pas de lui-même dans ces flux.
+</Warning>
+
+<Warning>
+**Secure Fields :** définissez le `checkoutSession` sur l'objet `secureFields({ ... })` et ne le transmettez **pas** à `generateTokenWithInformation({ ... })`.
+
+La nouvelle tentative est activée lorsque le SDK initialise les secure fields avec un `checkoutSession`. À chaque nouvelle tentative, le SDK substitue en interne une session fraîchement clonée. Si vous transmettez aussi `checkoutSession` à `generateTokenWithInformation`, cette valeur fixe remplace la session clonée et fait échouer la nouvelle tentative.
+
+```javascript
+// ✅ Correct: checkoutSession only on secureFields
+const secureFields = await yuno.secureFields({
+  checkoutSession,
+  // ...other options
+});
+
+const token = await secureFields.generateTokenWithInformation({ /* no checkoutSession */ });
+
+// ❌ Incorrect: checkoutSession passed to generateTokenWithInformation overrides the cloned session on retry
+const token = await secureFields.generateTokenWithInformation({ checkoutSession });
+```
+</Warning>
+
+### Cycle de vie de la nouvelle tentative et callbacks {#retry-lifecycle-and-callbacks}
+
+Lors d'une nouvelle tentative, le SDK ne déclenche **pas** `paymentResult` et ne monte **pas** la page de statut. Il remet à la place la session de paiement clonée à votre callback `onLoading` :
+
+```javascript
+onLoading: ({ type, data }) => {
+  if (type === 'PAYMENT_RETRY') {
+    // A fresh checkout session has been cloned for the retry.
+    const newCheckoutSession = data.newCheckoutSession;
+    // The SDK will NOT fire paymentResult for this retry step.
+    // The shopper stays on the card form — no additional action needed.
+  }
+}
+```
+
+Chaque nouvelle tentative passe par `createPayment` → votre backend → `continuePayment` (ou automatiquement dans Seamless) sans callback `paymentResult` entre les tentatives. `paymentResult` ne se déclenche que lorsque le flux se termine : soit le paiement réussit, soit l'acheteur quitte, soit le paiement échoue sans pouvoir être retenté.
+
+## Consentement au prélèvement {#direct-debit-consent}
+
+*Disponible depuis le SDK Web v1.10.12.*
+
+Sur les moyens de paiement par prélèvement (ACH, SEPA Direct Debit, Bacs, PAD et iDEAL lorsque le compte est enregistré), le checkout affiche le texte d'autorisation ou de mandat sous les champs bancaires, lorsqu'il est activé via le panneau [Authorization text](/fr/docs/using-yuno/dashboard-overview/checkout-builder#authorization-text) de Checkout Builder.
+
+* **Le texte de mandat ponctuel** est affiché par défaut.
+* **Le texte de mandat récurrent** est affiché à la place lorsque le compte sera conservé : soit l'acheteur a coché la case d'enregistrement `savePaymentMethodEnabled`, soit le flux est une inscription.
+
+SEPA et iDEAL exigent en plus une case d'acceptation obligatoire à côté du texte d'autorisation. La soumission est bloquée avec l'erreur « Accept the mandate to continue » tant que l'acheteur ne l'a pas cochée.
+
+### Preuve du mandat dans le jeton à usage unique {#mandate-evidence-in-the-one-time-token}
+
+Chaque fois que le bloc de texte d'autorisation est affiché, le SDK inclut la preuve d'acceptation de l'acheteur dans le jeton à usage unique, que la case d'enregistrement ait été cochée ou non. La structure ci-dessous reflète ce qui est encodé dans ce jeton : votre backend le transmet toujours à [Create Payment](/fr/reference/payments/create-payment) comme la chaîne opaque `payment_method.token`, comme n'importe quel autre jeton à usage unique :
+
+```json
+{
+  "payment_method": {
+    "bank_transfer": {
+      "mandate": {
+        "mandate_template_key": "...",
+        "mandate_type": "ONE_OFF",
+        "accepted_at": "2026-09-02T15:04:00Z",
+        "creditor": "..."
+      }
+    }
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| Champ | Description |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `mandate_template_key` | Identifie le modèle de texte d'autorisation ou de mandat présenté à l'acheteur. |
+| `mandate_type` | `ONE_OFF` ou `RECURRENT`, selon la variante de texte affichée. |
+| `accepted_at` | Horodatage UTC du moment où l'acheteur a accepté le mandat. |
+| `creditor` | Valeur du créancier telle qu'affichée dans le texte d'autorisation. Omise lorsque le backend n'envoie aucun créancier. |
+
+</div>
+
+## updateCheckoutSession {#updatecheckoutsession}
+
+`updateCheckoutSession(checkoutSession)` remplace la session de paiement active sans démonter le SDK. Utilisez-la pour permettre à l'acheteur de passer à un autre moyen de paiement après un paiement échoué.
+
+```javascript
+// After a failed payment, inject a new session so the shopper can pick another method:
+await yuno.updateCheckoutSession(newCheckoutSession);
+```
+
+Le SDK conserve l'interface actuelle montée et remplace l'id de la session de paiement dans l'état interne. Rien n'est récupéré à nouveau : la liste des moyens de paiement, les paramètres, le style et les données de pays sont tous récupérés une seule fois au montage et restent ceux de la session utilisée au montage. Si la nouvelle session expose un ensemble différent de moyens de paiement, de style ou de configuration de pays, vous devez démonter puis remonter le SDK.
+
+<Note>
+`yuno.updateCheckoutSession()` se propage automatiquement à l'instance Secure Fields : il n'est pas nécessaire de l'appeler directement sur l'instance SF.
+</Note>
+
+## isPaymentMethodAvailable {#ispaymentmethodavailable}
+
+`isPaymentMethodAvailable({ paymentMethodType, checkoutSession? })` se résout en `true` ou `false` : indique si le moyen de paiement sera affiché pour l'acheteur et la session de paiement actuels. Utilisez-la lorsque vous construisez votre propre liste de moyens de paiement (Lite, Seamless Lite ou boutons express placés dans votre propre liste) pour n'afficher que les moyens que le SDK peut rendre.
+
+```javascript
+await yuno.startCheckout({ checkoutSession, elementSelector: '#root', countryCode: 'US' });
+
+const showGooglePay = await yuno.isPaymentMethodAvailable({ paymentMethodType: 'GOOGLE_PAY' });
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| :------------------ | :----- | :------- | :---------- |
+| `paymentMethodType` | string | Oui | Le type de moyen de paiement, par exemple `'CARD'`, `'PIX'`, `'GOOGLE_PAY'`. |
+| `checkoutSession` | string | Non | La session de paiement à vérifier. Utilise par défaut la session transmise à `startCheckout`. |
+
+</div>
+
+Comment la réponse est déterminée. C'est la même décision que prend le SDK lorsqu'il affiche le moyen de paiement :
+
+1. **Activé pour la session de paiement.** Le moyen de paiement doit faire partie des moyens de paiement de la session et y être activé. Sinon, la réponse est `false`.
+2. **Vérification de l'appareil et du navigateur, pour les moyens qui en exigent une.** Le SDK exécute la même vérification que celle qu'il exécute avant d'afficher ce moyen :
+
+<div className="nowrap-col1-table dense-table">
+
+| Moyen de paiement | Vérification de l'appareil |
+| :------------- | :----------- |
+| `APPLE_PAY` | Apple Pay existe dans le navigateur, la session a un montant et la configuration Apple Pay de la session est complète. Lorsqu'elle est activée pour votre compte, `applePayCapabilities()` d'Apple doit signaler une carte dans Apple Wallet ; sinon, `ApplePaySession.canMakePayments()` décide. Sur les téléphones Android, la réponse est `false` (SDK Web 1.11.43 et versions ultérieures). |
+| `GOOGLE_PAY` | `isReadyToPay()` de Google Pay pour la configuration de la session. |
+| `PAYPAL` | La connexion PayPal de la session prend en charge le bouton PayPal (SDK Web 1.11.43 et versions ultérieures ; sur 1.10, c'est l'activation pour la session qui décide). |
+| Tout autre type | Aucune : l'activation pour la session décide. |
+
+</div>
+
+La promesse de la méthode n'est jamais rejetée : si une requête ou une vérification échoue, elle se résout en `false`, comme le SDK, qui n'affiche pas le moyen de paiement dans ce cas. Le seul repli est celui du SDK lui-même : lorsque l'appel à `applePayCapabilities()` d'Apple échoue, `ApplePaySession.canMakePayments()` décide. Sans session de paiement (ni `startCheckout` ni argument `checkoutSession`), elle se résout en `false`.
+
+<Note>
+Disponible sur le SDK Web 1.11.43 et versions ultérieures, et à partir de 1.10.35. Les versions 1.9 et antérieures ne la proposent pas. Les types se trouvent dans `@yuno-payments/sdk-web-types` 5.14.0 et `@yuno-payments/sdk-web` 9.10.0. Sur le SDK Web Universal, appelez `transaction.isPaymentMethodAvailable({ paymentMethodType })` : il utilise la session de paiement de la transaction et n'est pas disponible sur les transactions d'inscription.
+</Note>
+
+## Paramètres d'inscription (référence complète) {#enrollment-parameters-full-reference}
+
+Paramètres pour `await yuno.mountEnrollmentLite()`. Tous les paramètres utilisés dans les [Flux d'inscription (Web)](/fr/docs/sdks/card-enrollment/web-enrollment) sont listés ici avec leur détail complet.
+
+<div className="code-nowrap-table dense-table">
+
+| Paramètre | Type | Obligatoire | Description |
+| ---------------------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession` | string | Oui | ID de la session client provenant de votre backend (API Create customer session). Obligatoire. Associe le moyen de paiement inscrit à un client précis. |
+| `countryCode` | string | Oui | Code de pays ISO (par exemple, `US`, `BR`). Détermine les options d'inscription disponibles. Consultez [Couverture par pays](/fr/docs/sdks/resources/country-coverage). |
+| `language` | string | Non | Code de langue de l'interface (par exemple, `en`, `en-US`). Utilise par défaut la langue du navigateur lorsqu'elle est disponible. |
+| `showLoading` | boolean | Non | Lorsque la valeur est `true`, affiche le spinner de chargement pendant l'inscription. `true` par défaut. |
+| `onLoading` | function | Non | Callback appelé lorsque l'état de chargement change pendant l'inscription. |
+| `elementSelector` | string | Non | Sélecteur CSS dans lequel le formulaire d'inscription se monte. Obligatoire lorsque le comportement modal par défaut n'est pas utilisé. |
+| `card` | object | Non | Options du formulaire de carte (même structure que pour les flux de paiement : `type`, `styles`, `texts`, `onChange`, `isCreditCardProcessingOnly`, etc.). |
+| `enrollmentStatus` | function | Non | Callback appelé à la fin de l'inscription. Reçoit `vaultedToken` et `status`. Valeurs de statut : `CREATED`, `EXPIRED`, `REJECTED`, `READY_TO_ENROLL`, `ENROLL_IN_PROCESS`, `UNENROLL_IN_PROCESS`, `ENROLLED`, `DECLINED`, `CANCELED`, `ERROR`, `UNENROLLED`. |
+| `issuersFormEnable` | boolean | Non | Lorsque la valeur est `true`, affiche le formulaire de la liste des émetteurs (banques). Facultatif. |
+| `texts` | object | Non | Textes personnalisés pour les boutons et les libellés du formulaire d'inscription. |
+
+</div>
+
+## Monter les boutons externes {#mount-external-buttons}
+
+Utilisez la méthode `mountExternalButtons` pour afficher les boutons PayPal, Google Pay, Apple Pay et Samsung Pay à des emplacements personnalisés de votre interface. Vous choisissez ainsi l'endroit où ces boutons sont affichés.
+
+```javascript
+await yuno.mountExternalButtons([
+  {
+    paymentMethodType: 'APPLE_PAY',
+    elementSelector: '#apple-pay',
+  },
+  {
+    paymentMethodType: 'GOOGLE_PAY',
+    elementSelector: '#google-pay',
+  },
+  {
+    paymentMethodType: 'PAYPAL',
+    elementSelector: '#paypal',
+  },
+  {
+    paymentMethodType: 'SAMSUNG_PAY',
+    elementSelector: '#samsung-pay',
+  },
+]);
+```
+
+<Note>
+Un bouton de wallet ne s'affiche que lorsque le moyen de paiement est activé pour la session de paiement et réussit la même vérification de l'appareil et du navigateur que celle décrite dans [`isPaymentMethodAvailable`](#ispaymentmethodavailable) ; le même code peut donc afficher un bouton de wallet sur un appareil ou un navigateur et pas sur un autre. Sur le SDK Web 1.11.43 et versions ultérieures, ou 1.10.35 et versions ultérieures, appelez `isPaymentMethodAvailable` pour chaque wallet avant de le monter afin de savoir si son bouton sera affiché.
+</Note>
+
+### Paramètres {#parameters}
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre | Description |
+| :------------------ | :------------------------------------------------------------------------------------------------------------- |
+| `paymentMethodType` | Le type de moyen de paiement. Doit être `'APPLE_PAY'`, `'GOOGLE_PAY'`, `'PAYPAL'` ou `'SAMSUNG_PAY'` *(SDK Web 1.10.0+)*. |
+| `elementSelector` | Le sélecteur CSS de l'élément HTML dans lequel le bouton doit être affiché (par exemple, `'#apple-pay'`, `'.button'`). |
+
+</div>
+
+### Démonter les boutons {#unmounting-buttons}
+
+Vous pouvez démonter un seul bouton externe par type de moyen de paiement :
+
+```javascript
+await yuno.unmountExternalButton('APPLE_PAY');
+```
+
+Ou démonter tous les boutons externes en une seule fois :
+
+```javascript
+await yuno.unmountAllExternalButtons();
+```
+
+## Inscription de moyens de paiement {#enrolling-payment-methods}
+
+Vous pouvez inscrire des moyens de paiement (enregistrer des cartes pour un usage futur) directement pendant le flux de paiement en définissant `payment_method.vault_on_success = true` dans la [création de la session de paiement](/fr/reference/checkout-sessions/the-checkout-session-object).
+
+Lorsque `vault_on_success` vaut `true` :
+
+* Le moyen de paiement est inscrit automatiquement si le statut du paiement est `SUCCEEDED`
+* Si le paiement n'aboutit pas, aucun vaulting n'a lieu
+* La réponse du paiement inclut un `vaulted_token` que vous pouvez utiliser pour les transactions futures
+
+**Exemple** :
+
+```json
+{
+    "account_id": "...",
+    "payment_method": {
+        "vault_on_success": true
+    }
+}
+```
+
+Pour générer et recevoir un `vaulted_token` lorsque `vault_on_success = true`, le paiement doit référencer un client Yuno existant via `customer_payer.id` dans la session de paiement. Créer ou envoyer les données du client directement dans la requête de paiement ne crée pas le client de notre côté. Par conséquent, aucun vaulting n'a lieu.
+
+Pour les flux d'inscription, consultez [Flux d'inscription (Web)](/fr/docs/sdks/card-enrollment/web-enrollment).

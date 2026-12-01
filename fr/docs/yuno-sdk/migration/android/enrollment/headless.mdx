@@ -1,0 +1,144 @@
+---
+title: "Inscription Headless"
+description: "Migrez l'inscription Android Headless (Yuno.apiClientEnroll) vers l'API Transaction unifiée."
+---
+
+L'inscription Headless était une API de pure tokenisation : vous collectiez les données dans votre propre interface, appeliez `apiClient.continueEnrollment(collectedData, context)` et receviez en retour un `Map<String, Any?>` contenant `vaultedToken`, `customerSession` et `status`.
+
+Dans l'API unifiée, l'inscription Headless n'est plus un client distinct. C'est le même `Transaction.start(activity, paymentSelected)`, avec `transactionData` défini sur le `PaymentMethodSelected`. Le SDK exécute l'inscription en interne et signale la fin via `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions client que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas invoqué pendant l'inscription, donc le surcharger n'a aucun effet.
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Headless enrollment
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.ApiClientEnroll
+import com.yuno.sdk.ApiClientEnroll.Companion.continueEnrollment
+import com.yuno.sdk.enrollment.EnrollmentCollectedData
+import com.yuno.sdk.enrollment.EnrollmentMethod
+import com.yuno.sdk.payments.CardData
+import com.yuno.sdk.payments.Detail
+
+class EnrollmentActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    suspend fun enroll() {
+        val apiClient = Yuno.apiClientEnroll(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            context = this,
+        )
+
+        val data = EnrollmentCollectedData(
+            customerSession = "session-from-backend",
+            paymentMethod = EnrollmentMethod(
+                type = "CARD",
+                card = CardData(
+                    detail = Detail(
+                        number = "4111...",
+                        securityCode = "123",
+                        expirationMonth = 12,
+                        expirationYear = 28,
+                        holderName = "John Doe",
+                    ),
+                ),
+            ),
+        )
+
+        val result = apiClient.continueEnrollment(data, context = this)
+        val vaultedToken = result["vaultedToken"]
+        val status = result["status"]
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+import com.yuno.payments.sdk.api.models.TransactionData
+import com.yuno.payments.sdk.api.models.CardData
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // On a successful status, retrieve the vaulted token from your
+        // backend's "list customer payment methods" endpoint.
+    }
+
+    fun enroll(card: CardData) {
+        val paymentSelected = PaymentMethodSelected(
+            type = "CARD",
+            transactionData = TransactionData(card = card),
+        )
+
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne API. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Renommé | |
+| `EnrollmentCollectedData` / `EnrollmentMethod` | `PaymentMethodSelected` + `TransactionData` | Renommé | L'enveloppe se scinde en deux : le moyen de paiement va dans `PaymentMethodSelected`, les données collectées sous son `transactionData` (lignes suivantes). |
+| `EnrollmentCollectedData.customerSession` et l'argument `customerSession` de `apiClientEnroll` | `TransactionConfig.customerSession` | Déplacé | Passe dans la configuration ; transmettez-le une seule fois. |
+| Argument `countryCode` de `apiClientEnroll` | `TransactionConfig.countryCode` | Déplacé | |
+| `EnrollmentMethod.type` | `PaymentMethodSelected.type` | Déplacé | Passe dans l'objet parent. |
+| `EnrollmentMethod.card` (`CardData` avec `Detail` imbriqué) | `TransactionData.card` (`CardData`) | Déplacé | Mêmes champs, placés sous `transactionData` et à plat : pas d'enveloppe `detail`. Voir [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). |
+| *(aucun)* | `PaymentMethodSelected.vaultedToken` | Nouveau | Rien d'obligatoire. Il est ignoré pendant l'inscription : l'inscription sert à produire un jeton enregistré (vaulted token), donc il n'y a encore rien de lié à référencer. |
+
+### Contrôleur {#controller}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| *(aucun)* | `TransactionController` | Nouveau | Implémentez-le dans une classe et transmettez-la comme `TransactionConfig.controller`. Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| Résultat `Map<String, Any?>` de `continueEnrollment` (`vaultedToken`, `customerSession`, `status`) | `onStatus(status: TransactionStatus)` | Déplacé | Désormais l'unique callback de résultat, une fois par transaction. `status` et `substatus` viennent du backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. **Le jeton enregistré n'est plus renvoyé côté client** : récupérez-le depuis l'endpoint de votre backend qui liste les moyens de paiement du client, une fois le statut de réussite reçu. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Headless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `Yuno.apiClientEnroll(customerSession, countryCode, context)` | `Transaction(config)` | Renommé | L'objet transaction remplace le client headless. Construisez la configuration, puis la transaction. L'argument `Context` a disparu de tous les appels : `SdkPayments.initialize` conserve le contexte de l'application. |
+| `continueEnrollment(data, context)` renvoyant `Map<String, Any?>` | `start(paymentSelected)` | Renommé | Transmettez les données collectées comme `transactionData` sur `PaymentMethodSelected`. L'appel ne renvoie plus de résultat : le SDK exécute l'inscription en interne et signale la fin via `onStatus`. |
+
+## Voir aussi {#related}
+
+- [Fonctionnalité d'inscription](/fr/docs/yuno-sdk/features/enrollment). Présentation pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Lite](/fr/docs/yuno-sdk/migration/android/enrollment/lite). Le SDK affiche le formulaire pour vous.
+- [Inscription Render](/fr/docs/yuno-sdk/migration/android/enrollment/render). Intégrez vous-même le formulaire du SDK.
+- [Migration / Headless (paiement)](/fr/docs/yuno-sdk/migration/android/payment/headless). L'équivalent du sous-mode Headless pour le paiement.
+- [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Structure des données pré-collectées.

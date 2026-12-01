@@ -1,0 +1,259 @@
+---
+title: "Intégration directe"
+description: "Intégrez Apple Pay directement avec l'API de Yuno pour les paiements uniques et les paiements récurrents CIT/MIT."
+---
+
+Ce guide décrit comment intégrer Apple Pay directement avec l'API de Yuno. L'intégration directe offre un contrôle total sur le flux de paiement et convient aux commerçants qui ont besoin d'implémentations personnalisées ou qui disposent déjà de systèmes de paiement.
+
+L'intégration directe Apple Pay de Yuno prend en charge les paiements uniques et récurrents (utiles pour les abonnements et autres transactions régulières).
+
+<Note>
+  Avant d'implémenter les paiements Apple Pay, assurez-vous d'avoir rempli les [prérequis Apple Pay](/fr/docs/wallets/apple-pay/prerequisites-apple-pay).
+</Note>
+
+## Présentation d'Apple Pay {#apple-pay-overview}
+
+1. Le client lance le paiement sur son appareil iOS
+2. Recevez le `payment_token` via le SDK Apple
+3. [Créez un paiement](/fr/reference/payments/create-payment) avec Yuno en incluant le jeton sérialisé en chaîne
+4. Yuno traite le paiement avec votre ou vos prestataires configurés et renvoie une réponse
+5. Surveillez le statut de la réponse via les [webhooks](/fr/docs/webhooks)
+
+## Champs de la requête {#request-fields}
+
+La requête de [création de paiement](/fr/reference/payments/create-payment) pour Apple Pay utilise les champs ci-dessous. Le caractère obligatoire de chaque champ est indiqué par flux : paiement unique, CIT (le premier paiement d'une série récurrente) et MIT (les paiements récurrents suivants).
+
+| Champ | Paiement unique | CIT | MIT |
+| --- | --- | --- | --- |
+| `account_id` | Obligatoire | Obligatoire | Obligatoire |
+| `description` | Obligatoire | Obligatoire | Obligatoire |
+| `country` | Obligatoire | Obligatoire | Obligatoire |
+| `merchant_order_id` | Obligatoire | Obligatoire | Obligatoire |
+| `amount.currency`, `amount.value` | Obligatoire | Obligatoire | Obligatoire |
+| `workflow` | Obligatoire : `"DIRECT"` | Obligatoire : `"DIRECT"` | Obligatoire : `"DIRECT"` |
+| `payment_method.type` | Obligatoire : `"APPLE_PAY"` | Obligatoire : `"APPLE_PAY"` | Obligatoire : `"CARD"` (`"APPLE_PAY"` également accepté) |
+| `payment_method.detail.wallet.payment_token` | Obligatoire | Obligatoire | Non envoyé |
+| `payment_method.vaulted_token` | Non envoyé | Non envoyé | Obligatoire |
+| `payment_method.vault_on_success` | Optionnel | Obligatoire : `true` | Non envoyé |
+| `payment_method.detail.wallet.stored_credentials` | Non envoyé | Obligatoire : `usage: "FIRST"` | Non envoyé |
+| `payment_method.detail.card.stored_credentials` | Non envoyé | Non envoyé | Obligatoire : `usage: "USED"` |
+| `customer_payer` | Optionnel | Obligatoire pour l'enregistrement : `customer_payer.id` | Optionnel |
+| `soft_descriptor` (dans `detail.wallet`, ou `detail.card` pour MIT) | Optionnel | Optionnel | Optionnel |
+
+<Note>
+  * `payment_token` est la réponse complète du SDK Apple Pay envoyée sous forme de chaîne JSON (sérialisée en chaîne).
+  * Si vous n'envoyez pas `workflow: "DIRECT"`, l'API exige à la place un `checkout.session`.
+  * `vault_on_success` nécessite `customer_payer.id`. `customer_payer.id` doit référencer un client existant (créez-le d'abord avec [Create Customer](/fr/reference/customers/create-customer)). Sans lui, le paiement réussit quand même mais rien n'est enregistré : la réponse contient un `vaulted_token` vide et aucune erreur.
+  * Envoyez l'en-tête `X-Idempotency-Key` à chaque appel de création de paiement pour éviter les débits en double.
+  * Les champs obligatoires pour Apple Pay sont les mêmes pour tous les prestataires. Aucun prestataire n'exige de champs de données client supplémentaires pour Apple Pay.
+</Note>
+
+## Paiements uniques {#one-time-payments}
+
+Pour intégrer une transaction unique, comme un achat en ligne, utilisez l'API de Yuno pour [créer un paiement](/fr/reference/payments/create-payment). Pour cela, vous devez obtenir certaines informations à partir de la réponse du SDK Apple, générée lorsque le client autorise le paiement.
+
+### Exemple de réponse Apple Pay {#example-apple-pay-response}
+
+Le SDK Apple Pay renvoie un objet comme l'exemple ci-dessous, que nous appelons le `payment_token`.
+
+```json
+{
+  "paymentMethod": {
+    "type": "credit",
+    "displayName": "Visa 3748",
+    "network": "Visa"
+  },
+  "paymentData": {
+    "data": "B5NSQI0TdXuLwqadBCL0yOwtik/rJx7v41xxE8rNSlFBTHR2W88iRck7a6bH...",
+    "signature": "MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...",
+    "header": {
+      "publicKeyHash": "YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf/1gBMM=",
+      "ephemeralPublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...",
+      "transactionId": "87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f"
+    },
+    "version": "EC_v1"
+  }
+}
+```
+
+### Exemple de requête de paiement unique {#example-one-time-payment-request}
+
+Voici un exemple de requête de paiement unique Apple Pay avec l'API Direct de Yuno. La requête inclut la réponse Apple Pay **sérialisée en chaîne** dans `payment_token`, telle que reçue du SDK Apple Pay, ainsi que des champs obligatoires comme le montant, la devise et les informations de compte. Ajustez les valeurs selon les besoins de votre intégration.
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 20cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: '\
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0954",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST"
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay one-time payment",
+    "merchant_order_id": "order-123"
+}'
+```
+
+## Paiements récurrents avec l'API Direct {#recurring-payments-with-direct-api}
+
+Les paiements Apple Pay récurrents avec l'intégration directe nécessitent l'implémentation des transactions initiées par le client (CIT) et des transactions initiées par le commerçant (MIT).
+
+* **Transaction initiée par le client (CIT) :** la première transaction par laquelle le client autorise les paiements récurrents. Elle génère un `vaulted_token` pour un usage futur.
+
+* **Transaction initiée par le commerçant (MIT) :** les transactions automatisées suivantes qui utilisent le `vaulted_token` sans interaction du client.
+
+### Transaction initiée par le client (CIT) {#customer-initiated-transaction-cit}
+
+Lorsqu'un client autorise l'abonnement et que vous disposez d'une réponse du SDK Apple, utilisez le `payment_token` sérialisé en chaîne dans l'[API de création de paiement](/fr/reference/payments/create-payment) de Yuno pour créer la CIT.
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 30cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vault_on_success": true,
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "FIRST"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### Paramètres clés pour la CIT {#key-parameters-for-cit}
+
+* **`vault_on_success: true`** : indique qu'il s'agit de la configuration d'un paiement récurrent et génère le jeton enregistré pour les futures transactions MIT
+* **`detail.wallet.stored_credentials.usage: FIRST`** : indique qu'il s'agit de la transaction initiale d'une série récurrente
+* **`detail.wallet.payment_token`** : doit être la réponse du SDK Apple sérialisée en chaîne, le `payment_token`
+
+### Gestion de la réponse à la CIT {#cit-response-handling}
+
+Lorsque la CIT réussit, vous recevez une réponse contenant le `vaulted_token`. Il peut être utilisé pour les transactions suivantes. Stockez-le chiffré au repos et limitez l'accès aux seuls systèmes qui en ont besoin pour créer les débits MIT.
+
+<Note>
+  La réponse du paiement est le seul endroit où le `vaulted_token` est renvoyé. Les instruments de wallet enregistrés ne sont volontairement pas inclus dans [Retrieve Enrolled Payment Methods](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api), donc ne vous appuyez pas sur la liste des moyens de paiement du client pour retrouver le jeton : conservez-le (avec les métadonnées d'affichage dont vous avez besoin) lorsque la CIT réussit. Un jeton stocké peut toujours être résolu individuellement avec [Retrieve Enrolled Payment Method by ID](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api). Consultez [Stored Credentials](/fr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay) pour les règles de marquage des jetons de wallet stockés.
+</Note>
+
+```json
+{
+  "id": "61533a3b-f971-422f-a839-9af61f8ec9ab",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "id": "7a2f1c44-3d57-4a9c-9ef0-3c0b5a8d2e1f",
+    "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6"
+  }
+}
+```
+
+### Transaction initiée par le commerçant (MIT) {#merchant-initiated-transaction-mit}
+
+Les transactions MIT sont traitées automatiquement pour la facturation récurrente à l'aide du `vaulted_token` de la CIT.
+
+#### Exemple de requête MIT {#example-mit-request}
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 4793b6aa-b2b3-4296-8477-37316f27c287' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6",
+        "type": "CARD",
+        "detail": {
+            "card": {
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "USED"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### Paramètres clés pour la MIT {#key-parameters-for-mit}
+
+* **`vaulted_token`** : le jeton enregistré généré lors de la CIT
+* **`detail.card.stored_credentials.usage: "USED"`** : indique qu'il s'agit d'une transaction suivante dans une série récurrente
+* **Aucun `payment_token` requis** : utilise à la place le `vaulted_token` stocké
+
+## Dépannage {#troubleshooting}
+
+* **Échec de la validation du commerçant** : vérifiez les certificats Apple Pay et la configuration du merchant ID
+* **Jeton Apple invalide ou expiré** : obtenez un nouveau jeton auprès du SDK Apple et assurez-vous qu'il est sérialisé en chaîne
+* **Réseau ou pays non pris en charge** : confirmez que votre prestataire prend en charge Apple Pay pour la devise ou le pays demandés
+* **Débits en double** : envoyez toujours une `Idempotency-Key` avec les appels de création de paiement
+
+## Documentation associée {#related-documentation}
+
+* [Prérequis pour Apple Pay](/fr/docs/wallets/apple-pay/prerequisites-apple-pay)
+* [Intégration du SDK Apple Pay](/fr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [API de création de paiement](/fr/reference/payments/create-payment)
+* [Gestion des abonnements](/fr/docs/payment-features/subscriptions)
+* [Webhooks](/fr/docs/webhooks)

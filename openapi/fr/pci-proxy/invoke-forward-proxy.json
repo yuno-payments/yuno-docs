@@ -1,0 +1,628 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "pci-proxy-invoke-forward-proxy",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/pci-proxy/forward": {
+      "get": {
+        "summary": "Invoquer le Forward Proxy (GET)",
+        "description": "Identique à `POST /pci-proxy/forward`, envoyée avec la méthode `GET`. Le proxy transmet la requête à la destination avec la même méthode et résout les expressions `{{vaulted_token.<TOKEN>.<field>}}` dans le corps et dans les valeurs des en-têtes.",
+        "operationId": "invokeForwardProxyGet",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyDestinationUrl"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyTimeout"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuth"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuthSecretKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La réponse de la destination, transmise sans modification : statut, type de contenu et corps. Le corps peut être du JSON, du XML, du texte ou vide, donc aucun schéma n'est imposé.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "Tout ce que la destination a renvoyé."
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Invoquer le Forward Proxy",
+        "description": "Transmet votre requête à la destination indiquée dans l'en-tête `yuno-proxy-destination-url`, en remplaçant les expressions `{{vaulted_token.<TOKEN>.<field>}}` dans le corps et dans les valeurs des en-têtes par les vraies données de carte, dans l'environnement PCI DSS Level 1 de Yuno. Le code de statut, les en-têtes et le corps de la destination sont renvoyés sans modification. `GET`, `PUT`, `PATCH` et `DELETE` sont également pris en charge et transmis tels quels. La destination complète (avec son chemin et sa chaîne de requête) est indiquée dans `yuno-proxy-destination-url` ; une chaîne de requête sur la requête `/pci-proxy/forward` elle-même est rejetée. Chaque réponse du proxy contient un en-tête `yuno-proxy-request-id` ; un `401` renvoyé avant que la requête n'atteigne le proxy est la seule exception.",
+        "operationId": "invokeForwardProxy",
+        "parameters": [
+          {
+            "name": "yuno-proxy-destination-url",
+            "in": "header",
+            "required": true,
+            "description": "L'URL complète de la destination, avec son chemin et son éventuelle chaîne de requête (par exemple `https://api.example-processor.com/charges/ch_123/capture?expand=true`). Doit être un nom d'hôte HTTPS public sur le port 443, et l'hôte doit être enregistré dans votre liste d'autorisation de destinations ; les adresses IP et les réseaux internes sont rejetés. Elle ne doit pas contenir d'expressions `{{vaulted_token...}}` (les données de carte ne doivent jamais apparaître dans une URL).",
+            "schema": {
+              "type": "string",
+              "example": "https://api.example-processor.com/charges"
+            }
+          },
+          {
+            "name": "yuno-proxy-timeout",
+            "in": "header",
+            "required": false,
+            "description": "Délai d'attente de la destination en secondes. 30 par défaut, 120 au maximum.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 120,
+              "example": 30
+            }
+          },
+          {
+            "name": "yuno-account-id",
+            "in": "header",
+            "required": false,
+            "description": "Portée de compte facultative. Restreint les destinations de la liste d'autorisation permises pour cette requête ; n'affecte pas la résolution des jetons (les vaulted tokens sont toujours limités à votre organisation). Comme tous les en-têtes `yuno-*`, il est retiré avant la transmission et n'atteint jamais la destination.",
+            "schema": {
+              "type": "string",
+              "example": "acc_123"
+            }
+          },
+          {
+            "name": "yuno-proxy-auth",
+            "in": "header",
+            "required": false,
+            "description": "Schéma de signature pour les destinations qui exigent une signature HMAC de la requête sur le corps. Le proxy calcule la signature sur le corps résolu (après substitution des expressions) et injecte les en-têtes d'authentification de la destination ; votre secret de signature est utilisé en mémoire puis supprimé : rien n'est stocké. Valeurs prises en charge : `DLOCAL_HMAC` (le proxy génère `X-Date` et calcule `Authorization: V2-HMAC-SHA256, Signature: <hex>` sur `X-Login + X-Date + resolved body` ; vous envoyez `X-Login`, `X-Trans-Key` et `X-Version` comme des en-têtes de destination normaux). Une valeur inconnue, ou une requête `DLOCAL_HMAC` sans les en-têtes `X-Login` ou `X-Trans-Key`, est rejetée avec `400 INVALID_REQUEST` avant que la destination ne soit contactée.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "DLOCAL_HMAC"
+              ],
+              "example": "DLOCAL_HMAC"
+            }
+          },
+          {
+            "name": "yuno-proxy-auth-secret-key",
+            "in": "header",
+            "required": false,
+            "description": "Votre secret de signature pour cette requête (obligatoire lorsque `yuno-proxy-auth` est présent). Comme tous les en-têtes `yuno-*`, il est retiré avant la transmission et exclu des journaux.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Le corps attendu par l'API de destination, avec des expressions de jeton conservé là où les données de carte doivent figurer. Le proxy est transparent pour le contenu : il transmet votre corps et votre `Content-Type` sans modification et résout les expressions `{{vaulted_token.<TOKEN>.<field>}}` n'importe où dans le corps brut, donc tout type de contenu est pris en charge (JSON, encodé en formulaire, XML). L'objet JSON ci-dessous est illustratif. Champs pris en charge : `number`, `expiration_month`, `expiration_year`, `holder_name`, `security_code` ; lorsque la carte a un jeton réseau, `network_token_number` (DPAN), `network_token_expiration_month`, `network_token_expiration_year` ; et `network_transaction_id` (NTID : la référence du schéma pour la transaction d'origine de la carte, pour les transactions initiées par le commerçant). `security_code` n'est résolu que si la carte a été inscrite avec un code de sécurité, et seulement pendant une durée limitée après l'inscription (voir le [guide Forward Proxy](/fr/docs/security-and-compliance/pci-proxy/forward-proxy)) ; lorsqu'il n'est pas disponible, la requête échoue avec `EXPRESSION_RESOLUTION_FAILED`. Les cryptogrammes sont propres à chaque transaction et ne sont pas résolus : incluez la valeur directement dans le corps si votre destination en exige une. 20 jetons distincts au maximum par requête ; taille maximale du corps 1 Mo. Les expressions sont aussi résolues dans les valeurs des en-têtes. Tout contenu qui n'est pas une expression est transmis sans modification.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true,
+                "example": {
+                  "amount": 2500,
+                  "currency": "USD",
+                  "card": {
+                    "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+                    "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+                    "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+                    "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}"
+                  }
+                }
+              }
+            },
+            "*/*": {
+              "schema": {
+                "description": "Tout autre type de contenu (encodé en formulaire, XML, texte brut) est transmis tel quel, avec les expressions résolues dans le corps brut."
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse de la destination, transmise sans modification : statut, type de contenu et corps. Le corps peut être du JSON, du XML, du texte ou vide, donc aucun schéma n'est imposé.",
+            "headers": {
+              "yuno-proxy-request-id": {
+                "description": "Identifiant unique de cette invocation du proxy.",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "yuno-proxy-destination-status": {
+                "description": "Code de statut HTTP renvoyé par la destination. Présent uniquement lorsque la destination a été atteinte.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "yuno-proxy-replacements": {
+                "description": "Nombre d'expressions remplacées avant la transmission.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "yuno-proxy-response-redactions": {
+                "description": "Nombre de numéros de carte masqués dans la réponse de la destination (une valeur non nulle signifie que la destination a renvoyé des données de carte).",
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            },
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "Tout ce que la destination a renvoyé."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Échec de l'authentification. Renvoyé avant que la requête n'atteigne le proxy, donc sans en-têtes `yuno-proxy-*`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Not authenticated": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "not authenticated"
+                      ]
+                    }
+                  },
+                  "Authorization unavailable": {
+                    "value": {
+                      "code": "AuthenticationFail",
+                      "messages": [
+                        "authorization unavailable"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Erreur de requête provenant du proxy (URL de destination invalide, problèmes d'expression, délai d'attente invalide, trop de jetons, ou configuration de signature invalide : `yuno-proxy-auth` inconnu, `yuno-proxy-auth-secret-key` manquant, ou `DLOCAL_HMAC` sans les en-têtes `X-Login` ou `X-Trans-Key`). L'en-tête `yuno-proxy-destination-status` est absent car la destination n'a pas été appelée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Invalid request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "yuno-proxy-destination-url header is required"
+                      ]
+                    }
+                  },
+                  "Expression resolution failed": {
+                    "value": {
+                      "code": "EXPRESSION_RESOLUTION_FAILED",
+                      "messages": [
+                        "a vaulted_token expression could not be resolved: network_transaction_id"
+                      ]
+                    }
+                  },
+                  "Invalid account id": {
+                    "value": {
+                      "code": "INVALID_ACCOUNT_ID",
+                      "messages": [
+                        "account_id is not a valid account"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "La destination n'est pas autorisée, ou le PCI Proxy n'est pas activé pour votre organisation (production uniquement).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Destination not allowed": {
+                    "value": {
+                      "code": "DESTINATION_NOT_ALLOWED",
+                      "messages": [
+                        "destination host is not registered on your allowlist"
+                      ]
+                    }
+                  },
+                  "Product not enabled": {
+                    "value": {
+                      "code": "PRODUCT_NOT_ENABLED",
+                      "messages": [
+                        "The PCI Proxy is enabled per organization. Contact your Key Account Manager (KAM) to activate it."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Corps de la requête supérieur à 1 Mo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Request too large": {
+                    "value": {
+                      "code": "REQUEST_TOO_LARGE",
+                      "messages": [
+                        "request body exceeds 1 MB"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Limite de débit dépassée pour le compte (appliquée à la périphérie de Yuno).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Too many requests": {
+                    "value": {
+                      "code": "TOO_MANY_REQUESTS",
+                      "messages": [
+                        "rate limit exceeded"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "La destination n'a pas pu être atteinte, ou (lorsque Yuno est configuré globalement pour bloquer plutôt que masquer) sa réponse contenait des données de carte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Destination unreachable": {
+                    "value": {
+                      "code": "DESTINATION_UNREACHABLE",
+                      "messages": [
+                        "connection to destination failed"
+                      ]
+                    }
+                  },
+                  "Response blocked": {
+                    "value": {
+                      "code": "RESPONSE_BLOCKED",
+                      "messages": [
+                        "destination returned card data"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "La destination n'a pas répondu dans le délai d'attente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Destination timeout": {
+                    "value": {
+                      "code": "DESTINATION_TIMEOUT",
+                      "messages": [
+                        "destination did not respond within the configured timeout"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Erreur inattendue côté proxy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyError"
+                },
+                "examples": {
+                  "Proxy error": {
+                    "value": {
+                      "code": "PROXY_ERROR",
+                      "messages": [
+                        "internal error"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Invoquer le Forward Proxy (PUT)",
+        "description": "Identique à `POST /pci-proxy/forward`, envoyée avec la méthode `PUT`. Le proxy transmet la requête à la destination avec la même méthode et résout les expressions `{{vaulted_token.<TOKEN>.<field>}}` dans le corps et dans les valeurs des en-têtes.",
+        "operationId": "invokeForwardProxyPut",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyDestinationUrl"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyTimeout"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuth"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuthSecretKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Facultatif. Même format et mêmes règles d'expression que le corps de la requête `POST`.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            },
+            "*/*": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse de la destination, transmise sans modification : statut, type de contenu et corps. Le corps peut être du JSON, du XML, du texte ou vide, donc aucun schéma n'est imposé.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "Tout ce que la destination a renvoyé."
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Invoquer le Forward Proxy (PATCH)",
+        "description": "Identique à `POST /pci-proxy/forward`, envoyée avec la méthode `PATCH`. Le proxy transmet la requête à la destination avec la même méthode et résout les expressions `{{vaulted_token.<TOKEN>.<field>}}` dans le corps et dans les valeurs des en-têtes.",
+        "operationId": "invokeForwardProxyPatch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyDestinationUrl"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyTimeout"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuth"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuthSecretKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Facultatif. Même format et mêmes règles d'expression que le corps de la requête `POST`.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            },
+            "*/*": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse de la destination, transmise sans modification : statut, type de contenu et corps. Le corps peut être du JSON, du XML, du texte ou vide, donc aucun schéma n'est imposé.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "Tout ce que la destination a renvoyé."
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Invoquer le Forward Proxy (DELETE)",
+        "description": "Identique à `POST /pci-proxy/forward`, envoyée avec la méthode `DELETE`. Le proxy transmet la requête à la destination avec la même méthode et résout les expressions `{{vaulted_token.<TOKEN>.<field>}}` dans le corps et dans les valeurs des en-têtes.",
+        "operationId": "invokeForwardProxyDelete",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyDestinationUrl"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyTimeout"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyAccountId"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuth"
+          },
+          {
+            "$ref": "#/components/parameters/ForwardProxyProxyAuthSecretKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "description": "Facultatif. Même format et mêmes règles d'expression que le corps de la requête `POST`.",
+          "content": {
+            "application/json": {
+              "schema": {}
+            },
+            "*/*": {
+              "schema": {}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse de la destination, transmise sans modification : statut, type de contenu et corps. Le corps peut être du JSON, du XML, du texte ou vide, donc aucun schéma n'est imposé.",
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "Tout ce que la destination a renvoyé."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    },
+    "schemas": {
+      "ProxyError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Code d'erreur lisible par une machine.",
+            "enum": [
+              "NOT_AUTHENTICATED",
+              "AuthenticationFail",
+              "INVALID_REQUEST",
+              "EXPRESSION_RESOLUTION_FAILED",
+              "INVALID_ACCOUNT_ID",
+              "DESTINATION_NOT_ALLOWED",
+              "PRODUCT_NOT_ENABLED",
+              "REQUEST_TOO_LARGE",
+              "TOO_MANY_REQUESTS",
+              "DESTINATION_UNREACHABLE",
+              "DESTINATION_TIMEOUT",
+              "RESPONSE_BLOCKED",
+              "PROXY_ERROR"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "ForwardProxyProxyDestinationUrl": {
+        "name": "yuno-proxy-destination-url",
+        "in": "header",
+        "required": true,
+        "description": "L'URL complète de la destination, avec son chemin et son éventuelle chaîne de requête (par exemple `https://api.example-processor.com/charges/ch_123/capture?expand=true`). Doit être un nom d'hôte HTTPS public sur le port 443, et l'hôte doit être enregistré dans votre liste d'autorisation de destinations ; les adresses IP et les réseaux internes sont rejetés. Elle ne doit pas contenir d'expressions `{{vaulted_token...}}` (les données de carte ne doivent jamais apparaître dans une URL).",
+        "schema": {
+          "type": "string",
+          "example": "https://api.example-processor.com/charges"
+        }
+      },
+      "ForwardProxyProxyTimeout": {
+        "name": "yuno-proxy-timeout",
+        "in": "header",
+        "required": false,
+        "description": "Délai d'attente de la destination en secondes. 30 par défaut, 120 au maximum.",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 120,
+          "example": 30
+        }
+      },
+      "ForwardProxyAccountId": {
+        "name": "yuno-account-id",
+        "in": "header",
+        "required": false,
+        "description": "Portée de compte facultative. Restreint les destinations de la liste d'autorisation permises pour cette requête ; n'affecte pas la résolution des jetons (les vaulted tokens sont toujours limités à votre organisation). Comme tous les en-têtes `yuno-*`, il est retiré avant la transmission et n'atteint jamais la destination.",
+        "schema": {
+          "type": "string",
+          "example": "acc_123"
+        }
+      },
+      "ForwardProxyProxyAuth": {
+        "name": "yuno-proxy-auth",
+        "in": "header",
+        "required": false,
+        "description": "Schéma de signature pour les destinations qui exigent une signature HMAC de la requête sur le corps. Le proxy calcule la signature sur le corps résolu (après substitution des expressions) et injecte les en-têtes d'authentification de la destination ; votre secret de signature est utilisé en mémoire puis supprimé : rien n'est stocké. Valeurs prises en charge : `DLOCAL_HMAC` (le proxy génère `X-Date` et calcule `Authorization: V2-HMAC-SHA256, Signature: <hex>` sur `X-Login + X-Date + resolved body` ; vous envoyez `X-Login`, `X-Trans-Key` et `X-Version` comme des en-têtes de destination normaux). Une valeur inconnue, ou une requête `DLOCAL_HMAC` sans les en-têtes `X-Login` ou `X-Trans-Key`, est rejetée avec `400 INVALID_REQUEST` avant que la destination ne soit contactée.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "DLOCAL_HMAC"
+          ],
+          "example": "DLOCAL_HMAC"
+        }
+      },
+      "ForwardProxyProxyAuthSecretKey": {
+        "name": "yuno-proxy-auth-secret-key",
+        "in": "header",
+        "required": false,
+        "description": "Votre secret de signature pour cette requête (obligatoire lorsque `yuno-proxy-auth` est présent). Comme tous les en-têtes `yuno-*`, il est retiré avant la transmission et exclu des journaux.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

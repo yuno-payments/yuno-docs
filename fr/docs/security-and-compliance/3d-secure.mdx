@@ -1,0 +1,329 @@
+---
+title: "3D Secure"
+description: "Exécutez 3D Secure 2 une seule fois comme étape de votre route de carte et utilisez la même authentification avec n'importe quel prestataire. Flux, résultats, configuration et options d'intégration."
+---
+
+import { AuthOnceFlow } from '/snippets/three-d-secure/AuthOnceFlow.jsx';
+
+Yuno 3DS exécute l'authentification 3D Secure 2 comme une étape à part entière de votre route de carte, avant que le paiement n'atteigne un prestataire de paiement. Le résultat de l'authentification (ECI, cryptogramme et ID de transaction du Directory Server) est stocké sur le paiement, de sorte que n'importe quel prestataire de la route peut l'utiliser.
+
+## S'authentifier une fois, router vers n'importe quel prestataire {#authenticate-once-route-to-any-provider}
+
+Lorsqu'un prestataire de paiement exécute le 3DS pour vous, l'authentification reste généralement liée à ce prestataire. Si le prestataire refuse le paiement et que vous réessayez avec un autre, le second prestataire lance sa propre authentification et votre client reçoit un second challenge.
+
+Avec Yuno 3DS, l'authentification vient en premier et le prestataire en second. Si le prestataire A refuse et que votre route prévoit un repli, Yuno envoie les mêmes données d'authentification au prestataire B. Votre client ne s'authentifie pas à nouveau.
+
+<AuthOnceFlow
+  label="Comparaison de deux flux de paiement. Avec le 3DS intégré à un prestataire : le client paie, passe un challenge 3DS exécuté par le prestataire A, le prestataire A refuse, le client doit passer un second challenge 3DS pour le prestataire B, puis le prestataire B tente l'autorisation. Avec Yuno 3DS : le client paie, passe un seul challenge 3DS exécuté par Yuno, le prestataire A refuse, et le prestataire B reçoit la même authentification et approuve."
+  lanes={[
+    {
+      eyebrow: 'Sans Yuno',
+      title: '3DS intégré à chaque prestataire',
+      count: '2',
+      result: 'challenges pour le même achat',
+      steps: [
+        { kind: 'customer', title: 'Le client paie', body: 'Données de carte soumises au checkout' },
+        { kind: 'auth', title: 'Challenge 3DS', body: 'Exécuté par le prestataire A, valable pour le prestataire A' },
+        { kind: 'declined', title: 'Prestataire A', tag: 'Refusé', body: 'L’authentification ne peut pas passer à un autre prestataire' },
+        { kind: 'repeat', title: 'Challenge 3DS', tag: 'À nouveau', body: 'Le prestataire B lance sa propre authentification' },
+        { kind: 'provider', title: 'Prestataire B', body: 'Tentative d’autorisation, si le client est encore là' },
+      ],
+    },
+    {
+      eyebrow: 'Avec Yuno',
+      title: 'Yuno 3DS comme étape de routage',
+      highlight: true,
+      count: '1',
+      result: 'challenge, quel que soit le nombre de prestataires essayés par la route',
+      steps: [
+        { kind: 'customer', title: 'Le client paie', body: 'Données de carte soumises au checkout' },
+        { kind: 'auth', title: 'Challenge 3DS', body: 'Exécuté par Yuno, avant tout prestataire' },
+        { kind: 'declined', title: 'Prestataire A', tag: 'Refusé', body: 'La route suit sa branche Declined' },
+        { kind: 'approved', title: 'Prestataire B', tag: 'Approuvé', body: 'Reçoit les mêmes ECI et cryptogramme' },
+      ],
+    },
+  ]}
+/>
+
+| Étape | 3DS intégré à chaque prestataire | Yuno 3DS comme étape de routage |
+| :--- | :--- | :--- |
+| Authentification | Exécutée par le prestataire A, liée au prestataire A | Exécutée par Yuno avant tout prestataire |
+| Le prestataire A refuse | L'authentification est perdue | L'authentification reste sur le paiement |
+| Nouvel essai avec le prestataire B | Le client passe un second challenge | Le prestataire B reçoit les mêmes ECI et cryptogramme |
+| Challenges pour un achat | Deux | Un |
+
+### Comment cela fonctionne dans votre route {#how-it-works-in-your-route}
+
+1. Ajoutez l'étape **3DS** à votre route CARD, avant l'étape du prestataire. Consultez [Configurer 3D Secure pour vos paiements](#configuring-3d-secure-for-your-payments).
+2. Yuno authentifie le client une seule fois. Le flux est sans friction lorsque l'émetteur approuve en arrière-plan, ou passe par un challenge lorsque l'émetteur en demande un.
+3. Yuno envoie le paiement au premier prestataire avec le résultat de l'authentification joint.
+4. Si ce prestataire refuse ou renvoie une erreur, la route suit la branche **Declined** ou **Error** que vous avez configurée. Consultez [Tentatives de repli et résultats des paiements](/fr/docs/using-yuno/dashboard-overview/routing#fallback-attempts-and-payment-outcomes).
+5. Le prestataire suivant reçoit le même résultat d'authentification. La réponse du paiement le renvoie dans l'[objet `three_d_secure`](#yuno-3d-secure-2-integration).
+
+<Note>
+Une tentative de repli est une nouvelle autorisation. L'émetteur peut toujours la refuser. Lisez `liability_shift` sur chaque paiement au lieu de le déduire du statut du paiement.
+</Note>
+
+## Choisir votre intégration {#choose-your-integration}
+
+| Intégration | Qui exécute l'authentification | Quand l'utiliser | Guide |
+| :--- | :--- | :--- | :--- |
+| Yuno SDK | Yuno. Le SDK collecte les données de l'appareil et affiche le challenge | Vous utilisez Yuno Checkout sur le web ou le mobile | [Premiers pas avec le Yuno SDK](/fr/docs/yuno-sdk/get-started) |
+| Direct API | Yuno. Vous redirigez le client vers le `redirect_url` | Vous êtes conforme PCI et créez les paiements depuis votre serveur | [Configuration et test du 3DS](/fr/docs/direct-integration-use-cases/3ds-configuration-and-testing) |
+| 3DS Standalone | Yuno. Authentification uniquement, sans prestataire ni autorisation | Vous voulez l'ECI et le cryptogramme pour autoriser ailleurs | [3DS Standalone](/fr/docs/payment-features/3ds-standalone) |
+| External 3DS | Votre propre serveur 3DS ou MPI | Vous authentifiez déjà et n'envoyez que le résultat à Yuno | [Créer un paiement](/fr/reference/payments/create-payment) |
+
+Les exigences de chaque option figurent dans [Intégration de Yuno 3D Secure 2](#yuno-3d-secure-2-integration).
+
+## Résultats de l'authentification {#authentication-outcomes}
+
+| Résultat | Ce que voit le client | Ce que vous obtenez |
+| :--- | :--- | :--- |
+| Sans friction | Rien. L'émetteur authentifie en arrière-plan | ECI et cryptogramme |
+| Challenge | Un mot de passe à usage unique ou une confirmation dans l'application bancaire | ECI et cryptogramme une fois que le client réussit le challenge |
+| Data only | Rien. Les données de la transaction sont partagées avec l'émetteur et aucun challenge n'est demandé | Un enregistrement d'authentification (`pares_status` `I`, généralement ECI 04). Pas de transfert de responsabilité : vous conservez la responsabilité en cas de fraude |
+| Échoué ou rejeté | Un challenge échoué, ou rien lorsque l'émetteur rejette | Un paiement `DECLINED` et aucun transfert de responsabilité |
+
+[3DS Standalone](/fr/docs/payment-features/3ds-standalone#authentication-outcomes) présente la réponse complète pour chaque résultat. Pour demander à l'émetteur d'ignorer le challenge sur les paiements éligibles, consultez [Exemptions SCA](/fr/docs/payment-features/sca-exemptions).
+
+## Configurer 3D Secure pour vos paiements {#configuring-3d-secure-for-your-payments}
+
+<Note>
+**Yuno SDK : le 3DS s'exécute dans la transaction**
+
+Avec le [Yuno SDK](/fr/docs/yuno-sdk/get-started), il n'y a ni configuration 3DS distincte ni appel supplémentaire à enchaîner. Le SDK crée le paiement, exécute le 3DS lorsque la route ou l'émetteur le demande, et transmet le statut final à [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Si vous créez le paiement depuis votre propre backend avec [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment), le SDK exécute quand même le 3DS et signale le résultat. Consultez [Comment circule une transaction](/fr/docs/yuno-sdk/how-a-transaction-flows) pour la séquence complète.
+</Note>
+
+<Note>
+**Expérience du challenge dans le Yuno SDK** : le SDK présente lui-même le challenge, vous n'ouvrez donc aucune URL de challenge et ne gérez aucune redirection. Sur mobile, le challenge s'exécute par défaut dans une WebView plein écran. Sur Android, ajoutez le module Netcetera 3DS pour l'exécuter nativement dans votre application, pour les paiements et l'inscription. Sur iOS 3.x, le module natif n'est pas encore disponible, les challenges s'exécutent donc dans la WebView. Consultez [Modules natifs](/fr/docs/yuno-sdk/features/native-modules) pour la configuration.
+</Note>
+
+<Note>
+**Vous utilisez un SDK hérité ?** Les SDK hérités restent pris en charge pendant la transition, et le 3DS fonctionne ainsi :
+
+- Full, Lite et Seamless : à partir de la version 1.1 du SDK, `continuePayment()` gère le 3DS sans configuration distincte. Consultez le [guide du Web SDK hérité](/fr/docs/sdks/full-checkout/web-payments).
+- Headless web : appelez `getThreeDSecureChallenge` et ouvrez l'URL renvoyée avec `embedded=true` pour afficher le challenge dans une iFrame au lieu d'une redirection pleine page, sur ordinateur et sur le web mobile. Sans `embedded=true`, le challenge s'ouvre dans un nouvel onglet. Consultez l'[étape 6](/fr/docs/sdks/headless-web/payment#step-6-get-the-3ds-challenge-url). Cela s'applique uniquement au prestataire 3DS web de Yuno.
+- Applications mobiles natives : le challenge s'exécute dans l'application via les SDK 3DS natifs de Netcetera. Consultez les guides [iOS](/fr/docs/sdks/external-native-modules/netcetera-3ds-ios) et [Android](/fr/docs/sdks/external-native-modules/netcetera-3ds-android).
+</Note>
+
+Vous décidez si votre système implémentera ou non le 3DS2. L'étape de vérification 3DS2 est ajoutée lors de la définition du [routage dynamique](/fr/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing) de vos cartes. Au démarrage de vos routes de carte, vous pouvez ajouter l'étape 3DS2 avant de définir le prestataire de paiement. Lorsque l'étape de vérification 3DS2 est ajoutée et qu'un paiement par carte est initialisé, le système Yuno analyse si la carte nécessite un challenge supplémentaire. Si un challenge supplémentaire est nécessaire, l'utilisateur est redirigé vers l'environnement de la banque pour terminer l'autorisation. Dans le cas contraire, le processus de paiement se poursuit normalement.
+
+Pour créer des paiements avec le workflow 3DS DIRECT, vous devez remplir certaines exigences.
+
+### Exigences {#requirements}
+
+Avant d'utiliser 3DS DIRECT, vous devez activer le 3DS dans votre [Yuno Dashboard](https://dashboard.y.uno/) et préciser les scénarios dans lesquels vous voulez que vos clients puissent l'utiliser. Cela se configure dans le Yuno Dashboard sous : **Routing > Card Routes > 3DS Step**. Ces scénarios doivent être indiqués sur votre route CARD. Vous aurez en outre besoin des données de configuration 3DS suivantes dans la connexion au prestataire de paiement :
+
+* **Acquirer BIN** : il s'agit du Bank Identification Number (BIN) utilisé pour compenser et régler la transaction, ainsi que le pays dans lequel il est autorisé. Cette valeur est propre à chaque réseau de carte : demandez-en une par réseau de carte que vous authentifierez (voir l'avertissement ci-dessous).
+* **Merchant ID** : il s'agit du numéro d'affiliation fourni par l'acquéreur.
+* **Merchant Category Code (MCC)** : l'acquéreur fournira un code spécifique représentant la catégorie de votre commerçant.
+* **Merchant's Name** : désigne le nom officiel ou la raison sociale de l'entreprise ou de l'entité qui réalise la transaction commerciale.
+* **Merchant URL** : le site web ou la plateforme en ligne du commerçant.
+* **Country Code** : le pays où le paiement doit être traité, selon les codes pays standard [ISO 3166-1](/fr/reference/country-reference).
+
+<Warning>
+**L'Acquirer BIN est propre à chaque réseau de carte, et ce n'est ni l'ICA ni le Seller ID**
+
+Le Directory Server de chaque réseau de carte n'accepte que les requêtes d'authentification qui portent un Acquirer BIN enregistré auprès de ce réseau précis. Lorsque vous collectez les identifiants 3DS auprès de votre acquéreur, gardez à l'esprit ce qui suit :
+
+* Demandez un Acquirer BIN **par réseau de carte** que vous prévoyez d'authentifier (Visa, Mastercard, American Express, Discover/Diners). Un BIN enregistré pour un réseau ne fonctionne pas pour un autre : par exemple, un BIN d'acquisition Visa (commençant par 4) n'est pas valide pour les authentifications Mastercard.
+* Pour **Mastercard**, les acquéreurs communiquent parfois leur numéro ICA (un identifiant d'adhésion Mastercard, souvent précédé de zéros) au lieu d'un Acquirer BIN. Le Directory Server de Mastercard n'accepte pas l'ICA : les authentifications échouent avec l'erreur EMV 3DS `303` : « Access denied, invalid endpoint / acquirerBIN not recognized ». Demandez précisément à votre acquéreur le **BIN d'acquisition Mastercard enregistré pour Identity Check (EMV 3DS)**, une valeur située dans les plages de BIN de Mastercard (série 2 ou série 5).
+* Pour **American Express et Discover**, le Seller ID ou numéro SE est votre identifiant de commerçant dans ces réseaux (il correspond à l'Acquirer Merchant ID) : ce n'est pas l'Acquirer BIN du réseau. Les deux valeurs sont requises.
+
+Si une authentification échoue avec l'erreur `303` du Directory Server, l'Acquirer BIN configuré pour ce réseau est incorrect ou n'est pas enregistré pour le 3DS : demandez la bonne valeur à votre acquéreur, par exemple : *« Pour chaque réseau de carte (Visa, Mastercard, American Express, Discover), veuillez fournir l'Acquirer BIN enregistré auprès du Directory Server du réseau pour l'authentification EMV 3DS avec un serveur 3DS externe, ainsi que notre Acquirer Merchant ID et notre MCC tels qu'enregistrés auprès du réseau. »*
+</Warning>
+
+<Note>
+**Utiliser un MPI externe pour l'authentification**
+
+Si vous utilisez un MPI externe pour réaliser l'authentification, les paramètres suivants sont requis pour une connexion réussie avec le prestataire :
+
+* Acquirer BIN
+* Code pays de l'acquéreur
+* Merchant ID
+* MCC
+</Note>
+
+## Intégration de Yuno 3D Secure 2 {#yuno-3d-secure-2-integration}
+
+Il existe différentes façons d'intégrer le 3DS dans Yuno, selon vos besoins.
+
+En général, une intégration 3DS nécessite un `setup_id`/`device_fingerprint` pour la session de paiement, comme première étape de l'analyse de sécurité. Cet identifiant ne peut être obtenu qu'en exécutant un SDK/JS fourni par un prestataire autorisé pour le 3DS. Avec nos SDK, **nous nous occupons de toute la logique pour vous**, vous n'avez donc pas à vous soucier des besoins propres à chaque prestataire.
+
+Ainsi, selon votre intégration Yuno, vous avez trois options différentes :
+
+1. **Intégration Checkout** : le workflow Checkout fait partie de la solution [Checkout](/fr/docs/yuno-sdk/get-started) fournie par Yuno. Utilisez nos SDK pour que nous gérions toute la logique liée aux exigences et à l'exécution des prestataires externes pour le 3DS. Si vous voulez définir des cas précis pour l'analyse 3DS, vous pouvez le faire dans la route CARD de votre Yuno Dashboard.
+2. **Intégration externe** : utilisez votre propre 3DS puis envoyez les champs d'autorisation correspondants lors de la [création du paiement](/fr/reference/payments/create-payment) (card\_data - eci, cryptogram, etc.). Disponible uniquement pour les commerçants conformes PCI.
+3. **Intégration Direct** : le workflow Direct n'est disponible que pour les commerçants conformes PCI. Il offre un moyen simple de créer un paiement et de valider les informations de l'utilisateur, en demandant au commerçant d'effectuer une seule requête pour créer le paiement. Pour implémenter correctement l'intégration Direct, suivez les étapes décrites dans le [guide d'intégration](/fr/docs/direct-integration-use-cases/direct-flow) et fournissez les informations requises comme indiqué. Pour chaque paiement, vous aurez :
+   1. Un statut/sous-statut `PENDING/WAITING_ADDITIONAL_STEP`.
+   2. `sdk_action_required` défini sur `true`.
+   3. `redirect_url` défini dans `payment.payment_method.payment_method_detail.card`.
+
+Vous êtes responsable de la redirection de vos clients vers l'URL fournie par `redirect_url` afin que nous puissions collecter les informations de l'appareil et présenter le challenge au client si nécessaire. Une fois que le client a réussi le challenge 3DS, il est automatiquement redirigé vers le `callback_url` que vous avez fourni lors de la création du paiement avec l'endpoint Create Payment.
+
+Pour chaque scénario, les [webhooks](/fr/docs/webhooks/configure-webhooks) de Yuno vous informent rapidement du résultat du challenge 3DS et du statut final du paiement. Vous recevez ainsi des mises à jour en temps réel sur l'avancement et la finalisation du paiement. Vous pouvez aussi toujours obtenir les informations du paiement avec notre [service get payment](/fr/reference/payments/retrieve-payment-by-id).
+
+Après l'exécution du 3DS pour chaque scénario, vous recevrez toutes les informations nécessaires dans la réponse du paiement, dans l'objet `payment_method.detail.card.card_data.three_d_secure` :
+
+| Champ | Description | Exemple |
+| :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
+| version | Désigne la version du protocole de la spécification EMV 3-D Secure utilisée. 1.0, 2.0, 2.1.0, 2.2.0, 2.2.1. | 2.2.1 |
+| electronic\_commerce\_indicator | Ce champ doit être renseigné avec le résultat du champ ECI fourni par le service 3D Secure. L'Electronic Commerce Indicator (ECI) informe l'émetteur de la carte si la transaction était protégée par un protocole de sécurité comme VbV ou MCSC. Visa et MasterCard imposent que toutes les transactions 3-D Secure aient cette valeur renseignée dans la requête d'autorisation (MAX : 2, MIN : 0). | 04 |
+| cryptogram | La valeur du cryptogramme fournie par le service 3DSecure, prouvant que le titulaire de la carte a été authentifié (MAX : 40, MIN : 0). | BA0BB1Z3N5Q4kjkBU3c3ELGUsJY = |
+| transaction\_id | Pour 3DS v1 : il s'agit de l'identifiant unique de transaction. Il est généré automatiquement par le MPI. Il fait généralement 28 octets et est encodé en base64. On l'appelle couramment XID (MAX : 40, MIN : 0). Pour 3DS v2 : identifiant de transaction universellement unique attribué par le DS pour identifier une seule transaction. (MAX : 36, MIN : 36). | Ex. pour V1 : “TjY0MjAxRjA4MD4987DUzMzYyNjU=” Ex. pour V2 : “c4e59ceb-a382-4d6a-bc87-385d591fa09d” |
+| directory\_server\_transaction\_id | ID de transaction généré par le Directory Server de Mastercard pendant l'authentification (MAX 255 ; MIN 3). | f38e6948-5388-41a6-bca4-b49723c19437 |
+| pares\_status | Indique le résultat de l'authentification du titulaire de la carte pendant le processus 3-D Secure. Il vous indique si l'authentification a réussi (Y), échoué (N), n'a pas pu être terminée (U) ou a seulement été tentée (A). | Y |
+| acs\_id | Identifiant unique fourni par l'Access Control Server (ACS) pendant le processus d'authentification 3-D Secure. | ACS-1234567890 |
+| liability\_shift | Booléen indiquant si la responsabilité en cas de fraude est passée du commerçant à l'émetteur de la carte à la suite de l'authentification : `true` lorsqu'elle est passée à l'émetteur, `false` lorsque le commerçant la conserve. Peut aussi valoir `null`, y compris dans certains cas d'authentification réussie : si vous voyez `null` de façon inattendue et que vous vous appuyez sur ce champ pour gérer les rétrofacturations, contactez le support Yuno. | true |
+
+<Warning>
+**Ne déduisez pas le transfert de responsabilité du statut du paiement**
+
+Un paiement `SUCCEEDED` signifie que l'autorisation a été approuvée. Cela ne signifie pas que la responsabilité en cas de fraude est passée à l'émetteur. Selon les règles du réseau de carte, une exemption SCA ou une authentification tentée (`pares_status` `A`) peut laisser la responsabilité à votre charge.
+
+Lisez `liability_shift` dans la réponse du paiement pour chaque transaction. Traitez `null` comme « inconnu », jamais comme `true`. Si vous vous appuyez sur ce champ pour gérer les rétrofacturations et que vous recevez `null` après une authentification réussie, contactez le support Yuno.
+</Warning>
+
+Dans les transactions Visa, le `cryptogram` représente le Cardholder Authentication Verification Value (CAVV), une valeur cryptographique générée par l'émetteur comme preuve de l'authentification du paiement lors de l'achat en ligne, utilisée pour bénéficier de la protection contre les rétrofacturations. Les transactions Mastercard portent une valeur équivalente appelée Accountholder Authentication Value (AAV), ou Universal Cardholder Authentication Field (UCAF). Lors de la soumission d'une transaction pour autorisation, le commerçant doit inclure le CAVV ou l'AAV/UCAF afin de démontrer que le titulaire de la carte a été authentifié.
+
+```json Example
+[...]
+     "payment_method": {
+        "vaulted_token": "",
+        "type": "CARD",
+        "vault_on_success": false,
+        "token": "",
+        "detail": {
+            "card": {
+                "verify": false,
+                "capture": false,
+                "installments": 1,
+                "installments_plan_id": null,
+                "first_installment_deferral": 0,
+                "installments_type": "MERCHANT",
+                "installment_amount": null,
+                "soft_descriptor": "",
+                "authorization_code": "",
+                "retrieval_reference_number": "",
+                "acquirer_reference_number": "",
+                "voucher": null,
+                "card_data": {
+                    "holder_name": "John Doe",
+                    "iin": "40000000",
+                    "lfd": "1026",
+                    "number_length": 16,
+                    "security_code_length": 3,
+                    "brand": "VISA",
+                    "issuer_name": "",
+                    "issuer_code": null,
+                    "category": "STANDARD",
+                    "type": "CREDIT",
+                    "three_d_secure": {
+                        "version": "2.1.0",
+                        "electronic_commerce_indicator": null,
+                        "cryptogram": null,
+                        "transaction_id": null,
+                        "directory_server_transaction_id": null,
+                        "pares_status": null,
+                        "acs_id": "z1A6ZTh7NopIhdb2R420"
+                    }
+                }
+[...]
+```
+
+### Statuts des transactions {#transactions-status}
+
+Une transaction 3DS fonctionne de manière similaire à une transaction d'achat classique. Elle passe par différents états qui représentent le processus d'autorisation. Une fois la transaction 3DS marquée SUCCEEDED, Yuno transmet la transaction au processeur et génère une transaction PURCHASE pour débiter le client. Le tableau suivant décrit tous les états possibles et leurs descriptions.
+
+| Statut | Description |
+| :---------- | :--------------------------------------------------------------------- |
+| CREATED | Le paiement est créé et attend l'identifiant de session du SDK de Yuno. |
+| PENDING | Le challenge est requis et le `redirect_url` est renvoyé par Yuno. |
+| IN\_PROCESS | L'utilisateur est en train de réaliser le challenge. |
+| SUCCEEDED | Le challenge a été réalisé correctement. |
+| DECLINED | Le challenge a été réalisé mais refusé par la banque. |
+| ERROR | Une erreur s'est produite lors de la redirection vers le challenge de l'utilisateur. |
+
+Comme mentionné précédemment, si le paiement est PENDING/WAITING\_ADDITIONAL\_STEP, la transaction 3DS sera PENDING lorsqu'un challenge est requis. Une fois le challenge terminé, avec succès ou non, le paiement et la transaction sont mis à jour vers les états correspondants (SUCCEEDED ou DECLINED).
+
+### Utiliser le 3DS pour des scénarios précis {#using-3ds-for-specific-scenarios}
+
+Lors de la configuration de la route CARD dans le Yuno Dashboard, vous pouvez préciser dans quelles situations le 3DS doit être exécuté à l'aide des [conditions disponibles](/fr/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing). Comme mentionné précédemment, certaines étapes préliminaires seront nécessaires pour exécuter le 3DS selon la méthode d'intégration utilisée.
+
+## Qu'est-ce que 3D Secure ? {#what-is-3d-secure}
+
+3D Secure, ou 3DS, est un protocole de sécurité pour les paiements en ligne conçu pour prévenir l'utilisation frauduleuse des cartes de crédit dans les transactions sans carte présente (CNP). Le protocole, développé en 1999, exige des étapes de vérification supplémentaires de la part des clients pendant l'achat afin qu'ils s'authentifient et pour réduire le risque de fraude. Le flux ci-dessous présente un processus de paiement avec 3DS :
+
+<Frame>![Diagramme du flux 3D Secure avec étapes numérotées entre l'acheteur, le commerçant, Yuno, l'acquéreur, le réseau de carte, l'émetteur, le MPI, le DS et l'ACS](/images/reference/3d-secure/image1.png)</Frame>
+
+Où :
+
+* **Merchant Plugin Interface (MPI)** lance le processus de vérification en facilitant l'échange sécurisé d'informations entre le commerçant, le Directory Server du réseau et la banque émettrice du titulaire de la carte.
+* **Scheme Directory Server (DS)** agit comme une base de données centralisée et facilite l'identification de la banque émettrice appropriée du titulaire de la carte et de la méthode d'authentification correspondante à utiliser.
+* **Issuer Access Control Server (ACS)** est chargé de vérifier et de valider l'identité du titulaire de la carte lors d'une transaction 3DS. L'ACS de l'émetteur reçoit les requêtes d'authentification et effectue des évaluations de risque et des contrôles d'authentification selon les règles et politiques prédéfinies de la banque.
+
+3D Secure 2, ou 3DS2, publié en 2016, est une version mise à jour du protocole 3DS d'origine et utilise des méthodes d'authentification dynamiques telles que la biométrie et l'authentification par jeton, alors que le protocole 3DS d'origine repose sur des mots de passe statiques. Le 3DS2 vise à offrir une meilleure expérience utilisateur avec un parcours plus fluide pour les utilisateurs finaux pendant l'authentification. EMVCo, une organisation détenue par les grands réseaux de cartes, a développé et gère les deux protocoles. Tous les grands réseaux de cartes ont cessé de prendre en charge la première version du 3DS en octobre 2022. Il est donc essentiel d'intégrer l'étape de vérification 3DS2 pour garantir l'expérience et la sécurité de vos clients. Yuno propose déjà une intégration 3DS2 simple pour votre entreprise.
+
+<div className="company_card_wrapper">
+<Columns cols={3}>
+  <Card horizontal title="Visa" icon="https://icons.prod.y.uno/visa_logosimbolo.png" />
+
+  <Card horizontal title="Mastercard" icon="https://icons.prod.y.uno/mastercard_logosimbolo.png" />
+
+  <Card horizontal title="American Express" icon="https://icons.prod.y.uno/amex_logosimbolo.png" />
+
+  <Card horizontal title="JCB" icon="https://icons.prod.y.uno/jcb_logosimbolo.png" />
+
+  <Card horizontal title="Diners Club" icon="https://icons.prod.y.uno/dinnersclub_logosimbolo.png" />
+
+  <Card horizontal title="UnionPay" icon="https://icons.prod.y.uno/unionpay_logosimbolo.png" />
+
+  <Card horizontal title="Cartes Bancaires" icon="https://icons.prod.y.uno/cartabancaire_logosimbolo.png" />
+</Columns>
+</div>
+
+## Avantages de 3D Secure 2 {#benefits-of-3d-secure-2}
+
+Comme indiqué, le 3DS2 a été développé pour améliorer l'expérience utilisateur et adapter le protocole 3DS au paysage actuel des paiements.
+
+### Prêt pour les nouvelles technologies {#prepared-for-new-technologies}
+
+Le 3DS2 a été conçu en tenant compte de l'essor des smartphones et a permis aux banques de proposer des expériences d'authentification innovantes via leurs applications bancaires mobiles, comme l'authentification biométrique par empreinte digitale ou reconnaissance faciale. Les commerçants peuvent ainsi proposer plusieurs méthodes d'authentification qui correspondent aux préférences des consommateurs et aux avancées technologiques, pour un processus d'authentification plus pratique et plus sûr.
+
+### Capacités d'intégration {#integration-capabilities}
+
+En matière d'intégration, le 3DS2 inclut un composant SDK qui permet une intégration native dans les applications mobiles. Les commerçants peuvent ainsi authentifier les transactions au sein de leurs propres applications. Désormais, le parcours de challenge se déroule directement dans les parcours de checkout mobile, ce qui supprime les redirections pleine page et offre une expérience plus fluide.
+
+### Volume de données disponibles pour l'authentification {#amount-of-data-available-for-authentication}
+
+Le 3DS2 permet aux entreprises d'échanger dix fois plus de données sur chaque transaction avec la banque du titulaire de la carte. Cela comprend des données propres au paiement, comme l'adresse de livraison, et des données contextuelles, comme l'identifiant de l'appareil du client ou son historique de transactions. La banque peut ainsi évaluer le niveau de risque de la transaction et potentiellement authentifier le paiement sans saisie supplémentaire du titulaire de la carte. Un paiement utilisant les protocoles 3DS2 peut donc suivre un **flux sans friction** ou un **flux avec challenge** pour être finalisé.
+
+#### Flux sans friction {#frictionless-flow}
+
+Dans un flux sans friction, les données du client sont confirmées sans aucune saisie manuelle. Cela se produit lorsque le système reconnaît et vérifie l'appareil du client, et que les données sont échangées en arrière-plan. Le client étant identifié et validé grâce à ces informations, aucune demande supplémentaire des systèmes de paiement n'est nécessaire.
+
+#### Flux avec challenge {#challenge-flow}
+
+Le flux avec challenge se produit lorsque les informations stockées ne suffisent pas à valider le client. L'identité du client n'étant pas confirmée, le système exige une étape supplémentaire pour le valider, à l'aide d'un mot de passe à usage unique ou d'une vérification biométrique. Selon le système de validation, le client peut être redirigé vers une page de l'émetteur de la carte pour saisir les informations nécessaires.
+
+L'utilisation du 3DS2 offre une expérience utilisateur plus fluide et sans friction. L'amélioration des flux de données et des capacités de décision permise par le 3DS2 réduit le taux d'abandon de panier et améliore les taux de conversion.
+
+## Paiement avec 3D Secure 2 {#3d-secure-2-payment}
+
+L'ajout de l'étape de vérification 3DS2 au processus de checkout modifie le workflow normal. Ci-dessous, un diagramme de flux du checkout complet et une description de chaque étape pour mieux comprendre le processus.
+
+<Frame>![Diagramme de flux du checkout 3DS2 : création du paiement, vérification de l'activation du 3DS, informations du client, challenge, autorisation, réussi ou refusé](/images/reference/3d-secure/image2.png)</Frame>
+
+1. Le client fournit les données de sa carte pour lancer le processus de checkout du commerçant.
+2. Le système du commerçant vérifie s'il prend en charge le 3DS2.
+3. Si le commerçant ne prend pas en charge le 3DS2, le processus de checkout se poursuit avec le workflow de paiement classique, sans vérification 3DS2.
+4. Si le commerçant prend en charge le 3DS2, Yuno envoie les informations de la transaction au prestataire de services 3DS de l'émetteur pour évaluer le risque de la transaction. Ces données comprennent des informations sur le titulaire de la carte et l'appareil, dans la limite des restrictions légales régionales ou du marché, comme l'identifiant de l'appareil, l'adresse MAC, la géolocalisation, les transactions précédentes, et plus encore.
+5. Le prestataire de services 3DS de l'émetteur détermine si la transaction présente un risque élevé et si un challenge est nécessaire pour une vérification supplémentaire.
+6. Le paiement passe à l'étape d'autorisation si aucun challenge n'est nécessaire (flux sans friction).
+7. Si un challenge est requis (flux avec challenge), il est présenté au titulaire de la carte pour vérifier son identité. Cette vérification peut utiliser la biométrie et/ou une authentification à deux facteurs, comme un mot de passe à usage unique ou une empreinte digitale.
+8. Le système vérifie si le titulaire de la carte a réussi le challenge.
+9. Le paiement passe à l'étape d'autorisation si le titulaire de la carte vérifie correctement son identité.
+10. Si le titulaire de la carte ne parvient pas à vérifier son identité, le paiement est annulé.
+11. Le commerçant vérifie auprès de l'émetteur de la carte si la transaction est autorisée.
+12. Si la transaction est autorisée, le paiement est traité avec succès.
+13. Si la transaction n'est pas autorisée, le paiement est annulé ou refusé.

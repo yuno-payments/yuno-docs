@@ -1,0 +1,160 @@
+---
+title: "Relances intelligentes"
+description: "Récupérez les prélèvements récurrents par carte refusés en les relançant selon un calendrier optimisé et personnalisable"
+---
+
+Les Smart Retries de Yuno aident à récupérer les paiements récurrents par carte de crédit refusés en les relançant selon un calendrier optimisé. En relançant au bon moment, les Smart Retries augmentent la probabilité de réussite du paiement, ce qui garantit un flux de revenus régulier et réduit le désabonnement involontaire.
+
+### Principaux avantages {#key-advantages}
+
+Les Smart Retries de Yuno offrent plusieurs avantages qui améliorent les processus de paiement et la récupération des revenus :
+
+* **Décisions fondées sur les données** : utilise un calendrier de relances éprouvé, ou un moment de relance déterminé par machine learning via la stratégie `SMART`.
+* **Meilleure récupération des revenus** : augmente les chances d'encaisser les paiements avec succès.
+* **Moins de départs d'abonnés** : limite les interruptions et les départs involontaires d'abonnés.
+* **Logique flexible** : permet de personnaliser les calendriers de relances pour maximiser les chances de réussite.
+* **Approche globale** : fonctionne en complément des autres stratégies de récupération des revenus.
+
+### Calendrier de relances {#retry-schedule}
+
+Par défaut, Yuno applique le calendrier de relances fixe ci-dessous. Chaque délai est mesuré **à partir de la tentative précédente**, et non de façon cumulée depuis la première tentative. Vous pouvez aussi passer à un moment de relance déterminé par machine learning, qui adapte le moment de chaque relance à chaque transaction, en définissant `strategy` sur `SMART` : voir [Moment de relance par machine learning](#machine-learning-retry-timing).
+
+| Tentative                  | Délai après la tentative précédente | Durée totale après la première tentative |
+| :------------------------- | :---------------------------------- | :--------------------------------------- |
+| Première tentative (prélèvement initial) | -                     | -                                        |
+| Relance 1                  | 5 heures                            | ~5 heures                                |
+| Relance 2                  | 12 heures                           | ~17 heures                               |
+| Relance 3                  | 24 heures                           | ~41 heures                               |
+| Relance 4                  | 36 heures                           | ~77 heures (~3,2 jours)                  |
+| Relance 5                  | 48 heures                           | ~125 heures (~5,2 jours)                 |
+| Relance 6                  | 96 heures                           | ~221 heures (~9,2 jours)                 |
+
+La dernière relance est tentée environ 9,2 jours après l'échec du prélèvement initial.
+
+### Personnalisation {#customization}
+
+Chaque modèle économique est unique, c'est pourquoi nous permettons aux commerçants de définir des règles spécifiques pour rendre notre calendrier de relances plus flexible. Vous pouvez définir la structure `retries` lors de la création de l'abonnement, puis la modifier sur un abonnement existant avec [Update Subscription](/fr/reference/subscriptions/update-subscription), pour tous les champs sauf `cancel_on_exhausted_retries`, qui ne peut être défini qu'à la création :
+
+<div className="nowrap-col1-table dense-table">
+
+| Paramètre          | Type   | Description                                                                                                                              | Exemple                            |
+| :----------------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------- |
+| `retry_on_decline` | bool   | Indique s'il faut relancer un paiement après un premier refus. La valeur par défaut est false. Cet indicateur est le seul interrupteur qui active les relances, il n'existe aucun bouton dans le Dashboard. | TRUE |
+| `amount`           | number | Nombre de relances que l'abonnement tentera. Le maximum est égal à la longueur du calendrier de relances configuré dans votre environnement, soit 6 en production. Une valeur supérieure au plafond est rejetée avec `400` (`Max retries attempts exceeded`). Ce plafond est défini par environnement et ne peut pas être configuré par compte via l'API. | 4 |
+| `strategy`         | string | La stratégie de relance. Valeurs autorisées : DEFAULT, SMART et CUSTOM_SCHEDULE. DEFAULT utilise le calendrier fixe ci-dessus. SMART utilise un moment de relance déterminé par machine learning : voir [Moment de relance par machine learning](#machine-learning-retry-timing). CUSTOM_SCHEDULE utilise le calendrier par tentative que vous fournissez. | `CUSTOM_SCHEDULE` |
+| `stop_on_hard_decline` | bool | Lorsque la valeur est true et qu'un refus définitif est détecté, les relances s'arrêtent pour le cycle en cours uniquement. Utilisé seul, ce paramètre laisse l'abonnement ACTIVE, la facturation passe au cycle suivant, et aucun webhook d'annulation, de pause ou d'abonnement n'est émis. Si `cancel_on_exhausted_retries` vaut aussi true, l'abonnement est annulé à la place : voir [Annuler un abonnement lorsque les relances sont épuisées](#canceling-a-subscription-when-retries-run-out). | TRUE |
+| `cancel_on_exhausted_retries` | bool | Lorsque la valeur est true, l'abonnement est annulé dès que les relances d'un cycle de facturation se terminent sans paiement réussi, au lieu de passer au cycle suivant. La valeur par défaut est false. Création uniquement : il ne peut pas être modifié ensuite, [Update Subscription](/fr/reference/subscriptions/update-subscription) rejette une valeur différente avec `400`. Voir [Annuler un abonnement lorsque les relances sont épuisées](#canceling-a-subscription-when-retries-run-out). | TRUE |
+| `schedule`         | object | Calendrier par tentative pour `CUSTOM_SCHEDULE`, un tableau d'objets avec les champs `attempt` et `delay_seconds`. Jusqu'à 7 tentatives ; les numéros de tentative doivent se suivre à partir de 1, et chaque `delay_seconds` doit être compris entre 1 et 604800 (7 jours). L'envoyer sans `strategy` implique `CUSTOM_SCHEDULE`, et le nombre de relances suit la longueur du calendrier. | Attempt: 2, `delay_seconds`: 86400 |
+
+</div>
+
+<Note>
+**Mise à jour des relances sur un abonnement existant**
+
+[Update Subscription](/fr/reference/subscriptions/update-subscription) accepte le même objet `retries` (un `schedule` envoyé remplace celui qui est stocké dans son ensemble). La modification s'applique la prochaine fois que des relances sont planifiées : un cycle de facturation dont les relances sont déjà en cours se termine avec sa configuration de départ, et la nouvelle configuration prend effet à partir du cycle suivant.
+</Note>
+
+<Note>
+Le nombre maximal de relances est égal à la longueur du calendrier de relances configuré dans votre environnement : 6 en production. Le sandbox est actuellement limité à 5 et est en cours d'alignement sur la production.
+</Note>
+
+<Note>
+`strategy` : `DEFAULT` applique le calendrier fixe ci-dessus. Utilisez `SMART` pour un moment de relance déterminé par machine learning, ou `CUSTOM_SCHEDULE` avec le tableau `schedule` pour définir vos propres délais.
+</Note>
+
+### Moment de relance par machine learning {#machine-learning-retry-timing}
+
+Définissez `strategy` sur `SMART` pour que le modèle de machine learning de Yuno choisisse **quand** chaque relance est tentée, au lieu d'utiliser le calendrier fixe. Le modèle pondère des signaux tels que le motif du refus, le pays, l'émetteur de la carte et le prestataire de paiement pour choisir le moment le plus susceptible de réussir.
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 4,
+    "strategy": "SMART"
+  }
+}
+```
+
+`SMART` modifie uniquement le **moment** des relances. Il ne change pas le nombre de relances dont vous disposez : `amount` continue de le contrôler, et le même maximum par environnement s'applique. Tout tableau `schedule` envoyé avec `strategy: SMART` est ignoré.
+
+<Note>
+Le moment déterminé par machine learning s'applique **à partir de la deuxième relance**. La première relance utilise toujours le délai standard du calendrier fixe ci-dessus.
+</Note>
+
+<Note>
+Si la décision sur le moment de relance n'est pas disponible à temps, la relance revient au calendrier fixe ci-dessus. Les relances ne sont jamais ignorées ni abandonnées pour cette raison : seul leur moment change.
+</Note>
+
+<Note>
+`SMART` est disponible pour tous les comptes.
+</Note>
+
+### Abonnements Pix Automático {#pix-automático-subscriptions}
+
+Le calendrier et les paramètres `retries` de cette page s'appliquent aux abonnements que Yuno relance lui-même. Un abonnement `PIX_AUTOMATIC` suit à la place le calendrier fixe propre au rail Pix : jusqu'à trois relances, une par date de débit, dans les sept jours suivant la date de débit. Les paramètres ci-dessus ne peuvent pas être modifiés sur cet abonnement. Voir [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder).
+
+### Abonnements en attente de récupération {#subscriptions-awaiting-recovery}
+
+Lorsque le statut `PAST_DUE` est activé pour le compte, un prélèvement récurrent échoué fait passer l'abonnement de `ACTIVE`, ou de `TRIALING`, à [`PAST_DUE`](/fr/reference/subscriptions/status-subscriptions) et émet un webhook `subscription.past_due`. L'abonnement continue d'être facturé et peut toujours être annulé dans cet état ; le prochain prélèvement réussi le ramène au statut d'origine et émet l'événement correspondant, `subscription.active` ou `subscription.trialing`.
+
+Lorsque le statut n'est pas activé, un prélèvement échoué laisse l'abonnement en `ACTIVE` pendant les relances, et seul le webhook `payment.purchase` signale le refus. Contactez votre représentant Yuno pour faire activer `PAST_DUE`.
+
+L'annulation d'un abonnement `PAST_DUE`, immédiate ou parce qu'une annulation planifiée arrive à échéance, ne provoque jamais d'erreur et arrête toujours les relances de ce cycle. Voir [Cancel Subscription](/fr/reference/subscriptions/cancel-subscription) pour planifier une annulation à l'avance, y compris l'option `past_due_behavior` qui détermine si une annulation planifiée en attente attend la fin des relances ou se déclenche immédiatement.
+
+### Annuler un abonnement lorsque les relances sont épuisées {#canceling-a-subscription-when-retries-run-out}
+
+Par défaut, lorsque toutes les relances d'un cycle de facturation ont été tentées sans succès, l'abonnement garde son statut actuel et la facturation passe au cycle suivant. Un abonnement adossé à une carte définitivement invalide continue donc de générer des prélèvements échoués indéfiniment.
+
+Définissez `cancel_on_exhausted_retries` sur `true` à la création pour changer ce comportement :
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 3,
+    "cancel_on_exhausted_retries": true
+  }
+}
+```
+
+Lorsque les relances d'un cycle se terminent sans paiement réussi, Yuno effectue alors les actions suivantes :
+
+1. Définit le statut de l'abonnement sur `CANCELED`.
+2. Définit `cancellation_source` sur `RETRIES_EXHAUSTED`.
+3. Arrête toute facturation planifiée future de l'abonnement.
+4. Envoie un webhook `SUBSCRIPTION.CANCEL`.
+
+Cela s'applique quelle que soit la manière dont les relances se sont terminées : le calendrier est allé jusqu'à sa dernière tentative, ou `stop_on_hard_decline` a mis fin au cycle plus tôt après un refus définitif. Dans les deux cas, `cancellation_source` vaut `RETRIES_EXHAUSTED`.
+
+<Note>
+`cancel_on_exhausted_retries` vaut `false` par défaut. Si vous l'omettez, les abonnements se comportent exactement comme aujourd'hui. Aucun abonnement existant ne change de comportement.
+</Note>
+
+<Warning>
+**Cette annulation est définitive.** Un abonnement annulé n'est plus facturable, donc [Retry Subscription](/fr/reference/subscriptions/retry-subscription) est rejeté pour celui-ci. Sans cet indicateur, vous pouvez récupérer manuellement un abonnement dont les relances ont été épuisées ; avec l'indicateur activé, cette option disparaît une fois l'annulation effectuée. Activez-le uniquement si un calendrier de relances épuisé doit réellement mettre fin à l'abonnement du client.
+</Warning>
+
+<Note>
+`cancel_on_exhausted_retries` ne peut être défini qu'à la création. [Update Subscription](/fr/reference/subscriptions/update-subscription) rejette avec `400` une valeur différente de celle stockée (`The field 'retries.cancel_on_exhausted_retries' can only be set when the subscription is created`) ; le reste de l'objet `retries` peut toujours être modifié.
+</Note>
+
+<Note>
+Cet indicateur s'applique aux cycles de renouvellement. Les abonnements créés avec `initial_payment_validation: true` s'annulent déjà d'eux-mêmes lorsque leur premier paiement échoue, et dans ce cas, `cancellation_source` vaut `SYSTEM` et non `RETRIES_EXHAUSTED`.
+</Note>
+
+### Tester les relances dans le sandbox {#testing-retries-in-sandbox}
+
+Avec le [Yuno Testing Gateway](/fr/docs/direct-integration-use-cases/yuno-testing-gateway) configuré comme prestataire de cartes dans le sandbox, chacune de ses [cartes de test](/fr/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway) renvoie un code de réponse de transaction fixe. Choisissez la carte selon ce que vous voulez tester :
+
+* **Calendrier de relances complet** : utilisez une carte qui renvoie un refus temporaire, comme `DECLINED_BY_BANK`, `DO_NOT_HONOR` ou `INSUFFICIENT_FUNDS`.
+* **`stop_on_hard_decline`** : définissez `stop_on_hard_decline` sur `true` et utilisez une carte qui renvoie un refus définitif, comme `REPORTED_STOLEN` ou `INVALID_CARD_DATA`.
+
+Le tableau [Declined status](/fr/reference/payments/status-and-response-codes/transaction#declined-status) indique si un code de réponse correspond à un refus temporaire ou définitif.
+
+À garder en tête :
+
+* Définissez `retry_on_decline` sur `true` lorsque vous créez l'abonnement de test. La valeur par défaut est `false`, et sans ce paramètre, aucune relance n'a lieu.
+* Le sandbox est limité à 5 relances, donc un `amount` supérieur à 5 y est rejeté.
+* Envoyez `cancel_on_exhausted_retries` lorsque vous créez l'abonnement de test ; il ne peut pas être ajouté ensuite.
+* Lorsque les relances sont épuisées avec `cancel_on_exhausted_retries` activé, vérifiez avec [Retrieve Subscription](/fr/reference/subscriptions/retrieve-subscription) que `status` vaut `CANCELED` et `cancellation_source` vaut `RETRIES_EXHAUSTED`, et que votre endpoint webhook a reçu un événement `SUBSCRIPTION.CANCEL`.

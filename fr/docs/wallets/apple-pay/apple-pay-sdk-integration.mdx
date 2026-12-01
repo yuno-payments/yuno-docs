@@ -1,0 +1,151 @@
+---
+title: "Configuration et paiements uniques"
+description: "Ajoutez la capacité Apple Pay à votre application iOS, créez la session de paiement et traitez un paiement Apple Pay unique avec le Yuno SDK."
+---
+
+Ce guide présente un processus complet pour intégrer Apple Pay avec le Yuno SDK, pour les paiements uniques comme récurrents. Le SDK simplifie l'intégration d'Apple Pay en gérant les jetons de paiement et en offrant une sécurité intégrée.
+
+<Note>
+  **Configuration requise**
+
+  Avant de mettre en place les paiements Apple Pay, assurez-vous d'avoir terminé les [prérequis](/fr/docs/wallets/apple-pay/prerequisites-apple-pay).
+</Note>
+
+<Note>
+  **Environnement de test**
+
+  Apple Pay n'est pas pris en charge dans le simulateur iOS. Pour tester la fonctionnalité Apple Pay, vous devez utiliser un appareil iOS physique.
+</Note>
+
+<Note>
+  Apple Pay sur le web n'est pas limité à Safari ni aux appareils Apple. Il fonctionne aussi dans les navigateurs tiers sur iPhone, iPad et macOS, et dans n'importe quel navigateur sous Windows grâce au flux de paiement multi-appareils d'Apple. Consultez [Appareils et navigateurs pris en charge](/docs/apple-pay#supported-devices-and-browsers) pour la matrice complète.
+</Note>
+
+<Note>
+  **Intégration dans une iframe d'origine différente (Web SDK 1.11.31+)**
+
+  Lorsque vous intégrez le checkout dans une iframe hébergée sur un autre domaine, Safari exige de valider la session de commerçant Apple Pay par rapport au domaine de la page parente de niveau supérieur. Le Web SDK le détecte automatiquement. Le domaine de niveau supérieur doit être enregistré sur la connexion Apple Pay, sinon la session se rabat sur le domaine de l'iframe. Vous pouvez indiquer explicitement le domaine parent ou désactiver la détection avec `externalButtons.applePay.topLevelDomain`. Consultez la [référence du Web SDK](/fr/docs/sdks/resources/references/web#apple-pay).
+</Note>
+
+## Présentation d'Apple Pay {#apple-pay-overview}
+
+1. Le client lance le paiement sur son appareil iOS
+2. Recevez le `payment_token` via le SDK d'Apple
+3. Créez une session de paiement avec Yuno
+4. Yuno traite le paiement avec votre ou vos prestataires configurés et renvoie une réponse
+5. Surveillez le statut de la réponse via les webhooks
+
+## Ajouter la capacité Apple Pay {#add-apple-pay-capability}
+
+Pour ajouter la capacité Apple Pay à votre application iOS :
+
+1. Dans Xcode, sélectionnez votre projet dans le navigateur
+2. Sélectionnez la cible de votre application
+3. Allez dans l'onglet **Signing & Capabilities**
+4. Cliquez sur **\+ Capability** et recherchez « Apple Pay »
+5. Ajoutez la capacité **Apple Pay**
+6. Configurez vos Merchant IDs dans la section Apple Pay
+
+<Warning>
+  Assurez-vous que votre Apple Pay Merchant ID correspond à celui configuré dans les connexions de prestataire de votre Dashboard Yuno.
+</Warning>
+
+## Paiements uniques avec le SDK {#one-time-payments-with-sdk}
+
+### Créer une session de paiement {#create-checkout-session}
+
+Utilisez l'endpoint [créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session) pour créer une session de paiement pour les transactions Apple Pay uniques :
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "payment_description": "Apple Pay one-time payment",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  }
+}
+```
+
+#### Personnaliser la feuille de paiement (`summary_items`) {#customize-the-payment-sheet-summaryitems}
+
+Pour afficher le détail des prix par article ou contrôler ce qui apparaît sur la feuille de paiement Apple Pay, incluez un tableau `summary_items` de premier niveau lors de la création de la session de paiement :
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "amount": {
+    "currency": "USD",
+    "value": 115
+  },
+  "summary_items": [
+    {
+      "id": "subtotal",
+      "label": "Subtotal",
+      "amount": { "currency": "USD", "value": 100 }
+    },
+    {
+      "id": "tax",
+      "label": "Tax",
+      "amount": { "currency": "USD", "value": 15 }
+    },
+    {
+      "id": "total",
+      "label": "Your Business Name",
+      "amount": { "currency": "USD", "value": 115 }
+    }
+  ]
+}
+```
+
+Les SDK iOS et Web associent `summary_items` à la feuille de paiement Apple Pay :
+- Les éléments précédents apparaissent comme des lignes distinctes.
+- Le **dernier élément** représente le total général.
+- Apple Pay affiche le libellé du total juste après « Pay » sur la feuille (par exemple, « Pay Your Business Name »). Définissez ce libellé avec le nom de votre entreprise ou de votre commerçant plutôt que « Total », afin que la feuille identifie clairement votre entreprise auprès du client.
+
+La devise de chaque élément de `summary_items` doit correspondre à la devise de la session. Si vous proposez aussi la sélection du mode de livraison dans le portefeuille, consultez [Fast Checkout Shipping](/fr/docs/payment-features/fast-checkout-shipping) pour configurer `summary_items` par mode de livraison.
+
+### Traiter le paiement {#process-the-payment}
+
+Le SDK gère automatiquement le flux Apple Pay. Lorsque le client termine l'autorisation Apple Pay, le paiement est traité immédiatement.
+
+### Demander des informations de contact {#requesting-contact-information}
+
+Vous pouvez configurer les champs de contact qu'Apple Pay demande au client directement depuis le [Checkout Builder](/fr/docs/using-yuno/dashboard-overview/checkout-builder#required-fields). Les champs disponibles sont :
+
+- E-mail
+- Téléphone
+- Nom du titulaire
+- Adresse de facturation
+- Adresse de livraison
+
+Lorsqu'un de ces champs est activé comme obligatoire dans le Checkout Builder, la feuille de paiement Apple Pay invite le client à fournir ou à confirmer cette information avant de finaliser le paiement. Les données collectées sont ensuite incluses dans la réponse OTT.
+
+<Note>
+  Chaque champ obligatoire supplémentaire ajoute une étape à la feuille de paiement Apple Pay, ce qui augmente la friction pour le client. Cela peut nuire aux taux de conversion. Yuno recommande de n'activer que les champs strictement nécessaires à votre activité ou à vos exigences réglementaires.
+</Note>
+
+<Note>
+  Le nom du titulaire (nom du titulaire de la carte) est désactivé par défaut pour Apple Pay, contrairement aux cartes, pour lesquelles il est activé par défaut. Activez-le depuis le Checkout Builder si votre intégration en a besoin.
+</Note>
+
+| Plateforme | Version minimale |
+|----------|-----------------|
+| Web      | 1.8.0           |
+| iOS      | 2.15.0          |
+
+## Étapes suivantes {#next-steps}
+
+- [Paiements récurrents](/fr/docs/wallets/apple-pay/sdk-integration/recurring-payments). Transactions initiées par le client et par le commerçant avec un jeton enregistré.
+- [Express checkout](/fr/docs/wallets/apple-pay/sdk-integration/express-checkout). Détail de la commande, modes de livraison et mises à jour de l'adresse de livraison sur la feuille de paiement.
+- [Filtres de cartes et bon à savoir](/fr/docs/wallets/apple-pay/sdk-integration/card-filters-and-good-to-know). Filtrez les cartes éligibles, lisez le BIN DPAN depuis le jeton à usage unique et gérez les annulations.
+
+## Documentation associée {#related-documentation}
+
+- [Prérequis pour Apple Pay](/fr/docs/wallets/apple-pay/prerequisites-apple-pay)
+- [Intégration directe d'Apple Pay](/fr/docs/wallets/apple-pay/apple-pay-direct-integration)
+- [Webhooks](/fr/docs/webhooks)
