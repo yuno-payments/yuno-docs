@@ -48,6 +48,7 @@ tags:
   - name: Reports
   - name: Sellers
   - name: Subscriptions
+  - name: Taxes
   - name: Three D Secure Setups
   - name: Transfers
   - name: Webhooks
@@ -6178,6 +6179,55 @@ paths:
                             type: number
                             description: Amount value (multiple of 0.0001).
                             format: float
+                tax_collection:
+                  type: boolean
+                  description: >-
+                    Set to `true` to quote and charge the tax of the customer's address before the payment. Needs
+                    `external_subscription` with `customer_id` and `items`, and your organization must have tax
+                    collection enabled (`403 PRODUCT_NOT_ENABLED` otherwise). With the SDK, pass
+                    `onBillingAddressChanged` to `startCheckout`. Default `false`.
+                  example: true
+                external_subscription:
+                  type: object
+                  description: >-
+                    The Stripe Billing subscription that Yuno creates after the payment is approved, for the price and
+                    tax flow described in [Local price and
+                    taxes](/docs/payment-features/subscriptions/local-price-and-taxes). Send `customer_id` and `items`.
+                    `id` (an existing subscription) cannot be sent with `items` or with `tax_collection`.
+                    `trial_period_days` and `metadata` are not supported yet and are rejected with `400`.
+                  properties:
+                    provider:
+                      type: string
+                      enum:
+                        - STRIPE_BILLING
+                      description: The billing platform. Only `STRIPE_BILLING`, the default.
+                    customer_id:
+                      type: string
+                      description: The customer's identifier in Stripe (`cus_...`). 3 to 255 characters.
+                      example: cus_RplXYZ
+                    currency:
+                      type: string
+                      description: The currency of the subscription prices.
+                      example: USD
+                    items:
+                      type: array
+                      description: The prices of the subscription to create.
+                      items:
+                        type: object
+                        properties:
+                          price:
+                            type: string
+                            description: The price identifier in Stripe (`price_...`).
+                            example: price_1QwAbc
+                          quantity:
+                            type: integer
+                            description: Quantity of the price. Default `1`.
+                            example: 1
+                        required:
+                          - price
+                    id:
+                      type: string
+                      description: An existing subscription (`sub_...`), instead of `items`. Not allowed with `tax_collection`.
             examples:
               Checkout Session (full data):
                 value:
@@ -6346,6 +6396,50 @@ paths:
                     type: boolean
                     example: false
                     description: Used.
+                  tax_collection:
+                    type: boolean
+                    description: '`true` when the checkout session quotes and charges taxes before the payment.'
+                  external_subscription:
+                    type: object
+                    description: >-
+                      The Stripe Billing subscription that Yuno creates after the payment is approved, for the price and
+                      tax flow described in [Local price and
+                      taxes](/docs/payment-features/subscriptions/local-price-and-taxes). Send `customer_id` and
+                      `items`. `id` (an existing subscription) cannot be sent with `items` or with `tax_collection`.
+                      `trial_period_days` and `metadata` are not supported yet and are rejected with `400`.
+                    properties:
+                      provider:
+                        type: string
+                        enum:
+                          - STRIPE_BILLING
+                        description: The billing platform. Only `STRIPE_BILLING`, the default.
+                      customer_id:
+                        type: string
+                        description: The customer's identifier in Stripe (`cus_...`). 3 to 255 characters.
+                        example: cus_RplXYZ
+                      currency:
+                        type: string
+                        description: The currency of the subscription prices.
+                        example: USD
+                      items:
+                        type: array
+                        description: The prices of the subscription to create.
+                        items:
+                          type: object
+                          properties:
+                            price:
+                              type: string
+                              description: The price identifier in Stripe (`price_...`).
+                              example: price_1QwAbc
+                            quantity:
+                              type: integer
+                              description: Quantity of the price. Default `1`.
+                              example: 1
+                          required:
+                            - price
+                      id:
+                        type: string
+                        description: An existing subscription (`sub_...`), instead of `items`. Not allowed with `tax_collection`.
         '400':
           description: '400'
           content:
@@ -6654,6 +6748,50 @@ paths:
                             type: integer
                             example: 1
                     description: Recurring payment.
+                  tax_collection:
+                    type: boolean
+                    description: '`true` when the checkout session quotes and charges taxes before the payment.'
+                  external_subscription:
+                    type: object
+                    description: >-
+                      The Stripe Billing subscription that Yuno creates after the payment is approved, for the price and
+                      tax flow described in [Local price and
+                      taxes](/docs/payment-features/subscriptions/local-price-and-taxes). Send `customer_id` and
+                      `items`. `id` (an existing subscription) cannot be sent with `items` or with `tax_collection`.
+                      `trial_period_days` and `metadata` are not supported yet and are rejected with `400`.
+                    properties:
+                      provider:
+                        type: string
+                        enum:
+                          - STRIPE_BILLING
+                        description: The billing platform. Only `STRIPE_BILLING`, the default.
+                      customer_id:
+                        type: string
+                        description: The customer's identifier in Stripe (`cus_...`). 3 to 255 characters.
+                        example: cus_RplXYZ
+                      currency:
+                        type: string
+                        description: The currency of the subscription prices.
+                        example: USD
+                      items:
+                        type: array
+                        description: The prices of the subscription to create.
+                        items:
+                          type: object
+                          properties:
+                            price:
+                              type: string
+                              description: The price identifier in Stripe (`price_...`).
+                              example: price_1QwAbc
+                            quantity:
+                              type: integer
+                              description: Quantity of the price. Default `1`.
+                              example: 1
+                          required:
+                            - price
+                      id:
+                        type: string
+                        description: An existing subscription (`sub_...`), instead of `items`. Not allowed with `tax_collection`.
         '400':
           description: '400'
           content:
@@ -16315,6 +16453,174 @@ paths:
                       - The FX rates service is temporarily unavailable, please retry.
       tags:
         - Fx Rates
+  /fx-rates/quote:
+    post:
+      summary: Create FX quote
+      operationId: create-fx-quote
+      description: >-
+        Quotes a USD amount in the customer's local currency, with Yuno's daily reference rate plus your markup, and
+        holds it until `expires_at`. Send the quote with the payment to charge the local amount.
+      parameters:
+        - in: header
+          name: PUBLIC-API-KEY
+          required: true
+          schema:
+            type: string
+          description: Your public API key.
+        - in: header
+          name: PRIVATE-SECRET-KEY
+          required: false
+          schema:
+            type: string
+          description: Your private secret key, when you quote from your backend. Never expose it client-side.
+        - in: header
+          name: X-Account-Code
+          required: false
+          schema:
+            type: string
+          description: The account the quote is for.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - amount
+                - target_currency
+              properties:
+                checkout_session:
+                  type: string
+                  description: The checkout session the quote is for. Required with a public key.
+                account_id:
+                  type: string
+                  description: The account the quote is for.
+                amount:
+                  type: object
+                  required:
+                    - currency
+                    - value
+                  properties:
+                    currency:
+                      type: string
+                      enum:
+                        - USD
+                      description: Only `USD`.
+                    value:
+                      type: number
+                      description: From 0.0001 to 9999999999.
+                target_currency:
+                  type: string
+                  description: Three-letter ISO currency to quote in.
+                  example: BRL
+            example:
+              checkout_session: <checkout_session>
+              amount:
+                currency: USD
+                value: 29
+              target_currency: BRL
+      responses:
+        '200':
+          description: FX quote
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fx_quote_id:
+                    type: string
+                  amount:
+                    type: object
+                    properties:
+                      currency:
+                        type: string
+                      value:
+                        type: number
+                  local_amount:
+                    type: object
+                    properties:
+                      currency:
+                        type: string
+                      value:
+                        type: number
+                  reference_rate:
+                    type: number
+                  markup_percentage:
+                    type: number
+                  rate:
+                    type: number
+                  fx_date:
+                    type: string
+                    description: Day of the reference rate.
+                  expires_at:
+                    type: string
+                    description: Until when the quote can be charged.
+              example:
+                fx_quote_id: fxq_D8BBCB40182E44799D4AE3F6BBF2D1FB
+                amount:
+                  currency: USD
+                  value: 29
+                local_amount:
+                  currency: BRL
+                  value: 152.55
+                reference_rate: 5.1572
+                markup_percentage: 2
+                rate: 5.2603
+                fx_date: '2026-11-19'
+                expires_at: '2026-11-21T22:24:07Z'
+        '400':
+          description: Invalid body, for example an amount that is not in USD
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+              example:
+                code: INVALID_PARAMETERS
+                messages:
+                  - ...
+        '403':
+          description: The product is not enabled for your organization
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+              example:
+                code: PRODUCT_NOT_ENABLED
+                messages:
+                  - ...
+        '404':
+          description: Error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+              example:
+                code: FX_QUOTE_NOT_AVAILABLE
+                messages:
+                  - No published rate for BRL on the latest available day.
+      tags:
+        - Fx Rates
   /installments-plans:
     get:
       summary: Get Installments Plans
@@ -20171,6 +20477,71 @@ paths:
                         the invoice's customer. (MIN 3; MAX 255, after trimming spaces)
                       minLength: 3
                       maxLength: 255
+                local_pricing:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Set to `true` to show and charge the buyer's local currency on the hosted checkout. Default `false`.
+                    Cannot be sent with `external_invoice` (400 `INVALID_REQUEST`). On an update, a request without this
+                    field turns it off.
+                tax_collection:
+                  type: boolean
+                  default: false
+                  description: >-
+                    Set to `true` to quote and charge taxes for the buyer's address on the hosted checkout. Default
+                    `false`. It needs `external_subscription` with `customer_id` and `items` (and no `id`), and
+                    `customer_payer.id`. The link `amount.value` must equal the subtotal of the subscription prices, in
+                    the currency of those prices. If it does not, the payment is refused when the buyer pays. Cannot be
+                    sent with `external_invoice`. Returns 403 `PRODUCT_NOT_ENABLED` when your organization does not have
+                    tax collection enabled. On an update, a request without this field turns it off.
+                external_subscription:
+                  type: object
+                  description: >-
+                    The billing-platform subscription that the link sells after the customer pays. Send either `items`
+                    to create a new subscription, or `id` to use an existing one. It needs `customer_payer.id` and
+                    `one_time_use` set to `true`. Cannot be sent with `subscription` or `external_invoice` (400
+                    `INVALID_REQUEST`). `trial_period_days` and item metadata are not supported yet.
+                  properties:
+                    provider:
+                      type: string
+                      default: STRIPE_BILLING
+                      enum:
+                        - STRIPE_BILLING
+                      description: The billing platform. Default `STRIPE_BILLING`.
+                    customer_id:
+                      type: string
+                      minLength: 3
+                      maxLength: 255
+                      description: The customer's identifier in the billing platform. Needed with `items`. (MIN 3; MAX 255)
+                    items:
+                      type: array
+                      description: The prices to subscribe the customer to. Cannot be sent with `id`.
+                      items:
+                        type: object
+                        required:
+                          - price
+                        properties:
+                          price:
+                            type: string
+                            description: The price identifier in the billing platform.
+                          quantity:
+                            type: integer
+                            minimum: 1
+                            default: 1
+                            description: How many units. Minimum 1. Default 1.
+                    currency:
+                      type: string
+                      description: Optional. When you send it, it must equal `amount.currency`.
+                    metadata:
+                      type: object
+                      additionalProperties:
+                        type: string
+                      description: Optional. A map of text keys and text values to save with the subscription.
+                    id:
+                      type: string
+                      description: >-
+                        The identifier of an existing subscription. Cannot be sent with `items` or with
+                        `tax_collection`.
                 customer_payer:
                   type: object
                   description: Specifies customer object for payments.
@@ -20671,6 +21042,26 @@ paths:
                   availability:
                     start_at: '2026-11-01T14:00:12Z'
                     finish_at: '2027-12-29T14:00:12Z'
+              CREATE PAYMENT LINK WITH SUBSCRIPTION AND TAX COLLECTION:
+                value:
+                  account_id: 493e9374-510a-4201-9e09-de669d75f256
+                  description: Monthly plan
+                  country: US
+                  merchant_order_id: AA02
+                  amount:
+                    value: 29
+                    currency: USD
+                  one_time_use: true
+                  customer_payer:
+                    id: 9d1f3a7e-5c2b-4e8a-9b6d-1a2b3c4d5e6f
+                  local_pricing: false
+                  tax_collection: true
+                  external_subscription:
+                    provider: STRIPE_BILLING
+                    customer_id: cus_RplXYZ
+                    items:
+                      - price: price_1QwAbc
+                        quantity: 1
       responses:
         '201':
           description: '201'
@@ -20704,6 +21095,8 @@ paths:
                     external_invoice:
                       id: in_1QwZzz
                       customer_id: cus_RplXYZ
+                    local_pricing: false
+                    tax_collection: false
                     additional_data:
                       airline: null
                       order: null
@@ -20794,6 +21187,52 @@ paths:
                           The Stripe customer (`cus_...`) that owns the invoice. Null when the link was created without
                           it.
                         example: cus_RplXYZ
+                  local_pricing:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout shows and charges the buyer''s local currency.'
+                  tax_collection:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout quotes and charges taxes for the buyer''s address.'
+                  external_subscription:
+                    type: object
+                    description: >-
+                      The billing-platform subscription the link sells after payment, as it was sent when the link was
+                      created. The key is absent on links created without it.
+                    properties:
+                      provider:
+                        type: string
+                        example: STRIPE_BILLING
+                        description: The billing platform.
+                      customer_id:
+                        type: string
+                        example: cus_RplXYZ
+                        description: The customer's identifier in the billing platform.
+                      items:
+                        type: array
+                        description: The prices of the subscription.
+                        items:
+                          type: object
+                          properties:
+                            price:
+                              type: string
+                              example: price_1QwAbc
+                            quantity:
+                              type: integer
+                              example: 1
+                      currency:
+                        type: string
+                        example: USD
+                        description: The currency of the subscription prices.
+                      metadata:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: The text map sent when the link was created.
+                      id:
+                        type: string
+                        description: The identifier of the existing subscription, when one was sent.
                   additional_data:
                     type: object
                     properties:
@@ -20853,6 +21292,20 @@ paths:
                     messages:
                       - Invalid request
                   summary: Invalid Request
+              schema:
+                type: object
+                properties: {}
+        '403':
+          description: '403'
+          content:
+            application/json:
+              examples:
+                Product not enabled:
+                  value:
+                    code: PRODUCT_NOT_ENABLED
+                    messages:
+                      - Tax collection is not enabled for this organization. Please contact your Key Account Manager.
+                  summary: Product not enabled
               schema:
                 type: object
                 properties: {}
@@ -20993,6 +21446,52 @@ paths:
                           The Stripe customer (`cus_...`) that owns the invoice. Null when the link was created without
                           it.
                         example: cus_RplXYZ
+                  local_pricing:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout shows and charges the buyer''s local currency.'
+                  tax_collection:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout quotes and charges taxes for the buyer''s address.'
+                  external_subscription:
+                    type: object
+                    description: >-
+                      The billing-platform subscription the link sells after payment, as it was sent when the link was
+                      created. The key is absent on links created without it.
+                    properties:
+                      provider:
+                        type: string
+                        example: STRIPE_BILLING
+                        description: The billing platform.
+                      customer_id:
+                        type: string
+                        example: cus_RplXYZ
+                        description: The customer's identifier in the billing platform.
+                      items:
+                        type: array
+                        description: The prices of the subscription.
+                        items:
+                          type: object
+                          properties:
+                            price:
+                              type: string
+                              example: price_1QwAbc
+                            quantity:
+                              type: integer
+                              example: 1
+                      currency:
+                        type: string
+                        example: USD
+                        description: The currency of the subscription prices.
+                      metadata:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: The text map sent when the link was created.
+                      id:
+                        type: string
+                        description: The identifier of the existing subscription, when one was sent.
                   additional_data:
                     type: object
                     properties:
@@ -21195,6 +21694,52 @@ paths:
                           The Stripe customer (`cus_...`) that owns the invoice. Null when the link was created without
                           it.
                         example: cus_RplXYZ
+                  local_pricing:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout shows and charges the buyer''s local currency.'
+                  tax_collection:
+                    type: boolean
+                    example: false
+                    description: '`true` when the hosted checkout quotes and charges taxes for the buyer''s address.'
+                  external_subscription:
+                    type: object
+                    description: >-
+                      The billing-platform subscription the link sells after payment, as it was sent when the link was
+                      created. The key is absent on links created without it.
+                    properties:
+                      provider:
+                        type: string
+                        example: STRIPE_BILLING
+                        description: The billing platform.
+                      customer_id:
+                        type: string
+                        example: cus_RplXYZ
+                        description: The customer's identifier in the billing platform.
+                      items:
+                        type: array
+                        description: The prices of the subscription.
+                        items:
+                          type: object
+                          properties:
+                            price:
+                              type: string
+                              example: price_1QwAbc
+                            quantity:
+                              type: integer
+                              example: 1
+                      currency:
+                        type: string
+                        example: USD
+                        description: The currency of the subscription prices.
+                      metadata:
+                        type: object
+                        additionalProperties:
+                          type: string
+                        description: The text map sent when the link was created.
+                      id:
+                        type: string
+                        description: The identifier of the existing subscription, when one was sent.
                   additional_data:
                     type: object
                     properties:
@@ -33226,7 +33771,10 @@ paths:
                           type: array
                           description: >-
                             The taxes of the order. This struct is for informational purposes, the taxes amount is
-                            already included in the final transaction amount and is not added separately.
+                            already included in the final transaction amount and is not added separately. For a [tax
+                            quote](/reference/taxes/create-tax-quote) of a Stripe Billing subscription, send one entry
+                            per line of the quote with `source: YUNO_TAX_QUOTE` and the `tax_quote_id`, and set the
+                            payment amount to the quote `total`.
                           items:
                             properties:
                               type:
@@ -33240,9 +33788,12 @@ paths:
                                   - VAT_LAW_19210
                                   - VAT_EXEMPTION
                                   - ISV
+                                  - SALES_TAX
                               tax_base:
                                 type: number
-                                description: The amount base to apply the tax defined.
+                                description: >-
+                                  The amount base to apply the tax defined. For a tax quote line, the line's
+                                  `taxable_amount`.
                                 format: float
                               value:
                                 type: number
@@ -33252,6 +33803,18 @@ paths:
                                 type: number
                                 description: The percentage of the tax.
                                 format: float
+                              source:
+                                type: string
+                                description: >-
+                                  Where the tax line comes from. `YUNO_TAX_QUOTE` for a line of a [tax
+                                  quote](/reference/taxes/create-tax-quote): after the payment is approved, Yuno adds
+                                  the quoted tax to the first invoice of the Stripe subscription.
+                                enum:
+                                  - YUNO_TAX_QUOTE
+                              tax_quote_id:
+                                type: string
+                                description: 'The `tax_quote_id` of the tax quote. Required with `source: YUNO_TAX_QUOTE`.'
+                                example: txq_2a8a493dcc5c4230b4cf8d9359fd200a
                             required:
                               - type
                               - value
@@ -98976,8 +99539,8 @@ paths:
                     `billing_date` when set: both are inherited from the plan and the request is rejected with `400
                     BAD_REQUEST` if you send them. Also omit `frequency` — it's inherited from the plan too, but sending
                     it anyway is not rejected: it's silently ignored and overridden by the plan's frequency. If the plan
-                    has its own retry configuration, also omit `retries`: the subscription inherits the plan's retries,
-                    and sending both is rejected with `400 INVALID_PARAMETERS`.
+                    has its own retry configuration, also omit `retries`: the subscription takes the plan's retries, and
+                    a `retries` object sent anyway is ignored.
                 additional_data:
                   type: object
                   description: >-
@@ -99214,8 +99777,10 @@ paths:
                   description: >-
                     Specified the 'retries' object. If we need to retry declined transactions in Yuno and the amount if
                     necessary. With `plan_id`, send `retries` only when the plan has no retry configuration of its own.
-                    If the plan defines retries, the subscription inherits them and a request that also sends `retries`
-                    is rejected with `400 INVALID_PARAMETERS`.
+                    If the plan defines retries, the subscription takes the plan's retry settings and the `retries` sent
+                    in the request is ignored; it is still validated, so a malformed object is rejected with `400`. A
+                    `PIX_AUTOMATIC` subscription keeps the Pix rail's fixed retries, so a plan that defines its own
+                    retries is rejected for it with `400 INVALID_PARAMETERS`.
                   properties:
                     retry_on_decline:
                       type: boolean
@@ -109192,6 +109757,221 @@ paths:
       deprecated: false
       tags:
         - Subscriptions
+  /taxes/quote:
+    post:
+      summary: Create tax quote
+      operationId: create-tax-quote
+      description: >-
+        Quotes the tax of a Stripe Billing subscription for the customer's address and optional tax ID, with Stripe Tax.
+        Use the returned `tax_quote_id` in the tax line of the payment, and charge `total`. A quote is valid for 30
+        minutes.
+      parameters:
+        - in: header
+          name: PUBLIC-API-KEY
+          required: true
+          schema:
+            type: string
+          description: Your public API key.
+        - in: header
+          name: PRIVATE-SECRET-KEY
+          required: false
+          schema:
+            type: string
+          description: Your private secret key, when you quote from your backend. Never expose it client-side.
+        - in: header
+          name: X-Account-Code
+          required: false
+          schema:
+            type: string
+          description: The account the quote is for.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - address
+              properties:
+                account_id:
+                  type: string
+                  description: >-
+                    Required with a secret key and must be the authenticated account. Optional with a public key, where
+                    it must match the checkout session.
+                checkout_session:
+                  type: string
+                  description: >-
+                    Required with a public key: the checkout session with `tax_collection`, whose
+                    `external_subscription` is quoted. Not allowed with a secret key.
+                country:
+                  type: string
+                  description: Optional. With a public key it must match the checkout session.
+                external_subscription:
+                  type: object
+                  description: Required with a secret key, not allowed with a public key. The subscription to quote.
+                  properties:
+                    customer_id:
+                      type: string
+                      description: The customer in Stripe (`cus_...`).
+                    currency:
+                      type: string
+                      description: The currency of the prices.
+                    items:
+                      type: array
+                      description: At least one item.
+                      items:
+                        type: object
+                        properties:
+                          price:
+                            type: string
+                            description: The price in Stripe (`price_...`).
+                          quantity:
+                            type: integer
+                            description: Default `1`.
+                address:
+                  type: object
+                  required:
+                    - country
+                  description: Where the subscription is consumed.
+                  properties:
+                    country:
+                      type: string
+                      description: Two-letter ISO country code.
+                    postal_code:
+                      type: string
+                      description: Required for the United States and Canada.
+                    state:
+                      type: string
+                    city:
+                      type: string
+                    line1:
+                      type: string
+                tax_information:
+                  type: object
+                  description: >-
+                    Optional. The buyer's tax ID, used for business treatment such as reverse charge and saved on the
+                    Stripe customer with the subscription.
+                  properties:
+                    business:
+                      type: boolean
+                      description: Whether the buyer is a business.
+                    type:
+                      type: string
+                      description: >-
+                        Tax ID type, lowercase, from Stripe's list: `eu_vat`, `gb_vat`, `us_ein`, `mx_rfc`, `br_cnpj`...
+                        Required with `id`.
+                    id:
+                      type: string
+                      description: Tax ID number, up to 64 characters. Required with `type`.
+            example:
+              account_id: <your_account_id>
+              external_subscription:
+                customer_id: cus_RplXYZ
+                items:
+                  - price: price_1QwAbc
+                    quantity: 1
+              address:
+                country: US
+                postal_code: '10001'
+              tax_information:
+                business: false
+      responses:
+        '200':
+          description: Tax quote
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tax_quote_id:
+                    type: string
+                  status:
+                    type: string
+                    enum:
+                      - TAX_APPLIED
+                      - NO_TAX
+                      - NOT_CALCULATED
+                  no_tax_reason:
+                    type: string
+                    enum:
+                      - REVERSE_CHARGE
+                      - NOT_COLLECTING
+                      - EXEMPT
+                      - ZERO_RATED
+                      - NOT_SUBJECT_TO_TAX
+                      - OTHER
+                  currency:
+                    type: string
+                  subtotal:
+                    type: number
+                  tax:
+                    type: number
+                  total:
+                    type: number
+                  lines:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type:
+                          type: string
+                        jurisdiction:
+                          type: string
+                        percentage:
+                          type: number
+                        taxable_amount:
+                          type: number
+                        value:
+                          type: number
+              example:
+                tax_quote_id: txq_2a8a493dcc5c4230b4cf8d9359fd200a
+                status: TAX_APPLIED
+                currency: USD
+                subtotal: 29
+                tax: 2.57
+                total: 31.57
+                lines:
+                  - type: sales_tax
+                    jurisdiction: NY
+                    percentage: 8.875
+                    taxable_amount: 29
+                    value: 2.57
+        '400':
+          description: Error
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+              example:
+                code: INVALID_REQUEST
+                messages:
+                  - address.postal_code is required for US.
+        '403':
+          description: The product is not enabled for your organization
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+              example:
+                code: PRODUCT_NOT_ENABLED
+                messages:
+                  - ...
+      tags:
+        - Taxes
   /three-d-secure/setups:
     post:
       summary: Create 3DS2 Setup
