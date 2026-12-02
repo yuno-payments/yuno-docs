@@ -135,6 +135,10 @@ test("webhook payloads page explains provider_settlement_at under data and leave
   assert.match(intro, /only (once|when) the provider reported it/);
   assert.match(intro, /final status/);
   assert.match(intro, /`created_at`/);
+  assert.match(intro, /is sent again with the value/);
+  assert.match(intro, /the same value reported again sends nothing/);
+  assert.match(intro, /De-duplicate deliveries on `webhook-id` \(see \[De-duplication\]\(\/docs\/webhooks#de-duplication\)\)/);
+  assert.match(read("reference/payments/the-payment-object.mdx"), /If the provider later reports a different time, the value is replaced\./);
   assert.doesNotMatch(intro, /\u2014/);
   for (const block of page.match(/```json[\s\S]*?```/g)) {
     assert.ok(!block.includes(FIELD), "JSON examples unchanged");
