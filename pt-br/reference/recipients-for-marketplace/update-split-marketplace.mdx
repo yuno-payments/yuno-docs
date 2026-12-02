@@ -1,0 +1,48 @@
+---
+title: "Atualizar o split de uma transação paga"
+openapi: "/openapi/pt-br/recipients-for-marketplace/update-split-marketplace.json PUT /payments/{payment_id}/transactions/{transaction_id}/split-marketplace"
+description: "Substitui o split_marketplace de uma transação já paga, antes que o provedor a liquide"
+---
+
+Marketplaces que redistribuem um pedido depois do pagamento (outro vendedor faz a entrega, um item é trocado) podem substituir o split de uma transação paga em vez de fazer o reembolso e cobrar de novo. A atualização substitui o split **inteiro**: as partes que você envia passam a ser o split, e as partes que você não envia são removidas. O pagamento e a transação mantêm o seu status, e nenhuma transação nova é criada.
+
+## Quando uma atualização é aceita {#when-an-update-is-accepted}
+
+- A transação é uma `PURCHASE` com status `SUCCEEDED`.
+- O provedor ainda permite a alteração: antes da liquidação e enquanto o limite do provedor de alterações de split por transação não tiver sido atingido (cada atualização consome esse limite uma vez por parte). As duas condições dependem do provedor; quando uma delas falha, você recebe um `409` com `SPLIT_UPDATE_WINDOW_CLOSED` ou `SPLIT_UPDATE_LIMIT_REACHED`, e o split não é alterado. A Yuno conta as alterações já feitas e recusa uma atualização que ultrapassaria o limite antes que ela chegue ao provedor.
+- O pagamento não tem reembolso (parcial, total ou aguardando nova tentativa), chargeback nem estorno de transferência. Caso contrário, você recebe um `409` com `SPLIT_UPDATE_NOT_ALLOWED`.
+- O provedor da transação oferece suporte à atualização. A atualização de split está disponível apenas para pares de provedor e meio de pagamento em que o provedor oferece esse suporte, e a Yuno habilita cada par por ambiente; entre em contato com a Yuno para habilitar o seu. Para um par não habilitado, a requisição retorna `409` `SPLIT_UPDATE_NOT_ALLOWED` com a mensagem "The split of this transaction cannot be updated: the provider and payment method of the transaction do not support it", antes que qualquer coisa seja enviada ao provedor.
+
+Cada parte deve indicar o seu destinatário (`recipient_id` ou `provider_recipient_id`, nunca os dois) e o seu valor. A soma dos valores não pode ultrapassar o valor da transação, na moeda do pagamento.
+
+## Idempotência {#idempotency}
+
+`X-Idempotency-Key` é obrigatório. **Um timeout não é uma falha**: a atualização pode ter sido aplicada no provedor mesmo que você não tenha recebido a resposta. Repita a requisição com a **mesma chave e o mesmo corpo** e você recebe o resultado da primeira tentativa, sem uma segunda alteração no provedor: o mesmo status e o pagamento como está naquele momento (depois de uma atualização posterior, o split exibido é o atual). A mesma chave com um corpo diferente é recusada com `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT`. Se você repetir a requisição enquanto a primeira tentativa ainda estiver em execução (por exemplo, logo após o seu próprio timeout), a resposta é `400` `OPERATION_IN_PROCESS` e nada muda: aguarde alguns segundos e repita novamente com a mesma chave. Use uma chave nova apenas para uma alteração nova.
+
+## Onde ler o split {#where-to-read-the-split}
+
+A resposta é o pagamento, no mesmo formato de [Consultar pagamento por ID](/reference/retrieve-payment-by-id). Leia o split em `transactions.split_marketplace`; o array `split_marketplace` no nível do pagamento não o contém. O mesmo vale para todo `GET /payments/{payment_id}` posterior.
+
+## Quando o provedor não confirma {#when-the-provider-does-not-confirm}
+
+Se o provedor não confirmar o resultado (um timeout no provedor ou uma falha enquanto ele substituía as regras), a resposta é um `502` com `PROVIDER_ERROR` e a atualização fica **em análise** pela Yuno. Não envie uma nova atualização para essa transação: ela é recusada com `409` `SPLIT_UPDATE_NOT_ALLOWED` até que a análise seja concluída. Uma nova tentativa com a mesma chave retorna o mesmo `502`. Os reembolsos desse pagamento também são recusados até que a análise seja concluída (próxima seção).
+
+## Reembolsos enquanto uma atualização está aberta {#refunds-while-an-update-is-open}
+
+Enquanto uma atualização de um pagamento estiver em andamento ou em análise, os reembolsos desse pagamento (incluindo cancelamento ou reembolso) são recusados com `400` `OPERATION_IN_PROCESS`, a mesma resposta dada para qualquer outra operação em execução no pagamento. Durante a análise, a mensagem informa isso. Nada é registrado para o reembolso recusado: repita-o com a **mesma chave de idempotência** quando a atualização terminar. Os reembolsos solicitados em lote não são repetidos automaticamente; solicite-os novamente.
+
+## Códigos de resposta {#response-codes}
+
+| HTTP | `code` | Significado |
+|---|---|---|
+| 200 | - | O split foi substituído. A resposta é o pagamento. |
+| 400 | `INVALID_PARAMETERS` | Um campo está ausente ou é inválido: sem chave de idempotência, split vazio, uma parte sem destinatário ou sem valor, os dois ids de destinatário em uma mesma parte, valores acima do valor da transação, outra moeda, uma descrição com menos de 3 ou mais de 255 caracteres. |
+| 400 | `PAYMENT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` | O pagamento, ou a transação desse pagamento, não foi encontrado para a sua conta. |
+| 400 | `OPERATION_IN_PROCESS` | Outra operação no pagamento já está em execução. Tente novamente em alguns segundos com a mesma chave. |
+| 404 | `RECIPIENT_NOT_FOUND` | Um `recipient_id` é desconhecido, ou o destinatário não passou pelo onboarding no provedor da transação. |
+| 409 | `SPLIT_UPDATE_NOT_ALLOWED` | A transação não é uma compra bem-sucedida, o provedor não está habilitado, o pagamento tem um reembolso (incluindo um aguardando nova tentativa), chargeback ou estorno de transferência, ou uma atualização anterior está em análise. |
+| 409 | `SPLIT_UPDATE_WINDOW_CLOSED` | O provedor não aceita mais alterações para esta transação. O split não foi alterado. |
+| 409 | `SPLIT_UPDATE_LIMIT_REACHED` | O limite do provedor de alterações de split para esta transação foi atingido. O split não foi alterado. |
+| 409 | `SPLIT_UPDATE_IN_PROGRESS` | Outra atualização desta transação está em andamento. Tente novamente em alguns segundos. |
+| 409 | `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT` | A chave de idempotência já foi usada com um corpo diferente. |
+| 502 | `PROVIDER_ERROR` | O provedor não confirmou o resultado; a atualização está em análise. |

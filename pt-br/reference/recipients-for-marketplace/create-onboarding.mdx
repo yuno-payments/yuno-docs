@@ -1,0 +1,49 @@
+---
+title: "Criar onboarding"
+openapi: "/openapi/pt-br/recipients-for-marketplace/create-onboarding.json POST /recipients/{recipient_id}/onboardings"
+description: "Inicie um novo onboarding para registrar um destinatário em um provedor de pagamento para payouts divididos"
+---
+
+Cria um onboarding para um destinatário.
+
+Este endpoint cria um onboarding para um destinatário, permitindo que submerchants sejam integrados a provedores de pagamento em cenários de split de pagamento. Use-o para registrar novos submerchants ou configurar destinatários antes que eles possam receber splits de pagamento.
+
+## Visão geral {#overview}
+
+O onboarding é a primeira etapa do fluxo do [marketplace de split de pagamento](/pt-br/docs/payment-features/split-payments-marketplace#/). Cada destinatário (submerchant) precisa passar pelo onboarding nos provedores de pagamento antes de poder receber splits de pagamento.
+
+O processo de onboarding oferece dois fluxos:
+
+* **Contas com onboarding prévio**: para submerchants já registrados nos provedores. Use `type: "PREVIOUSLY_ONBOARDED"` e envie `provider.recipient_id`, que é obrigatório para esse tipo. Veja [Contas com onboarding prévio](#previously-onboarded-accounts).
+* **Onboarding dinâmico**: para o registro de novos submerchants, incluindo a validação KYC/KYB (Know Your Customer/Know Your Business). Use `type: "ONE_STEP_ONBOARDING"` ou `type: "TWO_STEP_ONBOARDING"` (antes `type: "ONBOARD_ONTO_PROVIDER"`).
+
+<Note>
+**Onboarding em duas etapas**
+
+Para fluxos com `type: "TWO_STEP_ONBOARDING"`, use o endpoint [Continuar onboarding](/pt-br/reference/recipients-for-marketplace/continue-onboarding) para concluir o processo de KYC após a criação da conta.
+</Note>
+
+## Contas com onboarding prévio {#previously-onboarded-accounts}
+
+Use `type: "PREVIOUSLY_ONBOARDED"` para vincular uma conta que o submerchant já tem no provedor, para que a Yuno não crie uma nova.
+
+Envie os ids da conta no provedor no objeto `provider`, junto com `provider.id` e `provider.connection_id`. A Yuno repassa os ids para a integração do provedor exatamente como foram enviados:
+
+| Campo | Descrição |
+| --- | --- |
+| `provider.recipient_id` | O id da conta do destinatário no provedor. Obrigatório para esse tipo. |
+| `provider.recipient_additional_id` | Um id de conta adicional, para provedores que identificam uma conta com mais de um id. |
+| `provider.balance_account_id` | A conta de saldo do destinatário no provedor. |
+| `provider.legal_entity` | A pessoa jurídica do destinatário no provedor. |
+| `provider.recipient_type` | O tipo de destinatário para o provedor. |
+
+Quais desses ids um provedor precisa é definido pela integração dele. Envie todos os ids que o provedor usa para identificar a conta.
+
+O que acontece em seguida depende de a integração do provedor permitir ou não adotar contas existentes:
+
+* **A integração permite adotar contas existentes**: a Yuno registra a conta no provedor. A resposta é `201` com status `CREATED`, e o onboarding passa a:
+  * `SUCCEEDED` quando o provedor aceita a conta. Você recebe o webhook `onboarding.succeeded`.
+  * `ERROR` quando o provedor a rejeita, por exemplo porque o id da conta não existe no provedor. A mensagem do provedor fica em `response_message`, e você recebe o webhook `onboarding.error`. Para corrigir, [registre a conta novamente](/pt-br/reference/recipients-for-marketplace/update-onboarding#previously-onboarded-accounts) com os ids corretos.
+* **Qualquer outro provedor**: o onboarding é registrado como `SUCCEEDED` imediatamente e nenhuma chamada é feita ao provedor. Os ids são armazenados como enviados e não são validados no provedor, então confira se estão corretos.
+
+Quais provedores adotam contas existentes é uma configuração da Yuno por ambiente, não um campo da API. Para saber se isso está disponível para a sua conexão com o provedor, fale com o seu Key Account Manager.
