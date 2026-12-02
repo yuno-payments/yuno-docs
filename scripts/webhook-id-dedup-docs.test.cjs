@@ -26,6 +26,9 @@ test("de-duplication uses webhook-id, stable across retries and different per no
   assert.match(identifier, /identical on every retry of that notification/);
   assert.match(identifier, /every new notification has a different value, including a new notification about the same payment/);
   assert.match(identifier, /skip any delivery whose `webhook-id` is already in your store/);
+  assert.match(identifier, /Some deliveries arrive without the header and without `webhook_id`/);
+  assert.match(identifier, /a fallback match can treat a new notification as a duplicate/);
+  assert.match(identifier, /Keep the processing of those deliveries idempotent/);
   const twice = section(dedup, "### Why you might see the same event twice", "### Recommended handling");
   assert.match(twice, /same `webhook-id` and an incremented `retry`/);
   assert.match(hub, /<Card title="De-duplication"[^\n]*`webhook-id`/);
