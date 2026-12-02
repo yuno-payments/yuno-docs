@@ -1,0 +1,335 @@
+---
+title: "验证器：Web SDK v1 到 v2 迁移"
+sidebarTitle: "Web SDK v1 到 v2 迁移"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "面向 AI 编程智能体的只读检查清单，列出 Yuno Web SDK 1.11 集成迁移到 v2 时必须更改的内容，以及哪些流程目前还没有 v2 对应方案。"
+---
+
+将此文件放到您项目的根目录，然后对您的编程智能体说：
+
+> List what I must change to move my Yuno Web SDK integration to v2, following this file.
+
+它可以作为 `CLAUDE.md`、`AGENTS.md` 或粘贴的提示词使用，适用于 Claude Code、Cursor、Codex 或 Copilot。它是
+只读的：它扫描您的代码并生成报告，除非您要求，否则不做任何更改。
+
+**目标。** v2 是 sdk-web 2.x 版本线（“Yuno SDK 2.x”，统一的 Transaction API）。当前版本请查看
+[Web SDK 更新日志](https://docs.y.uno/changelog/yuno-sdk/web)。加载
+`https://sdk-web.y.uno/v2/main.js` 可始终使用当前的 2.x 版本。该 URL 只提供入口文件，SDK 随后从其中内置的精确版本路径加载该构建的其余部分。要停留在某一个版本上，请固定完整版本号，例如
+`https://sdk-web.y.uno/v2.7.2/main.js`。较早的固定版本（如 `v2.0.0`、`v2.1.0`、`v2.1.2` 和 `v2.2.0`）仍保持发布。`/v2.0/` 或 `/v2.2/` 这类仅含次版本号的路径不会发布，会返回 404。子资源完整性使用静态 bundle URL 及其在 `versions-sri.json` 中的哈希值，而不是 `sdk-web.y.uno` 路径。对于当前版本，该 URL 为
+`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.7.2/main.js`。公开文档：“SDK”标签页
+（`docs/yuno-sdk/*`，迁移系列位于 `docs/yuno-sdk/migration/web/*`）。“SDKs”标签页对应 1.x 版本线。
+v1.x 会在 2027 年之前保持并行支持。
+
+**迁移起点。** v1.11（`window.Yuno`，滚动的 `/v1.11/main.js`），即当前的 1.x 版本线。
+
+```
+v1.11                                              v2
+<script .../v1.11/main.js>                         <script .../v2/main.js>
+yuno = await Yuno.initialize(key)                  sdk = await SdkPayments.initialize(key)
+yuno.startCheckout(cfg)        (or Seamless)       tx = sdk.transaction(cfg)   (session, country, onStatus,
+yuno.mountCheckoutLite({...})                           createPayment present = manual, absent = managed)
+yuno.mountCheckout()                               tx.start({ paymentMethod })          form or headless
+yunoCreatePayment(ott, info, cs)                   tx.getPaymentMethodsViews({...}).paymentMethodList.mount()
+yuno.continuePayment()                             createPayment(token)  -> SDK continues by itself
+yunoPaymentResult(status) / yunoError(...)         onStatus({ status, substatus, message })
+yuno.unmountSdk()                                  await tx.unmount()
+```
+
+## v2 保留的内容（不要将这些报告为阻断项） {#what-v2-keeps-do-not-report-these-as-blocking}
+
+- **v2 不保留任何 v1 别名。** 它只设置 `window.SdkPayments`，并且只派发 `sdk-payments-ready`。它
+  不设置 `window.Yuno`，也从不触发 `yuno-sdk-ready`。所有 `window.Yuno` 和 `yuno-sdk-ready` 的用法都必须更改。
+- **v1.11 已经提供 v2 的名称。** 它同时设置两个全局变量并触发两个事件。因此，v1.11 代码仓库中的
+  `window.SdkPayments` 和 `sdk-payments-ready` 已经是正确的。这一重命名可以先在 1.11 上
+  发布，再切换脚本。
+- **v2 上未变化的内容：** `sdk-payments-*` CSS 前缀；`initialize` 选项键（`cookies`、`sdkType`、
+  `apiUrl`、`assetUrl`、`plugin`）；实例上的 `clearApiCache()` 和 `setCanaryMode()`；`onChange(state)`；
+  选项 `onPromotionQuoteUpdated`、`externalButtons`、`texts`、`issuersFormEnable`、`showPayButton`、
+  `deviceFingerprints`、`paymentListConfig`、`savePaymentMethodEnabled`；`card` 键 `styles`、`type`
+  （`'step'` 除外）、`vaultOnSuccess`、`texts`、`documentEnable`、`isCreditCardProcessingOnly`、`fonts`、
+  `onChange`、`onGetInstallments`、`onInstallmentSelected`。
+- **静默键。** v2 会转发未知或仅限 v1 的配置键，不报任何错误。大多数从不被读取：它们控制的
+  功能会直接消失。将这些行标记为 SILENT。在 2.2.0 上仍有三个 v1 键会被读取：
+  未设置 `showLoading` 函数时，仍会调用 `onLoading`；`paymentMethodSelected` 和
+  `yunoPaymentMethodSelected` 仍会在每次列表选择时触发，因此与 `onPaymentSelected` 并存时
+  每次选择会产生两次调用；`yunoCreatePayment` 会在状态中合并到 `createPayment`。无论如何都请重命名它们。
+- **CSS。** v2 会渲染 `yuno-container-spinner-content` 和 `yuno-container-spinner-ring`（每次挂载时的加载
+  动画），并设置 `data-yuno-placeholder`。这些是 v2 的名称：切勿报告针对它们的选择器。
+
+## 使用方法 {#how-to-use}
+
+1. **找到 v1 接口。** 在源代码、服务器模板、标签管理器代码片段和 `package.json` 上运行：
+
+```
+grep -rnE "window\.Yuno\b|\bYuno\.initialize|yuno-sdk-ready|YunoSDK|sdk-web\.[a-z.]*y\.uno/v[0-9.]+/main\.js|sdk-static-bundles-ms/sdk-web/|loadScript\(|@yuno-payments/sdk-web(-types)?" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "\.(startCheckout|startSeamlessCheckout|mountCheckout|mountCheckoutLite|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|unmountExternalButton|unmountAllExternalButtons|unmountSeamlessExternalButtons?|mountEnrollmentLite|mountFraud|mountStatusPayment|startPayment|continuePayment|submitOneTimeTokenForm|unmountSdk|showLoader|hideLoader|notifyError|apiClientPayment|apiClientEnroll|continueEnrollment|clickToPay|executeFraudCheck|generateToken\w*|getThreeDSecureChallenge|getContinuePaymentAction|isPaymentMethodAvailable|updateCheckoutSession|refreshPromotionQuote)\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "yunoPaymentResult|paymentResult|yunoError|yunoEnrollmentStatus|enrollmentStatus|yunoCreatePayment|createPayment|yunoPaymentMethodSelected|paymentMethodSelected|onLoading|showLoading|showPaymentStatus|renderMode|viewContainer|onlyExpressPaymentMethods|stickyPayButton|__internal|cardSaveEnable|requiredFieldsOrderedEnabled|topLevelDomain|isRetrying|newCheckoutSession|payment_method\.card\.detail|holder_name|enableV2|enableMultiplesCard|\.render\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "'(FAIL|REJECT|PROCESSING|READY)'|\"(FAIL|REJECT|PROCESSING|READY)\"|type:\s*['\"]step['\"]|checkout/sessions|workflow" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+2. **找到已存在的任何 v2 接口：** `grep -rnE "SdkPayments\.initialize|\.transaction\(|\.start\(\{|getPaymentMethodsViews|transactionStatus|\.antifraud\(|onStatus|saveCardEnabled|showStatusScreen|sdk-web\.[a-z.]*y\.uno/v2"`。
+   同时包含两者的代码仓库正处于迁移中：在每个加载 v2 脚本的页面上报告 v1 残留。在
+   运行时，`typeof sdk.transaction === 'function'` 表示 v2；v1 实例有 `startCheckout`，没有 `transaction`。
+3. **对每个流程分类**（Lite、Full、Seamless、Seamless Lite、外部按钮、headless、Secure Fields、
+   注册、欺诈、状态页面），分为手动（商户创建支付）或托管（SDK 创建支付）。
+4. **映射每个匹配项**：使用下表，运行检查 M1 到 M25，并撰写报告。
+
+## 映射 {#mapping}
+
+各小节对应调研表 3.A 到 3.H。类型：KEEP、RENAME、MOVE、BEHAVIOUR、NEW REQUIRED、
+REMOVED（无替代）、SILENT（v2 接受但忽略旧键）、BLOCKED（功能对等缺口：报告为“blocked: parity gap, do not migrate this flow yet”，而不是作为一项更改）。
+
+### 3.A 启动与全局变量 {#3a-bootstrap-and-globals}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `window.Yuno`、`new Yuno`、`YunoSDK` | `window.SdkPayments` | RENAME | 替换所有引用 | 1.11 与 2.2.0 上的 `src/main.ts` |
+| `yuno-sdk-ready` 事件 | `sdk-payments-ready` | RENAME | 监听新事件；同时先检查 `window.SdkPayments` | 同上 |
+| `<script .../v1.11/main.js>` | `<script .../v2/main.js>` | BEHAVIOUR | 滚动的 2.x 入口。固定 `/v2.<m>.<p>/main.js` 可停留在某一个构建上。`/v2.0/` 和 `/v2.2/` 不会发布 | CDN，2026-11-26 |
+| 9.x 上的 npm `loadScript()` | `@yuno-payments/sdk-web@^10` 和 `loadScript({ baseUrl: 'https://sdk-web.y.uno/v2' })` | BEHAVIOUR | 不带 `baseUrl` 时，10.x 会加载一个精确的 2.x 构建。`/v2` 的 `baseUrl` 会加载 `/v2/main.js`，与 script 标签加载的文件相同，但不能与 `sri: true` 一起使用。在 9.x 上去掉 `sri: true`：那些哈希值对应的是 v1.11 bundle | npm 包 10.2.0 README |
+| `@yuno-payments/sdk-web-types` | 未发布 | REMOVED | 根据公开的 v2 迁移页面编写本地声明 | `@yuno-payments/sdk-web-types` 声明了 `startCheckout`，没有 `transaction` |
+| `await Yuno.initialize(key, appSession?, opts?)` | `await SdkPayments.initialize(...)` | RENAME + BEHAVIOUR | 参数相同；相同参数返回同一个实例，新参数会取代旧实例 | `sdk-payments.ts` |
+
+### 3.B 入口点与流程模式 {#3b-entry-points-and-flow-modes}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `startCheckout(cfg)` + `mountCheckoutLite({paymentMethodType, vaultedToken})` | `sdk.transaction(cfg)` + `tx.start({paymentMethod:{type, vaultedToken}})` | RENAME | 将配置移到 `transaction()` | 文档 `migration/web/lite` |
+| `startCheckout(cfg)` + `mountCheckout()` | `transaction(cfg)` + `getPaymentMethodsViews({types:['paymentMethodList'], onPaymentSelected})` + `views.paymentMethodList.mount({elementSelector})` | RENAME + NEW REQUIRED | 您的 Pay 按钮调用 `tx.start({paymentMethod: selected})` | 文档 `full` |
+| `startSeamlessCheckout` + `mountSeamlessCheckout()` + `startPayment()` | 不带 `createPayment` 的 Full 流程；`startPayment()` 变为 `start({paymentMethod})` | RENAME | 保留 `workflow: SDK_SEAMLESS` | 文档 `seamless` |
+| `startSeamlessCheckout` + `mountSeamlessCheckoutLite` + `startPayment()` | `transaction({...showPayButton:false})` + `start({paymentMethod})` + `tx.submit()` | RENAME | | 文档 `seamless-lite` |
+| `mountSeamlessExternalButtons([{elementSelector, paymentMethodType}])` | `getPaymentMethodsViews({types:[wallets]})` + `views.<wallet>.mount({elementSelector})` | RENAME | 键为 `applePay googlePay samsungPay paypal paypalBraintree revolutPay` | 文档 `seamless` |
+| `apiClientPayment(...).generateToken(card)` + backend 调用 + `continuePayment()` | 带 `createPayment` 的 `start({paymentMethod:{type:'CARD', data:{card}}})` | RENAME | | 文档 `headless` |
+| `getThreeDSecureChallenge`、`getContinuePaymentAction`、`generateHeadlessToken` | 无（3DS 由内部处理） | REMOVED | 删除自定义 3DS 代码 | 文档 `headless` |
+| `secureFields(args)` | `await tx.secureFields({installmentEnable?})` | MOVE | 会话、国家、语言、fingerprint 移到 `transaction()`；去掉 `enableV2`、`enableMultiplesCard` | 文档 `secure-fields` |
+| `mountEnrollmentLite({customerSession,...})` | `transaction({customerSession,...}).start()` | RENAME | | 文档 `enrollment` |
+| `apiClientEnroll(...).continueEnrollment(...)` | `transaction({customerSession}).start({paymentMethod:{type, data}})` | RENAME | | 文档 `enrollment` |
+| `mountStatusPayment({checkoutSession, language, countryCode})` | `await sdk.transactionStatus({checkoutSession, elementSelector, ...})` | RENAME + NEW REQUIRED | `elementSelector` 现在为必填 | 文档 `status` |
+| `executeFraudCheck(args)` | `await sdk.antifraud(args)` | RENAME + BEHAVIOUR | 从不 reject；根据 `result.status` 分支 | 文档 `fraud` |
+| `mountFraud({checkoutSession, language, type, yunoCreatePayment, ...})`：一个会创建支付的卡片 UI | `sdk.transaction({checkoutSession, countryCode, deviceFingerprints?, createPayment?, onStatus})` + `tx.start({paymentMethod:{type:'CARD'}})` | RENAME + BEHAVIOUR | 不要删除：这是一个支付流程。`yunoCreatePayment(ott, info)` 变为 `createPayment(token)`；`yunoError` 改由 `onStatus` 处理。代码仓库中的 `docs/NEW_PUBLIC_API.md` 第 16 行将其映射到 `sdk.antifraud`，与此不一致；以公开页面为准 | v1 `sdk/fraud/mount-fraud.ts`；文档 `migration/web/fraud.mdx` |
+| `submitOneTimeTokenForm()` | `tx.submit()` | RENAME | 仅在 `start()` resolve 之后 | 文档 `lite` |
+| `unmountSdk()` | `await tx.unmount()` | RENAME + BEHAVIOUR | 异步；可能传递 `USER_CANCEL`；钱包保留 | `transaction.ts` |
+| `updateCheckoutSession(cs)` | `tx.updateCheckoutSession(cs)` | MOVE | 仅限支付 | SDK 源代码 |
+| `isPaymentMethodAvailable({paymentMethodType, checkoutSession?})` | `tx.isPaymentMethodAvailable({paymentMethodType})` | MOVE | 会话来自配置 | SDK 源代码 |
+| `refreshPromotionQuote()` | `tx.refreshPromotionQuote()` | MOVE | @alpha，目前不起作用 | SDK 源代码 |
+| `continuePayment(options?)` | 无 | REMOVED | 删除；`createPayment` resolve 之后 SDK 会继续 | 文档 `lite` |
+| `notifyError()` | reject `createPayment` 的 promise | RENAME | 被列为仅限 v1 的功能，但 reject 即可覆盖 | SDK 源代码 |
+
+### 3.C 选项与 callback 名称 {#3c-option-and-callback-names}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `yunoPaymentResult` / `paymentResult(status, subStatus, details)` | `onStatus({status, substatus, message})` | RENAME + SILENT | 旧键会被忽略：永远收不到结果 | 文档 `lite` |
+| 状态 `'FAIL' 'REJECT' 'PROCESSING' 'READY'` | backend 状态 + `INTERNAL_ERROR` + `USER_CANCEL` | BEHAVIOUR | 重写所有比较 | v1 SDK 源代码 |
+| `details.isRetrying`、`details.newCheckoutSession` | `createPayment` 中的 `token.checkout_session` | REMOVED | | 文档 `create-payment` |
+| `yunoError` / `error(message, data)` | `onStatus` `INTERNAL_ERROR` 或被拒绝的 `start()` | REMOVED + SILENT | | v2 不读取 `yunoError` |
+| `yunoEnrollmentStatus` / `enrollmentStatus({status, vaultedToken})` | `onStatus`；没有 `vaultedToken` | RENAME + BEHAVIOUR | 在服务器端获取存储令牌 | 文档 `enrollment` |
+| `yunoCreatePayment` / `createPayment(ott, info, checkoutSession)` | `createPayment(token)`，返回 Promise | RENAME + BEHAVIOUR | `token.token` = 旧的 `ott`；`token.checkout_session` = 旧的第三个参数。单独的 `yunoCreatePayment` 会被合并到 `createPayment`，但仍请重命名 | core `types/handlers.ts` `CreatePaymentCallback`；`lib/callback-aliases.ts` |
+| `yunoPaymentMethodSelected` / `paymentMethodSelected({type,name})` | `getPaymentMethodsViews` 中的 `onPaymentSelected` | RENAME + BEHAVIOUR | 保存它并传给 `start()`。移除旧键：它仍会在列表选择时触发，因此两者并存会产生两次调用 | 文档 `full`；SDK 源代码 |
+| `onLoading({isLoading, type})` | `showLoading(isLoading)` | RENAME | 并非静默：未设置 `showLoading` 函数时，v2 仍会调用 `onLoading`。改用 `showLoading`，它会替换 SDK 加载指示器 | 文档 `show-loading`；SDK 源代码 |
+| `showLoading: true/false` | `showLoading` 必须是函数 | BEHAVIOUR | `true` 会抛出 TypeError，错误中出现的是压缩后的函数名，而不是 `showLoading`；`false` 被视为没有处理程序，会静默地恢复 SDK 加载指示器 | SDK 源代码 |
+| `showPaymentStatus` | `showStatusScreen` | RENAME + SILENT | | v2 SDK 源代码 |
+| `startCheckout` 上的 `elementSelector` | 位于 `transaction()` 上，`string \| HTMLElement` | MOVE | 表单必填，headless 会忽略 | `view-bridge.ts` |
+| `language`、`countryCode`、`checkoutSession` | `transaction()` 上的相同键 | MOVE | `countryCode` 必填；TypeScript 还要求 `language`、`showStatusScreen` | `transaction-config.ts` |
+| 无 | `autoContinuePayment`、`cardFormUnfoldedEnable` | 新增，可选 | 无需操作 | SDK 源代码 |
+| `enableRedesign`、`isDynamicViewEnabled`、`enabledRequiredFields` | 不在公开的 v2 类型中 | REMOVED（类型） | 使用 TypeScript 时请移除 | `PaymentOnlyConfigFields` |
+
+### 3.D 必需或新的行为 {#3d-required-or-new-behaviour}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| 无 | `checkoutSession` / `customerSession` 恰好提供一个 | NEW REQUIRED | 两者都提供或都不提供会抛出错误 | `transaction.utils.ts` |
+| Secure Field 的 `.render('#sel')` | `.mount('#sel')` | RENAME | | core 9.4.1 `SecureFieldV2Instance.mount` |
+| `generateTokenWithInformation` + POST + `continuePayment()` | `tx.start({paymentMethod:{type:'CARD', data:{card:{holderName}}}})` | RENAME | `data.card` 中不得包含 PCI 键（会抛出错误） | `transaction.utils.ts` |
+| `payment_method.card.detail.{holder_name,number,security_code,expiration_month,expiration_year}` | `paymentMethod.data.card.{holderName,number,securityCode,expirationMonth,expirationYear}` | RENAME | camelCase 信封结构 | 文档 `headless` |
+| 由谁创建支付：Seamless = SDK，`startCheckout` + `yunoCreatePayment` = 商户 | 由是否存在 `createPayment` 决定；托管模式需要会话 `workflow: "SDK_SEAMLESS"` | NEW REQUIRED | 让每个流程与其会话 workflow 匹配 | 文档 `create-payment.mdx` |
+| 在最终结果之后于同一会话上发起新支付 | `The payment on this checkout session already finished...` | BEHAVIOUR | 在最终结果之后，每次重试都使用新会话和新交易 | `settled-checkout-session.ts` |
+
+### 3.E CSS、DOM 与白标 {#3e-css-dom-and-white-label}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| 类名前缀 `sdk-payments-*` | `sdk-payments-*` | KEEP | 保留选择器；目视重新检查覆盖样式（只比较过三个类） | SDK core 的 `STYLE_CLASS_PREFIX` |
+| 1.11 中没有 `yuno-*` 类 | `yuno-container-spinner-content`、`yuno-container-spinner-ring`、`<style id="yuno-container-spinner-style">`、`data-yuno-placeholder` | KEEP（v2 会渲染它们） | 切勿报告针对这些名称的选择器。v2 上的白标页面始终包含这些 `yuno` 字符串 | SDK 源代码 |
+| 没有 `id` 的 `HTMLElement` 容器 | 会获得 `yuno-view-<random>` | BEHAVIOUR | 在白标页面上为其设置 `id` | SDK 源代码 |
+| `apiUrl`、`assetUrl` | 相同的键 | KEEP | 一起设置；代理 `/sdk-static-bundles-ms/*` | `sdk-payments.ts`、白标文档 |
+
+### 3.F `card` 选项与嵌套配置 {#3f-card-option-and-nested-config}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `card.cardSaveEnable` | `card.saveCardEnabled` | RENAME + SILENT | 旧键会隐藏保存卡片复选框 | SDK 源代码 |
+| `card.requiredFieldsOrderedEnabled` | 无 | REMOVED | 删除（两个版本线都不读取） | core `CardStore` |
+| `externalButtons.applePay.topLevelDomain` | 不在公开类型中 | REMOVED + SILENT | 会被忽略：v2 始终调用 `setApplePayTopLevelDomain({ option: undefined })` 并自动检测顶层框架。请删除 | `ApplePayButtonConfig`；SDK 源代码 |
+
+### 3.G 容易忽略的行为差异 {#3g-behaviour-that-differs-and-is-easy-to-miss}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `createPayment` 的第一个参数是字符串 | 它是对象；字符串为 `token.token` | BEHAVIOUR | 将对象作为令牌发送会导致 Create Payment 失败（推断） | core `types/handlers.ts` `CreatePaymentCallback` |
+| 会话是 `createPayment` 的第三个参数 | `token.checkout_session`；可重试的拒绝之后配置中的会话会过时 | BEHAVIOUR | 从令牌中读取会话 | SDK 源代码 |
+| 结果 callback 在最终结果时触发 | 在手动模式下，`onStatus` 也会在非最终的可重试结果时触发 | BEHAVIOUR | 不要每次调用都重定向 | SDK 源代码 |
+| 模态框 checkout | 宿主页面中的内联表单 | BEHAVIOUR | 为容器设置尺寸 | SDK 源代码 |
+| 显示时 mount 即 resolve | `start()` resolve 表示表单已挂载，而不是已支付 | BEHAVIOUR | 切勿在 `await start()` 之后显示成功 | `transaction.ts` |
+
+### 3.H v1 中有而 v2 中没有的功能（BLOCKED：功能对等缺口） {#3h-features-in-v1-and-absent-from-v2-blocked-parity-gap}
+
+| v1.11 | v2 | 类型 | 操作 | 依据 |
+|---|---|---|---|---|
+| `unmountSeamlessExternalButtons()`、`unmountSeamlessExternalButton(t)` | 无 | 如果流程需要逐个移除钱包则为 BLOCKED | 否则删除；钱包会保留到容器被移除为止 | 文档 `seamless` 的“Removed”部分 |
+| `mountExternalButtons`、`unmountExternalButton`、`unmountAllExternalButtons` | 无 | BLOCKED | 非 Seamless 的钱包按钮在 v2 中没有对应形式 | SDK 源代码 |
+| `showLoader()`、`hideLoader()` | 无 | 如果商户手动控制加载指示器则为 BLOCKED | `showLoading(handler)` 是唯一的钩子 | SDK 源代码 |
+| 独立的 `clickToPay(args)` | 无 | BLOCKED | 只能通过 `c2p` 配置在表单内使用 Click to Pay | SDK 源代码 |
+| `renderMode: {type:'modal'\|'element'}` | 无；表单在 `elementSelector` 处内联渲染 | SILENT；如果需要模态框则为 BLOCKED | | SDK 源代码 |
+| `card.type: 'step'`（分步表单） | 无 | BLOCKED | 已移除；SDK core 的 `CardDisplayMode` 只有 `extends`。请在运行时验证残留的 `'step'` 会渲染什么 | core `CardDisplayMode` 类型 |
+| `onlyExpressPaymentMethods` | 无 | BLOCKED | | v2 中没有任何读取 |
+| `stickyPayButton`、单个或固定的 Yuno Pay 按钮 | 无 | BLOCKED | | 已从 v2 中移除 |
+| `__internal` | 无 | BLOCKED | | SDK 源代码 |
+| 卡片注册表单上的 `onChange`、注册用的 `submit()` | 从不报告；会抛出错误 | BLOCKED | | SDK 源代码 |
+| 重定向返回处理、`PaymentStatus` 注册表 | 无（`sdk.handleRedirect` 在发布前已移除） | BLOCKED | 请在运行时验证商户依赖的是哪个 v1 调用 | SDK 源代码 |
+
+## 检查项 {#checks}
+
+将每项报告为 PASS / FAIL / N/A，附上 file:line，并引用代码行。每个标题末尾都带有调研检查 ID
+和严重级别：B 阻断（无法支付或没有结果），H 高（功能静默丢失或结果错误），M 中（用户体验
+降级），L 低（规范性问题），P 功能对等缺口（报告为 blocked，绝不作为需要进行的更改）。
+
+### 1. 全局变量与就绪事件（M1，B） {#1-global-and-ready-event-m1-b}
+
+查找：`window.Yuno`、`Yuno.initialize`、`yuno-sdk-ready`。仍为 v1：任何匹配。更改：`window.SdkPayments`、`sdk-payments-ready`，在监听之前先检查全局变量。症状：`Yuno is not defined`，初始化永远不会运行。
+
+### 2. 脚本 URL 与加载器（M2，B） {#2-script-url-and-loader-m2-b}
+
+查找：script 标签、`loadScript`、`sdk-static-bundles-ms`。仍为 v1：`/v1.11/`、9.x 上不带 `baseUrl` 的 `loadScript()`、9.x 上的 `sri: true`。同样错误：`/v2.0/` 或 `/v2.2/` 这类仅含次版本号的路径。`/v2/main.js` 是当前的 2.x 入口，有效，在 EU 主机上也一样。完整的 `v2.x.y` URL 会固定到某一个版本。较早的 v2 固定版本（如 `v2.0.0`）如果集成已在该版本上测试过，则有效。症状：`sdk.transaction is not a function`，或 404。
+
+### 3. v1 入口点（M3，B） {#3-v1-entry-points-m3-b}
+
+查找：第二个 grep。仍为 v1：任何调用。更改：按照映射表；REMOVED 行表示“无替代”。症状：`yuno.startCheckout is not a function`。
+
+### 4. 模式与会话 workflow（M4，B） {#4-mode-and-session-workflow-m4-b}
+
+查找：v1 模式（Seamless = 托管；带 `yunoCreatePayment` 的 `startCheckout` = 手动）以及 backend `POST /v1/checkout/sessions` 请求体。更改：托管模式没有 `createPayment`，并使用 `workflow: "SDK_SEAMLESS"`；手动模式有 `createPayment`，并使用默认 workflow。症状：`onStatus` `INTERNAL_ERROR`。
+
+### 5. `createPayment` 签名（M5，B） {#5-createpayment-signature-m5-b}
+
+查找：`(yuno)?[cC]reatePayment`、`continuePayment`。仍为 v1：两个或三个参数、将第一个参数当作字符串使用、使用配置中的会话、`continuePayment()`、`notifyError()`。更改：一个 `token`；发送 `token.token` 和 `token.checkout_session`；返回在每条路径上都会完成的 Promise；失败时 reject。重命名 `yunoCreatePayment`：2.2.0 代码保留了别名，但模式选择只读取 `createPayment`（请在运行时验证）。症状：Create Payment 返回 4xx、使用过时会话的支付、表单卡住。
+
+### 6. 结果 callback 与状态（M6，B） {#6-result-callbacks-and-statuses-m6-b}
+
+查找：`yunoPaymentResult`、`paymentResult`、`yunoError`、`enrollmentStatus`、v1 状态字符串。更改：使用一个 `onStatus(result)`，处理 backend 状态以及 `INTERNAL_ERROR` 和 `USER_CANCEL`；SDK 错误代码（`FORM_INVALID`、`MERCHANT_CREATE_PAYMENT_FAILED`、`ELEMENT_NOT_FOUND`）位于 `message.code` 中，且 `substatus` 为 `null`，因此切勿针对它们根据 `substatus` 分支；`FORM_INVALID` 和可重试的拒绝不是最终结果。症状：没有处理任何结果，控制台警告 `...created without an onStatus function...`。
+
+### 7. 渲染模型（M7，H） {#7-rendering-model-m7-h}
+
+查找：`renderMode`、`viewContainer`、遮罩层 CSS。更改：设置了尺寸的容器以及 `transaction()` 上的 `elementSelector`。症状：表单以内联方式显示，而不是模态框；`Wrong element selector`。如果商户要求使用模态框，则为 blocked。
+
+### 8. 状态页面选项（M8，H） {#8-status-screen-option-m8-h}
+
+查找：`showPaymentStatus`。更改：`showStatusScreen`。症状：SDK 结果页面仍然显示，并且 `onStatus` 会等待购物者关闭它。公开的 v2.1.0 更新日志仍写作 `showPaymentStatus`（文档偏差）。
+
+### 9. 加载（M9，M） {#9-loading-m9-m}
+
+查找：`onLoading`、`showLoading`、`showLoader`、`hideLoader`。更改：`showLoading: (isLoading) => void`，去掉 `type`；布尔值必须移除。症状：保留的 `onLoading` 仍会运行，因此在两者同时设置之前不会出问题；`showLoading: true` 会抛出带压缩名称的 TypeError；`showLoading: false` 会静默地显示 SDK 加载指示器。如果通过 `showLoader`/`hideLoader` 手动控制加载指示器，则为 blocked。
+
+### 10. 列表选择与 Pay（M10，B） {#10-list-selection-and-pay-m10-b}
+
+查找：`paymentMethodSelected`、`startPayment`、`mountCheckout`。更改：`getPaymentMethodsViews`，保存 `onPaymentSelected`，Pay 调用 `start({paymentMethod: selected})`，忽略 `selectionSource: 'auto'`。症状：列表显示出来，但无法完成任何支付。
+
+### 11. 外部按钮（M11，H） {#11-external-buttons-m11-h}
+
+查找：`mount(Seamless)?ExternalButtons`、`unmount*ExternalButton*`。更改：每个钱包一次视图 `mount`，并 await 或处理其错误。症状：钱包缺失、未处理的拒绝。非 Seamless 系列为 blocked。
+
+### 12. `card` 键（M12，H） {#12-card-keys-m12-h}
+
+查找：`cardSaveEnable`、`requiredFieldsOrderedEnabled`、`type: 'step'`。更改：`saveCardEnabled`；去掉另一个。症状：保存卡片复选框静默消失。`'step'` 为 blocked。
+
+### 13. 已移除的选项（M13，H） {#13-removed-options-m13-h}
+
+查找：`onlyExpressPaymentMethods`、`stickyPayButton`、`__internal`、`renderMode`。更改：逐项报告；与商户共同决定。症状：行为静默缺失。`onLoading` 不在此列表中：它仍会被调用（M9）。功能对等缺口项为 blocked。
+
+### 14. Secure Fields（M14，B） {#14-secure-fields-m14-b}
+
+查找：`secureFields(`、`.render(`、`generateToken*`、`enableV2`、`enableMultiplesCard`。更改：`tx.secureFields()`、`.mount`，通过 `start` 支付，`data.card` 中只包含非 PCI 键（`holderName`、`type`、`installment`、`customer`、`vaultOnSuccess`）；根据 `!error && isDirty` 控制 Pay。症状：`render is not a function`、PCI 键错误。
+
+### 15. Headless（M15，B） {#15-headless-m15-b}
+
+查找：`apiClientPayment`、`generateToken`、`getThreeDSecureChallenge`、`payment_method.card.detail`、`holder_name`。更改：camelCase 的 `data.card` 加 `createPayment`；删除 3DS 代码；每个交易只调用一次 headless `start()`。症状：令牌化错误、字段为空。
+
+### 16. 注册（M16，B） {#16-enrollment-m16-b}
+
+查找：`mountEnrollmentLite`、`apiClientEnroll`、`continueEnrollment`、callback 中的 `vaultedToken`。更改：`transaction({customerSession}).start(...)`；成功状态为 `ENROLLED`（UI）或 `CREATED`（headless）；存储令牌来自 backend。症状：存储了 `undefined` 令牌。
+
+### 17. 欺诈与状态页面（M17，H） {#17-fraud-and-status-screen-m17-h}
+
+查找：`executeFraudCheck`、`mountFraud`、`mountStatusPayment`。更改：`executeFraudCheck` 变为 `sdk.antifraud`，并检查 `status === 'success'`；`mountFraud` 是卡片支付 UI，因此根据公开的欺诈迁移页面，它变为普通的 `transaction({...})` 加 `start({paymentMethod:{type:'CARD'}})`，其 `yunoCreatePayment` 改为 `createPayment(token)`；`transactionStatus` 带 `elementSelector`。症状：发送了 undefined 的 fingerprint；`not a function`；删除 `mountFraud` 会移除一个支付流程。
+
+### 18. 工具类调用（M18，H） {#18-utility-calls-m18-h}
+
+查找：实例上的 `isPaymentMethodAvailable`、`updateCheckoutSession`、`refreshPromotionQuote`、`unmountSdk`。更改：将它们移到交易上；保留 `clearApiCache`、`setCanaryMode`。症状：`... is not a function`。
+
+### 19. `initialize` 生命周期（M19，H） {#19-initialize-lifecycle-m19-h}
+
+查找：`initialize` 在何处运行、运行频率（render 主体、effect、每次 checkout、变化的 `applicationSession`）。更改：每个页面一个使用稳定参数的实例，每次 checkout 一个交易。症状：`This SdkPayments instance is no longer active: a later initialize() replaced it...`，表单消失。被取代实例上的两个调用不会抛出：`antifraud()` 解析为 `{status:'error'}`，`isPaymentMethodAvailable()` 解析为 `false`。
+
+### 20. 卸载（M20，M） {#20-unmount-m20-m}
+
+查找：`unmountSdk(`、effect 清理函数。更改：`await tx.unmount()`；将它传递的 `USER_CANCEL` 视为拆除，而不是放弃。症状：导航时出现错误页面。v2 中未测试 React StrictMode 重新挂载：请在运行时验证。
+
+### 21. 重试（M21，H） {#21-retry-m21-h}
+
+查找：`isRetrying`、`newCheckoutSession`、自定义重试代码。更改：手动模式在可重试的拒绝之后保留表单（会话在 `token.checkout_session` 中）；在最终结果之后，使用新会话和新交易。症状：重试失效；`The payment on this checkout session already finished...`。
+
+### 22. CSS、DOM、白标（M22，M） {#22-css-dom-white-label-m22-m}
+
+查找：针对 SDK 类名和属性的 CSS 与 JS 选择器。仍为 v1：针对 v2 不再渲染的 v1.11 名称的选择器。例外：`yuno-container-spinner-content`、`yuno-container-spinner-ring` 和 `data-yuno-placeholder`，它们由 v2 渲染。更改：保留 `sdk-payments-`；逐一目视重新检查每个覆盖样式（只比较过三个类）；为 `HTMLElement` 容器设置 `id`，否则 v2 会添加 `yuno-view-<random>`。v2 上的白标页面始终包含加载动画的 `yuno` 名称；将其作为备注报告，而不是失败项。症状：样式丢失。
+
+### 23. TypeScript 类型（M23，L） {#23-typescript-types-m23-l}
+
+查找：`@yuno-payments/sdk-web-types`、`YunoSDK` 类型。更改：根据公开的 v2 迁移页面编写本地 v2 声明。症状：编译错误或静默的 `any`。
+
+### 24. 功能对等缺口审查（M24，P） {#24-parity-gap-review-m24-p}
+
+查找：每个 BLOCKED 行。将该流程报告为“blocked: parity gap, do not migrate this flow yet”，并保留在 v1.11 上。请向您的 Yuno 联系人索取当前的功能对等缺口列表并交叉核对。
+
+### 25. 发布与回滚（M25，M） {#25-rollout-and-rollback-m25-m}
+
+查找：用于脚本 URL 的标志或按环境切换的开关。更改：保留 v1.11 路径，通过标志逐步发布 v2，先在 sandbox 上测试。症状：无法回退。
+
+## 报告格式 {#report-format}
+
+```
+PART 1  Migration list (B first, then H, M, L)
+B  M5   src/checkout/pay.ts:41    yunoCreatePayment(ott, info, cs) -> createPayment(token), send token.token
+B  M6   src/checkout/pay.ts:58    yunoPaymentResult -> onStatus; 'FAIL' -> DECLINED/REJECTED/INTERNAL_ERROR
+H  M12  src/checkout/config.ts:9  card.cardSaveEnable -> card.saveCardEnabled
+KEEP    src/index.html:12         window.SdkPayments / sdk-payments-ready already v2-compatible
+
+PART 2  Parity gaps (flows that cannot migrate yet)
+P  M11  src/wallets.ts:20  mountExternalButtons (non-seamless wallets): blocked: parity gap, do not migrate this flow yet
+P  M13  src/cart.ts:77     stickyPayButton: blocked: parity gap, do not migrate this flow yet
+```
+
+每个发现占一行：严重级别、检查项、file:line、一行更改说明。最后列出发现的 v1 和 v2 脚本版本，
+以及代码仓库是仅 v1 还是混合状态。
+
+## 需要采集的诊断信息 {#diagnostics-to-capture}
+
+1. 实际加载的脚本 URL（Network 标签页）以及 `typeof sdk.transaction` 的值（仅在 v2 上为 `function`）。
+2. 结账会话 ID、其 `workflow` 以及尝试的 UTC 时间。
+3. 收到的每个 `onStatus` payload（`status`、`substatus`、`message.code`、`message.reason`）。
+4. 以 `SdkPayments` 开头的控制台日志，以及 `transaction()`、`start()` 或 `mount()` 抛出的任何消息。
+5. 您的 backend 发送的 `createPayment` 请求（令牌字段和会话，已移除个人数据）。
+
+## 运行时验证 {#verify-at-runtime}
+
+以下内容无法通过阅读代码确认；在依赖它们之前请先测试：
+单独的 `yunoCreatePayment`（v1 签名）合并到 `createPayment` 后的行为；
+`card.type: 'step'` 渲染的内容；React StrictMode 重新挂载下的 `transaction.unmount()`；完整的 CSS 类列表；
+`v2.2.0` 在 EU 的可用性。其中部分内容来自尚未发布的 v2 代码，因此某些行为
+可能尚未包含在 2.2.0 bundle 中。
+
+来源：Web SDK 1.11.47 和 2.2.0 源代码、v2 API 报告、npm 加载器
+`@yuno-payments/sdk-web`、`@yuno-payments/sdk-web-types` 以及公开的 Yuno 文档（“SDK”标签页、其迁移
+指南和更新日志，以及白标页面）；CDN 探测（滚动的 `/v2/main.js` 入口于 2026-11-26 检查）。调研日期 2026-10-29。

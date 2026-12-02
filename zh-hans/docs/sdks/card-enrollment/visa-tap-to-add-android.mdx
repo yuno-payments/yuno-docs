@@ -1,0 +1,337 @@
+---
+title: "Visa Tap to Add（Android）"
+sidebarTitle: "Visa Tap to Add（Android）"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "在 Android 上通过 Yuno Tap SDK 或完整 checkout，使用 NFC 注册 Visa 非接触式卡片。"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+*Visa Tap to Add* 让客户只需将非接触式卡片贴近其 Android 设备的 NFC 天线，即可完成卡片注册。
+
+<p align="center">
+  <img className="doc-shot" src="/images/sdks/card-enrollment/visa-tap-to-add-hero.png" alt="Visa Tap to Add 概览" width="400" />
+</p>
+
+贴卡交互在底层使用 Visa 的 Thin Client Tap SDK：卡片详细信息通过 NFC 直接读取，在设备上加密，并安全地提交给 Yuno。商户应用程序绝不会访问或处理明文的主账号（PAN）。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant MerchantApp as Merchant App / Yuno SDK
+    participant TapSDK as Yuno Tap SDK (Visa Thin Client)
+    participant Yuno as Yuno Backend
+    participant MerchantServer as Merchant Backend
+
+    Customer->>MerchantApp: Selects "Tap to Add"
+    MerchantApp->>MerchantServer: Request customer session
+    MerchantServer->>Yuno: Create Customer Session (POST /v1/customers/sessions)
+    Yuno-->>MerchantServer: customer_session
+    MerchantServer-->>MerchantApp: customer_session
+    MerchantApp->>TapSDK: Start Tap Session (YunoTapTransaction.start)
+    TapSDK->>Customer: Display animated tap UI & prompt NFC tap
+    Customer->>TapSDK: Taps contactless card on NFC antenna
+    TapSDK->>TapSDK: Encrypt card payload on device
+    TapSDK->>Yuno: Submit encrypted card payload
+    Yuno-->>TapSDK: Enrollment response
+    TapSDK-->>MerchantApp: TapOutcome.Added(paymentMethodCode, paymentAccountReference, merchantCardAlias)
+    MerchantApp->>Customer: Display enrollment success
+```
+
+---
+
+## 前提条件和要求 {#prerequisites--requirements}
+
+您的 Android 项目必须满足以下硬件、系统和工具链要求：
+
+* **硬件和操作系统**：Android 11.0（API 级别 30）或更高版本，具备可用的 NFC 天线并支持主机卡模拟（HCE）。
+* **服务**：设备上必须提供 Google Play Services。
+* **架构**：64 位（`arm64-v8a`）或 32 位（`armeabi-v7a`）ARM 架构。（非接触式 NFC 操作不支持 x86 / x86_64 模拟器。）
+* **工具链要求**：
+  * **Compile SDK**：`compileSdk 35`
+  * **Java**：Java 17
+  * **Kotlin**：2.1.0 或更高版本
+  * **Android Gradle Plugin（AGP）**：8.6.0 或更高版本
+  * **Gradle**：8.7 或更高版本
+  * **Hilt**：2.56 或更高版本（如果使用依赖注入）
+  * **Room**：2.7.0-alpha13 或更高版本（如果您的项目中使用 Room）
+
+<Note>
+**支持的品牌**：目前，*Tap to Add* 由 Visa 的 Tap SDK 提供支持。对 Mastercard 和其他卡组织的支持将在后续版本中推出。
+</Note>
+
+---
+
+## 集成路径 {#integration-paths}
+
+您可以通过以下两种方式之一集成 Tap to Add：
+
+1. **路径 A：通过 Yuno Android SDK 3.x 自动注册（推荐）**：如果您已在 Android 上使用 Yuno 的 Full Checkout SDK，添加 `yuno-tap` 依赖后，注册表单上会自动启用 Tap to Add 入口，无需编写任何 UI 代码。
+2. **路径 B：独立的 Yuno Tap SDK**：如果您构建自定义注册页面或 headless UI，请直接集成 `com.yuno.payments:yuno-tap`，可以使用预构建的 `YunoTapToAddButton`，也可以使用调用 `YunoTapTransaction.start` 的自定义按钮。
+
+---
+
+## 路径 A：自动完整 Checkout 注册 {#path-a-automatic-full-checkout-enrollment}
+
+与 Yuno Android Universal SDK（`3.0.0` 或更高版本）集成时，SDK 会自动检查运行时 classpath 中是否存在 `yuno-tap`。如果找到且设备支持 NFC，SDK 会直接在卡片注册表单中显示 **Tap to Add** 选项。
+
+<Warning>
+**仅限注册**：Tap to Add 仅支持卡片注册以及将支付方式保存到客户账户。它**绝不会**在 checkout、一次性支付流程或直接购买页面中出现。
+</Warning>
+
+### 1. 添加依赖 {#1-add-dependencies}
+
+将 Yuno Android SDK 和 Yuno Tap 构件添加到您模块的 `build.gradle.kts` 中：
+
+```kotlin
+dependencies {
+    // Yuno Android SDK
+    implementation("com.yuno.payments:android-sdk:3.0.0")
+
+    // Yuno Tap SDK for Tap to Add
+    implementation("com.yuno.payments:yuno-tap:0.4.0")
+}
+```
+
+### 2. 为 API 30 以下的设备配置 Manifest {#2-configure-manifest-for-devices-below-api-30}
+
+Yuno Tap SDK 强制要求 `minSdk = 30`。如果您的主应用程序目标的 `minSdkVersion` 更低（例如 `minSdk = 24`），请在 `AndroidManifest.xml` 中添加 `tools:overrideLibrary` 声明，使 manifest 合并能够继续进行：
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-sdk tools:overrideLibrary="com.yuno.payments.tap" />
+
+    <application>
+        <!-- Application components -->
+    </application>
+</manifest>
+```
+
+在运行 Android 10（API 29）或更低版本的设备上，Yuno SDK 会平稳地检测平台版本并隐藏 Tap to Add 选项，回退到手动输入卡片。
+
+### 视觉流程 {#visual-flow}
+
+<Steps>
+  <Step title="注册表单入口">
+    当项目中包含 `yuno-tap` 时，卡片注册表单会在手动输入卡片上方显示 **Tap to add** 入口。
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-card-form.png" alt="Tap to Add 卡片表单入口" width="340" />
+    </p>
+  </Step>
+
+  <Step title="非接触式 NFC 提示">
+    选择 **Tap to add** 会启动带动画的 NFC 贴卡界面，提示客户将非接触式卡片贴近设备背面。
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-nfc-prompt.png" alt="NFC 贴卡提示" width="340" />
+    </p>
+  </Step>
+
+  <Step title="成功确认">
+    卡片数据在设备上读取并加密后，Yuno 会安全地完成注册并返回成功确认。
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-success.png" alt="卡片已添加确认" width="340" />
+    </p>
+  </Step>
+</Steps>
+
+---
+
+## 路径 B：独立的 Yuno Tap SDK {#path-b-standalone-yuno-tap-sdk}
+
+如果您自行管理卡片采集 UI，或希望自定义 Tap to Add 操作的位置，请使用独立的 `yuno-tap` 库。
+
+### 1. 添加依赖 {#1-add-dependency}
+
+将 `yuno-tap` 添加到您的 `build.gradle.kts` 中：
+
+```kotlin
+dependencies {
+    implementation("com.yuno.payments:yuno-tap:0.4.0")
+}
+```
+
+### 2. 获取客户会话 {#2-obtain-customer-session}
+
+在启动贴卡流程之前，您的 backend 必须使用 Yuno 的服务器到服务器 API 创建客户会话：
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/customers/sessions \
+  -H "public-api-key: YOUR_PUBLIC_API_KEY" \
+  -H "private-secret-key: YOUR_PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "country": "US",
+    "customer_id": "cust_12345"
+  }'
+```
+
+响应会返回一个 `customer_session` ID。请将其传给您的 Android 应用程序。SDK 不会创建客户会话，只会使用已有的客户会话。
+
+### 3. 实现 YunoTapController 并构建 YunoTapConfig {#3-implement-a-yunotapcontroller-and-build-a-yunotapconfig}
+
+`YunoTapController` 是 SDK 用于向您的应用回报结果的接口。`onStatus` 接收每笔交易唯一的最终 `TapStatus`。`showLoading` 为可选，用于反映 SDK 的一次性预热：
+
+```kotlin
+import com.yuno.payments.tap.YunoTapConfig
+import com.yuno.payments.tap.YunoTapController
+import com.yuno.payments.tap.YunoTapTransaction
+import com.yuno.payments.tap.model.TapStatus
+
+val controller =
+    object : YunoTapController {
+        override fun onStatus(status: TapStatus) {
+            handleTapStatus(status)
+        }
+
+        override fun showLoading(loading: Boolean) {
+            addCardButton.isEnabled = !loading
+        }
+    }
+
+val transaction =
+    YunoTapTransaction(
+        YunoTapConfig(
+            customerSession = customerSession,
+            controller = controller,
+            publicApiKey = "SANDBOX_us_your_public_api_key",
+        ),
+    )
+```
+
+SDK 会根据公共 API 密钥的前缀选择环境和区域，因此没有环境参数：`PROD_…` 表示生产环境，`SANDBOX_…` 表示 sandbox，前缀之后的部分表示区域（例如 `PROD_us_…`）。
+
+如果您的应用已在流程早些时候调用了 `YunoTap.initialize(context, publicApiKey)`，则 `publicApiKey` 为可选。如果缺少该参数且 SDK 从未初始化，交易会报告 `ERROR` 和 `NOT_INITIALIZED`。
+
+### 4. 选项 1：即插即用的 YunoTapToAddButton {#4-option-1-drop-in-yunotaptoaddbutton}
+
+最简单的独立 UI 集成方式是使用 `YunoTapToAddButton`，这是一个 Jetpack Compose 可组合项，会渲染 Visa Tap to Add 入口，并在按下时启动流程：
+
+```kotlin
+import com.yuno.payments.tap.ui.YunoTapToAddButton
+
+YunoTapToAddButton(
+    transaction = transaction,
+    activity = this,
+    requestCvv = false, // true only if Yuno enabled CVV2 capture for your account
+    modifier = Modifier.padding(horizontal = 16.dp),
+)
+```
+
+结果会传递到同一个 `YunoTapController`。默认情况下，在无法贴卡的设备上，该按钮不渲染任何内容（`hideWhenNotEligible = true`）。它仅支持 Compose：在基于 View 的页面中，请将其放入 `ComposeView`，或使用选项 2。
+
+### 4. 选项 2：通过您自己的按钮启动流程 {#4-option-2-start-the-flow-from-your-own-button}
+
+如需自定义触发方式，请在交易上调用 `start`。`activity` 必须是 `ComponentActivity`：
+
+```kotlin
+import com.yuno.payments.tap.model.TapFlow
+
+findViewById<Button>(R.id.btnCustomTap).setOnClickListener {
+    transaction.start(activity = this, flow = TapFlow.Add())
+}
+```
+
+`start` 会检查设备资格，在首次使用时初始化 Visa SDK，显示其自身的安全 UI，通过 NFC 读取卡片，并通过 `onStatus` 报告结果。同一时间只能运行一笔交易。要关闭进行中的交易，请调用 `transaction.cancel()`；随后 `onStatus` 会收到 `CANCELED`。
+
+---
+
+## 结果处理和结果类型 {#result-handling--outcomes}
+
+每次 `start()` 都会在主线程上恰好调用一次 `onStatus`，并传入一个 `TapStatus`。其 `status` 是一个 `TapStatusCode`，根据代码的不同，它会携带 `outcome`（`TapOutcome`）和/或 `error`（`YunoTapError`）：
+
+```kotlin
+import com.yuno.payments.tap.model.TapOutcome
+import com.yuno.payments.tap.model.TapStatus
+import com.yuno.payments.tap.model.TapStatusCode
+
+fun handleTapStatus(status: TapStatus) {
+    when (status.status) {
+        TapStatusCode.SUCCEEDED -> {
+            val added = status.outcome as TapOutcome.Added
+            val paymentMethodCode = added.paymentMethodCode
+            val par = added.paymentAccountReference // May be null depending on issuer support
+            val alias = added.merchantCardAlias // From yuno-tap 0.4.0; pass it to your fraud engine with paymentMethodCode
+        }
+        TapStatusCode.CANCELED -> {
+            if (status.outcome is TapOutcome.ManualEntryRequested) openManualCardForm()
+        }
+        TapStatusCode.NOT_ELIGIBLE -> showManualCardEntryOnly()
+        TapStatusCode.FAILED -> showMessage(status.error?.message)
+        TapStatusCode.ERROR -> logTapError(status.error?.code)
+    }
+}
+```
+
+| `TapStatusCode` | `outcome` / `error` | 含义 | 处理方式 |
+| :--- | :--- | :--- | :--- |
+| `SUCCEEDED` | `outcome` 为 `TapOutcome.Added` | 卡片已添加。 | 存储 `paymentMethodCode` 并刷新客户已保存的卡片。 |
+| `FAILED` | 带有 Visa 或 backend 代码的 `error` | 卡片、Visa 或 backend 的业务失败，例如卡片被拒绝。 | 显示 `error.message`，并让客户使用同一张卡或其他卡重试。 |
+| `CANCELED` | `outcome` 为 `null` 或 `TapOutcome.ManualEntryRequested` | 客户关闭了流程、您的应用调用了 `cancel()`，或客户选择了 **Enter card manually**。 | 返回到您之前的页面；如果是 `ManualEntryRequested`，请打开您的手动卡片表单。这不是错误。 |
+| `NOT_ELIGIBLE` | `outcome` 为 `TapOutcome.NotEligible(reasons)` | 设备或应用无法贴卡。未显示任何 UI。 | 隐藏 Tap to Add 选项并使用手动输入卡片。 |
+| `ERROR` | 来自 `YunoTapErrorCodes` 的 `error.code` | SDK 或集成错误，而非卡片失败。 | 记录 `error.code`；请参阅[错误代码](#error-codes)。 |
+
+`TapOutcome.Added` 包含以下属性：
+
+| 属性 | 描述 |
+| :--- | :--- |
+| `paymentMethodCode: String` | 已注册的支付方式。 |
+| `paymentAccountReference: String?` | Visa 支付账户参考（PAR）。它可在多个令牌之间标识底层账户，并且根据发卡银行的不同可能为 `null`。 |
+| `last4: String?` | 所贴卡片的后四位数字，由 Yuno 报告。未知时为 `null`。 |
+| `issuerName: String?` | 所贴卡片的发卡银行，由 Yuno 报告。未知时为 `null`。 |
+| `merchantCardAlias: String?` | Yuno 在注册期间调用您自己的 endpoint 时，该 endpoint 为这张卡返回的别名。此结果是它与 `paymentMethodCode` 一同到达的唯一位置，因为调用您的 endpoint 时该代码尚不存在，所以请在此处将两者一并交给您的欺诈引擎。当 Yuno 无法获取别名时为 `null`，但注册仍然成功。 |
+
+`last4`、`issuerName` 和 `merchantCardAlias` 自 yuno-tap 0.4.0 起可用。`TapOutcome.Confirmed` 保留给 Tap to Confirm 使用，`TapFlow.Add` 绝不会产生该结果。
+
+---
+
+## 错误代码 {#error-codes}
+
+对于 `ERROR`，`error.code` 是 `YunoTapErrorCodes` 之一：
+
+| 错误代码 | 含义 |
+| :--- | :--- |
+| `NOT_INITIALIZED` | `YunoTapConfig` 上没有 `publicApiKey`，且从未调用 `YunoTap.initialize`。 |
+| `TAP_IN_PROGRESS` | 已有另一笔交易正在运行。请等待其完成，或对其调用 `cancel()`。 |
+| `INIT_TIMEOUT` | Visa SDK 未在 30 秒内完成初始化。 |
+| `SDK_ERROR` | Visa SDK 抛出了异常。 |
+| `NETWORK_ERROR` | 对 Yuno backend 的调用失败。 |
+| `TRANSACTION_INTERRUPTED` | 贴卡被中断，例如应用进入后台或读取过程中 NFC 连接丢失。 |
+| `UNEXPECTED_RESULT` | Visa SDK 返回了意外的结果。 |
+| `NOT_AVAILABLE` | 所请求的流程尚不可用。 |
+
+合理的默认处理：对于 `NETWORK_ERROR`、`INIT_TIMEOUT` 和 `TRANSACTION_INTERRUPTED`，让客户重试；对于其他错误，回退到手动输入卡片。
+
+对于 `FAILED`，`error.code` 会原样携带 backend 或 Visa 代码：
+
+| 错误代码 | 触发时机 | 处理方式 |
+| :--- | :--- | :--- |
+| `TAP_TO_ADD_CARD_VERIFICATION_FAILED` | Visa 无法验证从卡片读取的芯片数据。 | 请客户再次贴卡。 |
+| `TAP_TO_ADD_CARD_DECLINED` | 发卡机构或 Visa 拒绝了该卡片的配置。 | 请客户提供其他卡片或使用手动输入。 |
+| `TAP_TO_ADD_CARD_NOT_SUPPORTED` | 该卡片不符合网络令牌配置的条件。 | 请客户提供其他卡片或使用手动输入。 |
+| `TAP_TO_ADD_SESSION_EXPIRED` | 贴卡会话在配置完成之前已过期。 | 开始新的贴卡。 |
+| `TAP_TO_ADD_PROVISIONING_FAILED` | 任何其他服务提供商故障，例如服务提供商错误或超时。 | 重试一次，然后请客户提供其他卡片。 |
+| `TAP_TO_ADD_CONFIGURATION_INCOMPLETE` | 此账户或国家未启用 Tap to Add。 | 联系 Yuno 支持团队；重试会以同样的方式失败。 |
+| `3009` | Android 设置中的 NFC 已关闭。 | 请客户开启 NFC。 |
+| `3010` | 不支持该卡片，例如非 Visa 卡。 | 请客户提供 Visa 非接触式卡片或使用手动输入。 |
+
+---
+
+## ProGuard 和 R8 配置 {#proguard--r8-configuration}
+
+ProGuard 和 R8 keep 规则内置于 `yuno-tap` 构件中，并会自动应用于您的 release 构建，因此您无需添加任何规则。Visa Tap SDK 已嵌入 `yuno-tap` 中：请勿单独添加 Visa 的 AAR。
+
+---
+
+## 即将推出的功能 {#upcoming-features}
+
+* **Tap to Confirm**：计划在未来的 SDK 版本中支持在 checkout 交易期间进行非接触式卡片认证。目前，仅用于卡片注册的 **Tap to Add**（`TapFlow.Add`）处于启用状态。

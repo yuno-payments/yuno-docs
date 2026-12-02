@@ -1,0 +1,110 @@
+---
+title: "Signifyd 反欺诈（iOS）"
+sidebarTitle: "Signifyd 反欺诈（iOS）"
+description: "通过 YunoAntifraudSignifyd 模块，为 Yuno iOS checkout 添加 Signifyd 设备画像分析。"
+robots: index
+---
+<Note>
+  本指南适用于旧版 SDK（`YunoSDK` 2.x）。如需了解 Yuno SDK 3.x（`SdkPayments`），请参阅 [Signifyd 反欺诈（iOS）](/zh-hans/docs/yuno-sdk/features/signifyd-ios)。
+</Note>
+
+`YunoAntifraudSignifyd` 模块为 Yuno iOS SDK 添加 **Signifyd 设备画像分析**。当 Signifyd 是您的 Yuno 支付路由中的欺诈筛查服务提供商时，Yuno SDK 会在 checkout 期间使用 Signifyd 的 Profiling SDK 对设备进行画像分析，并随支付一起发送会话 ID。随后，Yuno 会将其与订单一起转发给 Signifyd。
+
+<Note>
+  该模块需要**主动启用**：仅当您的 Yuno 账户使用 Signifyd 进行欺诈筛查时才添加它。安装它不会更改您的支付或注册代码。
+</Note>
+
+与其他模块不同，Signifyd 在**其自己的 Swift Package Manager package** 中提供，Signifyd 的 Profiling SDK 使用**您自己的 Signifyd 令牌**从 Signifyd 的私有仓库下载。Yuno 不会打包或再分发 Signifyd 的 SDK。激活遵循与其他所有模块相同的规则，请参阅[外部原生模块（iOS）](/zh-hans/docs/sdks/external-native-modules/ios-overview)。
+
+## 要求 {#requirements}
+
+- iOS **15.0** 或更高版本。
+- Xcode **26.2** 或更高版本。
+- **YunoSDK 2.30.0 或更高版本**，通过 **Swift Package Manager** 安装。
+- 一个 **Signifyd SDK 下载令牌**，由您的 Signifyd 解决方案工程师签发。
+- Signifyd 已在您的 Yuno 支付路由中作为**欺诈筛查服务提供商**启用。
+
+<Warning>
+  该模块**仅可通过 Swift Package Manager** 获取。没有 CocoaPods pod。Yuno SDK 也必须来自 Swift Package Manager：如果您的应用通过 CocoaPods 安装 `YunoSDK`，同时通过 Swift Package Manager 安装此模块，应用会加载两份 Yuno SDK，checkout 将不会使用 Signifyd。
+</Warning>
+
+## 安装 {#installation}
+
+<Steps>
+  <Step title="添加您的 Signifyd 令牌">
+    该令牌让 Swift Package Manager 能够从 Signifyd 的私有仓库下载 Signifyd 的 Profiling SDK。它仅在构建解析 package 时使用，绝不会在运行时使用。
+
+    - **Xcode 26**：前往 **Xcode > Settings > Source Control**，点击 **+**，选择 **GitHub**，然后输入 Signifyd 提供给您的 GitHub 账户和令牌。在较早的 Xcode 版本中，相同的选项位于 **Settings > Accounts** 下。
+    - **CI**：在构建前将令牌写入 `~/.netrc`，并在构建完成后删除该文件：
+
+      ```
+      machine github.com
+        login x-access-token
+        password <your-signifyd-token>
+      ```
+  </Step>
+
+  <Step title="添加 package">
+    在 Xcode 中，前往 **File > Add Package Dependencies...**，添加：
+
+    ```
+    https://github.com/yuno-payments/yuno-sdk-ios-signifyd
+    ```
+
+    选择从 `1.0.0` 开始的 **Up to Next Major Version**，并将 `YunoAntifraudSignifyd` product 添加到您的应用 target。Xcode 会自动解析 Yuno SDK 和 Signifyd 的 Profiling SDK。
+
+    如果您的应用使用 `Package.swift`，请改为在其中添加依赖项：
+
+    ```swift
+    dependencies: [
+        .package(url: "https://github.com/yuno-payments/yuno-sdk-ios-signifyd.git", from: "1.0.0")
+    ],
+    targets: [
+        .target(
+            name: "YourApp",
+            dependencies: [
+                .product(name: "YunoAntifraudSignifyd", package: "yuno-sdk-ios-signifyd")
+            ]
+        )
+    ]
+    ```
+  </Step>
+
+  <Step title="在 Yuno 中启用 Signifyd">
+    请您的 Yuno 客户团队将 Signifyd 添加为您的支付路由中的欺诈筛查服务提供商。否则，即使已安装该模块，Yuno SDK 也永远不会运行它。
+  </Step>
+</Steps>
+
+## 激活模块 {#activating-the-module}
+
+应用启动时，该模块会**自行注册**。除了将 `YunoAntifraudSignifyd` product 添加到您的应用 target 之外，无需编写任何代码。
+
+<Tip>
+  安装该模块并将 Signifyd 加入您的支付路由后，Yuno SDK 会在每次 checkout 中自动使用它。您无需更改任何支付或注册代码。
+</Tip>
+
+## 工作原理 {#how-it-works}
+
+1. 应用启动时，该模块会向 Yuno SDK 注册 Signifyd 服务提供商。
+2. 在 checkout 期间，如果 Signifyd 是该交易的欺诈筛查服务提供商，Yuno SDK 会运行该模块。
+3. 该模块使用 Signifyd 的 Profiling SDK 对设备进行画像分析，并返回画像分析所用的会话 ID。
+4. Yuno SDK 随支付一起发送该会话 ID，Yuno 会将其与订单一起转发给 Signifyd。
+
+如果画像分析失败或耗时超过 checkout 允许的时间，支付将在没有 Signifyd fingerprint 的情况下继续。
+
+## 故障排除 {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title="ios-sdk-dist 的 package 解析失败（401 或 repository not found）">
+    Swift Package Manager 无法下载 Signifyd 的 Profiling SDK。请检查您的 Signifyd 令牌是否已添加到 **Xcode > Settings > Source Control**（或 CI 上的 `~/.netrc`）中，以及它是否仍然有效。如果令牌已过期或被撤销，请向您的 Signifyd 解决方案工程师索取新令牌。您已发布的应用会继续正常运行，因为该令牌仅在构建时使用。
+  </Accordion>
+  <Accordion title="模块已安装，但支付未携带 Signifyd fingerprint">
+    请检查 `YunoAntifraudSignifyd` product 是否已添加到您的**应用 target**，而不只是添加到项目中，并检查 Signifyd 是否为您的 Yuno 支付路由中的欺诈筛查服务提供商。
+  </Accordion>
+  <Accordion title="我的应用通过 CocoaPods 安装 YunoSDK">
+    该模块依赖来自 Swift Package Manager 的 Yuno SDK。在添加此模块之前，请将 `YunoSDK` 迁移到 Swift Package Manager（2.30.0 或更高版本）。
+  </Accordion>
+  <Accordion title="SignifydProfilingSdk framework 重复">
+    `YunoAntifraudSignifyd` package 已经带入 Signifyd 的 Profiling SDK。如果您的应用还手动嵌入了 `SignifydProfilingSdk.xcframework`，请将其移除，只保留 package 依赖项。
+  </Accordion>
+</AccordionGroup>

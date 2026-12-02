@@ -1,0 +1,99 @@
+---
+title: 支付链接白标
+description: 在您自己的域名下提供 Yuno 托管的支付链接 checkout，且不显示 Yuno 品牌。
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+默认情况下，Yuno [支付链接](/zh-hans/docs/using-yuno/dashboard-overview/payment-links)会将客户重定向到 Yuno 域名上由 Yuno 托管的 checkout：
+
+```text
+https://checkout.sandbox.y.uno/payment?session={session_id}
+```
+
+在该页面中，checkout SDK 从 `*.y.uno` 源加载，并直接调用 Yuno 服务。白标功能让您可以**在您自己的域名下**（例如 `pay.yourbrand.com`）提供同一个托管 checkout，并移除 Yuno 品牌。之后的每个请求（SDK 包、静态资源、API、WebSocket、3DS）都会通过您的基础设施进行路由。
+
+<Tip>
+  本页是 SDK 层面 [白标](/zh-hans/docs/sdks/customization/web/white-label)页面在托管 checkout 场景下的对应页面。它复用相同的 `apiUrl` / `assetUrl` 覆盖参数，只是应用于支付链接的重定向，而不是直接的 `<script>` 集成。
+</Tip>
+
+## 工作原理 {#how-it-works}
+
+以下两项让托管 checkout 在您的域名下渲染：
+
+1. **您域名下的代理**，将 checkout、静态资源、API 和 WebSocket 流量转发到对应的 Yuno 上游，使浏览器始终只与您的源通信。参考实现和本地测试工具请参阅 [白标代理服务器](/zh-hans/docs/sdks/customization/web/white-label-proxy-server)。
+2. **重写后的重定向 URL。** Yuno 的 API 返回默认的 `checkout.<env>.y.uno` URL，因此**您的 backend 需要拦截并重写该 URL**，再提供给客户：将域名替换为您的域名，并追加 `apiUrl` / `assetUrl` 查询参数，告知 SDK 将请求路由到何处以及从何处加载静态资源。
+
+```text
+Yuno API returns →  https://checkout.sandbox.y.uno/payment?session={session_id}
+
+Your backend rewrites to →
+  https://pay.yourbrand.com/payment?session={session_id}&apiUrl={your_api_url}&assetUrl={your_asset_url}
+```
+
+## URL 重写步骤 {#url-rewrite-steps}
+
+请在您的 **backend** 上，对 Yuno API 返回的重定向 URL 执行以下步骤：
+
+1. **拦截 API 响应。** 捕获包含 Yuno 生成的默认 `checkout.<env>.y.uno` 重定向 URL 的 payload。
+2. **替换基础域名。** 将 `checkout.<env>.y.uno` 替换为您的白标域名（例如 `pay.yourbrand.com`）。
+3. **追加必需的查询参数。** 添加 `apiUrl` 和 `assetUrl`。SDK 依靠这些覆盖参数，通过您的基础设施（而非 Yuno 的基础设施）路由后续所有支付请求并加载视觉资源。
+4. **向 Yuno 注册您的域名。** 将您的 checkout 域名、`apiUrl` 和 `assetUrl` 发送给您的 Yuno 客户代表，以便在您上线**之前**将其添加到支付链接安全允许列表中（请参阅 [安全](#security)）。
+
+### 参数参考 {#parameter-reference}
+
+| 参数 | 类型 | 描述 |
+| :--- | :--- | :--- |
+| `session` | String | 由支付链接 API 生成的会话标识符。请保持不变。 |
+| `apiUrl` | String | SDK 用于路由和转发支付请求（REST + WebSocket）以及 checkout BFF 的基础 URL。 |
+| `assetUrl` | String | SDK 获取其脚本包、图片、样式表和其他 frontend 静态资源的基础 URL。 |
+
+`apiUrl` 和 `assetUrl` 都支持子路径（SDK 会在每个下游请求中保留该前缀），因此它们可以指向挂载在某个路径下的代理，例如 `https://pay.yourbrand.com/checkout`。
+
+<Note>
+  通常 `apiUrl` 和 `assetUrl` 是同一个源：即您域名下的代理。SDK 会原样使用该值，仅在 `assetUrl` 末尾尚未包含版本段时追加其自身的版本段（例如 `…/v1.9/main.js`）。
+</Note>
+
+## 安全 {#security}
+
+`apiUrl` / `assetUrl` 参数是会到达客户浏览器的链接的一部分，因此可能受到攻击者影响，而且 `assetUrl` 决定了 SDK **脚本**的加载源。未经验证的值会导致针对 checkout 的远程脚本执行。因此 Yuno 对其进行了相应的限制：
+
+- **主机允许列表。** 仅当覆盖参数的主机与 Yuno 为您的支付链接批准的域名完全匹配时，该覆盖才会生效。此功能**默认关闭**：未知主机会被忽略，checkout 会回退到 Yuno 源。
+- **仅限 `https:`**，主机精确匹配（不支持子域名通配符），并使用 WHATWG URL 解析（因此 `https://approved@evil.com` 这类技巧会被解析为 `evil.com` 并被拒绝）。
+
+<Warning>
+  请将您的域名、`apiUrl` 和 `assetUrl` 提供给您的 Yuno 客户代表，并在分发白标链接**之前**确认它们已加入允许列表。在此之前，覆盖参数会被忽略（checkout 仍停留在 Yuno 域名上），并且浏览器可能会阻止未加入允许列表的重定向。
+</Warning>
+
+## 去除品牌的内容 {#what-gets-de-branded}
+
+当有效的白标覆盖生效时，托管 checkout 外壳会去除品牌：
+
+- 浏览器标签页的 `<title>` 和 meta 信息为中性内容（不含 “Yuno”）。
+- 加载器元素及其 DOM 事件使用中性的 `sdk-payments-*` 接口（与 SDK [白标](/zh-hans/docs/sdks/customization/web/white-label)的重命名一致）。
+- **“Secure by Yuno”** 标签会被隐藏。
+- 页面不会发出任何 `*.y.uno` 请求：SDK 包、静态资源、checkout BFF、REST/WebSocket 和 3DS 都通过您的 `apiUrl` / `assetUrl` 源解析。
+
+## 要求 {#requirements}
+
+- 支持白标的托管 checkout 版本（checkout 外壳使用 `@yuno-payments/sdk-web` `^1.9.1` 或更高版本，即发布 SDK [白标](/zh-hans/docs/sdks/customization/web/white-label)重命名的同一版本）。
+- 您的 checkout 域名、`apiUrl` 和 `assetUrl` 已被 Yuno 加入允许列表。
+- 您域名下有一个转发到 Yuno 上游的代理。请参阅 [白标代理服务器](/zh-hans/docs/sdks/customization/web/white-label-proxy-server)。
+
+## 验证设置 {#verifying-the-setup}
+
+加载一个白标支付链接，并在浏览器 DevTools 中确认：
+
+1. **Network 标签页**：没有发往任何 `*.y.uno` 主机的请求（SDK 包、checkout BFF、REST、WebSocket、3DS）。所有流量都发往您的域名。
+2. 浏览器标签页标题和加载器已去除品牌，且没有 “Secure by Yuno” 标签。
+3. 支付（包括 3DS 挑战，如适用）能够端到端完成，并返回您域名下的 checkout。
+
+## 另请参阅 {#see-also}
+
+- [白标（Web SDK）](/zh-hans/docs/sdks/customization/web/white-label)：本功能所基于的 `apiUrl` / `assetUrl` 覆盖参数和去品牌化的 SDK 接口。
+- [白标代理服务器](/zh-hans/docs/sdks/customization/web/white-label-proxy-server)：适用于两种白标场景的参考代理和本地测试工具。
+- [支付链接](/zh-hans/docs/using-yuno/dashboard-overview/payment-links)：创建本功能所适用的链接。

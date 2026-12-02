@@ -1,0 +1,322 @@
+---
+title: "验证器：Web SDK v2"
+sidebarTitle: "Web SDK v2"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "面向 AI 编程智能体的只读检查清单，用于审核基于 SdkPayments.initialize 和 sdk.transaction 构建的 Yuno Web SDK 2.x 集成。"
+---
+
+将此文件放到您项目的根目录，然后对您的编程智能体说：
+
+> Validate my Yuno Web SDK v2 integration following this file
+
+它可以作为 `CLAUDE.md`、`AGENTS.md` 或粘贴的提示词使用。它只读取代码，除非您要求，否则不做任何更改。
+
+它涵盖 sdk-web v2 版本线（“Yuno SDK 2.x”）：`window.SdkPayments`、`SdkPayments.initialize(...)`，然后是
+`sdk.transaction({...})`。当前版本请查看 [Web SDK 更新日志](https://docs.y.uno/changelog/yuno-sdk/web)。
+`https://sdk-web.y.uno/v2/main.js` 始终指向当前的 2.x 版本。它提供入口文件，SDK 再从其中内置的精确版本路径加载该构建的其余部分。完整版本 URL（例如 `https://sdk-web.y.uno/v2.7.2/main.js`）会固定到某一个版本。相关文档位于 docs.y.uno 的“SDK”标签页（`docs/yuno-sdk/*`；
+“SDKs”标签页对应 1.x）。
+
+## 使用方法 {#how-to-use}
+
+首先确认代码仓库使用的是 v2。搜索源代码、HTML 模板、服务器模板和 `package.json`：
+
+```
+grep -rn "SdkPayments\|sdk-payments-ready\|window\.Yuno\|yuno-sdk-ready\|YunoSDK\|sdk-web\.[a-z.]*y\.uno\|sdk-static-bundles-ms/sdk-web\|loadScript(\|@yuno-payments/sdk-web\|\.transaction(\|startCheckout\|startSeamlessCheckout\|mountCheckout" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+- **v2：** `/v2/main.js` URL 或 `/v2.<minor>.<patch>/main.js` URL、`sdk.transaction(...)`、`transaction.start(...)`、
+  `getPaymentMethodsViews(...)`。
+- **v1（1.x）：** `/v1.11/main.js`、`window.Yuno`、`Yuno.initialize`、`startCheckout`、`startSeamlessCheckout`、
+  `mountCheckoutLite`、`yunoPaymentResult`。请停止，改用 v1 或迁移验证器。
+- 全局名称并不能判定版本：从 1.9.0 起，v1 也会设置 `window.SdkPayments` 并触发
+  `sdk-payments-ready`。v2 具有 `typeof sdk.transaction === 'function'`；v1 则具有 `startCheckout`。
+
+将每项检查报告为 PASS / FAIL / N/A，附上 file:line，并引用能证明结论的代码行。严重级别：**（B）**
+阻断，支付失败或结果错误；**（W）** 降级或脆弱；**（I）** 信息。
+
+## 待验证的流程 {#the-flow-being-validated}
+
+```
+<script src="https://sdk-web.y.uno/v2/main.js">   sets window.SdkPayments, fires 'sdk-payments-ready' once
+await SdkPayments.initialize(publicApiKey, applicationSession?, options?)   // once per page, stable arguments
+  -> sdk.transaction(config)               // sync; validates config; throws on invalid config
+       -> transaction.start({ paymentMethod: { type, vaultedToken?, data? } })   // form, or headless with data
+       -> transaction.getPaymentMethodsViews({ types, onPaymentSelected }) -> views.<x>.mount({ elementSelector })
+       -> transaction.submit()             // only for a form that start() mounted, with showPayButton:false
+       -> await transaction.secureFields(options?) -> .create({ name, options }).mount(selector)
+       -> await transaction.unmount()
+  -> sdk.transactionStatus({ checkoutSession, elementSelector, ... })
+  -> sdk.antifraud({ checkoutSession, countryCode, ... })
+  -> onStatus({ status, substatus, message })   // client signal only; confirm by webhook or GET payment
+```
+
+模式：带 `checkoutSession` 的 `createPayment` 为手动模式；没有它时由 SDK 创建支付（托管模式，
+会话 `workflow: "SDK_SEAMLESS"`）。注册始终为托管模式。没有 `on()`，也没有 `close()`。
+
+## 检查项 {#checks}
+
+### 加载与启动 {#loading-and-bootstrap}
+
+**1. 脚本为 v2（V1，B）**
+- 搜索 `sdk-web\.(y\.uno|sandbox\.y\.uno|staging\.y\.uno|prod\.eu\.y\.uno)/[^"' ]*main\.js`、
+  `sdk-static-bundles-ms/sdk-web/`、`loadScript(` 和 `@yuno-payments/sdk-web`。
+- PASS：URL 为 `/v2/main.js`（当前的 2.x 入口），或匹配 `/v2\.\d+\.\d+/main.js`，或为 SRI URL `.../sdk-web/v2.<m>.<p>/main.js`。EU 和 sandbox 主机上也有相同的 `/v2/main.js` 路径。使用 `@yuno-payments/sdk-web` 10.x 时，`loadScript()` 加载 2.x：不带选项（一个精确的 2.x 构建）、带 `baseUrl: 'https://sdk-web.y.uno/v2'`（最新的 2.x，与 script 标签加载的文件相同）以及带 `sri: true` 时均为 PASS。`sri: true` 不能与 `/v2` 的 `baseUrl` 一起使用，因为 SRI 需要固定版本。
+- 以下情况判定 FAIL：`/v1.11/`、仅含次版本号的路径（例如 `/v2.0/` 或 `/v2.2/`）以及 `latest`。使用 `@yuno-payments/sdk-web` 9.x 的 `loadScript()` 且没有 `baseUrl`（它会加载 `/v1.11/`），以及在该 9.x 包上使用 `loadScript({ sri: true })`（硬编码的 v1.11 SRI URL），同样判定 FAIL。较早的 v2 固定版本（如 `v2.0.0`）如果集成已在该版本上测试过，则有效。
+- 原因：v1 bundle 会导致 `sdk.transaction is not a function`。`/v2/main.js` 是当前的 2.x 入口文件，在新的 2.x 版本发布时会变化。`/v2.0/` 和 `/v2.2/` 等仅含次版本号的目录不会发布。子资源完整性（SRI）需要静态 bundle URL 与其在 `versions-sri.json` 中的哈希值配对（`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.<m>.<p>/main.js`）。`sdk-web.y.uno` 路径（无论是滚动版本还是完整版本）都与这些哈希值不匹配。
+
+**2. 没有 v1 全局变量或事件（V2，B）**
+- 搜索 `window\.Yuno|\bYuno\.initialize|new Yuno|yuno-sdk-ready|YunoSDK`。v2 代码中有任何匹配即判定 FAIL。
+- 原因：v2 只设置 `window.SdkPayments`：会出现 `Yuno is not defined`，或 `yuno-sdk-ready` 永远不会触发。
+
+**3. 就绪处理涵盖“脚本已加载”的情况（V3，B）**
+- 搜索 `sdk-payments-ready` 和 `SdkPayments`。PASS：`if (window.SdkPayments) start(); else
+  window.addEventListener('sdk-payments-ready', start)`，或已 await 的 `loadScript` / 自己的加载 promise。
+- 以下情况判定 FAIL：只有单独的 `addEventListener`（该事件只在加载时触发一次），或在脚本运行之前调用 `initialize`。
+- 原因：在脚本先加载完成的页面上，checkout 永远不会启动；出现 `SdkPayments is not defined`。
+
+**4. `initialize` 已 await，在客户端运行，且只使用公共密钥（V4，B）**
+- 搜索 `SdkPayments\.initialize\(`；检查 `await` 或 `.then`；检查它不在服务器代码中
+  （`getServerSideProps`、服务器组件、路由处理程序）；检查前端代码中没有私密密钥。
+- 以下情况判定 FAIL：未 `await` 就使用结果、在服务器上运行，或私密密钥被打包。
+- 原因：它返回 `Promise<SdkPayments>`：会出现 `sdk.transaction is not a function`；在服务器上则为 `window is not defined`。
+
+**5. `initialize` 参数稳定，并复用同一个实例（V5，W）**
+- 查找位于 render 函数中、没有模块级缓存的 effect 中，或参数在每次调用时都会变化
+  （每次 checkout 的 `applicationSession`、`Date.now()`、随机值）的 `initialize`。
+- 以下情况判定 FAIL：每个页面生命周期内存在多组不同的参数，或每个交易调用一次 `initialize`。
+- 原因：相同参数返回同一个实例，并记录 `SdkPayments.initialize() was called again with the
+  same arguments. The existing instance was returned; the SDK was not re-initialized.`（无害）。不同的
+  参数会拆除旧实例，已挂载的表单随之消失。在旧实例上调用 `transaction()`、`transactionStatus()`、
+  `start()`、`submit()` 和 `secureFields()` 会抛出 `This SdkPayments instance is no longer active: a
+  later initialize() replaced it. Use the instance returned by the most recent initialize().` 被取代的实例上，
+  `antifraud()` 会静默地解析为 `{ status: 'error' }`，`isPaymentMethodAvailable()` 则解析为 `false`。
+
+### 交易配置与结果 {#transaction-config-and-result}
+
+**6. 交易配置有效（V6，B）**
+- 针对每个 `.transaction(` 调用。PASS：`checkoutSession` / `customerSession` 恰好提供一个；提供 `countryCode`；
+  `onStatus` 是函数；`createPayment` 如果存在，必须是函数。TypeScript 代码仓库还必须传入
+  `language` 和 `showStatusScreen`（类型定义要求必填，尽管文档称其为可选）。
+- 原因，原样抛出的错误：`` Provide either `checkoutSession` or `customerSession`, not both. ``、
+  `` A `checkoutSession` or `customerSession` is required. ``、`` `countryCode` is required. ``、
+  `` `createPayment` must be a function when provided. `` 如果没有 `onStatus`，控制台会警告
+  `` SdkPayments transaction() was created without an `onStatus` function. The payment result will not be
+  delivered to your integration. Pass `onStatus` in the transaction config to receive the result. ``
+- 未知键和仅限 v1 的键会直接透传，不会报错。大多数从不被读取，但有三个仍然起作用：`onLoading`
+  仍会被调用（检查 19）；`paymentMethodSelected` / `yunoPaymentMethodSelected` 会在每次列表
+  选择时触发，因此与 `onPaymentSelected` 并存时，每次选择都会调用商户两次；`yunoCreatePayment` 会被
+  合并到 `createPayment` 中。请标记每个不在 v2 类型中的键以及每个 v1 callback 名称。
+
+**7. `onStatus` 处理完整的状态契约（V7，B）**
+- 阅读处理程序。PASS：读取 `result.status`、`result.substatus`、`result.message`；处理
+  `INTERNAL_ERROR`（根据 `message.code` 分支；对于 SDK 错误，`substatus` 为 `null`）和 `USER_CANCEL`；
+  将 `message.code` 为 `FORM_INVALID` 或 `COLLECT_FAILED` 的 `INTERNAL_ERROR`，以及手动模式下
+  可重试的 `DECLINED` / `ERROR`，视为非最终结果。
+- 以下情况判定 FAIL：使用 v1 值（`'FAIL'`、`'REJECT'`、`'PROCESSING'`、`'READY'`）、两个位置参数、
+  针对 SDK 错误代码根据 `substatus` 分支、每次调用都重定向或拆除，或在客户端
+  收到 `SUCCEEDED` 时就将订单标记为已支付。
+- 原因：分支永远无法匹配、第一次拒绝就结束重试循环，或者订单在未支付的情况下被履约。
+  当 `showStatusScreen: true`（默认）时，`onStatus` 会在购物者关闭 SDK 结果页面时触发。
+
+**8. 模式与结账会话的 `workflow` 匹配（V8，B）**
+- 前端：是否存在 `createPayment`？backend：搜索 `checkout/sessions` 和 `workflow`。PASS：`createPayment`
+  搭配默认 workflow 的会话；使用 `workflow: "SDK_SEAMLESS"` 时没有 `createPayment`。
+- 原因：不匹配会以 `onStatus` `INTERNAL_ERROR` 结束；backend 会拒绝 SDK 创建支付的请求。
+
+**9. `createPayment` 遵循单参数 Promise 契约（V9，B）**
+- 搜索 `createPayment\s*[:=(]`。PASS：一个参数 `token`；将 `token.token` 和 `token.checkout_session`
+  发送到商户 backend；返回在每条路径上都会完成的 Promise；backend 失败时 reject。
+- 以下情况判定 FAIL：`(ott, info, cs)`；将参数当作令牌字符串使用；使用配置中的 `checkoutSession` 而不是
+  `token.checkout_session`；会 resolve 的 `catch {}`；永远不会完成的路径；调用 `continuePayment()`。
+- 原因：将对象作为令牌发送会导致 Create Payment 返回 4xx；可重试的拒绝之后会话会轮换，
+  因此配置中的会话已过时；不存在超时机制，因此挂起的 promise 会让表单永远处于加载中。
+  reject 会以 `INTERNAL_ERROR` 结束，`message.code` 为 `MERCHANT_CREATE_PAYMENT_FAILED`，表单仍保持挂载。
+- 请在运行时验证：模式只根据 `createPayment` 选择，因此只有 v1 名称
+  `yunoCreatePayment`（以 v1 三参数签名合并到状态中）的配置可能以托管模式而非手动模式运行。
+
+**10. `autoContinuePayment: false` 是有意为之（V10，W）**
+- 搜索 `autoContinuePayment`。PASS：不存在，或为 `false` 且状态由 webhook 负责，并为之后的任何
+  `start()` 使用新会话。
+- 原因：为 `false` 时，`createPayment` resolve 之后 SDK 不再查询状态、不运行 3DS，也不调用 `onStatus`；
+  复用该会话会抛出“already finished”错误（检查 18）。经典 PayPal 和 PayPal 注册
+  会忽略 `false`；`paypalBraintree` 会遵循它。
+
+### 挂载与支付 {#mounting-and-paying}
+
+**11. `elementSelector` 在调用时可解析（V11，B）**
+- 检查交易配置、每个视图的 `.mount({ elementSelector })` 以及
+  `transactionStatus` 中的 `elementSelector`。当 `start()` / `mount()` 运行时，该节点必须存在且已连接到文档。
+- 只有交易配置（`start()` 挂载的表单以及注册）接受字符串或
+  `HTMLElement`。视图挂载和 `transactionStatus` 只接受字符串。
+- 以下情况判定 FAIL：向视图挂载或 `transactionStatus` 传入 `HTMLElement`；节点尚未渲染、
+  属于条件渲染或已脱离文档；表单支付没有选择器。
+- 原因，原样错误：`elementSelector=[object HTMLDivElement] is not valid`（在列表挂载上传入元素）、
+  `elementSelector=undefined is not valid`（表单 `start()` 没有选择器）、`elementSelector "<sel>" was not
+  found in the document.`、`elementSelector is detached from the document.`、`Element <sel> doesn't exist in
+  the DOM`，同时 `onStatus` 收到 `INTERNAL_ERROR`，`message.code` 为 `ELEMENT_NOT_FOUND`。
+
+**12. `start()` 已 await 并有错误处理，且不代表支付完成（V12，B）**
+- 搜索 `\.start\(`。PASS：位于 try/catch 中或带 `.catch`；始终设置 `paymentMethod.type`；只在
+  `onStatus` 中读取结果。表单的 `start()` 在表单出现在页面上时 resolve，而不是在支付完成时。
+- 以下情况判定 FAIL：没有 catch；支付时调用 `.start()` 不带 `paymentMethod`；在 `await start()` 之后显示“成功” UI；
+  在同一个已挂载的表单上第二次调用 `start()`，而不是调用 `submit()`。
+- 原因，原样的拒绝信息：`` `paymentMethod.type` is required for a payment transaction. ``、
+  `` `start()` has already been called on this transaction. Call `submit()` to submit the form it mounted. ``、
+  `A payment is in progress on this transaction. Wait for it to settle before starting another payment
+  method.` 购物者付款之前就出现“已支付”页面，是商户可见的症状。
+
+**13. 商户自己的 Pay 按钮连接正确（V13，W）**
+- 检查 `showPayButton` 和点击处理程序。表单：`showPayButton:false`、`await start({ paymentMethod })`，
+  然后 `transaction.submit()`。列表：按钮使用已保存的 `onPaymentSelected` 值调用 `start({ paymentMethod: selected })`；
+  `selectionSource === 'auto'`（SDK 预选）不会启用该按钮。
+- 以下情况判定 FAIL：在 `start()` resolve 之前调用 `submit()`，或在列表、钱包或注册上调用；在 `auto` 时启用 Pay；
+  支付运行期间按钮未禁用；在 `onPaymentSelected` 旁保留了 v1 选择 callback。
+- 原因，原样错误：`` `submit()` needs a form mounted by `start({ paymentMethod })`. Call `start()` first and wait
+  for it to resolve. ``、`` `submit()` does not pay from the payment method list. Call `start({ paymentMethod })`
+  with the selected method. ``、`` `submit()` cannot pay a wallet. The shopper pays by tapping the wallet
+  button. ``、`` `submit()` found no form to submit: the form `start()` mounted is no longer on the page. Call
+  `start({ paymentMethod })` again. `` 在 `start()` 仍在挂载时调用 `submit()` 不会抛出：与无效表单一样，
+  它会传递一个非最终的 `INTERNAL_ERROR`，`message.code` 为 `FORM_INVALID`。
+
+**14. 视图的请求和挂载正确（V14，W）**
+- 搜索 `getPaymentMethodsViews` 和 `\.mount\(`。PASS：`types` 只取自 `paymentMethodList`、`applePay`、
+  `googlePay`、`samsungPay`、`paypal`、`paypalBraintree`、`revolutPay`；只会构建已请求的视图，因此未包含在
+  `types` 中却被使用的视图需要加保护（`?.` 或检查）；
+  每个 `mount` 都被 await 或带 `.catch`（类型为 `void`，实际返回 Promise）；钱包在点击时支付，无需 `start()`。
+- 以下情况判定 FAIL：使用 v1 名称（`GOOGLE_PAY`）、未加保护的 `views.x.mount`、没有 catch、在注册交易上使用视图。
+- 原因：`Cannot read properties of undefined (reading 'mount')`；未处理的拒绝 `There are not valid
+  payment methods`；抛出 `` `getPaymentMethodsViews` is not available for enrollment transactions. Use
+  `secureFields()` to collect card data. `` 钱包视图在 `transaction.unmount()` 之后仍保持挂载；不存在
+  单个视图的卸载方法。请在运行时验证：同一个交易中的列表加钱包。
+
+**15. Headless 数据使用 v2 信封结构，且不被记录到日志（V15，B）**
+- 搜索 `data:\s*\{\s*card`。PASS：camelCase 的 `data.card.{holderName, number, securityCode, expirationMonth,
+  expirationYear}`；每个交易只调用一次 `start()`；卡数据从不记录或存储。使用新 CVV 的已保存卡片
+  为 `vaultedToken` 加 `data.card.securityCode`。
+- 以下情况判定 FAIL：使用 snake_case（`holder_name`、`security_code`、`payment_method.card.detail`）、第二次 headless
+  `start()`（只能调用一次），或在内联列表表单已挂载时传入 `data`。
+- 原因：令牌化失败或字段为空；`` `start()` has already been called on this transaction. ``
+
+**16. Secure Fields 使用 v2 接口（V16，B）**
+- 搜索 `secureFields(`、`\.create\(`、`\.render\(`、`\.mount\(`、`generateToken`、`isFieldComplete`。
+- PASS：`const fields = await transaction.secureFields({ installmentEnable? })`；
+  `fields.create({ name, options }).mount('#sel')`；按每个字段的 `!error && isDirty` 控制 Pay；通过
+  `transaction.start({ paymentMethod: { type: 'CARD', data: { card: { holderName } } } })` 进行支付。
+- 以下情况判定 FAIL：`.render(`（v1）、`generateToken*` 或 `continuePayment`、以 `isFieldComplete` 作为控制条件、在
+  `data.card` 中传入 PCI 键。
+- 原因：`render is not a function`；抛出以 `Secure fields collect the card data inside the mounted
+  iframes` 开头、并以 `` remove <keys> from `paymentMethod.data.card`. Only non-PCI metadata (holderName,
+  type, installment, customer, vaultOnSuccess) may be passed here. `` 继续的错误；对于有效的短 PAN，Pay 按钮被禁用。
+
+**17. 注册流程正确（V17，B）**
+- 搜索 `customerSession`。PASS：与其一起时没有 `checkoutSession`、`createPayment`、`showPayButton` 或
+  `autoContinuePayment`；UI 使用不带参数的 `start()`，headless 使用 `start({ paymentMethod: { type, data
+  } })`；成功状态为 `ENROLLED`（UI）或 `CREATED`（headless 和 Secure Fields）。
+- 以下情况判定 FAIL：读取 `result.vaultedToken`（从不传递；请在服务器端获取）、`submit()` 或视图。
+- 原因：保存了 `undefined` 的存储令牌；抛出 `` `submit()` is not available for enrollment
+  transactions. `` 或 `` `paymentMethod.type` is required for a headless enrollment. ``
+
+### 重新渲染与 framework 生命周期 {#re-render-and-framework-lifecycle}
+
+**18. 一个实例，每次挂载一个交易，拆除时清理，兼容 StrictMode（V18，B）**
+
+没有任何 v2 文档涉及 framework；这些规则依据代码制定。相同的 `initialize` 参数返回同一个
+实例。对已挂载的表单第二次调用 `start()` 会有意抛出错误（曾有一个运行两次的 React effect 重复创建了
+支付）。新的 `Transaction` 会重置共享的实例状态，因此有两个活动交易时，最后挂载的生效。
+`unmount()` 是异步的，会为未完成的尝试传递 `USER_CANCEL`，并保留钱包。已结束的会话即为最终状态。
+
+- **所有 framework：** `initialize` 放在模块级 promise 之后（或始终使用相同参数）；每个已挂载的
+  checkout 一个 `transaction()`，在容器已存在的位置创建；每个页面一个活动的卡片界面；
+  新的结账会话意味着新的交易。以下情况判定 FAIL：在 render 主体中调用 `initialize` 或
+  `transaction()`，或同时挂载两个交易。
+- **React：** 交易保存在 `useRef` 中，并在拥有该容器的 `useEffect` 中创建；
+  每个交易只运行一次 `start()`（用 ref 保护）；清理函数调用 `await transaction.unmount()` 并
+  清空 ref；callback（`onStatus`、`createPayment`）通过 ref 读取最新的 props，这样重新渲染
+  不会重建交易。在 StrictMode 下，effect 会运行、清理，然后再次运行：只有当
+  第二次运行在清理之后构建了全新的交易，而不是在第一个交易上第二次调用 `start()` 时，才判定 PASS。
+  以下情况判定 FAIL：在没有清理的 effect 中调用 `start()`，或 effect 依赖项每次渲染都会变化。
+- **Next.js：** SDK 代码只在浏览器中运行：在 effect 中调用 `initialize` 的 `'use client'` 组件，
+  或通过 `dynamic(..., { ssr: false })` 加载的组件。以下情况判定 FAIL：在服务器
+  组件、`getServerSideProps`、路由处理程序或服务器渲染文件的模块顶层中使用 `SdkPayments`。
+- **Vue 和 Angular（指导建议）：** 在 `onMounted` / `ngAfterViewInit` 中创建交易，在
+  `onBeforeUnmount` / `ngOnDestroy` 中卸载，并将其排除在响应式状态之外（`shallowRef` 或普通变量）。
+- **SPA 拆除：** 离开 checkout 路由时调用 `await transaction.unmount()`；它传递的 `USER_CANCEL`
+  不会显示为错误，也不被视为放弃；钱包容器随路由一起移除。
+- 原因：表单重复或消失、重复的支付尝试、`` `start()` has already been called on this
+  transaction. ``、`The payment on this checkout session already finished. Create a new checkout session and
+  transaction to pay again.`，或每次路由切换都出现错误横幅。
+- 请在运行时验证：`transaction.unmount()` 在其 await 之后读取共享根节点，并且没有测试覆盖
+  StrictMode 重新挂载。将 StrictMode 相关发现报告为“未经真实重新挂载验证”。
+
+### 选项与边界情况 {#options-and-edges}
+
+**19. `showLoading` 是函数，且由商户负责加载指示器（V19，W）**
+- 搜索 `showLoading` 和 `onLoading`。PASS：`showLoading: (isLoading) => void`，用于显示和隐藏
+  商户自己的加载指示器；注册的处理程序会替换 SDK 遮罩层。
+- 以下情况判定 FAIL：`showLoading: true|false`；使用 `onLoading`（v1 名称，v2 仍会以 v1 的 `{ isLoading, type }`
+  payload 调用它，与 SDK 遮罩层同时出现）；或处理程序背后没有任何 UI。
+- 原因：`showLoading: true` 会在第一次加载状态变化时抛出 TypeError，错误中出现的是压缩后的变量名，而不是
+  `showLoading`。`showLoading: false` 被视为没有处理程序：SDK 遮罩层会静默地重新出现。
+
+**20. 状态页面选项使用 v2 名称（V20，W）**
+- 搜索 `showPaymentStatus|showStatusScreen|transactionStatus`。PASS：`showStatusScreen`；`transactionStatus`
+  接收 `elementSelector`（必填）。如果使用 `showPaymentStatus`（会被忽略，结果页面仍会显示），判定 FAIL。
+- 原因：结果 UI 重复，并且 `onStatus` 会延迟到购物者关闭 SDK 页面之后。
+
+**21. 卡片选项使用 v2 名称（V21，W）**
+- 搜索 `card:\s*\{`。PASS：`saveCardEnabled`、`styles`、`type`、`vaultOnSuccess`、`texts`、`documentEnable`、
+  `isCreditCardProcessingOnly`、`fonts`。如果使用 `cardSaveEnable` 或 `requiredFieldsOrderedEnabled`，判定 FAIL。
+- 原因：`cardSaveEnable` 会被静默忽略，保存卡片复选框随之消失。将
+  `externalButtons.applePay.topLevelDomain` 报告为已忽略（I）：v2 会自行检测 Apple Pay 域名。
+
+**22. Antifraud 读取结果联合类型（V22，W）**
+- 搜索 `\.antifraud\(`。PASS：在使用 `result.deviceFingerprints` 之前检查 `result.status === 'success'`。
+  如果没有检查，或依赖拒绝（它从不 reject），判定 FAIL。原因：会发送 `undefined` 的 fingerprint。
+
+**23. CSS 覆盖、白标、CSP 和主机假设（V23，W）**
+- 始终运行这一部分：在每个样式表和组件样式（`*.css`、`*.scss`、`*.less`，以及 `*.ts`、`*.tsx`、`*.vue`、`*.svelte`
+  中的样式块）中搜索 `yuno-` 和 `Yuno-`。然后在存在时检查 `apiUrl`、`assetUrl`、
+  CSP 标头和代理规则。
+- SDK 表单的类名在 v1.11 和 v2 上都是 `sdk-payments-*`；v1.11 上残留的少数 `yuno-*` 字符串是 id、事件名称、分块名称以及 `Yuno-Inter` 字体后备（重命名映射将它们列为未更改），而不是元素类名。v2 本身会渲染
+  `yuno-container-spinner-content` 和 `yuno-container-spinner-ring`（每次挂载时的加载动画），以及
+  `<style id="yuno-container-spinner-style">` 和 `data-yuno-placeholder`。针对这些名称的选择器是合理的。
+- PASS：覆盖样式指向 `sdk-payments-*` 或这两个加载动画类；代理转发
+  `/sdk-static-bundles-ms/*`；`apiUrl` 和 `assetUrl` 一起设置；v2 主机位于 CSP `script-src` 中；在
+  白标页面上，`HTMLElement` 选择器有自己的 `id`（加载动画的名称始终保留在 DOM 中）。
+- 以下情况判定 FAIL：任何其他 `yuno-` / `Yuno-` 选择器（它不会匹配 SDK 渲染的任何内容）、缺少 CSP 主机，或
+  白标页面上没有 id 的元素。
+- 原因：覆盖样式不再生效、脚本被拦截，或 SDK 将 `yuno-view-<random>` 指定为 id。
+  请在运行时验证：只有三个类名与 v1 做过比较，因此请逐一目视检查每个覆盖样式。
+
+### 服务器端 {#server-side}
+
+**24. 履约在服务器上确认，且 TypeScript 类型为 v2（V24，B）**
+- 找到驱动履约的 webhook 处理程序或 `GET /v1/payments/...` 检查，以及任何针对
+  `window.SdkPayments` 的 `.d.ts`。PASS：根据 webhook 或 `GET payment` 履约；从 v2
+  API 报告复制的本地 `.d.ts`。
+- 以下情况判定 FAIL：根据 `onStatus` 履约（订单在没有支付的情况下被标记为已支付），或对 v2 调用使用
+  `@yuno-payments/sdk-web-types`（v1 结构，没有 `transaction`：编译错误或静默的 `any`；仅这一部分为（W））。
+
+## 报告格式 {#report-format}
+
+```
+CHECK  1  Script v2                   PASS  public/index.html:14 https://sdk-web.y.uno/v2/main.js
+CHECK  8  Mode vs workflow            FAIL  api/session.ts:31 no workflow, front end has no createPayment
+                                            (managed on SDK_CHECKOUT -> INTERNAL_ERROR)
+SDK: v2 (script tag, /v2/main.js). Framework: Next.js 14, React StrictMode on.
+```
+
+最后按影响程度列出失败项，依次为（B）、（W）、（I），每项附一行修复说明。
+
+## 需要采集的诊断信息 {#diagnostics-to-capture}
+
+1. 实际提供的脚本 URL、`typeof sdk.transaction`、结账会话 ID、其 `workflow`、UTC 时间。
+2. 收到的每个 `onStatus` payload（`status`、`substatus`、`message.code`、`message.reason`）。
+3. SDK 的控制台警告和错误，原样引用（initialize、实例被取代、缺少 onStatus）。
+4. Create Payment 请求和响应（不含卡数据）、framework、StrictMode、路由切换或重新渲染。
+
+来源：Web SDK 2.2.0 版本及 v2 源代码、v2 API 报告以及公开的 Yuno 文档
+（“SDK”标签页及其更新日志）；2026-10-29 的 CDN 探测。滚动入口 `https://sdk-web.y.uno/v2/main.js` 于 2026-11-26 检查。调研日期 2026-10-29。
