@@ -1,0 +1,786 @@
+---
+title: Web 参考
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "查阅所有 Web SDK 参数、SRI 集成、支付重试和注册选项"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+所有 Web SDK 流程的参数、自定义项和高级功能。入门信息请参阅[快速入门指南](/zh-hans/docs/sdks/overview/quickstart)和[选择适合您的集成方式](/zh-hans/docs/sdks/overview/choose-integration)。
+
+## TypeScript 支持 {#typescript-support}
+
+TypeScript：Yuno 为所有可用方法提供了 [TypeScript 库](https://www.npmjs.com/package/@yuno-payments/sdk-web-types)。
+
+## 子资源完整性（SRI） {#subresource-integrity-sri}
+
+这项浏览器安全功能可确保加载的脚本未被篡改。您在脚本 URL 旁提供一个加密哈希。浏览器在执行代码之前，会验证下载的字节是否与声明的哈希匹配。
+
+* **完整性**：确保在浏览器中运行的正是构建并发布的那份代码。
+* **不可变性**：与完整语义化版本 URL 搭配使用时，可确保集成稳定且可复现。
+* **纵深防御**：降低供应链或传输层遭到入侵带来的风险。
+
+### URL 格式 {#url-formats}
+
+实现 SRI 时，请使用完整语义化版本的 URL 格式，以确保集成不可变且可发现篡改。
+
+* **带 SRI 的完整（不可变）URL**：完整语义化版本路径，与 SRI 哈希一起用于锁定且可发现篡改的集成。
+* **部分（可变）URL**：包含主版本号和次版本号的版本（例如 v1.9）。此版本会接收补丁改进。如果您希望避免在代码库中进行更新，这种方式很有用。
+
+### 如何使用 SRI 集成 SDK {#how-to-integrate-the-sdk-with-sri}
+
+将 `src` 和 `integrity` 替换为您目标的环境/版本。`crossorigin="anonymous"` 让浏览器能够为跨源脚本验证 SRI。
+
+哈希可在 [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) 的 `latest.integrity` 中或 `history` 数组中找到。
+
+```html
+<script
+  src="https://sandbox.y.uno/sdk-static-bundles-ms/sdk-web/v1.9.4/main.js"
+  integrity="sha384-<paste-hash-here>"
+  crossorigin="anonymous"></script>
+```
+
+上面的示例以 sandbox 为目标。在生产环境中，请使用 [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) 中与哈希一同发布的 `url`：每个条目都将一个完整版本的 `url` 与其匹配的 `integrity` 配对，例如 `https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.10.6/main.js`。
+
+<Note>
+SRI 仅适用于这些完整版本 URL。`https://sdk-web.y.uno/v1.10/main.js` 等全局路径会在每次补丁发布时重新发布，因此任何哈希对它们都不会保持有效，也不会为其发布哈希。
+</Note>
+
+### 使用 NPM 包 {#using-npm-package}
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web'
+
+const yuno = await loadScript({
+  sri: true
+})
+```
+
+### 验证说明 {#validation-notes}
+
+* 打开 DevTools 的 Network 标签页，确认 main.js 从完整版本路径返回 `200`。
+* 如果静态资源从不同的源提供，请确认响应标头允许跨源获取（已设置 `crossorigin="anonymous"`）。
+* 确保 integrity 属性与生成的哈希完全匹配，包括 sha384- 前缀。
+* 对 main.js 的任何更改都会改变哈希。更换版本时，请务必重新生成或获取新的 sha384 值，并更新 integrity 属性。
+
+### SRI 故障排除 {#sri-troubleshooting}
+
+* 哈希不匹配会导致脚本因完整性错误而无法执行（例如，您更新了文件但没有更新哈希）。解决方法：重新构建，从 [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) 获取新的 sha384，并更新 integrity。
+
+* 当缺少 crossorigin 属性或 CORS 限制较严时，浏览器会在跨源请求上阻止 SRI。解决方法：添加 `crossorigin="anonymous"`，并配置静态托管以允许对 JS 资源进行跨源获取。
+
+## 预加载 SDK 脚本 {#preload-the-sdk-script}
+
+使用 NPM 包时，浏览器只有在您的应用调用 `loadScript()` 时才开始下载 `main.js`。在单页应用中，这个调用通常在导航后数秒才运行，即在您自己的 bundle 下载并执行之后。在较慢的移动网络连接下，这段延迟加上下载本身，可能会让 SDK 运行前多出好几秒。
+
+在 HTML 的 `<head>` 中告知浏览器该脚本和 Yuno 主机，这样在页面仍在解析时就会开始下载并建立连接。
+
+### 推荐设置 {#recommended-setup}
+
+将这些标签作为 `<head>` 中的第一批元素添加，放在您的应用 bundle 之前。此示例适用于美国区域的生产账户，使用 `@yuno-payments/sdk-web` 9.x：
+
+```html
+<head>
+  <link rel="preload" as="script" href="https://sdk-web.y.uno/v1.11/main.js">
+  <link rel="preconnect" href="https://api.y.uno" crossorigin>
+  <link rel="preconnect" href="https://sdk-web-card.prod.y.uno">
+  <link rel="dns-prefetch" href="https://sdk.prod.y.uno">
+  <link rel="dns-prefetch" href="https://icons.prod.y.uno">
+</head>
+```
+
+`loadScript()` 调用保持不变：
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript();
+```
+
+`loadScript()` 仍会注入 `<script>` 标签。由于该文件已在浏览器的预加载缓存中，浏览器会使用该副本，而不会再次下载。
+
+### 让预加载 URL 与您的 `loadScript` 选项匹配 {#match-the-preload-url-to-your-loadscript-options}
+
+只有当预加载的 `href` 与 `loadScript()` 请求的 URL 完全一致时，预加载才有帮助。该 URL 取决于您传入的选项。对于 `@yuno-payments/sdk-web` 9.x（SDK `v1.11`）：
+
+| `loadScript(...)` | 预加载 `href` | Preconnect 主机 |
+| :--- | :--- | :--- |
+| `loadScript()` | `https://sdk-web.y.uno/v1.11/main.js` | `https://api.y.uno` 和 `https://sdk-web-card.prod.y.uno` |
+| `loadScript({ env: 'sandbox' })` | `https://sdk-web.sandbox.y.uno/v1.11/main.js` | `https://api-sandbox.y.uno` 和 `https://sdk-web-card.sandbox.y.uno` |
+| `loadScript({ sri: true })` | `https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js`，并带上包所使用的 `integrity` 值和 `crossorigin="anonymous"` | 与 `loadScript()` 相同 |
+| `loadScript({ sri: true, env: 'sandbox' })` | `https://sandbox.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js`，并带上包所使用的 sandbox `integrity` 值和 `crossorigin="anonymous"` | 与 `loadScript({ env: 'sandbox' })` 相同 |
+
+API 主机取决于您的公共 API 密钥所对应的环境和区域，因此它与您的 backend 调用的主机相同。卡片表单主机取决于加载 `main.js` 的主机。
+
+使用 `sri: true` 时，预加载标签如下所示：
+
+```html
+<link
+  rel="preload"
+  as="script"
+  href="https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v1.11.1/main.js"
+  integrity="sha384-<same-hash-the-package-uses>"
+  crossorigin="anonymous">
+```
+
+<Note>
+使用 `sri: true` 时，包会固定特定的 SDK 版本及其哈希。请在预加载中使用该版本，而不是 [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) 中的 `latest` 条目，后者通常比您的包加载的版本更新。
+</Note>
+
+要查找您的应用请求的确切 URL 和哈希，请打开 DevTools，进入 **Elements**，并检查 `loadScript()` 添加的 `<script id="sdk-payments-script">` 标签。复制其 `src`，以及存在时的 `integrity`。
+
+规则：
+
+* **在 API preconnect 上保留 `crossorigin`。** SDK 在初始化时会打开相同的 preconnect。缺少该属性时，浏览器打开的连接无法被其发往 API 的 CORS 请求复用。
+* **使用 `sri: true` 时，为预加载添加 `crossorigin="anonymous"`。** 注入的脚本使用该模式。如果预加载和脚本使用不同的模式，浏览器会下载该文件两次。
+* **不匹配不会造成任何破坏。** 如果 URL 或模式不匹配，浏览器会下载 `main.js` 两次，并且 DevTools 会记录一条警告，提示预加载的资源未被使用。您只是失去了提速效果，不会有其他影响。
+
+### 保持预加载 URL 为最新 {#keep-the-preload-url-up-to-date}
+
+预加载 URL 写在您的 HTML 中，因此升级包时它不会改变。请自行更新：
+
+* **不使用 SRI 时**，URL 只包含 SDK 的主版本号和次版本号（`v1.11`）。补丁发布无需更改。当某个包版本改为加载新的 SDK 次版本时请更新它（例如 7.x 加载 `v1.9`，8.x 加载 `v1.10`，9.x 加载 `v1.11`）；您所安装版本的 README 会说明它加载哪个版本。
+* **使用 SRI 时**，URL 和哈希会固定完整的 SDK 版本（例如 `v1.11.1`）。每次包升级改变该版本时，请同时更新两者。
+
+<Note>
+升级 `@yuno-payments/sdk-web` 时，请将预加载的 `href`（使用 SRI 时还有 `integrity`）更新为新版本加载的 URL。该包的 [npm 上的 README](https://www.npmjs.com/package/@yuno-payments/sdk-web) 说明了它加载的 SDK 版本。哈希请使用 [versions-sri.json](https://sdk-web.y.uno/versions-sri.json) 的 `history` 列表中该版本的条目（sandbox：[sdk-web.sandbox.y.uno/versions-sri.json](https://sdk-web.sandbox.y.uno/versions-sri.json)），或者从 DevTools 中的 `<script id="sdk-payments-script">` 标签复制这两个值。
+</Note>
+
+### 检查是否生效 {#check-that-it-works}
+
+打开 DevTools，进入 **Network** 面板，然后重新加载页面。`main.js` 应只出现一次，其 **Initiator** 为您 HTML 中的预加载标签，开始时间接近页面加载的开始时间。如果 `main.js` 出现两次，或 **Console** 显示预加载的资源未被使用，说明预加载的 `href` 或 `crossorigin` 模式与 `loadScript()` 请求的不一致。
+
+<Warning>
+请勿用您自己的 `<script id="sdk-payments-script">` 标签替代预加载。那样 `loadScript()` 会跳过自身的注入，但它只检查 `id` 而从不检查 URL，因此在您升级包之后，过时的 SDK 版本会继续运行。如果该脚本加载失败，`loadScript()` 也永远不会 resolve 或 reject。
+</Warning>
+
+## 关键参数（创建结账会话） {#key-parameters-checkout-session-creation}
+
+在您的 backend 上创建结账会话时，以下参数在各 Web SDK 中较为常用：
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数            | 必填 | 描述                                                                                                                                                                                                                                                                                                        |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `amount`             | 是      | 主要交易金额对象，包含 `currency`（ISO 4217 代码）和 `value`（以该币种表示的数值金额）。                                                                                                                                                                                         |
+| `alternative_amount` | 否       | 交易金额的另一种币种表示，结构与 `amount` 相同（`currency` 和 `value`）。适用于多币种场景。例如，您可以用客户偏好的币种（例如 USD）向其展示价格，同时以本地币种（例如 COP）处理支付。 |
+
+</div>
+
+## 支付和 checkout 参数（完整参考） {#payment-and-checkout-parameters-full-reference}
+
+`await yuno.startCheckout()`、`await yuno.mountCheckout()` 及相关支付流程的参数。[支付流程（Web）](/docs/sdks/full-checkout/web-payments)中使用的所有参数都在此处详细列出。
+
+### 核心参数 {#core-parameters}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数           | 类型    | 必填 | 描述                                                                                                                                                                                                                                                        |
+| ------------------- | ------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `checkoutSession`   | string  | 是      | 从您的 backend 返回的结账会话 ID（Create checkout session API）。所有支付流程都必须提供。                                                                                                                                                      |
+| `elementSelector`   | string  | 否*      | SDK 挂载位置元素的 CSS 选择器（例如 `#root`）。单独使用时已弃用；建议使用 `renderMode.elementSelector` 对象来分别控制 APM 区域和操作区域。*当 `renderMode.type` 为 `'element'` 且使用对象形式时必填。 |
+| `countryCode`       | string  | 是      | 支付所在国家/地区的 ISO 代码（例如 `FR`、`US`）。决定可用的支付方式和合规要求。                                                                                                                                                    |
+| `language`          | string  | 否       | UI 的语言代码（例如 `fr-FR`、`en-US`）。可用时默认使用浏览器语言。请参阅[支持的语言](/zh-hans/docs/sdks/resources/languages-supported)。                                                                                                                     |
+| `showLoading`       | boolean | 否       | 为 `true` 时，显示 SDK 加载动画。默认值为 `true`。在调用 `hideLoader()` 或 `await yuno.continuePayment()` 之前保持可见。                                                                                                                                 |
+| `showPaymentStatus` | boolean | 否       | 为 `true` 时，在流程完成后显示支付结果页面。可选。                                                                                                                                                                                   |
+| `issuersFormEnable` | boolean | 否       | 为 `true` 时，显示发卡机构（银行）列表表单。默认值为 `true`。可选。                                                                                                                                                                                |
+| `savePaymentMethodEnabled` | boolean | 否 | 为 `true` 时，若会话中有客户，则在支持保存的直接借记支付方式（该方式的必填字段包含 `save_on_success`）上显示“保存支付方式以供将来支付使用”复选框。默认值为 `false`。购物者勾选该复选框时，一次性令牌会携带 `vault_on_success: true`；未勾选时则省略该键。不适用于银行卡；银行卡仍使用其自身的 `card.cardSaveEnable`。请参阅[直接借记同意](#direct-debit-consent)和[注册支付方式](#enrolling-payment-methods)。*自 Web SDK v1.10.12 起可用* |
+
+</div>
+
+### Callback {#callbacks}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数                         | 类型     | 必填 | 描述                                                                                                                                                                                               |
+| --------------------------------- | -------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `createPayment(oneTimeToken, tokenWithInformation)` | function | 是      | 用户完成卡片/APM 步骤时调用的 callback。接收一次性令牌和可选的 `tokenWithInformation` payload（与 [SDK checkout 令牌响应](/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)一致）；将令牌发送到您的 backend，通过 API 创建支付；然后调用 `await yuno.continuePayment()` 以继续流程。当存在有效的促销报价时，`tokenWithInformation` 还会携带 `quote`（请参阅[促销](#promotions)）。 |
+| `paymentResult(status, subStatus)` | function | 否  | 支付流程结束时调用的 callback。接收[支付状态](/reference/payments/status-and-response-codes/payment)（例如 `SUCCEEDED`、`DECLINED`、`PENDING`、`REJECTED`、`CANCELED`、`ERROR`）以及用于进一步说明的可选 `subStatus`。可用于 UI 更新或分析。请参阅[购物者取消的步骤](#shopper-cancelled-steps)。  |
+| `error(message, data)`        | function | 否       | 流程中发生错误时调用的 callback。接收一条错误消息和用于调试的可选数据对象。                                                                                  |
+| `onLoading`                       | function | 否       | 加载状态变化时调用的 callback（例如 SDK 获取配置、处理支付、支付重试克隆会话时）。可用于显示或隐藏您自己的加载指示器。                                                                          |
+| `onChange`                        | function | 否       | 表单完整性变化时调用的 callback。接收 `{ form: { isValid } }`。与 `showPayButton: false` 搭配使用，以控制您自己的支付按钮。涵盖所有必填字段，包括安全 iframe 卡片字段。> **自 Web SDK v1.10.11 起可用** |
+| `onPromotionQuoteUpdated(offer)`  | function | 否       | 调用时传入适用于购物者所选支付方式的促销；没有促销时传入 `null`（没有适用的促销，或 SDK 正在重新请求）。可用它显示折扣价，并将 `null` 视为常规价格。请参阅[促销](#promotions)。 |
+
+</div>
+
+<Note>
+**Callback 命名。** 这些 callback 在 Web SDK **v1.9.0** 中被重命名为白标中立的名称（请参阅[版本说明](/changelog/web)）。之前带 `yuno` 前缀的名称（`yunoCreatePayment`、`yunoPaymentMethodSelected`、`yunoPaymentResult`、`yunoError` 和 `yunoEnrollmentStatus`）仍可作为别名使用，因此现有集成无需更改。它们已被弃用，并将在未来的主版本中移除。在早于 v1.9.0 的 SDK 版本中，请使用带 `yuno` 前缀的名称。
+</Note>
+
+### 促销 {#promotions}
+
+当您的组织启用了[促销](/zh-hans/docs/payment-features/promotions)时，SDK 会在购物者填写支付信息期间向 Yuno 请求促销报价，向购物者展示有可用的折扣，并将促销交给您的页面。SDK 不会更改价格：由您的页面显示价格，由您的服务器在支付中发送报价。完整流程请参阅[促销指南](/zh-hans/docs/payment-features/promotions)。
+
+* **适用范围。** 完整 checkout（`mountCheckout`）和 Lite checkout（`mountCheckoutLite`），仅限银行卡：购物者输入的卡片以及购物者已保存的卡片。Seamless 不请求报价，也不应用促销。钱包和外部按钮（`mountExternalButtons`）在此版本中不会获得报价。
+* **请求时机。** SDK 一旦根据购物者输入的前几位数字识别出卡片就会请求，确定卡片类型后会再次请求。每张已保存的卡片使用其自身的令牌请求一次，最多 5 张已保存的卡片。请求会携带您的公钥、结账会话和您传入的 `countryCode`，不携带金额，因此 `countryCode` 必须与会话的国家/地区一致。
+* **购物者看到的内容。** 只有标签，从不显示价格：卡片表单中的提示（“Your card has a 10% discount available.”）或所适用的支付方式或已保存卡片上的标记（“10% off”）。标签的位置由 Yuno 决定，无需任何配置。
+* **没有适用促销时。** SDK 不显示标签，您的页面保持常规价格：没有促销（`204`，也包括 Yuno 暂时停用促销功能，以及会使扣款金额为零的促销）、出现错误、响应时间超过 600 ms，或报价到达时已过期。报价永远不会阻塞 checkout。
+* **货币转换。** 带有 Yuno 促销的支付不能同时进行货币转换：Yuno 会以 `422 PROMOTION_CONTEXT_MISMATCH` 拒绝该支付，因为促销是以支付自身的币种定价的。请勿在同一笔支付中同时使用两者。
+
+`onPromotionQuoteUpdated(offer)` 接收适用于购物者所选支付方式的促销（对于已保存的卡片，则为适用于该卡片的促销）。只要购物者当前的选择没有适用的促销，它就会收到 `null`：没有适用的促销、购物者更改了卡号或支付方式、报价过期或 checkout 已卸载。当 SDK 重新请求时（卡号的更多位数、卡片类型、即将过期的报价），如有适用的促销会随后传入，因此 `null` 可能紧接在其之前到达：请根据最近一次调用更新价格，不要在每次 callback 时都为变化添加动画。
+
+```javascript
+yuno.startCheckout({
+  checkoutSession,
+  countryCode: "AR",
+  onPromotionQuoteUpdated(offer) {
+    if (offer?.computed) {
+      showPrice(offer.computed.total, offer.computed.original, offer.name);
+    } else {
+      showRegularPrice();
+    }
+  },
+  async createPayment(oneTimeToken, tokenWithInformation) {
+    // Send tokenWithInformation.quote (when present) to your server with the token
+  },
+});
+```
+
+您的 callback 接收的促销：
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `quoteId` | string | 已签名的报价 ID。 |
+| `promotionId` | string | 促销的 ID。 |
+| `name` | string | 促销的名称。 |
+| `discount` | object | `{ type, value }`，与[创建促销报价](/reference/promotions/create-promotion-quote)中相同。可能不存在。 |
+| `paymentMethodTypes` | array | 其适用的支付方式，例如 `["CARD"]`。 |
+| `expiresAt` | string | ISO 8601 UTC 时间点，为报价签发后 30 分钟。 |
+| `computed` | object 或 `null` | 金额：`original`（折扣前）、`discount` 和 `total`（购物者支付的金额），每项均为 `{ currency, value }`。总额永远不会为零：会使其为零的促销不适用。 |
+
+**在支付中发送报价。** 当令牌对应的支付方式存在有效报价时（对于银行卡，为 BIN 与该卡匹配的报价；对于已保存的卡片，为该卡片的报价），`tokenWithInformation.quote` 会包含可直接发送的折扣明细：`{ "type": "YUNO_PROMOTION", "quote_id": "…" }`。否则它不存在，您按常规价格创建支付。请从您的服务器使用原始 `amount` 和 `additional_data.order.discounts: [tokenWithInformation.quote]` 创建支付。报价不会随令牌一起传递：没有该明细时，支付将按全额扣款。
+
+**当 Yuno 拒绝报价时。** 携带过期报价的支付会被以 `422 PROMOTION_QUOTE_EXPIRED` 拒绝；Yuno 无法及时验证的报价，或在 Yuno 暂时停用促销功能后发送的报价，会被以 `422 PROMOTION_ENGINE_UNAVAILABLE` 拒绝。当您的服务器收到拒绝时，SDK 已经关闭了 checkout（它在把令牌交给您后立即关闭），因此无法自行请求新的报价。您可以重新挂载 checkout（购物者重新输入卡片时 SDK 会再次请求报价，如果仍有适用的促销，新的促销会通过 `onPromotionQuoteUpdated` 传入），或者不带促销明细并使用新的 `X-Idempotency-Key` 按常规价格重新创建支付。
+
+### 购物者取消的步骤 {#shopper-cancelled-steps}
+
+有些步骤会在购物者可以关闭的模态框中渲染：3DS 挑战（通过 **X** 关闭或按浏览器的返回按钮），以及凭单或支付码等支付说明页面。发生这种情况时，SDK 会报告：
+
+```javascript
+paymentResult('PENDING', 'CANCELLED_BY_USER')
+```
+
+这些步骤不会发出 `error`。关闭模态框会关闭 SDK UI，但**不会**取消支付。支付仍在进行中，由服务提供商和 Yuno 的 backend 处理。Yuno 的 backend 仍是最终状态的可信来源。尤其是 3DS 挑战在发卡机构自己的 iframe 中运行，因此在购物者关闭模态框的那一刻，SDK 无法确定身份验证是否已经完成。在此时报告终态取消，可能与之后状态变为已批准的支付相矛盾。
+
+<Note>
+`CANCELLED_BY_USER` 由 SDK 生成，用于描述购物者的操作。它**不是**支付子状态，也不会出现在[支付状态参考](/reference/payments/status-and-response-codes/payment)中。
+</Note>
+
+根据 `subStatus` 进行分支处理以检测这种情况：
+
+```javascript
+paymentResult(status, subStatus) {
+  if (subStatus === 'CANCELLED_BY_USER') {
+    // The shopper dismissed the step. The payment is still being resolved.
+    // Wait for the webhook or query the payment before showing a final outcome.
+    return;
+  }
+  // ...handle the final status
+}
+```
+
+### 卡片表单选项（`card`） {#card-form-options-card}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数                         | 类型     | 必填 | 描述                                                                                                                                                                                                 |
+| --------------------------------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `card.styles`                     | string   | 否       | 注入 iframe 以设置卡片表单样式的自定义 CSS 字符串。可用于匹配您的品牌。                                                                                                                 |
+| `card.fonts`                      | array    | 否       | 在卡片表单 iframe 内加载的字体：`[{ familyName, files: [{ weight, url }] }]`。只负责加载文件；请在 `card.styles` 的 `font-family` 中引用 `familyName`。字体主机必须允许跨源请求。请参阅 [Web 样式](/zh-hans/docs/sdks/customization/web/styling#custom-fonts)。 |
+| `card.cardSaveEnable`             | boolean  | 否       | 为 `true` 时，显示一个复选框，用于保存或注册卡片以供将来使用。默认值为 `false`。需要 backend 支持存储。                                                                            |
+| `card.texts`                      | object   | 否       | 卡片表单按钮和标签的自定义文本。键取决于 SDK 版本（例如占位符、按钮标签）。                                                                                                |
+| `card.onChange`                   | function | 否       | 卡片表单状态变化时的 callback（加载中、已完成、已选择卡组织、已重置）。接收 `{ error, data }`；`data` 可包含 IIN/BIN 和分期选项。可使用 BIN 进行实时税费计算。 |
+| `card.isCreditCardProcessingOnly` | boolean  | 否       | 为 `true` 时，强制卡片交易仅按信用卡处理。适用于卡片可同时作为信用卡和借记卡的情况。                                                                                    |
+
+</div>
+
+### 渲染模式 {#render-mode}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数                    | 类型   | 必填 | 描述                                                                                                                                                                           |
+| ---------------------------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `renderMode`                 | object | 否       | 控制支付表单的显示方式。省略则使用默认值。                                                                                                                       |
+| `renderMode.type`            | string | 否       | `'modal'`（默认）或 `'element'`。Modal 在覆盖层中显示表单；element 嵌入到指定的 DOM 元素中。                                                                         |
+| `renderMode.elementSelector` | object | 否*      | 当 `type` 为 `'element'` 时必填。请提供 `apmForm`（渲染 APM UI 的选择器）和 `actionForm`（用于打开服务提供商特定步骤的按钮/区域的选择器，例如 PIX 二维码）。 |
+
+</div>
+
+### 自定义文本 {#custom-texts}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数 | 类型   | 必填 | 描述                                                                                                                                                         |
+| --------- | ------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `texts`   | object | 否       | 支付表单按钮和标签的自定义文本（例如 `customerForm.submitButton`、`paymentOtp.sendOtpButton`）。可用于匹配您应用的语言或品牌。 |
+
+</div>
+
+### 快捷按钮样式（`externalButtons`） {#express-button-styling-externalbuttons}
+
+`startCheckout` 和 `startSeamlessCheckout` 中的 `externalButtons` 属性 *（SDK 1.6+）* 允许商户自定义 Google Pay、Apple Pay 和 PayPal 快捷按钮的外观。所有属性都是可选的；未提供时使用合理的默认值。`mountEnrollmentLite` *（SDK 1.10.13+）* 也接受该属性，用于 PayPal 注册按钮，它有自己的默认值，请参阅[使用 element 渲染模式进行 PayPal 注册](/zh-hans/docs/sdks/lite-web/enrollment#paypal-enrollment-with-element-render-mode)。
+
+```js
+await yuno.startCheckout({
+  // ... other config
+  externalButtons: {
+    googlePay: { /* Google Pay options */ },
+    applePay: { /* Apple Pay options */ },
+    paypal: { /* PayPal options */ },
+  },
+})
+```
+
+<Note>
+`externalButtons` 配置适用于所有渲染快捷按钮的流程（包括 `mountCheckout`、`mountExternalButtons` 和 `mountSeamlessExternalButtons`），前提是先使用该配置调用了 `startCheckout` 或 `startSeamlessCheckout`。对于注册流程，请将其直接传给 `mountEnrollmentLite`。
+</Note>
+
+#### Google Pay {#google-pay}
+
+```js
+externalButtons: {
+  googlePay: {
+    buttonColor: 'default',
+    buttonType: 'pay',
+    buttonRadius: 30,
+    buttonLocale: 'en',
+    buttonSizeMode: 'fill',
+    buttonWidth: 240,
+    buttonHeight: 48,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| 属性         | 类型                                                                                                   | 默认值          | 描述                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------ | ---------------- | ------------------------------------------------------------------ |
+| `buttonColor`    | `'default'` \| `'black'` \| `'white'`                                                                 | 由 Google 决定   | 按钮背景颜色                                            |
+| `buttonType`     | `'book'` \| `'buy'` \| `'checkout'` \| `'donate'` \| `'order'` \| `'pay'` \| `'plain'` \| `'subscribe'` | `'pay'`         | 按钮标签文本                                                  |
+| `buttonRadius`   | `number`                                                                                               | `30`             | 圆角半径，单位为 px                                                |
+| `buttonLocale`   | `string`                                                                                               | SDK 语言     | ISO 639-1 alpha-2 小写（例如 `'en'`、`'es'`、`'pt'`）         |
+| `buttonSizeMode` | `'fill'` \| `'static'`                                                                                 | `'fill'`         | 按钮是填满其容器还是使用固定尺寸        |
+| `buttonWidth`    | `number`                                                                                               | `100%`           | 包裹容器宽度，单位为 px                                                |
+| `buttonHeight`   | `number`                                                                                               | `40`             | 包裹容器高度，单位为 px                                               |
+
+</div>
+
+#### Apple Pay {#apple-pay}
+
+```js
+externalButtons: {
+  applePay: {
+    buttonType: 'buy',
+    buttonStyle: 'black',
+    locale: 'en',
+    buttonWidth: 200,
+    buttonHeight: 48,
+    buttonBorderRadius: 4,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| 属性             | 类型                                                                                                                                                                                          | 默认值      | 描述                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------- |
+| `buttonType`         | `'plain'` \| `'add-money'` \| `'book'` \| `'buy'` \| `'check-out'` \| `'contribute'` \| `'donate'` \| `'order'` \| `'pay'` \| `'reload'` \| `'rent'` \| `'set-up'` \| `'subscribe'` \| `'support'` \| `'tip'` \| `'top-up'` | `'plain'` | 按钮标签文本 |
+| `buttonStyle`        | `'black'` \| `'white'` \| `'white-outline'`                                                                                                                                                  | `'black'`    | 按钮背景样式                                    |
+| `locale`             | `string`                                                                                                                                                                                      | SDK 语言 | ISO 639-1 alpha-2 小写（例如 `'en'`、`'es'`、`'pt'`） |
+| `buttonWidth`        | `number`                                                                                                                                                                                      | `100%`       | 包裹容器宽度，单位为 px                                        |
+| `buttonHeight`       | `number`                                                                                                                                                                                      | `40`         | 包裹容器高度，单位为 px                                       |
+| `buttonBorderRadius` | `number`                                                                                                                                                                                      | `30`         | 圆角半径，单位为 px                                        |
+| `topLevelDomain`     | `string` \| `boolean`                                                                                                                                                                         | 自动检测 | *（Web SDK 1.11.31+）* 在跨源 iframe 中，替换为 Apple Pay 会话验证检测到的父页面域名。设置为 `false` 可关闭检测。在 iframe 之外无效。 |
+
+</div>
+
+#### PayPal {#paypal}
+
+```js
+externalButtons: {
+  paypal: {
+    color: 'gold',
+    shape: 'rect',
+    label: 'paypal',
+    layout: 'vertical',
+    height: 45,
+    width: 200,
+    borderRadius: 4,
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| 属性       | 类型                                                                         | 默认值                      | 描述                                   |
+| -------------- | ---------------------------------------------------------------------------- | ---------------------------- | --------------------------------------------- |
+| `color`        | `'gold'` \| `'blue'` \| `'silver'` \| `'white'` \| `'black'`               | 由 PayPal 决定               | 按钮背景颜色                       |
+| `shape`        | `'rect'` \| `'pill'` \| `'sharp'`                                           | `'pill'`                     | 按钮形状                                  |
+| `label`        | `'paypal'` \| `'checkout'` \| `'buynow'` \| `'pay'` \| `'installment'`     | 由 PayPal 决定               | 按钮标签文本                             |
+| `layout`       | `'vertical'` \| `'horizontal'`                                              | 由 PayPal 决定               | 按钮布局方向                       |
+| `height`       | `number`                                                                     | `40`                         | 按钮高度，单位为 px（有效范围：25 到 55）      |
+| `width`        | `number`                                                                     | `100%`                       | 包裹容器宽度，单位为 px                           |
+| `borderRadius` | `number`                                                                     | 由 PayPal 决定（取决于形状）    | 圆角半径，单位为 px                           |
+| `locale`       | `string`                                                                     | 由 PayPal 根据购物者的浏览器决定 | 按钮语言，采用 PayPal 的 `language_COUNTRY` 格式（例如 `en_US`、`es_ES`、`pt_BR`）。请参阅 PayPal 的[支持的区域设置](https://developer.paypal.com/sdk/js/configuration/#locale)。 |
+
+</div>
+
+#### PayPal Braintree {#paypal-braintree}
+
+对于通过 Braintree 处理 PayPal 的商户，可通过 `externalButtons.paypalBraintree` 自定义按钮样式和配送 callback：
+
+```js
+externalButtons: {
+  paypalBraintree: {
+    style: {
+      type: 'pay', // 'pay' | 'checkout' | 'buynow' | 'subscribe'
+      color: 'gold', // 'gold' | 'blue' | 'white'
+      borderRadius: 4,
+      height: 45,
+    },
+    onShippingAddressChange: async ({ shippingAddress, paypalOrderId }) => {
+      // Return { action: 'UPDATE_PRICE', amount: '120.00' } or { action: 'ACCEPT' } or { action: 'REJECT' }
+      return { action: 'ACCEPT' }
+    },
+  }
+}
+```
+
+`onShippingAddressChange` 接收 `{ shippingAddress: { city, state, postalCode, countryCode }, paypalOrderId }`，并返回一个 Promise，其值为以下之一：
+
+- `{ action: 'ACCEPT' }`
+- `{ action: 'UPDATE_PRICE', amount, breakdown?: { itemTotal, shipping?, tax? } }`
+- `{ action: 'REJECT', reason?: 'COUNTRY' | 'STATE' | 'POSTAL_CODE' | 'ADDRESS' }`
+
+`paypalBraintree` 还接受 `shippingAddressOverride`，这是一个返回要预填地址的函数，或返回 `undefined`。
+
+#### 完整示例 {#full-example}
+
+```js
+const yuno = await window.Yuno.initialize(publicApiKey)
+
+await yuno.startCheckout({
+  checkoutSession,
+  countryCode: 'CO',
+  language: 'es',
+  renderMode: {
+    type: 'element',
+    elementSelector: {
+      apmForm: '#apm-root',
+      actionForm: '#action-root',
+    },
+  },
+  externalButtons: {
+    googlePay: {
+      buttonColor: 'black',
+      buttonType: 'pay',
+      buttonRadius: 4,
+      buttonSizeMode: 'fill',
+    },
+    applePay: {
+      buttonType: 'buy',
+      buttonStyle: 'black',
+      buttonBorderRadius: 4,
+    },
+    paypal: {
+      color: 'blue',
+      shape: 'rect',
+      label: 'pay',
+      height: 45,
+      borderRadius: 4,
+    },
+  },
+  // ... rest of config
+})
+```
+
+## 支付重试 {#payment-retry}
+
+支付重试让购物者在**银行卡**支付返回 `DECLINED` 或 `ERROR` 后，无需重新开始 checkout 即可修正并重新提交。SDK 不会关闭卡片表单，而是保持其打开状态并展示拒绝信息（字段级错误和顶部错误横幅）。它还会克隆结账会话，使下一次尝试复用同一流程。
+
+重试**默认停用**。Yuno 会应您的请求，通过服务端标志按组织启用它，它不是 Dashboard 或 Checkout Builder 中的开关。它是由服务器控制的设置，而不是 `startCheckout()` 的参数。它仅适用于未注册的银行卡支付。已注册的卡片、存储的卡片和外部按钮支付不在此列。
+
+所有四种 Web 集成都支持支付重试：**Seamless**、**Full Checkout**、**Lite** 和 **Secure Fields**。
+
+<Note>Lite 中的重试随 SDK v1.9.11 发布。</Note>
+
+### 各集成方式的行为 {#behavior-by-integration}
+
+| 集成方式 | 您需要做什么 |
+| ----------- | ------------------- |
+| **Seamless** | 自动。SDK 保持卡片表单打开并自行驱动重试。无需额外集成。 |
+| **Full Checkout** | 手动。在您的 backend 上创建支付后，检查响应并调用 `continuePayment`（见下文）。 |
+| **Lite** | 手动。与 Full Checkout 相同。 |
+| **Secure Fields** | 手动。与 Full Checkout 相同。 |
+
+### 在 Full Checkout、Lite 和 Secure Fields 中触发重试 {#triggering-retry-in-full-checkout-lite-and-secure-fields}
+
+对于这三种流程，在您的 backend 创建支付后，您必须检查支付响应并相应地驱动 SDK：
+
+- **失败的银行卡支付**（`payment_method.type === 'CARD'` 且 `status` 为 `DECLINED` 或 `ERROR`）：调用 `continuePayment` 以执行重试。卡片表单保持打开并显示拒绝信息。
+- **需要额外操作**（`checkout.sdk_action_required === true`）：调用 `continuePayment`，以便 SDK 显示所需的页面（例如 3DS 或重定向）。
+- **SDK 已无事可做**（状态不是 `DECLINED`/`ERROR` **且** `checkout.sdk_action_required === false`）：SDK 不会自行卸载，因此您必须使用 `unmountSdk` 手动卸载它。
+
+```javascript
+// In your createPayment callback:
+// For ACH bank transfers, read the bank name if needed: tokenWithInformation.bank_transfer?.bank_name
+const payment = await createPaymentOnYourBackend(oneTimeToken);
+
+const isCard = payment.payment_method?.type === 'CARD';
+const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+const actionRequired = payment.checkout?.sdk_action_required === true;
+
+if (isCard && failed) {
+  // Runs the retry flow: keeps the card form open with the decline shown.
+  await yuno.continuePayment();
+} else if (actionRequired) {
+  // Additional action needed (for example, 3DS or redirect).
+  await yuno.continuePayment({ showPaymentStatus: true });
+} else {
+  // No retry and no action required: clean up the SDK yourself.
+  await yuno.unmountSdk();
+}
+```
+
+<Warning>
+如果支付方式为 `CARD` 且状态为 `DECLINED` 或 `ERROR`，您**必须**调用 `continuePayment`。否则，卡片表单**不会**自动关闭。购物者会停留在打开的表单上，无法进行下一步。
+
+当状态不是 `DECLINED`/`ERROR` **且** `checkout.sdk_action_required` 为 `false` 时，请调用 `unmountSdk` 将 SDK 从 DOM 中移除。在这些流程中它不会自行卸载。
+</Warning>
+
+<Warning>
+**Secure Fields：** 请在 `secureFields({ ... })` 对象上设置 `checkoutSession`，并且**不要**将其传给 `generateTokenWithInformation({ ... })`。
+
+当 SDK 使用 `checkoutSession` 初始化安全字段时，重试即准备就绪。每次重试时，SDK 都会在内部换入一个新克隆的会话。如果您同时将 `checkoutSession` 传给 `generateTokenWithInformation`，该固定值会覆盖克隆的会话，导致重试失败。
+
+```javascript
+// ✅ Correct: checkoutSession only on secureFields
+const secureFields = await yuno.secureFields({
+  checkoutSession,
+  // ...other options
+});
+
+const token = await secureFields.generateTokenWithInformation({ /* no checkoutSession */ });
+
+// ❌ Incorrect: checkoutSession passed to generateTokenWithInformation overrides the cloned session on retry
+const token = await secureFields.generateTokenWithInformation({ checkoutSession });
+```
+</Warning>
+
+### 重试生命周期和 callback {#retry-lifecycle-and-callbacks}
+
+在重试的尝试中，SDK **不会**触发 `paymentResult`，也**不会**挂载状态页面。相反，它会将克隆的结账会话传给您的 `onLoading` callback：
+
+```javascript
+onLoading: ({ type, data }) => {
+  if (type === 'PAYMENT_RETRY') {
+    // A fresh checkout session has been cloned for the retry.
+    const newCheckoutSession = data.newCheckoutSession;
+    // The SDK will NOT fire paymentResult for this retry step.
+    // The shopper stays on the card form — no additional action needed.
+  }
+}
+```
+
+每次重试尝试都会经过 `createPayment` → 您的 backend → `continuePayment`（Seamless 中则自动进行），两次尝试之间没有 `paymentResult` callback。`paymentResult` 只在流程结束时触发，即支付成功、购物者退出，或支付失败且不可重试时。
+
+## 直接借记同意 {#direct-debit-consent}
+
+*自 Web SDK v1.10.12 起可用。*
+
+在直接借记支付方式（ACH、SEPA Direct Debit、Bacs、PAD，以及保存账户时的 iDEAL）上，当通过 Checkout Builder 的[授权文本](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder#authorization-text)面板启用时，checkout 会在银行字段下方渲染授权/委托文本。
+
+* 默认显示**一次性文案**。
+* 当账户将被存储时（购物者勾选了 `savePaymentMethodEnabled` 保存复选框，或流程为注册），则改为显示**定期文案**。
+
+SEPA 和 iDEAL 还要求在授权文本旁设置一个必选的接受复选框。在购物者勾选之前，提交会被阻止，并显示错误“Accept the mandate to continue”。
+
+### 一次性令牌中的委托证据 {#mandate-evidence-in-the-one-time-token}
+
+只要显示了授权文本区块，无论是否勾选了保存复选框，SDK 都会在一次性令牌中包含购物者的接受证据。下面的结构反映的是该令牌内部编码的内容，您的 backend 仍需将其作为不透明的 `payment_method.token` 字符串转发给[创建支付](/zh-hans/reference/payments/create-payment)，与任何其他一次性令牌相同：
+
+```json
+{
+  "payment_method": {
+    "bank_transfer": {
+      "mandate": {
+        "mandate_template_key": "...",
+        "mandate_type": "ONE_OFF",
+        "accepted_at": "2026-09-02T15:04:00Z",
+        "creditor": "..."
+      }
+    }
+  }
+}
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| 字段                   | 描述                                                                                     |
+| ------------------------ | ------------------------------------------------------------------------------------------------- |
+| `mandate_template_key`   | 标识向购物者展示的授权/委托文案模板。                        |
+| `mandate_type`           | `ONE_OFF` 或 `RECURRENT`，与渲染的文案变体一致。                                      |
+| `accepted_at`            | 购物者接受委托时的 UTC 时间戳。                                            |
+| `creditor`                | 授权文本中渲染的债权人值。backend 未发送债权人时省略。 |
+
+</div>
+
+## updateCheckoutSession {#updatecheckoutsession}
+
+`updateCheckoutSession(checkoutSession)` 在不卸载 SDK 的情况下替换当前的结账会话。可用它让购物者在支付失败后切换到其他支付方式。
+
+```javascript
+// After a failed payment, inject a new session so the shopper can pick another method:
+await yuno.updateCheckoutSession(newCheckoutSession);
+```
+
+SDK 保持当前 UI 挂载，并在内部状态中替换结账会话 ID。不会重新获取任何内容：支付方式列表、设置、样式和国家/地区数据都在挂载时获取一次，并保持使用挂载时的会话。如果新会话提供的支付方式、样式或国家/地区配置不同，您必须卸载并重新挂载 SDK。
+
+<Note>
+`yuno.updateCheckoutSession()` 会自动传递到 Secure Fields 实例，无需直接在 SF 实例上调用它。
+</Note>
+
+## isPaymentMethodAvailable {#ispaymentmethodavailable}
+
+`isPaymentMethodAvailable({ paymentMethodType, checkoutSession? })` 解析为 `true` 或 `false`：表示该支付方式是否会为当前购物者和结账会话渲染。当您绘制自己的支付方式列表时（Lite、Seamless Lite，或放在您自己列表中的快捷按钮），可用它只显示 SDK 能够渲染的方式。
+
+```javascript
+await yuno.startCheckout({ checkoutSession, elementSelector: '#root', countryCode: 'US' });
+
+const showGooglePay = await yuno.isPaymentMethodAvailable({ paymentMethodType: 'GOOGLE_PAY' });
+```
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数           | 类型   | 必填 | 描述 |
+| :------------------ | :----- | :------- | :---------- |
+| `paymentMethodType` | string | 是      | 支付方式类型，例如 `'CARD'`、`'PIX'`、`'GOOGLE_PAY'`。 |
+| `checkoutSession`   | string | 否       | 要检查的结账会话。默认为传给 `startCheckout` 的会话。 |
+
+</div>
+
+结果的判定方式。与 SDK 渲染该方式时所做的判定相同：
+
+1. **已为结账会话启用。** 该方式必须是会话的支付方式之一，并已为其启用。否则结果为 `false`。
+2. **设备和浏览器检查，仅针对需要检查的方式。** SDK 运行与显示该方式之前相同的检查：
+
+<div className="nowrap-col1-table dense-table">
+
+| 支付方式 | 设备检查 |
+| :------------- | :----------- |
+| `APPLE_PAY`    | 浏览器中存在 Apple Pay，会话有金额，且会话的 Apple Pay 配置完整。如果已为您的账户启用，Apple 的 `applePayCapabilities()` 必须报告 Apple Wallet 中有卡片；否则由 `ApplePaySession.canMakePayments()` 决定。Android 手机解析为 `false`（Web SDK 1.11.43 及更高版本）。 |
+| `GOOGLE_PAY`   | 针对会话配置调用 Google Pay 的 `isReadyToPay()`。 |
+| `PAYPAL`       | 会话的 PayPal 连接支持 PayPal 按钮（Web SDK 1.11.43 及更高版本；在 1.10 上，由是否为会话启用决定）。 |
+| 任何其他类型 | 无：由是否为会话启用决定。 |
+
+</div>
+
+该方法从不 reject：如果某个请求或检查失败，它会解析为 `false`，与 SDK 相同，SDK 在这种情况下也不会渲染该方式。唯一的回退是 SDK 自身的回退：当 Apple 的 `applePayCapabilities()` 调用失败时，由 `ApplePaySession.canMakePayments()` 决定。没有结账会话时（未调用 `startCheckout` 且未传入 `checkoutSession` 参数），它解析为 `false`。
+
+<Note>
+在 Web SDK 1.11.43 及更高版本以及 1.10.35 起可用。1.9 及更早的版本线没有此方法。类型定义位于 `@yuno-payments/sdk-web-types` 5.14.0 和 `@yuno-payments/sdk-web` 9.10.0 中。在 Universal Web SDK 上，请调用 `transaction.isPaymentMethodAvailable({ paymentMethodType })`：它使用该交易的结账会话，在注册交易上不可用。
+</Note>
+
+## 注册参数（完整参考） {#enrollment-parameters-full-reference}
+
+`await yuno.mountEnrollmentLite()` 的参数。[注册流程（Web）](/zh-hans/docs/sdks/card-enrollment/web-enrollment)中使用的所有参数都在此处详细列出。
+
+<div className="code-nowrap-table dense-table">
+
+| 参数              | 类型     | 必填 | 描述                                                                                                                                                                                                                                     |
+| ---------------------- | -------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`      | string   | 是      | 来自您 backend 的客户会话 ID（Create customer session API）。必填。将注册的支付方式与特定客户关联。                                                                                                 |
+| `countryCode`          | string   | 是      | ISO 国家/地区代码（例如 `US`、`BR`）。决定可用的注册选项。请参阅[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。                                                                                                                          |
+| `language`             | string   | 否       | UI 的语言代码（例如 `en`、`en-US`）。可用时默认使用浏览器语言。                                                                                                                                                     |
+| `showLoading`          | boolean  | 否       | 为 `true` 时，在注册期间显示加载动画。默认值为 `true`。                                                                                                                                                                       |
+| `onLoading`            | function | 否       | 注册期间加载状态变化时的 callback。                                                                                                                                                                                          |
+| `elementSelector`      | string   | 否       | 注册表单挂载位置的 CSS 选择器。不使用默认模态框行为时必填。                                                                                                                                                  |
+| `card`                 | object   | 否       | 卡片表单选项（结构与支付流程相同：`type`、`styles`、`texts`、`onChange`、`isCreditCardProcessingOnly` 等）。                                                                                                             |
+| `enrollmentStatus` | function | 否       | 注册结束时的 callback。接收 `vaultedToken` 和 `status`。状态值：`CREATED`、`EXPIRED`、`REJECTED`、`READY_TO_ENROLL`、`ENROLL_IN_PROCESS`、`UNENROLL_IN_PROCESS`、`ENROLLED`、`DECLINED`、`CANCELED`、`ERROR`、`UNENROLLED`。 |
+| `issuersFormEnable`    | boolean  | 否       | 为 `true` 时，显示发卡机构（银行）列表表单。可选。                                                                                                                                                                                       |
+| `texts`                | object   | 否       | 注册表单按钮和标签的自定义文本。                                                                                                                                                                                             |
+
+</div>
+
+## 挂载外部按钮 {#mount-external-buttons}
+
+使用 `mountExternalButtons` 方法在您 UI 中的自定义位置渲染 PayPal、Google Pay、Apple Pay 和 Samsung Pay 按钮。这让您可以控制这些按钮的显示位置。
+
+```javascript
+await yuno.mountExternalButtons([
+  {
+    paymentMethodType: 'APPLE_PAY',
+    elementSelector: '#apple-pay',
+  },
+  {
+    paymentMethodType: 'GOOGLE_PAY',
+    elementSelector: '#google-pay',
+  },
+  {
+    paymentMethodType: 'PAYPAL',
+    elementSelector: '#paypal',
+  },
+  {
+    paymentMethodType: 'SAMSUNG_PAY',
+    elementSelector: '#samsung-pay',
+  },
+]);
+```
+
+<Note>
+只有当支付方式已为结账会话启用，并通过 [`isPaymentMethodAvailable`](#ispaymentmethodavailable) 中所述的相同设备和浏览器检查时，钱包按钮才会渲染，因此同一段代码可能在某个设备或浏览器上显示钱包按钮，而在另一个上不显示。在 Web SDK 1.11.43 及更高版本或 1.10.35 及更高版本上，请在挂载每个钱包之前调用 `isPaymentMethodAvailable`，以了解其按钮是否会渲染。
+</Note>
+
+### 参数 {#parameters}
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数           | 描述                                                                                                    |
+| :------------------ | :------------------------------------------------------------------------------------------------------------- |
+| `paymentMethodType` | 支付方式类型。必须为 `'APPLE_PAY'`、`'GOOGLE_PAY'`、`'PAYPAL'` 或 `'SAMSUNG_PAY'` *（Web SDK 1.10.0+）*。 |
+| `elementSelector`   | 应渲染按钮的 HTML 元素的 CSS 选择器（例如 `'#apple-pay'`、`'.button'`）。 |
+
+</div>
+
+### 卸载按钮 {#unmounting-buttons}
+
+您可以按支付方式类型卸载单个外部按钮：
+
+```javascript
+await yuno.unmountExternalButton('APPLE_PAY');
+```
+
+或者一次卸载所有外部按钮：
+
+```javascript
+await yuno.unmountAllExternalButtons();
+```
+
+## 注册支付方式 {#enrolling-payment-methods}
+
+您可以在[创建结账会话](/reference/checkout-sessions/the-checkout-session-object)时设置 `payment_method.vault_on_success = true`，从而在支付流程中直接注册支付方式（存储卡片以供将来使用）。
+
+当 `vault_on_success` 设置为 `true` 时：
+
+* 如果支付状态为 `SUCCEEDED`，支付方式将被自动注册
+* 如果支付未成功，则不会进行存储
+* 支付响应将包含一个 `vaulted_token`，您可以将其用于将来的交易
+
+**示例**：
+
+```json
+{
+    "account_id": "...",
+    "payment_method": {
+        "vault_on_success": true
+    }
+}
+```
+
+要在 `vault_on_success = true` 时生成并接收 `vaulted_token`，支付必须通过结账会话中的 `customer_payer.id` 引用一个已存在的 Yuno 客户。在支付请求中内联创建或发送客户数据不会在我们这边创建客户。因此，不会进行存储。
+
+注册流程请参阅[注册流程（Web）](/zh-hans/docs/sdks/card-enrollment/web-enrollment)。

@@ -1,0 +1,524 @@
+---
+title: "将一笔支付拆分到两张卡"
+sidebarTitle: "拆分支付"
+description: "在 Web、iOS、Android 和 React Native 上构建将一笔支付拆分到两张卡的对象，启动它，创建支付并读取结果。"
+---
+
+拆分支付让购物者可以用两张卡为一个订单付款。每张卡支付总额中属于自己的部分，您创建一笔支付，并收到一个结果。
+
+在每个平台上，该方法都是 `start`。对于拆分支付，它接收一个支付方式数组，而不是单个支付方式。SDK 会创建一个复合令牌，将其交给 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)，为每张卡运行 3DS，并在 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status) 中报告结果。
+
+如需在 marketplace 收款方之间分配一笔支付，请改为参阅 [拆分支付 Marketplace](/zh-hans/docs/payment-features/split-payments-marketplace)。
+
+## 可用性 {#availability}
+
+| 平台 | 最低版本 | 入口点 |
+|---|---|---|
+| Web | `2.6.0` | `transaction.start([...])` |
+| iOS | `3.1.0` | `transaction.start(paymentsSelected:)` |
+| Android | `3.1.0` | `transaction.start(activity, paymentsSelected)` |
+| React Native | `2.1.0` | `transaction.start([...])` |
+
+## 开始之前 {#before-you-start}
+
+- **请 Yuno 为您启用该功能。** 拆分支付按账户启用。未启用时，令牌请求会失败并返回 `SPLIT_NOT_ENABLED`。
+- **使用全额创建结账会话。** 使用订单总额和默认的 `SDK_CHECKOUT` 工作流。
+- **覆盖 `createPayment`。** 您从自己的 backend 创建支付。请参阅 [创建支付](#create-the-payment)。
+- **在您自己的 UI 中收集卡数据。** 将其传入对象中。该流程不会为这些卡挂载 SDK 表单或支付方式列表。
+- **按币种的小数位传递每个金额。** SDK 会按您提供的值发送 `value`，backend 会以 `AMOUNT_PRECISION` 拒绝多余的小数位。
+
+## 构建对象 {#build-the-object}
+
+您为每张卡构建一次与单卡支付相同的支付方式对象，并将这两个对象作为数组传给 `start`。每个对象都会添加该卡支付的 `amount`。
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+start([{ paymentMethod }])
+```
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `paymentMethod.type` | String | `"CARD"`。 |
+| `paymentMethod.data.amount.currency` | String | 必填。该卡所付部分的币种。 |
+| `paymentMethod.data.amount.value` | Number | 必填。该卡支付的金额，大于 0，并带有该币种的小数位。 |
+| `paymentMethod.data.card` | Object | 卡数据。发送它或 `vaultedToken`。 |
+| `paymentMethod.vaultedToken` | String | 已注册卡的存储令牌。发送它或 `data.card`。 |
+
+```typescript
+await transaction.start([
+  {
+    paymentMethod: {
+      type: 'CARD',
+      data: {
+        amount: { currency: 'BRL', value: 200 },
+        card: {
+          number: '4111111111111111',
+          securityCode: '123',
+          expirationMonth: 11,
+          expirationYear: 29,
+          holderName: 'John Doe',
+        },
+      },
+    },
+  },
+  {
+    paymentMethod: {
+      type: 'CARD',
+      vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+      data: {
+        amount: { currency: 'BRL', value: 100 },
+      },
+    },
+  },
+])
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+start(paymentsSelected: [SdkPayments.PaymentMethodSelected])
+```
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `paymentMethodType` | `String` | `"CARD"`。 |
+| `transactionData.amount` | `AmountTransactionData(currency: String, value: Double)` | 必填。该卡支付的币种和金额，值大于 0，并带有该币种的小数位。 |
+| `transactionData.card` | `CardTransactionData` | 卡数据。发送它或 `vaultedToken`。 |
+| `vaultedToken` | `String?` | 已注册卡的存储令牌。发送它或 `transactionData.card`。 |
+
+```swift
+transaction.start(paymentsSelected: [
+    SdkPayments.PaymentMethodSelected(
+        paymentMethodType: "CARD",
+        transactionData: SdkPayments.TransactionData(
+            card: SdkPayments.CardTransactionData(
+                number: "4111111111111111",
+                securityCode: "123",
+                expirationMonth: 11,
+                expirationYear: 29,
+                holderName: "John Doe"
+            ),
+            amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 200)
+        )
+    ),
+    SdkPayments.PaymentMethodSelected(
+        paymentMethodType: "CARD",
+        vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+        transactionData: SdkPayments.TransactionData(
+            amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 100)
+        )
+    )
+])
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+start(activity, paymentsSelected: List<PaymentMethodSelected>)
+```
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `type` | `String` | `"CARD"`。 |
+| `transactionData.amount` | `PaymentAmount(currency: String, value: Double)` | 必填。该卡支付的币种和金额，值大于 0，并带有该币种的小数位。 |
+| `transactionData.card` | `CardData` | 卡数据。发送它或 `vaultedToken`。 |
+| `vaultedToken` | `String?` | 已注册卡的存储令牌。发送它或 `transactionData.card`。 |
+
+```kotlin
+transaction.start(
+    activity = this,
+    paymentsSelected = listOf(
+        PaymentMethodSelected(
+            type = "CARD",
+            transactionData = TransactionData(
+                card = CardData(
+                    number = "4111111111111111",
+                    securityCode = "123",
+                    expirationMonth = 11,
+                    expirationYear = 29,
+                    holderName = "John Doe",
+                ),
+                amount = PaymentAmount(currency = "BRL", value = 200.0),
+            ),
+        ),
+        PaymentMethodSelected(
+            type = "CARD",
+            vaultedToken = "aad8578e-ac2f-40a0-8065-25b5957f6555",
+            transactionData = TransactionData(
+                amount = PaymentAmount(currency = "BRL", value = 100.0),
+            ),
+        ),
+    ),
+)
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+```typescript
+start(selection: PaymentMethodSelected | PaymentMethodSelected[]): Promise<void>
+```
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `type` | `string` | `'CARD'`。 |
+| `transactionData.amount` | `PaymentAmount`（`{ currency: string, value: number }`） | 必填。该卡支付的币种和金额，值大于 0，并带有该币种的小数位。 |
+| `transactionData.card` | `CardData` | 卡数据。发送它或 `vaultedToken`。 |
+| `vaultedToken` | `string` | 已注册卡的存储令牌。发送它或 `transactionData.card`。 |
+
+```typescript
+await transaction.start([
+  {
+    type: 'CARD',
+    transactionData: {
+      card: {
+        number: '4111111111111111',
+        securityCode: '123',
+        expirationMonth: 11,
+        expirationYear: 29,
+        holderName: 'John Doe',
+      },
+      amount: { currency: 'BRL', value: 200 },
+    },
+  },
+  {
+    type: 'CARD',
+    vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+    transactionData: {
+      amount: { currency: 'BRL', value: 100 },
+    },
+  },
+])
+```
+
+  </Tab>
+</Tabs>
+
+### 数组项规则 {#rules-for-the-items}
+
+- **项数：** 2 项，每张卡一项。
+- **顺序：** 第一项先扣款并先认证，然后是第二项。
+- **`amount`：** 每一项都必填，包含 `currency` 和 `value`。
+- **卡数据：** 每一项都携带一张卡或一个存储令牌。backend 会拒绝两者都没有或两者都有的项。
+- **同一张卡使用两次：** 不允许。SDK 会比较卡号和存储令牌。
+- **币种：** 每一项都相同，且与结账会话的币种一致。SDK 会在各项之间相互核对，backend 会将它们与会话进行核对。
+- **金额之和：** 必须等于结账会话的金额。backend 会对此进行验证。
+
+## 完整示例 {#complete-example}
+
+构建对象，启动支付，在 `createPayment` 中创建支付，并在 `onStatus` 中接收结果。此示例将一个 300 BRL 的结账会话拆分为新卡支付 200 BRL 和存储卡支付 100 BRL。
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+const sdkPayments = await SdkPayments.initialize('<PUBLIC_API_KEY>')
+
+const transaction = sdkPayments.transaction({
+  checkoutSession: '<CHECKOUT_SESSION>',
+  countryCode: 'BR',
+  createPayment: async (token) => {
+    // Your backend calls POST /v2/payments with the composite token
+    await myBackend.createSplitPayment({
+      token: token.token,
+      checkout_session: token.checkout_session,
+    })
+  },
+  onStatus: (result) => {
+    // One result for the whole payment
+    console.log(result.status, result.substatus)
+  },
+})
+
+try {
+  await transaction.start([
+    {
+      paymentMethod: {
+        type: 'CARD',
+        data: {
+          amount: { currency: 'BRL', value: 200 },
+          card: {
+            number: '4111111111111111',
+            securityCode: '123',
+            expirationMonth: 11,
+            expirationYear: 29,
+            holderName: 'John Doe',
+          },
+        },
+      },
+    },
+    {
+      paymentMethod: {
+        type: 'CARD',
+        vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+        data: {
+          amount: { currency: 'BRL', value: 100 },
+        },
+      },
+    },
+  ])
+} catch (error) {
+  // An invalid array rejects start() before any request
+  if (error.code === 'INVALID_SPLIT_PAYMENT') {
+    console.error(error.message)
+  }
+}
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+```swift
+import SdkPayments
+
+final class Checkout: SdkPayments.TransactionController {
+
+    private var transaction: SdkPayments.Transaction?
+
+    func createPayment(token: [String: Any]) async throws {
+        // Your backend calls POST /v2/payments with the composite token
+        try await createSplitPaymentOnBackend(token: token["token"] as? String ?? "")
+    }
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        // One result for the whole payment
+        print(status.status, status.substatus ?? "", status.message?.code ?? "")
+    }
+
+    func pay() {
+        let config = SdkPayments.TransactionConfig(
+            checkoutSession: "<CHECKOUT_SESSION>",
+            countryCode: "BR",
+            controller: self
+        )
+        let transaction = SdkPayments.Transaction(config: config)
+        self.transaction = transaction
+
+        transaction.start(paymentsSelected: [
+            SdkPayments.PaymentMethodSelected(
+                paymentMethodType: "CARD",
+                transactionData: SdkPayments.TransactionData(
+                    card: SdkPayments.CardTransactionData(
+                        number: "4111111111111111",
+                        securityCode: "123",
+                        expirationMonth: 11,
+                        expirationYear: 29,
+                        holderName: "John Doe"
+                    ),
+                    amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 200)
+                )
+            ),
+            SdkPayments.PaymentMethodSelected(
+                paymentMethodType: "CARD",
+                vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+                transactionData: SdkPayments.TransactionData(
+                    amount: SdkPayments.AmountTransactionData(currency: "BRL", value: 100)
+                )
+            )
+        ])
+    }
+}
+```
+
+在应用启动时调用一次 `SdkPayments.initialize(apiKey:)`。SDK 不会保留控制器：请在整个交易期间使其保持存活。
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+import android.util.Log
+import androidx.activity.ComponentActivity
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.CardData
+import com.yuno.payments.sdk.api.models.PaymentAmount
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionData
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override suspend fun createPayment(token: Map<String, Any>) {
+        // Your backend calls POST /v2/payments with the composite token
+        createSplitPaymentOnBackend(token["token"] as? String ?: "")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // One result for the whole payment
+        Log.d("Checkout", "${status.status} ${status.substatus} ${status.message?.code}")
+    }
+
+    fun pay() {
+        val config = TransactionConfig(
+            checkoutSession = "<CHECKOUT_SESSION>",
+            countryCode = "BR",
+            controller = this,
+        )
+
+        Transaction(config = config).start(
+            activity = this,
+            paymentsSelected = listOf(
+                PaymentMethodSelected(
+                    type = "CARD",
+                    transactionData = TransactionData(
+                        card = CardData(
+                            number = "4111111111111111",
+                            securityCode = "123",
+                            expirationMonth = 11,
+                            expirationYear = 29,
+                            holderName = "John Doe",
+                        ),
+                        amount = PaymentAmount(currency = "BRL", value = 200.0),
+                    ),
+                ),
+                PaymentMethodSelected(
+                    type = "CARD",
+                    vaultedToken = "aad8578e-ac2f-40a0-8065-25b5957f6555",
+                    transactionData = TransactionData(
+                        amount = PaymentAmount(currency = "BRL", value = 100.0),
+                    ),
+                ),
+            ),
+        )
+    }
+}
+```
+
+在应用启动时调用一次 `SdkPayments.initialize(applicationContext, apiKey = "<PUBLIC_API_KEY>")`。
+
+  </Tab>
+  <Tab title="React Native">
+
+```typescript
+import { SdkPayments, Transaction } from '@yuno-payments/yuno-sdk-react-native'
+
+await SdkPayments.initialize('<PUBLIC_API_KEY>')
+
+const transaction = new Transaction({
+  checkoutSession: '<CHECKOUT_SESSION>',
+  countryCode: 'BR',
+  controller: {
+    createPayment: async (token) => {
+      // Your backend calls POST /v2/payments with the composite token
+      await myBackend.createSplitPayment({
+        token: token.token,
+        checkout_session: token.checkout_session,
+      })
+    },
+    onStatus: (status) => {
+      // One result for the whole payment
+      console.log(status.status, status.substatus, status.message?.code)
+    },
+  },
+})
+
+await transaction.start([
+  {
+    type: 'CARD',
+    transactionData: {
+      card: {
+        number: '4111111111111111',
+        securityCode: '123',
+        expirationMonth: 11,
+        expirationYear: 29,
+        holderName: 'John Doe',
+      },
+      amount: { currency: 'BRL', value: 200 },
+    },
+  },
+  {
+    type: 'CARD',
+    vaultedToken: 'aad8578e-ac2f-40a0-8065-25b5957f6555',
+    transactionData: {
+      amount: { currency: 'BRL', value: 100 },
+    },
+  },
+])
+```
+
+在应用启动时调用一次 `SdkPayments.initialize`。React Native 会将数组传给每个平台的原生 SDK，因此验证和结果与 iOS 和 Android 上相同。
+
+  </Tab>
+</Tabs>
+
+## 创建支付 {#create-the-payment}
+
+您在 `createPayment` 中收到的令牌是两张卡共用的一个复合令牌。它携带 `token`、`checkout_session` 和 `expires_at`。请从 `token` 键读取它。从您的 backend 将其作为 `payment_method.token` 发送到 `POST /v2/payments`，并附带 `workflow: "SDK_CHECKOUT"`。
+
+<Warning>
+`POST /v1/payments` 会拒绝复合令牌。请使用 `POST /v2/payments`。
+</Warning>
+
+请求、其字段和响应见 [使用两张卡支付](/zh-hans/docs/payment-features/pay-with-two-cards#create-the-payment) 中的 `SDK_CHECKOUT` 示例，以及 [创建支付（两张卡）](/reference/payments/create-payment-v2) 参考。
+
+## 接收结果 {#receive-the-result}
+
+您在 `onStatus` 中以支付级别接收结果。不存在针对每张卡的 callback。
+
+SDK 先运行卡 1，再运行卡 2。如果卡 1 失败，卡 2 不会启动，`onStatus` 会报告该支付的状态。
+
+如果卡 1 已获授权后卡 2 失败，卡 1 的后续处理由 backend 负责。您服务器上的支付响应会显示每张卡的最终状态：请参阅 [使用两张卡支付](/zh-hans/docs/payment-features/pay-with-two-cards)。
+
+在 iOS 上（通过 React Native 时也是如此），`onStatus` 可能会先报告一个非最终的 `PENDING`，与任何支付一样。请参阅 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)，并在履行订单之前在您的服务器上确认结果。
+
+## 错误 {#errors}
+
+### SDK 验证 {#sdk-validations}
+
+SDK 会在请求令牌之前检查数组的结构，因此无效的数组不会发送任何请求。代码为 `INVALID_SPLIT_PAYMENT`，消息为英文。该消息供您的开发人员使用：请勿向购物者显示。
+
+| 平台 | 接收方式 |
+|---|---|
+| Web | `start()` 会以一个携带 `code` 和 `message` 的错误拒绝。不会调用 `onStatus`。 |
+| iOS、Android、React Native | `onStatus` 收到 `status: "INTERNAL_ERROR"`，其中 `message.code` 为 `INVALID_SPLIT_PAYMENT`，`message.reason` 为文本内容。 |
+
+SDK 按以下顺序检查：
+
+- 数组有 2 项。
+- 每一项都有 `amount`，其中 `value` 大于 0，并带有 `currency`。
+- 每一项的币种都与第一项相同。
+- 没有卡或存储令牌出现两次。
+
+消息会指出验证失败的项。
+
+其他所有内容，例如支付方式类型、既没有卡也没有存储令牌的项、金额之和以及会话的币种，都由 backend 验证，并使用 [Backend 错误](#backend-errors) 中的代码。
+
+### 数组不可用的情况 {#where-the-array-is-not-available}
+
+该数组用于支付交易。在注册交易（`customerSession`）中：
+
+| 平台 | 接收方式 |
+|---|---|
+| Web | `start()` 会以 ``An array of `paymentMethod` is not available for enrollment transactions.`` 拒绝。 |
+| iOS、Android、React Native | `onStatus` 收到 `INTERNAL_ERROR`，其中 `message.code` 为 `INVALID_SPLIT_PAYMENT`，`message.reason` 为 `paymentsSelected is not available for enrollment`。 |
+
+### Backend 错误 {#backend-errors}
+
+backend 会验证复合令牌请求。当它拒绝该请求时，`onStatus` 会收到 `status: "INTERNAL_ERROR"`，其中 `message.source` 为 `backend`，并且不会有令牌到达 `createPayment`。
+
+| 代码 | 含义 |
+|---|---|
+| `SPLIT_NOT_ENABLED` | 该账户未启用拆分支付。请 Yuno 为您启用。 |
+| `METHOD_COUNT_OUT_OF_RANGE` | 项数超出了账户允许的范围。 |
+| `METHOD_TYPE_NOT_ALLOWED` | 该支付方式类型不允许用于拆分支付。 |
+| `AMOUNT_SUM_MISMATCH` | 金额之和与结账会话金额不一致。 |
+| `CURRENCY_MISMATCH` | 某个币种与结账会话币种不一致。 |
+| `AMOUNT_NOT_POSITIVE` | 某个金额不大于 0。 |
+| `AMOUNT_PRECISION` | 某个金额的小数位多于该币种允许的位数。 |
+| `DUPLICATE_INSTRUMENT` | 同一张卡或同一个存储令牌出现在两项中。 |
+| `CARD_TOKEN_INVALID` | 某一项既没有卡也没有存储令牌，或两者都有，或使用了不属于该客户的存储令牌。 |
+| `INSTALLMENT_PLAN_UNAVAILABLE` | 某一项的分期付款方案不可用。 |
+| `INSTALLMENT_PLAN_LOOKUP_FAILED` | Yuno 无法查询分期付款方案。 |
+| `SEQUENCE_INVALID`、`TOTAL_MISMATCH`、`CAPTURE_MODE_MISMATCH`、`INVALID_REQUEST` | 该请求不符合令牌约定。请检查 `message.reason` 或 `message.raw` 中的 backend 消息。 |
+
+## 相关内容 {#related}
+
+- [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。接收复合令牌的控制器。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。接收结果的控制器。
+- [`PaymentMethodSelected`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected) 和 [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。构建每一项所用的对象。
+- [使用两张卡支付](/zh-hans/docs/payment-features/pay-with-two-cards)。支付响应、状态以及对每张卡的操作。

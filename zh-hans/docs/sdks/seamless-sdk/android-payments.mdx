@@ -1,0 +1,367 @@
+---
+title: Seamless SDK（Android 支付）
+hidden: false
+description: "将 Yuno 的 Seamless Android SDK 集成到您的移动应用中，获得灵活的支付体验。"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+本页介绍如何使用 Yuno Seamless SDK 实现 Android 支付。
+
+<Tip>
+**推荐的 SDK**
+
+Yuno 建议使用 **Android Seamless SDK**，以获得顺畅的集成体验。该选项提供灵活的支付解决方案，包含预构建的 UI 组件和自定义选项。
+</Tip>
+
+此 SDK 非常适合以下商户：
+
+* 希望在使用预构建 UI 组件的同时掌控支付流程
+* 需要在保持 PCI 合规的同时自定义支付体验
+* 需要在实施速度和自定义之间取得平衡
+
+Seamless SDK 包含以下功能：
+
+* 带有自定义选项的预构建支付 UI 组件
+* 支持多种支付方式
+* 高级支付状态处理
+* 全面的错误管理
+
+对于需要完全控制 UI 或更多高级功能的商户，请考虑改用 Yuno 的 [Full SDK](/docs/sdks/full-checkout/android-payments)。
+
+<img
+  className="block"
+  src="https://files.readme.io/bb2c987a467228d113d98035f453a459aedfb41554aad3eb49fc50fed8dbf0a0-Screenshot_2025-06-04_at_10.45.05_AM.png"
+  alt="Seamless SDK Android 概览"
+/>
+
+## 要求 {#requirements}
+
+在开始集成 Yuno Android SDK 之前，请确保您的项目满足技术要求。此外，请确保已满足以下前提条件：
+
+* **最低 SDK 版本**：`minSdkVersion` 23 或更高版本（Android 6.0）。自 Yuno Android SDK 2.24.0 起为必需
+* **Java**：已启用 Java 8
+* **AndroidX**：使用 AndroidX，而不是旧版支持库
+* **Android Gradle Plugin**：4.0.0 或更高版本
+* **Kotlin Gradle Plugin**：1.4.0 或更高版本
+* **ProGuard**：6.2.2 或更高版本
+
+### ProGuard / R8 配置 {#proguard--r8-configuration}
+
+如果您的项目设置了 `minifyEnabled = true`，请将以下规则添加到 `proguard-rules.pro` 文件中，以确保 SDK 正常运行，尤其是在使用 **AGP 8.x+ R8 完整模式**时。
+
+<Accordion title="Yuno 官方 ProGuard / R8 规则">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### 为什么需要这些规则？
+
+  AGP 8.x+ 默认启用 **R8 完整模式**，该模式会激进地移除泛型类型签名。如果没有 `-keepattributes Signature`，Gson 的 `TypeToken<T>` 可能会在运行时失败，并出现 `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType` 错误。
+</Accordion>
+
+<Info>
+**验证 SDK 版本**
+
+请参阅[版本说明](/changelog/android)或 [Yuno Android SDK 代码仓库](https://github.com/yuno-payments/yuno-sdk-android)，以确认当前可用的 SDK 版本。
+</Info>
+
+## 第 1 步：创建客户 {#step-1-create-a-customer}
+
+在发起支付之前，请使用[创建客户 endpoint](/reference/customers/create-customer) 创建客户。此步骤用于：
+
+* 识别进行支付的人
+* 启用已保存卡片功能（如果已启用）
+* 跟踪支付历史
+
+此 endpoint 返回的客户 ID 将在创建 `checkout_session` 时使用。
+
+## 第 2 步：创建结账会话 {#step-2-create-a-checkout-session}
+
+使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session) endpoint 创建新的 `checkout_session`，以初始化支付流程。请确保：
+
+* 包含上一步获取的客户 ID
+* 存储返回的 `checkout_session` ID，以便在集成的第 6 步中使用
+
+<Info>
+  通过在结账会话中发送 `payment_method.detail.card.capture` 来控制授权或捕获：`false` 表示仅授权，`true` 表示立即捕获。
+</Info>
+
+### 关键参数 {#key-parameters}
+
+| 参数 | 必填 | 描述 |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `amount`             | 是 | 主要交易金额对象，包含 `currency`（ISO 4217 代码）和 `value`（以该货币计的数字金额）。|
+| `alternative_amount` | 否 | 交易金额的替代货币表示，结构与 `amount` 相同（`currency` 和 `value`）。适用于多币种场景，例如以客户偏好的货币（例如 USD）向客户显示价格，同时以本地货币（例如 COP）处理支付。|
+
+<Warning>
+**结账会话的使用**
+
+`checkout_session` 对于每次支付尝试都是唯一的，不能重复使用。
+</Warning>
+
+## 第 3 步：将 SDK 添加到项目中 {#step-3-add-sdk-to-your-project}
+
+添加代码仓库来源：
+
+```groovy
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+在 `build.gradle` 文件中加入以下代码，将 Yuno SDK 依赖项添加到应用中：
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+## 第 4 步：配置权限 {#step-4-configure-permissions}
+
+Yuno SDK 需要网络权限。请确保您的 `AndroidManifest.xml` 中包含 `INTERNET` 权限：
+
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+## 第 5 步：初始化 SDK {#step-5-initialize-sdk}
+
+从 [Yuno Dashboard](https://dashboard.y.uno/) 获取您的公共 API 密钥。
+
+如果您尚未实现自定义 application，请创建一个。在 application 类的 `onCreate()` 方法中，调用初始化函数（`Yuno.initialize`）：
+
+```kotlin
+class CustomApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Yuno.initialize(
+            this,
+            PUBLIC_API_KEY,
+            config = YunoConfig()
+        )
+    }
+}
+```
+
+使用 `YunoConfig` 数据类为 SDK 设置其他配置。下表列出并说明了各项自定义选项：
+
+| 选项 | 描述 |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **saveCardEnabled**       | 在卡片流程中启用保存卡片复选框。有关更多信息，请查看[保存卡片](#save-card-for-future-payments)部分。|
+| **language**              | 定义支付表单中使用的语言。有关可选项，请参阅[支持的语言](/zh-hans/docs/sdks/resources/languages-supported)。|
+| **styles**                | 启用整个 SDK 范围的 UI 自定义。可通过 `YunoStyles` 对象定义字体系列和按钮外观等全局视觉样式。有关更多信息，请查看 [styles](/zh-hans/docs/sdks/resources/references/android#styles) 部分。|
+
+以下代码块展示了 `YunoConfig` 的示例：
+
+```kotlin
+data class YunoConfig(
+    val saveCardEnabled: Boolean = false,
+    val keepLoader: Boolean = false, // Not applicable to Seamless SDK
+    val language: YunoLanguage? = null,
+  	val styles: YunoStyles? = null,
+)
+```
+
+## 第 6 步：启动 checkout {#step-6-start-checkout}
+
+在集成 SDK 的 activity 的 `onCreate()` 函数中调用 `startCheckout` 方法，以使用 Seamless SDK 发起新的支付流程：
+
+```kotlin
+startCheckout(
+  checkoutSession: "checkout_session",
+  countryCode: "US",
+  callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+  merchantSessionId: String? = null
+)
+```
+
+| 参数 | 描述 |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`      | 与该支付相关的 `checkout_session`。|
+| `countryCode`          | 进行支付的国家/地区代码。有关支持的国家/地区及其代码的完整列表，请参阅[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。|
+| `callbackPaymentState` | 可选的 callback `(state, subState, message)`，提供支付状态、其子状态，以及在出错结果时提供的 [`StatusMessage?`](/zh-hans/docs/sdks/resources/references/android#statusmessage-error-details)。第三个参数在 SDK `2.22.0` 中新增。|
+| `merchantSessionId`    | 用于跟踪商户会话的可选标识符。默认值为 null。|
+
+`callbackPaymentState` 返回的可能支付状态如下：
+
+```kotlin
+const val PAYMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val PAYMENT_STATE_FAIL = "FAIL"
+const val PAYMENT_STATE_PROCESSING = "PROCESSING"
+const val PAYMENT_STATE_REJECT = "REJECT"
+const val PAYMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val PAYMENT_STATE_STATE_CANCELED_BY_USER = "CANCELED_BY_USER"
+```
+
+下表提供了有关可能状态的更多信息：
+
+| **状态** | **描述** | **是否需要额外操作** |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | 交易或支付流程已成功完成，没有任何错误。| 否。|
+| `FAIL`             | 交易因数据验证问题、服务器连接失败或技术/网络问题等错误而失败。| 是。调查失败原因（验证、网络、服务器）并采取纠正措施。|
+| `PROCESSING`       | 交易正在进行中，等待批准或验证。| 否。|
+| `REJECT`           | 交易因资金不足或疑似欺诈活动等原因被拒绝。| 是。告知用户交易被拒绝，尽可能提供原因，并建议后续操作。|
+| `INTERNAL_ERROR`   | 处理支付流程的系统内部发生了意外的内部错误。| 是。需要技术介入来检查系统、修复内部问题，然后重试或告知用户。|
+| `CANCELED_BY_USER` | 用户主动取消了交易或放弃了支付流程。| 否。|
+
+### 支付状态验证 {#payment-status-validation}
+
+本节说明当用户取消或离开支付流程时，SDK 如何处理支付状态，以及在这些场景中 SDK 状态与 backend 支付状态之间的关系。
+
+#### 同步支付方式（Google Pay） {#sync-payment-methods-google-pay}
+
+对于 Google Pay 等同步支付方式，当用户在收到支付服务提供商（PSP）响应之前取消或关闭钱包 UI 时：
+
+* **SDK 状态**：返回 `CANCELED_BY_USER`
+* **Backend 支付状态**：保持 `PENDING`，直到 PSP 超时或商户取消
+* **重要**：在此场景中，SDK 不会返回 `REJECT` 或 `PROCESSING`
+
+这可确保 backend 支付保持待处理状态，并能由商户的系统正确处理。
+
+#### 异步支付方式（PIX 和基于二维码的支付方式） {#async-payment-methods-pix-and-qr-based-methods}
+
+对于异步支付方式，当用户在完成支付之前关闭支付窗口时：
+
+* **SDK 状态**：返回 `CANCELED_BY_USER`\*。
+* **Backend 支付状态**：保持 `PENDING`，支付码在到期前一直有效。
+* **结账会话重用**：重新打开同一结账会话可以显示同一个有效的支付码。
+* **不会自动取消**：用户关闭窗口时，支付不会在 backend 自动取消。
+* **确认状态**：`CANCELED_BY_USER` 表示购物者离开了该屏幕，而不是支付失败。在显示取消信息之前，请通过 webhook 或 `GET /v1/payments/{payment_id}` 确认最终状态。
+
+<Note>
+\* 显示支付码或凭单的支付方式（PIX 二维码、boleto、OXXO 等）以及 Pix Parcelado，在用户关闭屏幕时会返回 `PROCESSING` 和子状态 `CLOSED_BY_USER`，而不是 `CANCELED_BY_USER`。该支付在 backend 保持 `PENDING`，仍可完成。
+</Note>
+
+#### 已过期的异步支付 {#expired-async-payments}
+
+如果 PIX 二维码自然过期：
+
+* **Backend 状态**：更新为 `EXPIRED`
+* **SDK 状态**：SDK callback 和轮询 endpoint 一致返回 `EXPIRED`
+
+这可确保在支付方式过期时，商户能收到准确的状态信息。
+
+## 第 7 步：获取支付一次性令牌（OTT） {#step-7-get-payment-one-time-token-ott}
+
+调用 `startPaymentSeamlessLite` 方法以启动支付流程：
+
+```kotlin
+startPaymentSeamlessLite(
+    paymentSelected: PaymentSelected,
+    showPaymentStatus: Boolean = true,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+)
+```
+
+下表说明了启动支付所需的参数：
+
+| 参数 | 描述 |
+| :--------------------- | :--------------------------------------------------------------------------------------- |
+| `paymentSelected`      | 通过存储的令牌或所选支付类型指定支付方式。|
+| `callbackPaymentState` | 可选的 callback `(state, subState, message)`；在出错结果时，`message` 为 [`StatusMessage?`](/zh-hans/docs/sdks/resources/references/android#statusmessage-error-details)。|
+| `showPaymentStatus`    | 这是一个可选参数。设置为 `true` 时，显示 SDK 的默认结果页面。|
+
+您将通过 `callbackPaymentState` 收到支付状态，该状态会指示支付是否成功或是否出现问题。
+
+## 第 8 步：创建支付 {#step-8-create-payment}
+
+使用所选支付方式调用 `startPaymentSeamlessLite` 方法，以完成支付流程：
+
+```kotlin
+startPaymentSeamlessLite(
+    paymentSelected: PaymentSelected,
+    showPaymentStatus: Boolean = true,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+)
+```
+
+## 补充功能 {#complementary-features}
+
+Yuno Android SDK 提供了额外的服务和配置，可用于改善客户体验。使用 [SDK 自定义](/zh-hans/docs/sdks/customization/android)更改 SDK 外观以匹配您的品牌，或配置加载指示器。
+
+### `styles` {#styles}
+
+通过 `styles` 自定义选项，您可以借助 `YunoStyles` 对象定义全局视觉样式。它可通过自定义按钮外观和字体排版，在整个 SDK 中应用一致的品牌风格。
+
+```kotlin
+data class YunoStyles(
+    val buttonStyles: YunoButtonStyles? = null,
+    val fontFamily: FontFamily? = null
+)
+```
+
+| 参数 | 描述 |
+| :------------- | :------------------------------------------------------ |
+| `buttonStyles` | 自定义 SDK 中显示的主要按钮。|
+| `fontFamily`   | 设置所有 SDK 文本元素使用的字体系列。|
+
+`YunoButtonStyles` 对象可让您为按钮外观定义具体设置：
+
+```kotlin
+data class YunoButtonStyles(
+    val backgroundColor: Color? = null,
+    val contentColor: Color? = null,
+    val cornerRadius: Dp? = null,
+    val elevation: Dp? = null,
+    val padding: Dp? = null,
+    val fontFamily: FontFamily? = null,
+    val fontSize: TextUnit? = null,
+    val fontStyle: FontStyle? = null
+)
+```
+
+使用第 5 步中介绍的 `YunoConfig` 数据类来使用 `styles` 自定义选项。
+
+### 加载指示器 {#loader}
+
+加载指示器功能通过 `YunoConfig` 数据类中的 `keepLoader` 参数控制，该参数已在前面的 SDK 配置部分中以内联方式说明。
+
+### Google 自动填充 {#google-autofill}
+
+自 Android SDK 2.16.0 版本起，卡号、持卡人姓名、有效期和 CVV 字段均支持 Google 自动填充。当客户聚焦到其中任一字段时，Android 的自动填充 UI 可能会推荐保存在其 Google 账户中的卡片，选择后即可自动填写表单。
+
+<Note>
+  这适用于任何使用卡片支付的 Android 用户。它与 Google Pay 支付方式无关。无需功能标志或额外配置；更新到 2.16.0 或更高版本后即自动生效。
+</Note>
+
+### 保存卡片以供将来支付 {#save-card-for-future-payments}
+
+您还可以使用 `cardSaveEnable: true` 显示用于保存或注册卡片的复选框。以下示例展示了两种卡片表单渲染方式中的复选框：
+
+<img
+  className="block"
+  src="https://files.readme.io/1c3d62f0307923298b22f18a1e58f86f8b6068a582315a0991ff8d802c475dbc-Card___save_for_future_payments.png"
+  alt="保存卡片以供将来支付"
+/>
+
+<Note>
+**演示应用访问**
+
+除了提供的代码示例外，您还可以参阅 [Yuno 代码仓库](https://github.com/yuno-payments/yuno-sdk-android/tree/master)，以完成 Yuno Android SDK 的实现。
+</Note>
+
+## 错误处理 {#error-handling}
+
+在您的应用中处理 SDK 返回的错误，包括支付失败和验证错误。有关 HTTP 状态和响应代码，请参阅 API 参考中的[状态和响应代码](/reference/payments/status-and-response-codes/payment)。

@@ -1,0 +1,439 @@
+---
+title: "React 和 Next.js"
+description: "在 React、Next.js 及其他服务端渲染框架中，通过仅在客户端运行的组件加载 Yuno Web SDK"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Yuno Web SDK 是一个浏览器脚本。在 React 中，您只需加载一次，在仅于浏览器中运行的组件内挂载 checkout，并在组件销毁时将其卸载。本页面展示了该模式在 Seamless SDK、Lite SDK 和 Secure Fields 中的用法，以及 Next.js 在 App Router 和 Pages Router 中的具体做法。
+
+这里的所有内容都使用与纯 JavaScript 相同的方法。各参数的说明请参阅 [Seamless SDK（Web）](/zh-hans/docs/sdks/seamless-sdk/web-payments)、[Lite SDK（Web）](/zh-hans/docs/sdks/lite-web/payment)、[Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) 和 [Web 参考](/zh-hans/docs/sdks/resources/references/web)。
+
+## 选择集成方式 {#pick-the-integration}
+
+| 您想要 | 使用 | 挂载方式 |
+| :--- | :--- | :--- |
+| 包含您账户已启用的全部支付方式、样式由 Dashboard 配置的完整 checkout | [Seamless SDK](/zh-hans/docs/sdks/seamless-sdk/web-payments) | 先 `startSeamlessCheckout`，再 `mountSeamlessCheckout` |
+| 每种支付方式一个组件，放置在您决定的位置 | [Lite SDK](/zh-hans/docs/sdks/lite-web/payment) | 先 `startCheckout`，再 `mountCheckoutLite` |
+| 仅卡片输入框，位于您自己的表单中 | [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) | 先 `secureFields`，再 `create` 和 `render` |
+| 完全不使用 Yuno UI | [Headless SDK](/zh-hans/docs/sdks/headless-web/payment) | `apiClientPayment` |
+
+## 安装 {#install}
+
+安装 NPM 包，并可选择安装 TypeScript 类型定义：
+
+```bash
+npm install @yuno-payments/sdk-web
+npm install --save-dev @yuno-payments/sdk-web-types
+```
+
+`loadScript` 会注入 SDK 脚本，并以 `Yuno` 对象 resolve。初始化是第二步：使用您的公共 API 密钥调用 `Yuno.initialize`，获取用于挂载的实例。设置 `sri: true`，让浏览器根据已发布的哈希值校验脚本（请参阅 [子资源完整性](/zh-hans/docs/sdks/resources/references/web#subresource-integrity-sri)）。
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript({ sri: true });
+const yuno = await Yuno.initialize('YOUR_PUBLIC_API_KEY');
+```
+
+<Tip>
+  `loadScript()` 只有在您的应用调用它时才开始下载 SDK，而在 React 应用中，这发生在您的 bundle 运行之后。请在 HTML `<head>` 中为 `main.js` 添加 preload，并为 Yuno 主机添加 preconnect，让下载在页面加载期间就开始。请参阅 [预加载 SDK 脚本](/zh-hans/docs/sdks/resources/references/web#preload-the-sdk-script)。
+</Tip>
+
+如果您更喜欢使用 script 标签，请将其添加到 HTML 中，并在浏览器中调用 `Yuno.initialize`：
+
+```html
+<script src="https://sdk-web.y.uno/v1.10/main.js" async defer></script>
+```
+
+<Warning>
+  这两种方式都会访问 `window`，因此必须在浏览器中运行。切勿在服务端组件、`getServerSideProps` 或 server action 中导入 `@yuno-payments/sdk-web` 或调用 `Yuno.initialize`。下面各节说明了每个调用应放在何处。
+</Warning>
+
+## 在服务器上创建结账会话 {#create-the-checkout-session-on-your-server}
+
+SDK 需要一个结账会话，而创建结账会话需要您的私钥。请在服务器上创建它，并将其 id 作为 prop 传给组件。在生产环境中，会话会在 2.5 小时后过期，因此请在购物者进入支付步骤时创建，而不是在页面构建时创建。
+
+```javascript
+const response = await fetch('https://api-sandbox.y.uno/v1/checkout/sessions', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Idempotency-Key': crypto.randomUUID(),
+    'public-api-key': process.env.YUNO_PUBLIC_API_KEY,
+    'private-secret-key': process.env.YUNO_PRIVATE_SECRET_KEY,
+  },
+  body: JSON.stringify({
+    account_id: process.env.YUNO_ACCOUNT_ID,
+    merchant_order_id: order.id,
+    payment_description: order.description,
+    country: 'US',
+    customer_id: customer.id,
+    amount: { currency: 'USD', value: order.total },
+  }),
+});
+
+const { checkout_session } = await response.json();
+```
+
+所有字段请参阅 [创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)。
+
+## 只加载一次 SDK {#load-the-sdk-once}
+
+一个小型 hook 可以让每个页面只保留一个 SDK 实例，并在组件之间共享。promise 缓存在模块级别，因此即使 React StrictMode 在开发环境中会运行两次 effect，脚本也不会被注入两次。
+
+```javascript
+import { useEffect, useState } from 'react';
+import { loadScript } from '@yuno-payments/sdk-web';
+
+let sdkPromise;
+
+export function useYuno() {
+  const [yuno, setYuno] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    sdkPromise ??= loadScript({ sri: true })
+      .then((Yuno) => Yuno.initialize(process.env.NEXT_PUBLIC_YUNO_PUBLIC_API_KEY))
+      .catch((loadError) => {
+        sdkPromise = undefined;
+        throw loadError;
+      });
+    let active = true;
+    sdkPromise.then(
+      (instance) => {
+        if (active) setYuno(instance);
+      },
+      (loadError) => {
+        if (active) setError(loadError);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return { yuno, error };
+}
+```
+
+如果脚本加载失败，缓存的 promise 会被清除，这样下一次挂载会重新尝试，而不是复用失败的结果。
+
+## 在组件中使用 Seamless SDK {#seamless-sdk-in-a-component}
+
+在 `useEffect` 中挂载，将 callback 保存在 ref 中，这样重新渲染不会重新挂载表单，并在清理函数中调用 `unmountSdk`。`elementSelector` 是 checkout 挂载到的元素，为必填项。使用 `renderMode.type: 'element'`，让支付方式表单和操作表单也渲染在您自己的元素中。
+
+Seamless SDK 会根据结账会话自行创建支付，因此没有 `createPayment` callback，您的服务器也无需调用创建支付。它还会自行对被拒绝的卡片执行 [支付重试](/zh-hans/docs/sdks/resources/references/web#payment-retry)。您在 `paymentResult` 中获取结果，您的服务器则通过 `payment.purchase` webhook 获取结果。
+
+```javascript
+import { useEffect, useRef } from 'react';
+import { useYuno } from './useYuno';
+
+export function YunoCheckout({ checkoutSession, countryCode, onResult }) {
+  const { yuno } = useYuno();
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
+
+  useEffect(() => {
+    if (!yuno || !checkoutSession) return;
+    let cancelled = false;
+
+    async function mount() {
+      await yuno.startSeamlessCheckout({
+        checkoutSession,
+        countryCode,
+        language: 'en',
+        elementSelector: '#yuno-checkout',
+        renderMode: {
+          type: 'element',
+          elementSelector: {
+            apmForm: '#yuno-apm-form',
+            actionForm: '#yuno-action-form',
+          },
+        },
+        paymentResult(status, subStatus) {
+          onResultRef.current?.(status, subStatus);
+        },
+        error(message, data) {
+          console.error('Yuno error', message, data);
+        },
+      });
+      if (cancelled) return;
+      await yuno.mountSeamlessCheckout();
+      if (cancelled) yuno.unmountSdk();
+    }
+
+    mount();
+
+    return () => {
+      cancelled = true;
+      yuno.unmountSdk();
+    };
+  }, [yuno, checkoutSession, countryCode]);
+
+  return (
+    <>
+      <div id="yuno-checkout" />
+      <div id="yuno-apm-form" />
+      <div id="yuno-action-form" />
+      <button type="button" onClick={() => yuno?.startPayment()}>
+        Pay
+      </button>
+    </>
+  );
+}
+```
+
+这里有三个要点：
+
+* **依赖项**：只有 `yuno`、`checkoutSession` 和 `countryCode` 会重新挂载表单。callback 通过 ref 传递，因此父组件重新渲染不会销毁 checkout。
+* **清理**：`unmountSdk` 会从 DOM 中移除 SDK。如果组件在 `mountSeamlessCheckout` 仍在运行时卸载，`cancelled` 检查会在其完成后立即将其卸载，因此不会在已分离的元素中留下表单。
+* **打开表单**：`startPayment` 会打开所选的支付方式。请按示例从您的支付按钮调用它，或在 `mountSeamlessCheckout` resolve 后立即调用。如果您从未调用它，表单就不会打开。
+
+<Tip>
+  当购物者在支付失败后需要新的会话时，请调用 `yuno.updateCheckoutSession(newSession)`，而不是重新挂载。如果新会话改变了支付方式、样式或国家，请通过更改 `checkoutSession` prop 来重新挂载。请参阅 [updateCheckoutSession](/zh-hans/docs/sdks/resources/references/web#updatecheckoutsession)。
+</Tip>
+
+## 在组件中使用 Lite SDK {#lite-sdk-in-a-component}
+
+Lite SDK 每次调用渲染一种支付方式。React 模式相同，只是使用 `startCheckout` 和 `mountCheckoutLite` 代替 Seamless 的方法。快捷按钮使用 `mountExternalButtons` 单独挂载。
+
+与 Seamless 不同，Lite 会在 `createPayment` 中向您提供一次性令牌，由您的服务器创建支付。您的 `/api/payments` 路由使用 `payment_method.token` 和 `checkout.session` 调用 [创建支付](/zh-hans/reference/payments/create-payment)，然后 callback 遵循 [支付重试规则](/zh-hans/docs/sdks/resources/references/web#payment-retry)：卡片被拒绝或 `sdk_action_required` 为 `true` 时调用 `continuePayment`，其他情况调用 `unmountSdk`。
+
+```javascript
+useEffect(() => {
+  if (!yuno || !checkoutSession) return;
+  let cancelled = false;
+
+  async function mount() {
+    await yuno.startCheckout({
+      checkoutSession,
+      countryCode,
+      language: 'en',
+      elementSelector: '#yuno-card',
+      async createPayment(oneTimeToken) {
+        const payment = await fetch('/api/payments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ oneTimeToken, checkoutSession }),
+        }).then((r) => r.json());
+
+        const isCard = payment.payment_method?.type === 'CARD';
+        const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+
+        if (isCard && failed) {
+          await yuno.continuePayment();
+        } else if (payment.checkout?.sdk_action_required) {
+          await yuno.continuePayment({ showPaymentStatus: true });
+        } else {
+          await yuno.unmountSdk();
+        }
+      },
+      paymentResult(status, subStatus) {
+        onResultRef.current?.(status, subStatus);
+      },
+      error(message, data) {
+        console.error('Yuno error', message, data);
+      },
+    });
+    if (cancelled) return;
+    await yuno.mountCheckoutLite({ paymentMethodType: 'CARD' });
+    await yuno.mountExternalButtons([
+      { paymentMethodType: 'APPLE_PAY', elementSelector: '#apple-pay' },
+      { paymentMethodType: 'GOOGLE_PAY', elementSelector: '#google-pay' },
+    ]);
+    if (cancelled) {
+      yuno.unmountAllExternalButtons();
+      yuno.unmountSdk();
+    }
+  }
+
+  mount();
+
+  return () => {
+    cancelled = true;
+    yuno.unmountAllExternalButtons();
+    yuno.unmountSdk();
+  };
+}, [yuno, checkoutSession, countryCode]);
+```
+
+## 在您自己的表单中使用 Secure Fields {#secure-fields-in-a-form-you-own}
+
+Secure Fields 为您提供三个符合 PCI 安全要求的输入框（`pan`、`expiration`、`cvv`），它们会渲染到您表单中的元素里。`yuno.secureFields` 是异步的，因此请在 effect 中 await 它，然后创建字段，并在提交时生成一次性令牌。
+
+`unmountSdk` 不会移除 Secure Fields。请保留每个字段，并在清理函数中调用其 `unmountSync`，否则卡片输入框会留在页面上，并且 StrictMode 会在开发环境中将其渲染两次。
+
+```javascript
+import { useEffect, useRef, useState } from 'react';
+import { useYuno } from './useYuno';
+
+export function CardForm({ checkoutSession, countryCode }) {
+  const { yuno } = useYuno();
+  const secureFieldsRef = useRef(null);
+  const [holderName, setHolderName] = useState('');
+
+  useEffect(() => {
+    if (!yuno || !checkoutSession) return;
+    let cancelled = false;
+    let fields = [];
+
+    async function mount() {
+      const secureFields = await yuno.secureFields({ countryCode, checkoutSession });
+      if (cancelled) return;
+      secureFieldsRef.current = secureFields;
+
+      const pan = secureFields.create({ name: 'pan', options: { placeholder: 'Card number' } });
+      const expiration = secureFields.create({ name: 'expiration', options: { placeholder: 'MM/YY' } });
+      const cvv = secureFields.create({ name: 'cvv', options: { placeholder: 'CVV' } });
+      fields = [pan, expiration, cvv];
+
+      pan.render('#yuno-pan');
+      expiration.render('#yuno-expiration');
+      cvv.render('#yuno-cvv');
+    }
+
+    mount();
+
+    return () => {
+      cancelled = true;
+      secureFieldsRef.current = null;
+      fields.forEach((field) => field.unmountSync());
+    };
+  }, [yuno, checkoutSession, countryCode]);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    const oneTimeToken = await secureFieldsRef.current.generateToken({
+      cardHolderName: holderName,
+    });
+    const payment = await fetch('/api/payments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oneTimeToken, checkoutSession }),
+    }).then((r) => r.json());
+
+    const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+
+    if (failed || payment.checkout?.sdk_action_required) {
+      await yuno.continuePayment();
+    } else {
+      await yuno.mountStatusPayment({
+        checkoutSession,
+        countryCode,
+        language: 'en',
+        paymentResult(data) {
+          console.log(data);
+        },
+      });
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input
+        value={holderName}
+        onChange={(e) => setHolderName(e.target.value)}
+        placeholder="Name on card"
+      />
+      <div id="yuno-pan" />
+      <div id="yuno-expiration" />
+      <div id="yuno-cvv" />
+      <button type="submit">Pay</button>
+    </form>
+  );
+}
+```
+
+被拒绝或失败的卡片交给 `continuePayment` 处理，这样 [支付重试](/zh-hans/docs/sdks/resources/references/web#payment-retry) 可以保持表单打开并显示拒绝信息。其他无需进一步操作的情况交给 `mountStatusPayment` 处理。
+
+请在 `secureFields({ ... })` 上设置 `checkoutSession`，而不是在 `generateTokenWithInformation` 上设置；[支付重试](/zh-hans/docs/sdks/resources/references/web#payment-retry) 逻辑依赖于它。
+
+## Next.js {#nextjs}
+
+### App Router {#app-router}
+
+`app/` 下的组件默认是服务端组件。请将所有 SDK 调用放在以 `'use client'` 开头的文件中，并在 server action 或 route handler 中创建会话。
+
+```javascript
+// app/checkout/page.jsx  (server component)
+import { createCheckoutSession } from '@/lib/yuno';
+import { YunoCheckout } from './YunoCheckout';
+
+export default async function CheckoutPage() {
+  const checkoutSession = await createCheckoutSession();
+  return <YunoCheckout checkoutSession={checkoutSession} countryCode="US" />;
+}
+```
+
+```javascript
+// app/checkout/YunoCheckout.jsx
+'use client';
+
+export { YunoCheckout } from '@/components/YunoCheckout';
+```
+
+如果您希望将组件完全排除在服务端 bundle 之外，请使用 `next/dynamic` 和 `ssr: false` 加载它：
+
+```javascript
+'use client';
+import dynamic from 'next/dynamic';
+
+const YunoCheckout = dynamic(
+  () => import('@/components/YunoCheckout').then((m) => m.YunoCheckout),
+  { ssr: false, loading: () => <div className="checkout-placeholder" /> },
+);
+```
+
+### Pages Router {#pages-router}
+
+在 `getServerSideProps` 中创建会话，然后渲染客户端组件。`useEffect` hook 只在浏览器中运行，因此上面的组件无需修改即可使用。
+
+```javascript
+export async function getServerSideProps() {
+  const checkoutSession = await createCheckoutSession();
+  return { props: { checkoutSession } };
+}
+```
+
+### 环境变量 {#environment-variables}
+
+| 变量 | 使用位置 |
+| :--- | :--- |
+| `NEXT_PUBLIC_YUNO_PUBLIC_API_KEY` | 浏览器，用于初始化 SDK |
+| `YUNO_PUBLIC_API_KEY` 和 `YUNO_PRIVATE_SECRET_KEY` | 仅服务器，用于每次 API 调用 |
+| `YUNO_ACCOUNT_ID` | 仅服务器，用于结账会话和支付请求 |
+
+私有密钥绝不能加上 `NEXT_PUBLIC_` 前缀。
+
+## 减少布局偏移 {#reduce-layout-shift}
+
+checkout 在页面渲染后才加载。请预留它将占用的空间，避免页面跳动：
+
+* 为挂载元素设置接近最终表单高度的 `min-height`。
+* 保持 `showLoading: true`（默认值），让 SDK 在获取您的支付方式时显示自己的加载动画。
+* 如果可以，请在支付步骤之前的页面上调用 `loadScript`，这样购物者到达时脚本已被缓存。它在每个页面上加载的都是同一个文件，因此浏览器只下载一次。
+* 在 HTML `<head>` 中预加载 `main.js` 并 preconnect 到 Yuno 主机，这样下载就不必等待您的 bundle。请参阅 [预加载 SDK 脚本](/zh-hans/docs/sdks/resources/references/web#preload-the-sdk-script)。
+
+## 故障排除 {#troubleshooting}
+
+| 现象 | 原因 | 解决方法 |
+| :--- | :--- | :--- |
+| 构建时出现 `window is not defined` 或 `document is not defined` | SDK 在服务端渲染期间被导入或初始化 | 将导入移到 `useEffect` 中，或将文件标记为 `'use client'`，或使用 `next/dynamic({ ssr: false })` 加载组件 |
+| 开发环境中出现两个 checkout 表单 | React StrictMode 会运行两次 effect，而第一次挂载未被清理 | 从 effect 中返回 `() => yuno.unmountSdk()`，并缓存 `loadScript` promise。对于 Secure Fields，请改为对每个字段调用 `unmountSync` |
+| 每次按键表单都会消失 | 由于 callback 或对象 prop 在每次渲染时都被重新创建，组件被重新挂载 | 将 callback 保存在 `useRef` 中，并将 effect 依赖项限制为 `yuno`、`checkoutSession` 和 `countryCode` |
+| 拒绝后卡片表单仍保持打开 | 对于 `DECLINED` 或 `ERROR` 的卡片支付，未调用 `continuePayment` | 遵循 [支付重试规则](/zh-hans/docs/sdks/resources/references/web#payment-retry)：卡片被拒绝或出错时，在购物者重试前调用 `yuno.continuePayment()` |
+| 浏览器拒绝运行脚本 | 子资源完整性校验拒绝了该脚本 | 哈希值随 `@yuno-payments/sdk-web` 一起发布，因此请将该包更新到最新版本。仅在排查问题期间去掉 `sri: true` |
+| 支付方式与购物者所在国家不符 | 会话是为一个国家创建的，而组件收到的是另一个国家 | 使用相同的 `country` 值创建会话并挂载组件 |
+
+## 后续步骤 {#next-steps}
+
+<CardGroup cols={2}>
+  <Card title="从 Stripe Elements 迁移" href="/zh-hans/docs/sdks/web-frameworks/migrate-from-stripe-elements" icon="arrow-right-arrow-left">
+    将每个 Elements 概念对应到 Yuno 的等效概念。
+  </Card>
+  <Card title="Web 参考" href="/zh-hans/docs/sdks/resources/references/web" icon="book">
+    Web SDK 的所有参数、callback 和生命周期方法。
+  </Card>
+</CardGroup>

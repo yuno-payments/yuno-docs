@@ -1,0 +1,171 @@
+---
+title: "在您的 endpoint 接收 Yuno 事件"
+sidebarTitle: "Webhooks"
+description: "在您的 HTTPS endpoint 接收支付、订阅和 payout 事件，验证每次投递，并处理重试和重复投递。"
+keywords: ["webhooks", "事件", "触发器", "HMAC", "重试", "幂等性"]
+---
+
+import { ExplainerVideo } from "/snippets/zh-hans/ExplainerVideo.jsx";
+
+<div className="yd-page"><div className="yd-hub">
+
+<div className="yd-eyebrow">
+  <span className="yd-eyebrow-accent">指南中心</span>
+  <span className="yd-eyebrow-rule" />
+  <span className="yd-eyebrow-muted">4 个页面</span>
+</div>
+
+<p className="yd-lead">Webhook 是一个 HTTP POST 请求，Yuno 会在事件发生后立即将其发送到您的 URL，例如支付已授权、订阅已续订或 payout 已完成，这样您的 backend 无需轮询。您的 endpoint 必须是一个公开的 HTTPS URL，能够接受该请求并返回 HTTP 200，您可以通过 HMAC 或 OAuth2 认证来确认每次投递都来自 Yuno。</p>
+
+<div className="yd-hub-start">
+  <Card title="从这里开始：配置 webhook" href="/zh-hans/docs/webhooks/configure-webhooks">
+    <span className="yd-kind">指南</span> 通过 Dashboard 或 API 设置 webhook 的 endpoint、触发器和投递认证。
+  </Card>
+</div>
+
+<ExplainerVideo src="/videos/explainers/webhooks.mp4" poster="/videos/explainers/webhooks.jpg" title="Webhooks：设置、签名、重试、重复投递" duration="80 s" />
+
+## <span className="yd-hub-num">01</span> 构建 {#span-classnameyd-hub-num01span-build}
+
+<CardGroup cols={2}>
+  <Card title="事件与触发器" href="/zh-hans/docs/webhooks/events"><span className="yd-kind">参考</span> webhook 可以订阅的所有事件（按领域划分），以及用于选择事件的触发器字段。</Card>
+  <Card title="Payload 与示例" href="/zh-hans/docs/webhooks/object-and-examples"><span className="yd-kind">参考</span> Payload 属性，以及支付、拒付、注册、payouts 和订阅的 JSON 示例。</Card>
+  <Card title="验证 Webhook 签名（HMAC）" href="/zh-hans/docs/webhooks/verify-webhook-signatures-hmac"><span className="yd-kind">指南</span> 在处理投递之前，验证 HMAC SHA256 签名标头。</Card>
+</CardGroup>
+
+## <span className="yd-hub-num">02</span> 运营 {#span-classnameyd-hub-num02span-operate}
+
+<CardGroup cols={2}>
+  <Card title="投递与重试" href="#delivery-and-retries"><span className="yd-kind">参考</span> 当您的 endpoint 未返回 HTTP 200 时，Yuno 遵循的重试计划。</Card>
+  <Card title="去重" href="#de-duplication"><span className="yd-kind">指南</span> 每种事件类型的幂等性键，以及跳过重复投递的代码。</Card>
+  <Card title="拆分更新通知" href="#split-update-notifications"><span className="yd-kind">参考</span> payment.split_update 事件何时触发，以及对账时应依据哪些字段。</Card>
+</CardGroup>
+
+## 相关 API {#related-api}
+
+<p className="yd-hub-api"><span className="yd-kind">参考</span> <a className="yd-pill" href="/reference/webhooks/create-webhook">创建 webhook</a> <a className="yd-pill" href="/reference/webhooks/list-webhooks">列出 webhooks</a> <a className="yd-pill" href="/reference/webhooks/update-webhook">更新 webhook</a></p>
+
+</div></div>
+
+## 投递与重试 {#delivery-and-retries}
+
+Yuno 需要收到 **HTTP 200 OK** 响应，以确认通知已被接收。无需响应正文。`201 Created` 和 `204 No Content` 也视为已投递。
+
+错误响应（例如 `400`、`401`、`429` 和 `5xx`）、超时或连接错误会启动下面的重试计划，因此您这边的短暂中断不会导致事件丢失。每次重试的延迟从上一次尝试开始计算，经过的时间为近似值，从首次发送开始计算。
+
+| 尝试 | 距上一次尝试的延迟 | 距首次发送的大致时间 |
+| :------ | :------------------------------- | :------------------------------------ |
+| 首次发送 | 不适用 | 0 |
+| 重试 1 | 立即 | ~0 |
+| 重试 2 | 5 分钟 | ~5 分钟 |
+| 重试 3 | 50 分钟 | ~55 分钟 |
+| 重试 4 | 6 小时 | ~6 小时 55 分钟 |
+| 重试 5 | 24 小时 | ~30 小时 55 分钟 |
+| 重试 6 | 48 小时 | ~78 小时 55 分钟 |
+
+按照此默认计划，Yuno 对每个事件最多进行 7 次尝试，payload 的 `retry` 字段从首次发送时的 `0` 变为最后一次重试时的 `6`。某些 webhook 配置使用更长的计划和更多次重试，因此不要将 `retry: 6` 视为最后一次尝试。
+
+<Warning>
+Yuno 不会对 `404 Not Found` 进行重试。如果您的 webhook URL 路径错误，或者您的 framework 对未知路由返回 404，该事件会在首次尝试后被丢弃。请在 Dashboard → Developers → Webhooks 中检查 URL，并确保该路由返回 200。
+</Warning>
+
+## 去重 {#de-duplication}
+
+由于 Yuno 在未收到确认时会重试投递，您的 endpoint 可能会多次收到同一事件。这是预期行为，而非缺陷：您的集成应能够识别并跳过重复投递。
+
+### 标识符 {#the-identifier}
+
+对于普通的 v2 支付事件，键为 `data.payment.idempotency_key`；对于订阅事件，键为 `data.idempotency_key`。它在同一事件的每次重试中保持不变，因此您可以用它来区分重复投递和真正的新事件。
+
+对于 `payment.split_update`，请改用 `data.split_update.idempotency_key`：它标识拆分更新操作。支付现有的 `data.payment.idempotency_key` 可能被多个不同的拆分更新共用。请按账户、事件类型和操作键来划定您的去重记录范围。在旧版 v1 payload 中，请使用顶层的 `split_update.idempotency_key`。
+
+### 覆盖范围 {#coverage}
+
+键的位置取决于事件：
+
+- 普通支付事件（包括退款和拒付）：`data.payment.idempotency_key`
+- 拆分更新事件：`data.split_update.idempotency_key`
+- 订阅事件：`data.idempotency_key`
+
+<Warning>
+对于 `subscription.*` 事件，该键标识的是**订阅**，而不是事件：它是创建订阅时发送的 `X-Idempotency-Key`，并在该订阅的每个生命周期事件中原样重复。请根据 `type_event` **加上** `data.idempotency_key` 对 `subscription.*` 事件去重。仅按键匹配会将一个订阅的所有事件合并为一个，并静默丢弃 `subscription.active`、`subscription.cancel` 及其他事件。
+</Warning>
+
+<Note>
+对 `enrollment` 事件的支持已在计划中，但尚不可用。在此之前，注册 payload 不包含 `data.idempotency_key`。
+</Note>
+
+### 为什么您可能会收到同一事件两次 {#why-you-might-see-the-same-event-twice}
+
+每个 v2 payload 还包含一个顶层 `retry` 字段，表示针对该事件已进行的投递尝试次数（首次尝试时为 `0`）。如果您的 endpoint 未及时返回 HTTP 200 OK，Yuno 会按照上文 [投递与重试](#delivery-and-retries) 中所述的计划重新发送同一事件（相同的事件专属幂等性键，递增的 `retry`）。对于 `type_event` 和幂等性键都已处理过的任何事件，无论其 `retry` 值为何，均应视为重复投递。
+
+### 推荐的处理方式 {#recommended-handling}
+
+对于 v2 payload，请将您已成功处理的事件专属键与账户和事件的 `type_event` 一起存储，并在处理传入事件之前对照该存储进行检查：
+
+```js
+async function handleWebhookEvent(event) {
+  // Scope the key by event type: a subscription's key is the same on every
+  // one of its lifecycle events.
+  const operationKey = event.type_event === "payment.split_update"
+    ? event.data.split_update.idempotency_key
+    : event.type_event.startsWith("payment.")
+      ? event.data.payment?.idempotency_key
+      : event.data.idempotency_key;
+  if (!operationKey) {
+    throw new Error("Missing event key: use an event-specific fallback");
+  }
+  const key = `${event.account_id}:${event.type_event}:${operationKey}`;
+
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
+    return;
+  }
+
+  await processEvent(event);
+  await store.add(key);
+}
+```
+
+请注意，并非每种事件类型都已携带幂等性键（参见上文的“覆盖范围”）。对于没有该键的事件类型，请改用您自己的去重键，例如资源 ID 与事件类型的组合。
+
+## 配置 webhook {#configure-a-webhook}
+
+无论您使用 Dashboard 还是 API，webhooks 的配置方式都相同。两者都设置相同的 `url`、触发器和投递认证。
+
+<Card title="配置 Webhook" icon="gear" href="/zh-hans/docs/webhooks/configure-webhooks">
+  通过 Dashboard 或 API 设置 webhook 的 endpoint、触发器和投递认证。
+</Card>
+
+## 拆分更新通知 {#split-update-notifications}
+
+<Note>
+`payment.split_update` 要求您账户的 webhook 目录中提供拆分更新触发器。生产环境中的订阅可用性仍为待处理；购买或退款订阅不会启用此事件。
+</Note>
+
+当目录中提供 `SPLIT_UPDATE` 时，请在 `payment_triggers` 中显式订阅它。现有的 `PURCHASE` 和 `REFUND` 订阅及其 payload 不会改变。
+
+在拆分更新被记录为已应用后，会发起一条通知。在手动处理提交 `APPLY_REQUESTED`（应用所请求的拆分）或 `SET_EMPTY`（清除拆分）后，也会发起通知。`KEEP_PREVIOUS`、失败或未解决的更新、相同键的请求重放以及重复的处理都不会发起新的通知。
+
+Payload 包含 `split_update.idempotency_key`（原始拆分更新请求的键）和 `split_update.updated_at`（该操作记录的完成时间戳）。此时间戳不是 webhook 的发送时间，也不是支付的一般更新时间。请参见 [v1 和 v2 示例](/zh-hans/docs/webhooks/object-and-examples#split-update-webhooks)。
+
+该事件的 `payment.transactions.split_marketplace` 是为该操作记录的拆分。即使后续更新在投递前完成，它仍然是该操作的拆分。其他支付字段在准备通知时读取，因此正文**不是完整的历史支付快照**。如需获取最新状态，请使用 `GET /v1/payments/{payment_id}` 检索支付。不要用较旧的事件覆盖较新的拆分；对账时请使用操作时间戳，并在顺序不明确时检索支付。
+
+投递并非恰好一次，事件也可能乱序到达。即使通知分发失败，拆分更新也可能成功。一旦通知被接受进行 webhook 投递，正常的 webhook 重试可能会产生重复投递。请按拆分操作键去重，确认收到，并在需要支付当前状态时检索支付。
+
+## 后续步骤 {#whats-next}
+
+<CardGroup cols={2}>
+  <Card title="事件与触发器" icon="bolt" href="/zh-hans/docs/webhooks/events">
+    您可以订阅的完整事件目录，按领域划分。
+  </Card>
+  <Card title="Payload 与示例" icon="brackets-curly" href="/zh-hans/docs/webhooks/object-and-examples">
+    每个事件的 JSON payload 示例。
+  </Card>
+  <Card title="验证 Webhook 签名（HMAC）" icon="shield-check" href="/zh-hans/docs/webhooks/verify-webhook-signatures-hmac">
+    确认通知确实来自 Yuno，且未被篡改。
+  </Card>
+  <Card title="Webhooks API 参考" icon="code" href="/reference/webhooks">
+    以编程方式管理 webhooks 所需的每个字段、endpoint 和错误响应。
+  </Card>
+</CardGroup>

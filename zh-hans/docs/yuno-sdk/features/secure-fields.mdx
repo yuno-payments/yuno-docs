@@ -1,0 +1,228 @@
+---
+title: "Secure Fields"
+description: "在您单独放置并设置样式的符合 PCI 标准的字段中收集卡片数据，然后使用 start() 进行支付或注册。"
+---
+
+Secure Fields 是符合 PCI 标准的卡片输入框（卡号、有效期、CVV），由 SDK 在隔离的 iframe 中渲染。与 SDK 的内置表单不同，您可以在自己的布局中**独立创建并放置每个字段**，并使用您自己的标签和样式。原始卡片数据永远不会接触您的页面。
+
+<Note>
+这是**仅限 Web** 的细粒度、逐字段 API。如果您希望由 SDK 渲染其预构建的卡片表单，而不是自行布局每个输入框，请使用[支付方式列表](/zh-hans/docs/yuno-sdk/features/payment-methods-list)：SDK 会组合表单并将其渲染到您的 `elementSelector` 中，具备相同的 PCI 保障，布局工作更少。
+</Note>
+
+Secure Fields **同时**适用于支付（`checkoutSession`）和注册（`customerSession`）。这些字段从创建它们的 `Transaction` 继承所有内容（会话、国家/地区、语言、callback），不存在第二个配置入口。
+
+## 快速入门 {#quick-start}
+
+```typescript
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+payButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+`start()` 会将已挂载的字段令牌化、创建支付、处理 3DS，并通过 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status) 报告结果。这些字段提供卡号、有效期和 CVV，这些数据永远不会离开 iframe。非 PCI 信息（`holderName`，以及可选的 `installment`、`customer` 或 `vaultOnSuccess`）通过 `paymentMethod.data` 随 `start()` 传递。
+
+<Note>
+在已挂载 Secure Fields 的情况下，在 `paymentMethod.data.card` 中传入 `number`、`expirationMonth`、`expirationYear` 或 `securityCode` 会抛出异常：PCI 数据归 iframe 所有。
+</Note>
+
+## 托管模式与手动模式 {#managed-vs-manual}
+
+默认情况下，由 SDK 创建支付。如果要改为从您自己的 backend POST 令牌，请在配置中提供 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)：
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    createPayment: async (token) => {
+        await myBackend.pay({
+            oneTimeToken: token.token,
+            checkoutSession: token.checkout_session,
+        })
+    },
+    onStatus: (result) => showResult(result),
+})
+```
+
+<Warning>
+请始终从令牌中读取 `token.checkout_session`，而不是重复使用您创建交易时所用的会话。出现已拒绝的支付后，SDK 会自动轮换会话。令牌始终携带它实际令牌化时所针对的会话。
+</Warning>
+
+无论采用哪种方式，SDK 都会处理 3DS 并通过 `onStatus` 报告结果。
+
+## 已拒绝的支付与重试 {#declined-payments-and-retry}
+
+当卡片支付为 **DECLINED** 或因 **ERROR** 失败，且响应可重试时，SDK 会为您准备重试：
+
+1. 结账会话会在服务器端克隆，并自动轮换到已挂载的字段中。
+2. 字段级错误（无效卡号、无效 CVV、余额不足）会显示在对应的 iframe 中。
+3. 在手动模式下（配置中提供了 `createPayment`），`onStatus` 会收到 `DECLINED` / `ERROR` 结果，以便您的页面重新启用其支付按钮。在托管模式下，SDK 不会针对该次尝试调用 `onStatus`。购物者会看到字段错误，并可以再次提交。
+
+不可重试的拒绝在两种模式下都会到达 `onStatus`，并关闭结账会话。
+
+字段会保持挂载状态，并保留用户输入的内容。要重试，只需再次调用 `start()`：在已挂载 Secure Fields 期间它**可重复调用**，新的尝试会针对轮换后的会话进行令牌化。您无需进行任何会话管理。
+
+一旦支付达到最终状态（已批准，或已拒绝且不可重试），结账会话即会关闭，`start()` 会抛出异常。要收取另一笔支付，请在您的 backend 上创建新的结账会话，并调用 `transaction.updateCheckoutSession(newSession)`。已挂载的字段会获取新会话，`start()` 即可再次使用。
+
+请在 `start()` promise 完成时重新启用您的支付按钮。这在两种模式下都适用：
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+payButton.addEventListener('click', async () => {
+    payButton.disabled = true
+    try {
+        await transaction.start({
+            paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+        })
+    } finally {
+        payButton.disabled = false
+    }
+})
+```
+
+<Note>
+在 `start()` 执行期间请禁用您的支付按钮。在上一次尝试完成之前再次调用 `start()` 会抛出异常：两次令牌化将意味着两笔支付。
+</Note>
+
+## 注册 {#enrollment}
+
+使用 `customerSession` 时，Secure Fields 会将卡片存入 vault，而不是对其扣款。流程完全相同：`create`、`mount`、`start()`。
+
+```typescript
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+saveButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+## 分期付款 {#installments}
+
+在创建字段时启用分期付款：
+
+```typescript
+const secureFields = await transaction.secureFields({ installmentEnable: true })
+```
+
+请在第一次调用 `secureFields()` 时传入该选项。交易只保留一个 Secure Fields 实例。之后的调用会返回该实例，而使用不同 `installmentEnable` 的调用会抛出异常。要更改该选项，请调用 `transaction.unmount()` 并重新创建字段。
+
+可用的分期方案会在用户输入时通过 `pan` 字段的 `onChange` 提供：`data.installments`、`data.fullInstallmentsInfo` 和 `data.isInstallmentLoading`。请根据这些数据渲染您自己的选择器，并在 `start()` 中传入所选方案：
+
+```typescript
+transaction.start({
+    paymentMethod: {
+        type: 'CARD',
+        data: {
+            card: { holderName: nameInput.value },
+            installment: { id: selected.id, value: selected.value },
+        },
+    },
+})
+```
+
+## 字段 {#fields}
+
+按名称创建每个字段，然后将其挂载到您布局中的任意元素中。
+
+| 名称 | 内容 |
+|---|---|
+| `pan` | 卡号。通过 `onChange` 发出卡组织、IIN 和分期付款数据。 |
+| `expiration` | 有效期。 |
+| `cvv` | 安全码。 |
+| `cardLoadPreview` | 可选的动画卡片预览。 |
+| `cardPin` | PIN 输入，适用于需要 PIN 的市场。 |
+
+## 字段选项 {#field-options}
+
+向 `create` 传入 `options`，以设置字段的标签、样式并对其进行监听。
+
+| 选项 | 类型 | 用途 |
+|---|---|---|
+| `label` | string | 无障碍标签。 |
+| `placeholder` | string | 占位符文本。 |
+| `styles` | string | 注入到字段 iframe 内部的 CSS，您页面的 CSS 无法作用到那里。 |
+| `externalFonts` | array | 在字段 iframe 内加载的字体：`[{ family_name, files: [{ weight, url }] }]`。在 `styles` 的 `font-family` 中引用 `family_name`。字体托管方必须允许跨域请求。请参阅[样式设置](/zh-hans/docs/yuno-sdk/features/styling#secure-fields-styling)。 |
+| `designType` | string | 标签布局：`float-label`、`float-label-static` 或 `label-placeholder`。 |
+| `showError` | boolean | 在字段下方渲染验证错误。 |
+| `errorMessage` | string | 值无效时显示的消息。 |
+| `requiredErrorMessage` | string | 字段为必填但为空时显示的消息。 |
+| `validationType` | string | 何时进行验证（例如 `on_blur_full`）。 |
+| `inputMode` | string | 输入框的虚拟键盘提示，与 `inputmode` 属性相同。 |
+| `onRenderedSecureField` | function | 在字段的 iframe 渲染完成后触发一次。 |
+| `onChange` | function | `({ error, errorMessage, data, isDirty, isFieldComplete })`。对于 `pan`，`data` 包含卡组织、IIN 和分期付款信息。 |
+| `onBlur` / `onFocus` | function | 焦点生命周期（例如用于翻转卡片预览）。 |
+
+## 字段方法 {#field-methods}
+
+由 `create` 返回（或之后通过 `getElement({ name })` 获取）的每个字段都提供：
+
+| 方法 | 用途 |
+|---|---|
+| `mount('#sel')` | 将字段的 iframe 挂载到某个元素中。 |
+| `focus()` | 使字段获得焦点。 |
+| `validate()` | 按需验证；解析为一个布尔值。 |
+| `clearValue()` | 清空输入。 |
+| `setError(message)` / `clearError()` | 在字段下方显示或清除自定义错误。 |
+| `hide()` / `show()` | 切换可见性，无需卸载。 |
+| `updateProps(props)` | 就地更新标签、占位符或样式。 |
+| `setCardType(type)` | 对双品牌卡强制指定信用卡或借记卡。 |
+| `setCardHolderName(name)` | 在卡片预览上设置持卡人姓名。 |
+| `toggleFrontCardVisibility(visible)` | 翻转卡片预览。 |
+| `unmountSync()` | 移除字段的 iframe。 |
+
+## 实例成员 {#instance-members}
+
+| 成员 | 用途 |
+|---|---|
+| `create({ name, options })` | 创建一个字段。 |
+| `getElement({ name })` | 获取之前创建的字段。 |
+| `unmountSync()` | 移除所有字段 iframe。`transaction.unmount()` 会为您调用此方法。 |
+
+<Note>
+要让交易指向新的结账会话，请调用 `transaction.updateCheckoutSession()`：已挂载的字段会自动获取新会话。
+</Note>
+
+## 说明 {#notes}
+
+- **单一完成路径**。令牌化、支付创建、3DS 和状态都在 `start()` 内部完成：没有需要您自行编排调用顺序的 `generateToken` 或 `continuePayment()`。要从您自己的 backend 创建支付，请使用手动模式（[`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)）。SDK 仍然负责 3DS 和结果。
+- **PCI 范围不变**。原始卡片数据始终保留在 SDK 的 iframe 中；您的代码永远不会读取它。
+- **每个页面只有一个卡片输入界面**。一次只在一个交易上创建 Secure Fields。来自 [`getPaymentMethodsViews`](/zh-hans/docs/yuno-sdk/features/payment-methods-list) 的钱包按钮和支付方式列表可以共享页面和交易：`CARD` 类型的 `start()` 会路由到您的字段，钱包按钮则自行处理。
+
+## 相关内容 {#related}
+
+- [迁移：Secure Fields](/zh-hans/docs/yuno-sdk/migration/web/secure-fields)。从 v1 `yuno.secureFields` 迁移。
+- [支付方式列表](/zh-hans/docs/yuno-sdk/features/payment-methods-list)。预构建组件：钱包和支付方式列表。
+- [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。接管支付创建（手动模式）。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。接收最终结果。

@@ -1,0 +1,122 @@
+---
+title: "createPayment"
+sidebarTitle: "从您的 backend 支付（createPayment）"
+description: "覆盖此控制器，在您自己的 backend 上创建支付。"
+---
+
+`createPayment` 是当您希望在自己的 backend 上创建支付，而不是让 SDK 来创建时需要覆盖的控制器。SDK 会将一次性令牌传递给您的处理程序，并等待您发出支付已创建的信号。
+
+## 行为 {#behavior}
+
+如果您不覆盖此控制器，SDK 会在令牌化之后自动创建支付，在需要时处理 3DS，并将最终状态传递给 `onStatus`。
+
+当您覆盖它时，SDK 会将令牌传递给您的处理程序，并等待返回的 Promise/Task 完成 resolve 后再继续。在 Web 上，SDK 不会为您的处理程序设置超时。请在每条路径上（包括网络故障）都让 Promise 完成，否则交易会一直处于进行中。在您的 backend 通过调用 [Create Payment API](https://docs.y.uno/zh-hans/reference/payments/create-payment)（`POST /v1/payments`）创建支付后，resolve 该 Promise/Task；随后 SDK 会查询支付状态，在需要时处理 3DS，并调用 `onStatus`。
+
+在 Web 上，将 `token.token` 作为一次性令牌发送，将 `token.checkout_session` 作为结账会话发送。在发生可重试的卡片拒绝之后，SDK 会将表单移至新的结账会话，因此您的交易配置中的会话可能已过时。如果您设置了 [`autoContinuePayment: false`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment)，SDK 会在您的处理程序 resolve 之后停止。它不运行状态查询，也不运行 3DS，不调用 `onStatus`，并将该结账会话标记为已完成，因此之后在该会话上调用 `start()` 或 `submit()` 会抛出异常。PayPal 按钮会忽略该标志并始终继续。
+
+如果 Promise/Task 被 reject，SDK 会停止流程。在 Web 上，`onStatus` 随后会以 `status: "INTERNAL_ERROR"` 和 `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"` 触发。此时 `showLoading` 会发出 `isLoading: false`，并且视图会关闭。您需要负责向用户显示错误。在 React Native 上，结果取决于底层的原生 SDK：在 Android 上，`onStatus` 会收到 `INTERNAL_ERROR`，带有 `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"`，且您的错误消息位于 `message.reason` 中；在 iOS 上，流程会在没有状态的情况下关闭。
+
+在 iOS 上，您可以只为部分支付方式自行创建支付。在您的覆盖实现中调用 `SdkPayments.defaultCreatePayment(token:)`，即可回退到 SDK 自身的支付创建，这需要使用 `workflow: "SDK_SEAMLESS"` 创建的会话：
+
+```swift
+func createPayment(token: [String: Any]) async throws {
+    guard createsPaymentsOnBackend else {
+        try await SdkPayments.defaultCreatePayment(token: token)
+        return
+    }
+    try await myBackend.createPayment(token: token)
+}
+```
+
+在 React Native 上，请从您的覆盖实现中返回 `SdkPayments.defaultCreatePayment(token)`。它会在 SDK 创建支付后 resolve，同样需要 `workflow: "SDK_SEAMLESS"`：
+
+```tsx
+createPayment: async (token) => {
+  if (!createsPaymentsOnBackend) {
+    return SdkPayments.defaultCreatePayment(token);
+  }
+  await myBackend.createPayment(token);
+},
+```
+
+在注册流程中，此控制器不会携带支付数据被调用，覆盖它不会产生任何效果。在 Web 上，注册配置不接受 `createPayment`。TypeScript 会拒绝它，JavaScript 会忽略它。
+
+<Warning>
+请让结账会话的 `workflow` 与此决定保持一致。使用默认 workflow（`SDK_CHECKOUT`）创建的会话需要此覆盖，因为 backend 会拒绝来自 SDK 的支付创建。如果您不覆盖 `createPayment`，请使用 `workflow: "SDK_SEAMLESS"` 创建会话。该字段位于 [`POST /v1/checkout/sessions` 请求体](https://docs.y.uno/zh-hans/reference/checkout-sessions/create-checkout-session#body-workflow)中，而不在 `TransactionConfig` 上。
+</Warning>
+
+在[拆分支付](/zh-hans/docs/yuno-sdk/features/split-payment)中，令牌是一个复合令牌。请使用 `workflow: "SDK_CHECKOUT"` 将其发送到 `POST /v2/payments`，因为 `POST /v1/payments` 会拒绝它。
+
+## 签名 {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  createPayment: async (token) => {
+    await myBackend.pay({
+      token: token.token,
+      checkout_session: token.checkout_session,
+    })
+  },
+})
+```
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func createPayment(token: [String: Any]) async throws
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+suspend fun createPayment(token: Map<String, Any>)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+createPayment?(token: OneTimeToken): Promise<void>
+```
+
+在您的 backend 创建支付后 resolve 该 Promise；reject 它即可停止流程。在 Android 上，原生 SDK 会在 60 秒后停止等待，并报告 `INTERNAL_ERROR`，带有 `message.code: "OperationTimeout"`。
+
+  </Tab>
+</Tabs>
+
+<Tip>
+您的 backend 调用必须遵循 [Create Payment API 参考](https://docs.y.uno/zh-hans/reference/payments/create-payment)，包括其必需的标头。
+</Tip>
+
+## OneTimeToken {#onetimetoken}
+
+`OneTimeToken` 是一个字典/映射，包含令牌值以及相关的元数据。
+
+| 平台 | 类型 |
+|---|---|
+| Web | `CreatePaymentTokenInformation`。包含 `OneTimeToken` 的字段（`token`、`type`、`vaulted_token`、`vault_on_success`、`customer`、`card_data`、`bank_transfer`），以及 `checkout_session`，存在时还包含 `recognitionToken` 和 `quote`。 |
+| iOS | `[String: Any]` |
+| Android | `Map<String, Any>` |
+| React Native | `OneTimeToken`（`Record<string, unknown>`），其键与该平台原生令牌的键相同 |
+
+完整参考请参阅 [`OneTimeToken`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#one-time-token)。
+
+## 线程 {#threading}
+
+在 iOS 和 Android 上，`createPayment` 在主线程上调用。您可以直接在此处理程序中更新 UI。但请注意，您发起的任何 backend 调用都应在主线程之外进行。在 React Native 上，它在 JavaScript 线程上运行，原生 SDK 会等待返回的 Promise。
+
+## 相关内容 {#related}
+
+- [交易](/zh-hans/docs/basic-concepts/transactions)。支付如何通过 Yuno 流转。
+- [支付状态值](https://docs.y.uno/reference/payments/status-and-response-codes/payment)。状态和子状态参考。
+- [`OneTimeToken`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#one-time-token)。令牌对象参考。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。在 SDK 查询支付状态后调用。

@@ -1,0 +1,458 @@
+---
+title: 白标代理服务器
+description: 一个本地 Express 测试工具，从非 Yuno 源加载 Yuno Web SDK，用于验证白标路径。
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+这是一个小型 Express 服务器，它在 Yuno 技术栈前模拟商户自己的源（或子路径）。在交付由合作方托管的集成之前，您可以借助它从**非 Yuno 源**端到端地测试两种白标场景：
+
+- **SDK 白标**：从外部主机加载 Yuno Web SDK，验证重命名后的全局对象、事件和 DOM 标记。
+- **托管 checkout 白标（支付链接）**：由商户源/子路径作为 `sdk-checkout` 应用（通常为 `checkout.<env>.y.uno`）的前端，从而可以将 `checkout.y.uno/payment?session=…` 映射到 `their.host/<base-path>/payment?session=…`。
+
+<Tip>
+  本页是 [白标](/zh-hans/docs/sdks/customization/web/white-label)页面的配套页面。请先阅读该页面，了解此测试工具所要验证的 SDK 侧覆盖参数。
+</Tip>
+
+## 为什么需要这个服务器 {#why-this-server-exists}
+
+Yuno Web SDK 一直以来使用带 `yuno-` 前缀的接口：`window.Yuno`、`yuno-sdk-ready` 事件，以及 `yuno-*` CSS 类和 data 属性。白标版本引入了一套并行的接口：
+
+| 旧版 | 白标 |
+| :--- | :--- |
+| `window.Yuno` | `window.SdkPayments` |
+| `yuno-sdk-ready` 事件 | `sdk-payments-ready` 事件 |
+| `yuno-*` DOM 标记 | `sdk-payments-*` DOM 标记 |
+
+要验证重命名确实已发布，必须从**不是** `*.y.uno` 的主机加载 SDK。如果从 Yuno 源加载，带品牌的残留内容就会被忽略而不被发现。这个服务器就是测试工具：它从 `localhost:9090`（或您指定的任何非 Yuno 主机名）提供 SDK，并将每个请求透明地转发到真实的 Yuno 上游。
+
+同一测试工具还作为**托管支付链接 checkout** 的前端：它从代理源提供 `sdk-checkout` SPA 路由，将应用的静态资源源重写为代理自身，并将 checkout BFF 和状态 WebSocket 转发到上游。这样，托管 checkout 就可以白标到商户源/子路径上，且页面不会泄漏任何 `*.y.uno` 请求。请参阅 [托管 checkout 白标（支付链接）](#hosted-checkout-white-label-payment-link)。
+
+## 工作原理 {#how-it-works}
+
+```text
+┌──────────────────┐     ┌────────────────────────────┐     ┌─────────────────────┐
+│  Partner page    │───▶ │   white-label-proxy        │───▶ │ Yuno upstreams      │
+│  (browser)       │     │   (Express :9090)          │     │  - checkout.*.y.uno │
+│                  │ ◀───│                            │ ◀───│  - sdk-web.*.y.uno  │
+│ <script src=     │     │   Routes by path:          │     │  - sdk-3ds.*.y.uno  │
+│  localhost:9090/ │     │  /payment,/enroll → CHECKOUT│     │  - sdk-web-card.*   │
+│  v1.7/main.js>   │     │  /checkout-bff/*  → BFF     │     │  - sdk.prod.y.uno   │
+│   ─ or ─         │     │    /v1/*         → BACKEND  │     │  - icons.prod.y.uno │
+│  /payment?       │     │    /v<n>/pages    → CARD    │     │  - <env>.y.uno (BFF)│
+│  session=…       │     │    /challenge     → 3DS     │     │  - api[-env].y.uno  │
+│                  │     │  /sdk-static-bundles-ms/*   │     │  - prod.y.uno       │
+│                  │     │                → BUNDLES    │     │   (fonts, fraud JS) │
+│                  │     │    /icons,/css    → STATIC  │     │                     │
+│                  │     │    /flags,/*.png  → ICONS   │     │                     │
+│                  │     │    else           → SDK     │     │                     │
+└──────────────────┘     └────────────────────────────┘     └─────────────────────┘
+```
+
+以下三个不变条件使该测试工具发挥作用：
+
+1. **浏览器始终只与代理源通信。** 页面本身不会发出任何 `*.y.uno` 请求；否则 SDK 并没有真正在外部主机上接受测试。
+2. **所有上游域名都可以从代理访问。** SDK 静态资源、卡片表单微应用、3DS 微应用、REST API 和 WebSocket 服务都是各自独立的主机名，每个都必须可配置。
+3. **CORS 由代理负责，而不是上游。** 上游 CORS 会以 `api.y.uno` 源进行响应；代理会去除这些内容并写入自己的值，回显调用方。
+
+## 架构 {#architecture}
+
+一个基于三个库构建的 Node.js 进程：
+
+- `express`：HTTP 的路由和中间件。
+- `node-fetch`：发往上游的出站 HTTP，用于流式传输正文和控制标头。
+- `http-proxy`：处理 WebSocket 升级，因为 Express 中间件永远看不到 `Upgrade` 请求。
+
+### 请求生命周期 {#request-lifecycle}
+
+0. **基础路径去除**在所有其他步骤之前运行，并且仅在设置了 `BASE_PATH` 时运行。它重写 `req.url` / `req.originalUrl`，去掉配置的子路径，使后续所有匹配和转发都看到相对于根的路径。对于根挂载，此步骤不起作用（甚至不会注册）。请参阅 [`BASE_PATH`：子路径挂载](#base_path--sub-path-mounting)。
+1. **CORS 中间件**接着运行。它回显调用方的 `Origin`，处理 `OPTIONS` 预检请求，并设置 `Access-Control-Allow-Credentials: true`。代理是 CORS 的权威方。
+2. **本地路由**先于其他路由匹配：`/`、`/static/*`、`/whitelabel-info`。这些路由从不访问上游。
+3. **Backend 透传**匹配 `/v1/*` 和 `/v2/*`（SDK 使用的 Yuno REST 接口），并通过 `node-fetch` 转发到 `BACKEND_URL`。逐跳标头会被去除；来自上游的 `access-control-*` 标头会被丢弃，使其无法覆盖代理自己的 CORS。浏览器的 `Cookie` 标头在这些转发中也会被丢弃。合作方页面的 localhost Cookie（会话、分析、以 URL 为值的 Cookie 等）不应出现在发往 `api.y.uno` 的跨源调用中，并且可能触发上游 WAF 返回 `403`；API 通过公共 API 密钥进行认证。
+4. **Checkout BFF 透传**匹配 `/checkout-bff/*` 并转发到 `CHECKOUT_BFF_UPSTREAM`，与 backend 共用同一个转发器（正文重新序列化，去除逐跳标头、`access-control-*` 和 `Cookie`）。`sdk-checkout` 应用通过白标的 `apiUrl`（`host/<base-path>/checkout-bff/v1`）调用其 BFF，因此在去除基础路径后，代理看到的是 `/checkout-bff/*`（`GET /checkout-bff/v1/checkout-info/{session}`、`POST /checkout-bff/v1/checkout/payment`）。请参阅 [托管 checkout 白标（支付链接）](#hosted-checkout-white-label-payment-link)。
+5. **Checkout SPA 路由**匹配 `/payment`、`/payment/status` 和 `/enroll`（`GET`），在 SDK 兜底路由之前注册。每个路由都会获取 `CHECKOUT_UPSTREAM/index.html`，并将应用的绝对静态资源源（`PUBLIC_URL`，例如 `checkout.<env>.y.uno`）重写为 `BASE_PATH`，使 CRA 包、favicon 和 manifest 通过代理加载，而不是泄漏到 Yuno 主机。react-router 在客户端根据 `window.location` 解析实际路由。
+6. **SDK/静态资源兜底路由**匹配其余所有 `GET`/`HEAD` 请求。一个小型分发器（`pickSdkUpstream`）根据路径选择正确的上游，自上而下依次检查，每条规则都锚定在路径开头（基础路径之后），因此 checkout/3DS/卡片规则优先匹配：
+   - Checkout 应用静态资源：CRA 包（`/static/(js|css|media)/*`）和根目录公共文件（`/favicon.ico`、`/manifest.json`、`/robots.txt`、`/asset-manifest.json`）→ `CHECKOUT_UPSTREAM`。**最先**检查，以免它们落入 SDK 图标上游。
+   - 3DS 微应用路径（`/challenge.html`、`/redirect.html`、`/session-id.html` 和 `/assets/(challenge|redirect|session-id|validate-url)*`）→ `SDK_3DS_UPSTREAM`。
+   - 卡片微应用路径（`/v<semver>/pages/*`、`/v<semver>/assets/*`）→ `SDK_CARD_UPSTREAM`。
+   - 静态包路径（`/sdk-static-bundles-ms/*`）→ `SDK_STATIC_BUNDLES_UPSTREAM`（`prod.y.uno`）。从 SDK 1.10.9 起，SDK 从 `prod.y.uno/sdk-static-bundles-ms/v1/static/css/…` 加载其字体样式表，样式表再通过同一前缀下的相对 `../fonts/` URL 加载其 `woff2` 文件。从 SDK 1.11.16 起，Forter 脚本和 Riskified SRI 信标也会在白标主机上从此前缀请求（更早的版本直接从 `prod.y.uno` 请求它们，绕过代理）。此规则在静态规则之前检查，因为其路径也包含 `/static/css/`、`/static/js/` 和 `/fonts/`。
+   - 静态资源路径（`/icons/*`、`/css/*`、`/brands/*`、`/c2p/*`、`/wallets/*`、`/fonts/*`）→ `SDK_STATIC_UPSTREAM`（`sdk.prod.y.uno`）。
+   - 图标资源路径（`/sdk-web/*`、`/flags/*`，以及根目录下的品牌图片，如 `/Visa.png`、`/boleto_logosimbolo.png`）→ `SDK_ICONS_UPSTREAM`（`icons.prod.y.uno`）。
+   - 其他所有路径 → `SDK_UPSTREAM`。
+
+   存在静态和图标分支，是因为 SDK 过去直接从 `icons.prod.y.uno` / `sdk.prod.y.uno` 加载这些资源，绕过了白标主机。较新的 SDK 版本会将它们的主机替换为代理源（保留路径），因此代理必须按路径前缀将它们转发回 CDN。`sdk.prod.y.uno` 和 `icons.prod.y.uno` 在所有环境中都相同；`/sdk-static-bundles-ms/*` 默认为 `prod.y.uno`（仅 Riskified SRI 信标在生产环境以外使用 `staging.y.uno`）。
+7. **WebSocket 升级**在底层的 `http.Server` 上处理，而不是在 Express 中处理。`/checkout-websocket-notification-ms/ws/{payment,enrollment}` → `BACKEND_WS_URL`（托管 checkout 的状态流）；其他所有请求遵循与 HTTP 相同的 SDK / 卡片 / 3DS 划分。
+
+### 版本规范化 {#version-normalization}
+
+主 SDK 包是带版本号的（`/v1.7.4/main.js`）。这带来两个问题：
+
+- 合作方页面可能硬编码了上游已不再发布的版本。
+- “当前”版本会随时间变化。
+
+代理在启动时一次性解析规范版本，并在发送到上游之前，将每个传入的 `/v<x>/*` SDK 请求重写为该版本。卡片应用和 3DS 路径**不会**被重写；它们有各自的发布节奏。
+
+## 托管 checkout 白标（支付链接） {#hosted-checkout-white-label-payment-link}
+
+商户通过将 `checkout.<env>.y.uno/payment?session=…` 映射到自己的 `host/<BASE_PATH>/payment?session=…` 来白标 Yuno 的托管 checkout。测试工具使用两个上游在本地模拟这一过程：`CHECKOUT_UPSTREAM`（`sdk-checkout` 应用外壳）和 `CHECKOUT_BFF_UPSTREAM`（它调用的 BFF）：
+
+- **SPA 路由**：`/payment`、`/payment/status` 和 `/enroll` 都会获取 `CHECKOUT_UPSTREAM/index.html`。所提供 HTML 中的静态资源链接是绝对地址（`PUBLIC_URL` = `checkout.<env>.y.uno`），因此代理会将该源重写为 `BASE_PATH`，使 CRA 包、favicon 和 manifest 保留在代理源上，而不是泄漏回 Yuno 主机。react-router 在客户端根据 `window.location` 解析实际路由。
+- **BFF 调用**：checkout 应用的 axios `baseURL` 是白标的 `apiUrl`（`host/<BASE_PATH>/checkout-bff/v1`）。去除基础路径后，代理看到的是 `/checkout-bff/*`，并将其转发到 `CHECKOUT_BFF_UPSTREAM`（`GET /checkout-bff/v1/checkout-info/{session}`、`POST /checkout-bff/v1/checkout/payment`）。[促销](/zh-hans/docs/payment-features/promotions)报价不会发往 BFF：checkout 内的 SDK 通过 backend 透传（`POST /v1/promotions/quote`）请求报价，因此只转发明确路由的代理也必须转发这一路由，否则客户会在没有任何提示的情况下看到常规价格。
+- **状态 WebSocket**：`/checkout-websocket-notification-ms/ws/{payment,enrollment}` 会被转发到 `BACKEND_WS_URL`。
+
+<Note>
+  BFF 主机直接为 `<env>.y.uno`，**没有** `api-` 前缀（`sandbox.y.uno`、`prod.y.uno`），这与 SDK 位于 `api[-env].y.uno` 的 REST 接口不同。请将 `CHECKOUT_UPSTREAM` 和 `CHECKOUT_BFF_UPSTREAM` 设置为与您的结账会话相同的环境。
+</Note>
+
+<Warning>
+  `sdk-checkout` 应用会根据允许列表（`REACT_APP_WHITE_LABEL_ALLOWED_HOSTS`）校验白标的 `apiUrl` / `assetUrl`。要通过代理测试此功能，`localhost` 必须在目标环境的该允许列表中；否则应用会忽略覆盖参数并直接调用 Yuno。
+</Warning>
+
+要试用此功能，请打开 `http://localhost:9090<BASE_PATH>/payment?session=<checkout-session>`，并为该会话所在的环境配置相应的 `CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM`。Checkout 会在非 Yuno 源下渲染，并通过代理回调 BFF。
+
+## `SDK_MAIN_JS`：固定 SDK 版本 {#sdkmainjs--pinning-the-sdk-version}
+
+`SDK_MAIN_JS` 决定每个浏览器加载哪个 SDK 版本。它执行两项相关的操作：
+
+1. **模板注入。** 代理提供 `pages/index.html` 时，会将其中的字面占位符 `__SDK_MAIN_JS__` 替换为此路径。合作方页面可以写 `<script src="__SDK_MAIN_JS__">`，得到的结果例如 `/v1.9.4/main.js`。
+2. **版本规范化目标。** 代理从 `SDK_MAIN_JS` 中解析出 `/v<x>/` 段，并将任何传入的 `/v<other>/main.js`（以及相邻的 `/v<other>/*.js`、`/v<other>/*.css`）请求重写为同一版本。因此，如果 `SDK_MAIN_JS=/v1.9.4/main.js`，对 `/v1.5.0/main.js` 的请求会在没有任何提示的情况下从 `SDK_UPSTREAM` 以 `/v1.9.4/main.js` 获取。
+
+### 启动时的解析顺序 {#resolution-order-at-boot}
+
+```text
+1. process.env.SDK_MAIN_JS                          (if set, used as-is, no upstream call)
+2. <SDK_UPSTREAM>/versions.json → latest.version    (auto-detect, 5s timeout)
+3. /v1.7/main.js                                    (hard-coded fallback)
+```
+
+如果第 1 步和第 2 步都失败，则使用回退值并记录一条警告。显式设置 `SDK_MAIN_JS` 是完全跳过上游获取的唯一方法。当 `versions.json` 无法访问、您希望启动结果确定，或上游的 `latest` 不是您想要测试的版本时，这很有用。
+
+### 格式 {#format}
+
+```bash
+SDK_MAIN_JS=/v<semver>/main.js
+```
+
+`<semver>` 匹配 `[\d.]+(?:-[\w.]+)?`：以点分隔的数字，可带预发布后缀。
+
+| 值 | 使用场景 |
+| :--- | :--- |
+| `/v1.9/main.js` | 固定到某个次版本线（上游在该线上发布的任意版本） |
+| `/v1.9.4/main.js` | 固定到某个确切的补丁版本（最常见） |
+
+路径**必须**以 `/v` 开头并包含 `/main.js`，版本规范化才能生效。如果正则表达式不匹配，该路径仍会用于模板注入，但版本重写会被禁用。
+
+### 常见用例 {#common-use-cases}
+
+**端到端测试特定的 SDK 版本：**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+现在每个页面都会加载 `v1.9.4`，合作方页面中任何硬编码的 `/v<other>/*.js` 都会在没有任何提示的情况下针对 `SDK_UPSTREAM` 重写为 `v1.9.4`。
+
+**静默启动（不调用上游 `versions.json`）：**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+适用于离线隔离环境，或 `SDK_UPSTREAM` 是不提供 `versions.json` 的本地文件服务器的情况。
+
+**在旧版本上复现客户问题：**
+
+```shell
+SDK_MAIN_JS=/v1.7.4/main.js npm start
+```
+
+只要 `v1.7.4` 仍在 `SDK_UPSTREAM` 上发布，每个访问代理的浏览器都会加载该版本，无需重新构建。
+
+### 注意事项 {#gotchas}
+
+- **卡片和 3DS 上游不受影响。** `SDK_MAIN_JS` 只固定主 SDK 包的版本。卡片微应用（`/v<x>/pages/*`）和 3DS 微应用保留各自的版本段。
+- **设置后会禁用自动检测。** 如果上游发布了更新的 SDK 版本，在您修改环境变量并重启之前，您会一直加载固定的版本。
+- **需要重启。** 该值仅在启动时读取一次。不支持热重载。
+- **与上游不匹配时不会有提示。** 固定到上游未发布的版本，会导致 `/v<your-pin>/main.js` 返回 `404`。请查看 Network 标签页来发现此问题。
+- **不支持查询字符串或哈希。** 只能是路径。
+
+## `BASE_PATH`：子路径挂载 {#basepath--sub-path-mounting}
+
+合作方 gateway 通常**挂载在子路径下**，而不是源的根目录。例如，Zuora 从 `https://host/hosted-payment-methods/hosted-payment-form/orchestrator` 而不是 `https://host/` 提供 SDK。较新的 SDK 版本会在**每个**静态资源、API 和 WebSocket 请求中保留该前缀（配置的 `apiUrl` / `assetUrl` 携带该前缀），因此对图标的请求会以 `…/orchestrator/sdk-web/foo.svg` 而不是 `/sdk-web/foo.svg` 的形式到达。
+
+如果不做处理，这些带前缀的路径永远无法匹配代理的根级路由。`BASE_PATH` 弥补了这一差距：将其设置为代理“挂载”所在的子路径，代理就会在路由**之前**从每个传入请求（本地路由、`/v1` 至 `/v2` backend 转发、静态资源兜底路由和 WebSocket 升级）中去除该前缀。这样，现有的根级规则无需改动即可匹配。
+
+对于根挂载，请将其留空（默认值：行为与没有此功能时完全相同）。
+
+### 它改变了什么 {#what-it-changes}
+
+1. **前缀去除。** 一个顶层中间件重写 `req.url` / `req.originalUrl`，去掉 `BASE_PATH`，使后续所有处理都基于相对于根的路径。WebSocket 升级在底层的 `http.Server` 上进行相同的去除。
+2. **模板注入。** `__SDK_MAIN_JS__` 占位符**带着**前缀输出，因此所提供的着陆页指向 `<BASE_PATH>/v<x>/main.js`。
+3. **`/whitelabel-info`** 会在上游配置旁报告解析后的 `basePath`（根挂载时为 `null`）。
+
+### 格式 {#format-1}
+
+```bash
+BASE_PATH=/hosted-payment-methods/hosted-payment-form/orchestrator
+```
+
+以斜杠开头，不带结尾斜杠（结尾斜杠会被去除）。为空或未设置表示根挂载。
+
+### 合作方页面设置 {#partner-page-setup}
+
+设置 `BASE_PATH` 后，合作方页面必须在以下两处带上相同的前缀：
+
+- 从 `http://localhost:9090<BASE_PATH>/v<ver>/main.js` **加载包**。
+- 使用 `apiUrl` / `assetUrl` = `http://localhost:9090<BASE_PATH>` 进行**初始化**。
+
+```text
+icon → http://localhost:9090/hosted-payment-methods/.../orchestrator/sdk-web/foo.svg
+     → strip BASE_PATH → /sdk-web/foo.svg → SDK_ICONS_UPSTREAM
+```
+
+<Note>
+  **带版本的 `assetUrl`。** 您可以在 `assetUrl` 上固定包版本（`…/orchestrator/v1.0`）。SDK 会将该路径用于 JS 分块，但在解析经主机替换的 CDN 静态资源时会**去除末尾的 `/v<semver>`**（图标和字体没有版本），因此 `assetUrl = …/orchestrator` 和 `assetUrl = …/orchestrator/v1.0` 都能正确路由图标。
+</Note>
+
+### 注意事项 {#gotchas-1}
+
+- **前缀位于 URL 中，而不是标头中。** 包的 `<script src>` 和 `apiUrl` / `assetUrl` 都必须包含 `BASE_PATH`，否则请求会落到根目录，去除逻辑永远不会被触发。
+- **去除逻辑按精确前缀匹配。** 只有 `BASE_PATH`、`BASE_PATH/…` 和 `BASE_PATH?…` 会被重写。仅仅与前缀相似的路径保持不变。
+- **WebSocket 升级同样会被去除前缀**，在 `http.Server` 的 `upgrade` 处理程序上进行，因为 Express 中间件永远看不到它们。
+
+## 构建类似的服务器 {#building-a-server-like-this}
+
+### 1. 初始化项目 {#1-bootstrap-the-project}
+
+```shell
+mkdir my-proxy && cd my-proxy
+npm init -y
+npm install express http-proxy node-fetch@2 dotenv
+```
+
+<Note>
+  除非您有构建步骤，否则请使用 `node-fetch@2`（CommonJS）；v3 仅支持 ESM。
+</Note>
+
+### 2. 定义上游映射 {#2-define-your-upstream-map}
+
+<div className="nowrap-col1-table dense-table">
+
+| 上游变量 | 负责的路径 |
+| :--- | :--- |
+| `CHECKOUT_UPSTREAM` | `/payment`、`/payment/status`、`/enroll`（SPA `index.html`）、CRA 包 `/static/(js\|css\|media)/*`，以及根目录公共文件（`/favicon.ico`、`/manifest.json`、`/robots.txt`、`/asset-manifest.json`） |
+| `CHECKOUT_BFF_UPSTREAM` | `/checkout-bff/*`（checkout BFF；主机为 `<env>.y.uno`，**没有** `api-` 前缀） |
+| `SDK_UPSTREAM` | `/v<x>/main.js` 以及下方未匹配的所有路径 |
+| `SDK_CARD_UPSTREAM` | `/v<x>/pages/*`、`/v<x>/assets/*` |
+| `SDK_3DS_UPSTREAM` | `/challenge.html`、`/redirect.html`、`/session-id.html`、`/assets/(challenge\|redirect\|session-id\|validate-url)*` |
+| `SDK_STATIC_UPSTREAM` | `/icons/*`、`/css/*`、`/brands/*`、`/c2p/*`、`/wallets/*`、`/fonts/*`（经主机替换的 CDN 静态资源） |
+| `SDK_ICONS_UPSTREAM` | `/sdk-web/*`、`/flags/*`、根目录下的品牌图片（`/Visa.png`、…） |
+| `SDK_STATIC_BUNDLES_UPSTREAM` | `/sdk-static-bundles-ms/*`（字体样式表和字体文件、Forter 脚本、Riskified SRI 信标） |
+| `BACKEND_URL` | `/v1/*`、`/v2/*`（REST API） |
+| `BACKEND_WS_URL` | `/checkout-websocket-notification-ms/ws/{payment,enrollment}`（仅 WebSocket） |
+| `BASE_PATH` | _（可选）_ 代理挂载所在的子路径，在路由前去除；为空表示根目录 |
+
+</div>
+
+未设置时，`SDK_CARD_UPSTREAM` 和 `SDK_3DS_UPSTREAM` 默认为 `SDK_UPSTREAM`，`BACKEND_WS_URL` 默认为 `BACKEND_URL`。请保留这种回退行为，它能让单环境测试更简单。`SDK_STATIC_UPSTREAM` / `SDK_ICONS_UPSTREAM` / `SDK_STATIC_BUNDLES_UPSTREAM` 是例外：它们默认为固定的 `sdk.prod.y.uno` / `icons.prod.y.uno` / `prod.y.uno` 主机，**而不是** `SDK_UPSTREAM`。前两者在所有环境中都相同；要在生产环境以外测试 Riskified SRI 信标，请将 `SDK_STATIC_BUNDLES_UPSTREAM` 设置为 `staging.y.uno`。`CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM` 默认为 sandbox（`checkout.sandbox.y.uno` / `sandbox.y.uno`）；checkout 静态资源规则在 SDK 图标规则**之前**检查，因此 CRA 包和根目录文件（`/favicon.ico`、…）不会落入 `icons.prod.y.uno`。
+
+<Note>
+  如果您需要模拟挂载在子路径下的合作方 gateway，请在所有路由**之前**注册一个去除中间件，重写 `req.url` / `req.originalUrl` 以去掉 `BASE_PATH`（并在 `http.Server` 的 `upgrade` 处理程序上应用相同的去除）。这样，下面的每个路由都会看到相对于根的路径。当 `BASE_PATH` 为空时，完全跳过此步骤。请参阅 [`BASE_PATH`：子路径挂载](#base_path--sub-path-mounting)。
+</Note>
+
+### 3. 将 CORS 设置为代理的职责 {#3-set-up-cors-as-the-proxys-responsibility}
+
+```javascript
+app.use((req, res, next) => {
+  const origin = req.headers.origin
+  if (origin) {
+    res.set('access-control-allow-origin', origin)
+    res.set('access-control-allow-credentials', 'true')
+    res.set('vary', 'origin')
+  } else {
+    res.set('access-control-allow-origin', '*')
+  }
+  res.set('access-control-allow-methods', req.headers['access-control-request-method'] || 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS')
+  res.set('access-control-allow-headers', req.headers['access-control-request-headers'] || '*')
+  res.set('access-control-expose-headers', '*')
+  res.set('access-control-max-age', '86400')
+  if (req.method === 'OPTIONS') return res.status(204).end()
+  next()
+})
+```
+
+回显调用方的源（而不是 `*`），使带凭证的请求能够正常工作，并直接结束预检请求。之后转发上游响应时，请去除上游的所有 `access-control-*` 标头，否则它们会覆盖您的标头。
+
+### 4. 双向过滤逐跳标头 {#4-filter-hop-by-hop-headers-in-both-directions}
+
+根据 [RFC 7230 §6.1](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1)：
+
+```javascript
+const HOP_BY_HOP = new Set([
+  'host', 'connection', 'keep-alive',
+  'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+  'content-length', // node-fetch sets this itself
+])
+```
+
+从入站（发往上游的请求）和出站（从上游返回客户端）的标头中都过滤掉这些标头。忘记 `content-length` 是经典错误：node-fetch 会设置它，但如果您同时复制了原始值，响应就会被截断。
+
+### 5. 转发 API 接口 {#5-forward-the-api-surface}
+
+```javascript
+app.all('/v1/*', forwardToBackend)
+app.all('/v2/*', forwardToBackend)
+
+async function forwardToBackend(req, res) {
+  const targetUrl = `${BACKEND_URL}${req.originalUrl}`
+  const headers = pickRequestHeaders(req) // filters HOP_BY_HOP
+  delete headers.cookie                   // partner cookies don't belong on api.y.uno
+  const init = { method: req.method, headers }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    // express.json() consumed the original body; re-serialize it.
+    init.body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : undefined
+    if (init.body && !headers['content-type']) headers['content-type'] = 'application/json'
+  }
+  const upstream = await fetch(targetUrl, init)
+  res.status(upstream.status)
+  for (const [k, v] of upstream.headers.entries()) {
+    const lk = k.toLowerCase()
+    if (HOP_BY_HOP.has(lk)) continue
+    if (lk.startsWith('access-control-')) continue   // proxy owns CORS
+    res.set(k, v)
+  }
+  res.send(await upstream.text())
+}
+```
+
+`express.json()` 已经消费了请求正文，因此对于非 GET 方法，您需要重新序列化 `req.body`。正文被消费后，不要再尝试 `req.pipe(upstream)`。
+
+<Note>
+  转发前请丢弃 `Cookie` 标头。合作方页面的浏览器 Cookie 属于代理源（会话、分析、以 URL 为值的 Cookie，如 `spage`），真正发往 `api.y.uno` 的跨源调用永远不会携带它们。转发它们只会带来上游 WAF 以 `403` 拒绝请求的风险。API 通过公共 API 密钥进行认证，而不是 Cookie。（WebSocket 升级是例外；请参阅第 7 步。）
+</Note>
+
+### 6. 为 SDK 静态资源设置兜底代理 {#6-catch-all-proxy-for-sdk-assets}
+
+```javascript
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  proxyToUpstream(req, res, next)
+})
+
+async function proxyToUpstream(req, res, next) {
+  const upstreamBase = pickSdkUpstream(req.path)   // checkout / 3DS / card / static-bundles / static / icons / SDK
+  const targetUrl = `${upstreamBase}${normalizePath(req.originalUrl)}`
+  const upstream = await fetch(targetUrl, { redirect: 'follow', headers: { /* accept, user-agent */ } })
+  if (upstream.status === 404) return next()
+  res.status(upstream.status)
+  for (const h of ['content-type', 'cache-control', 'etag', 'last-modified']) {
+    const v = upstream.headers.get(h)
+    if (v) res.set(h, v)
+  }
+  upstream.body.pipe(res)   // stream — don't buffer, assets can be big
+}
+```
+
+<Warning>
+  最后注册兜底路由。它会匹配所有请求，因此在它之后添加的任何中间件都无法到达，除非您显式加以保护。
+</Warning>
+
+### 7. 在 http.Server 上处理 WebSocket 升级 {#7-handle-websocket-upgrades-on-the-httpserver}
+
+Express 中间件看不到 `Upgrade` 请求。请直接挂接到 http 服务器：
+
+```javascript
+const wsProxy = httpProxy.createProxyServer({ changeOrigin: true, ws: true })
+const server = app.listen(PORT)
+server.on('upgrade', (req, socket, head) => {
+  const target = pickWsTarget(req.url)   // BACKEND_WS_URL or SDK_UPSTREAM
+  wsProxy.ws(req, socket, head, { target })
+})
+```
+
+`http-proxy` 根据目标 URL 的协议协商使用 `ws://` 还是 `wss://`。
+
+### 8. 配置环境变量 {#8-wire-up-environment-variables}
+
+使用 `dotenv`。请记录**每个环境**的取值，而不仅仅是默认值。对于 Yuno：
+
+- SDK 服务遵循 `<service>[.<env>].y.uno` 格式：`sdk-web.y.uno`、`sdk-web.staging.y.uno`、`sdk-web.dev.y.uno`。
+- API 接口使用 `api[-<env>].y.uno`：`api.y.uno`、`api-staging.y.uno`、`api-dev.y.uno`。**注意这里是连字符，而不是点。**
+- WebSocket 服务**没有** `api-` 前缀；它直接是 `<env>.y.uno`（`y.uno`、`staging.y.uno`、`dev.y.uno`）。
+
+这些命名上的不一致导致的 404 比其他任何类型的错误都多。请将它们写进您的 `.env.example`，免得用户去猜测。
+
+### 9. 提供一个最简着陆页 {#9-ship-a-minimal-landing-page}
+
+在 `/` 提供 `index.html`，并提供一个返回解析后上游配置的 `/whitelabel-info` JSON endpoint。着陆页调用该 JSON endpoint 并将结果渲染出来，这样任何调试代理的人都能确切看到每个请求被路由到哪里，而无需搜索日志。
+
+## 常见陷阱和边缘情况 {#pitfalls-and-edge-cases}
+
+- **路由顺序很重要。** SDK 兜底路由最后注册。在它之后 `app.use` 的任何内容都不会运行。
+- **CORS 权威方必须是代理。** 如果让上游的 `access-control-*` 标头通过，当上游的允许列表不包含 `localhost` 时，带凭证的跨源请求会随机失败。
+- **逐跳标头是双向的。** 在两个方向上都要去除它们。最容易出问题的是 `content-length`。
+- **正文只能消费一次。** 一旦 `express.json()` 解析了请求，底层流就已被读空。如果需要转发 `POST`，请从 `req.body` 重新序列化。
+- **静态资源要流式传输，不要缓冲。** `upstream.body.pipe(res)` 即使对于数 MB 的包也能保持内存占用平稳。
+- **版本规范化仅适用于 `SDK_UPSTREAM`。** 卡片和 3DS 微应用有各自的版本段；重写它们会破坏上游 URL。静态 / 图标 CDN 没有版本，因此也不会被规范化。
+- **静态 CDN 资源同样会被替换主机。** 较新的 SDK 版本会将其硬编码的 `icons.prod.y.uno` / `sdk.prod.y.uno` 资源 URL 重写到白标主机上，因此代理必须将 `/icons`、`/css`、`/brands`、`/c2p`、`/wallets`、`/fonts` 转发到 `sdk.prod.y.uno`，并将 `/sdk-web`、`/flags`、根目录下的 `/*.png` 转发到 `icons.prod.y.uno`。较旧的 SDK 版本直接从 CDN 加载这些资源，永远不会到达代理。要端到端测试这一点，需要较新的 SDK 版本，**以及**使用 `{ apiUrl: '<proxy origin>' }`（或 `assetUrl`）初始化的合作方页面。
+- **从 SDK 1.10.9 起，字体需要单独的路由。** SDK 从 `prod.y.uno/sdk-static-bundles-ms/…` 加载其字体样式表，并将其主机替换为白标主机。如果没有 `/sdk-static-bundles-ms/*` → `prod.y.uno` 规则，该请求会落入 `SDK_UPSTREAM` 并返回 `404`。SDK 随后会使用系统字体渲染，且不报错。
+- **不要将合作方页面的 Cookie 转发给 API。** 在 `/v1`/`/v2` 转发中去除 `Cookie`。浏览器的 localhost Cookie（会话、分析、以 URL 为值的 Cookie，如 `spage`）不应出现在发往 `api.y.uno` 的跨源调用中，并且可能触发上游 WAF 返回 `403`。API 通过公共 API 密钥进行认证。
+- **WebSocket 认证取决于 `http-proxy` 看到的标头。** **不要**从 WS 升级中去除 `cookie` 或 `authorization`；Cookie 去除仅适用于 HTTP `/v1`/`/v2` backend 转发。
+- `.env` 已被 gitignore。请始终保持 `.env.example` 同步；它是所有克隆该仓库的人参考的规范。
+
+## 合作方代理必须转发的路由 {#routes-a-partner-proxy-must-forward}
+
+生产环境的合作方 gateway 需要与此测试工具相同的划分（此表为参考依据；上面的列表描述的是测试工具）。每个路径都在合作方的基础路径下到达，前缀与 `apiUrl` / `assetUrl` 所携带的完全一致。升级 SDK 版本线之前，请检查此列表。
+
+**请按此顺序匹配规则；第一个匹配的规则生效。** 有几种路径形式相互重叠（`/v1/*`、`/v<major.minor>/*`、`/v<card-semver>/pages/*`），因此一组无序的前缀或正则规则会将卡片页面或 API 调用发送到错误的主机。
+
+<div className="dense-table">
+
+| # | 路径 | 转发到 | 所需起始版本 |
+| :--- | :--- | :--- | :--- |
+| 1 | `/v1/*`、`/v2/*`（HTTP 和 WebSocket） | `api[-<env>].y.uno` | 始终需要 |
+| 2 | `/checkout-websocket-notification-ms/ws/*`（WebSocket） | `<env>.y.uno`（生产环境中为 `prod.y.uno`） | 始终需要 |
+| 3 | `/payment`、`/payment/status`、`/enroll`、`/static/(js\|css\|media)/*`、`/favicon.ico`、`/manifest.json`、`/robots.txt`、`/asset-manifest.json`、`/checkout-bff/*` | `checkout[.<env>].y.uno` / `<env>.y.uno` | 支付链接白标 |
+| 4 | `/challenge.html`、`/redirect.html`、`/session-id.html`、`/assets/(challenge\|redirect\|session-id\|validate-url)*` | `sdk-3ds[.<env>].y.uno` | 3DS |
+| 5 | `/v<card-semver>/pages/*`、`/v<card-semver>/assets/*` | `sdk-web-card[.<env>].y.uno` | 始终需要 |
+| 6 | `/sdk-static-bundles-ms/*`（保留查询字符串） | `prod.y.uno`（sandbox 和 staging 的 Riskified SRI 使用 `staging.y.uno`） | **SDK 1.10.9+**（字体样式表）；**SDK 1.11.16+**（Forter 脚本、Riskified SRI 信标） |
+| 7 | `/icons/*`、`/css/*`、`/brands/*`、`/c2p/*` | `sdk.prod.y.uno` | SDK 1.9.32+ |
+| 8 | `/wallets/*`（Samsung Pay 葡萄牙语按钮）、`/fonts/*`（Checkout Builder 自定义字体） | `sdk.prod.y.uno` | **SDK 1.11.16+** |
+
+**所需起始版本**列表示 SDK 从哪个版本开始将该请求发送到白标主机。这些资源本身更早就已存在（Forter 脚本自 SDK 1.5.19 起位于 `/sdk-static-bundles-ms/` 下，Riskified SRI 信标自 1.6.4 起，Samsung Pay 葡萄牙语按钮自 1.10.9 起位于 `/wallets/` 下），但在所列版本之前，SDK 直接从 `*.y.uno` 请求它们，因此合作方代理从未见到这些请求，也不需要相应规则。在升级之前添加这些规则不会造成任何影响。
+| 9 | `/sdk-web/*`、`/flags/*`、根目录下的品牌图片（`/Visa.png`、…） | `icons.prod.y.uno` | SDK 1.9.32+ |
+| 10 | `/v<major.minor>/*`（SDK 包和分块）以及其他所有路径 | `sdk-web[.<env>].y.uno` | 始终需要 |
+
+</div>
+
+- **CORS。** 字体（`/sdk-static-bundles-ms/*`、`/fonts/*`）和 SRI 欺诈脚本是从商户页面以 CORS 模式获取的，因此 gateway 必须为商户源返回 `Access-Control-Allow-Origin`。`sdk.prod.y.uno/fonts/*` 不会发送该标头，因此仅原样转发响应是不够的。
+- 转发前**拒绝 `.` 和 `..` 路径段**。否则 `/sdk-static-bundles-ms/../…` 会解析为上游主机上的任意路径，包括生产环境的 API gateway。
+- **区域。** 使用 `apiUrl` 覆盖时，SDK 不再将公共 API 密钥的区域添加到主机中，因此服务 MENA 密钥的 gateway 必须自行将其路由到区域主机。
+- **带版本的 `assetUrl`**（例如 `…/orchestrator/v1.0`）。分块会在该版本段下请求，因此 gateway 必须将其映射到已发布的 `sdk-web` 路径（测试工具会将其规范化为最新发布的版本）。
+- **支付链接。** 请像测试工具那样，将所提供 `index.html` 中的绝对 `checkout.<env>.y.uno` 源重写为您的基础路径，否则包会从 Yuno 主机加载。
+- **回退。** 当 gateway 无法提供欺诈脚本、Samsung Pay 葡萄牙语按钮和 Checkout Builder 字体时，SDK 1.11.16+ 会重新从 Yuno 加载它们，因此缺少某条规则只会导致功能降级，而不会导致故障。但要让所有请求都不经过 `*.y.uno`，仍然需要上述每一条规则。
+
+## 验证清单 {#verification-checklist}
+
+代理运行后，在浏览器 DevTools 中验证：
+
+1. **Network 标签页**：商户页面不会发出任何发往 `*.y.uno` 主机的请求。所有流量都发往代理源。
+2. `window.SdkPayments` 已定义；`window.Yuno` 未定义或为旧版别名。
+3. SDK 启动后，`sdk-payments-ready` 事件会在 `document` 上触发。
+4. 渲染输出中没有 `yuno-*` DOM 标记，信任标识允许列表中的除外（`yuno-badge`、`secure-by-yuno`、`yuno-typography-provider`、`yuno-c2p`、`yuno-redirect`、`yuno-debug`、`data-yuno-session-id`）。
+
+## 参考实现 {#reference-implementation}
+
+完整源代码位于 [`yuno-sdk-web/white-label-proxy-server`](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server) 仓库中。`server.js` 约 350 行；整个实现能放在一个文件中，因为它没有业务逻辑，只有路由和标头处理。
+
+## 另请参阅 {#see-also}
+
+- [白标（Web SDK）](/zh-hans/docs/sdks/customization/web/white-label)：此测试工具所验证的 SDK 侧覆盖参数。
+- [yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server)：完整源代码。
+- [RFC 7230 §6.1：连接专用标头](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1)
+- [http-proxy WebSocket 文档](https://github.com/http-party/node-http-proxy#proxying-websockets)

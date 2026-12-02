@@ -1,0 +1,39 @@
+---
+title: "Resolver una alerta de precontracargo"
+openapi: "/openapi/es/payments/settle-pre-chargeback.json POST /payments/{payment_id}/transactions/{transaction_id}/settle"
+description: "Le indica a Yuno, y a través de Yuno a la red de alertas, qué hiciste con una alerta de precontracargo de Ethoca o Verifi."
+---
+
+Cuando una alerta de Ethoca o Verifi coincide con uno de tus pagos, Yuno agrega una transacción de tipo `PRE_CHARGEBACK` en estado `PENDING_REVIEW` y te envía un webhook con el `deadline` de la alerta. Llama a este endpoint antes de ese `deadline` para informar tu resultado. Consulta [Alertas de precontracargo](/es/docs/payouts-and-disputes/chargeback-management#pre-chargeback-alerts-ethoca-and-verifi) para ver el flujo completo.
+
+La transacción debe ser de tipo `PRE_CHARGEBACK` y estar en estado `PENDING_REVIEW`. De lo contrario, la API responde 400 `INVALID_TRANSACTION_TYPE` o `INVALID_STATUS`.
+
+<Info>
+**Resultados**
+
+| `reason` | Úsalo cuando | Qué hace Yuno |
+| --- | --- | --- |
+| `REFUNDED` | Le devuelves el dinero al tarjetahabiente | Reembolsa la parte del monto de la alerta que aún no está reembolsada y luego responde a la red. La transacción queda en `PENDING_REVIEW` hasta que se confirma el reembolso. Una llamada repetida no reembolsa dos veces |
+| `RESOLVED` | Lo resolviste sin reembolso | Responde a la red |
+| `CANCELLED` | Se canceló la autorización o el pedido | Responde a la red |
+| `ORDER_STOPPED` | Pensado para alertas de fraude: detuviste el pedido | Responde a la red y pausa la suscripción asociada al pago |
+| `SERVICE_SUSPENDED` | Pensado para alertas de fraude: suspendiste el servicio | Responde a la red y pausa la suscripción asociada al pago |
+| `DISMISS` | Rechazas la alerta | Responde a la red. Una suscripción pausada por una alerta sobre este pago se reanuda cuando no queda otra alerta abierta sobre él |
+
+Cualquier otro valor se rechaza con 400 `INVALID_RESOLUTION`. También puedes enviar el resultado en el campo opcional `resolution`, que acepta los mismos valores y tiene prioridad sobre `reason` cuando vienen ambos. Envía `status` como `SETTLED`.
+</Info>
+
+<Note>
+**Puede que no necesites llamar a este endpoint**
+
+* Un reembolso hecho con el [endpoint de reembolso](/es/reference/payments/refund-payment) que cubre el monto de la alerta la cierra como `REFUNDED` y responde a la red por ti.
+* Si el pago ya estaba reembolsado por completo cuando llegó la alerta, Yuno la cierra en cuanto llega.
+* Si nadie responde, Yuno responde a la red poco antes del `deadline`. Con un reembolso confirmado que cubre la alerta, responde `REFUNDED` y la transacción pasa a `SUCCEEDED`. En cualquier otro caso, incluido un reembolso fallido o parcial, responde `MISSED` y la transacción pasa a `EXPIRED`.
+* Un reembolso que sigue pendiente al llegar el `deadline` deja la alerta abierta en `PENDING_REVIEW`, y Yuno no envía nada.
+</Note>
+
+<Warning>
+Las alertas de precontracargo solo existen en producción. Hoy no hay forma de generarlas en sandbox.
+</Warning>
+
+Esta solicitud requiere un `X-Idempotency-Key`. Consulta la página de [Autenticación](/reference/authentication#idempotency) para más información.

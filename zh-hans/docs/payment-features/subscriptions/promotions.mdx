@@ -1,0 +1,287 @@
+---
+title: "订阅计划促销"
+description: "为计划附加适用于一定收费次数的折扣并将其应用于计划下的订阅，无需创建新计划或更改每个订阅的金额"
+---
+
+计划上的促销是在计划价格基础上提供的限时折扣。例如，“前 3 个月优惠 50%”让您无需创建新计划，也无需通过 PATCH 更改每个订阅的金额，即可提供入门价格。计划保持其全价。拥有该促销的订阅会在接下来的收费中获得折扣，并在促销周期用完后重新支付全价。
+
+<Note>
+**适用范围**
+
+订阅促销仅在美国区域运行。促销按组织开启。在您的组织开启促销之前，附加或应用促销会返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `PROMOTIONS_NOT_ENABLED`。请联系您的 Technical Account Manager 或 Key Account Manager 为您开启。
+</Note>
+
+## 工作原理 {#how-it-works}
+
+1. **将促销附加到计划。** 调用[将促销附加到计划](/reference/plans/attach-plan-promotion)，传入 `promotion_id` 和 `cycles`（折扣覆盖的收费次数）。一个促销可以附加到多个计划，每个计划都有自己的 `cycles`。
+2. **将其应用到订阅。** 在[创建订阅](/reference/subscriptions/create-subscription)时，或之后[更新订阅](/reference/subscriptions/update-subscription)时发送 `promotion`。您可以按 `id` 应用，也可以对促销代码按 `code` 应用。折扣从下一次收费开始生效。
+3. **每次收费都获得折扣。** 在计入 `cycles` 次收费后，促销变为 `COMPLETED`，订阅按全价收费。
+
+<Note>
+**订阅保留自己的副本**
+
+应用促销时，订阅会存储一份促销副本：促销的 ID、折扣、周期数和暂停行为。该副本永远不会被编辑。从计划中移除促销、停用促销或让其过期，都不会改变已经拥有副本的订阅。
+</Note>
+
+## 示例：3 个月优惠 20% {#example-20-off-for-3-months}
+
+一家健身房销售价格为 USD 100.00 的月度计划。它将促销“Welcome 20% x3”附加到该计划，并将 `cycles` 设置为 3，然后将其应用到一个订阅：
+
+| 收费 | 全价 | 折扣 | 实收金额 | 计数 |
+| :----- | :--------- | :------- | :---------- | :---- |
+| 周期 1 | USD 100.00 | USD 20.00 | USD 80.00 | 第 1 次（共 3 次） |
+| 周期 2 | USD 100.00 | USD 20.00 | USD 80.00 | 第 2 次（共 3 次） |
+| 周期 3 | USD 100.00 | USD 20.00 | USD 80.00 | 第 3 次（共 3 次），促销变为 `COMPLETED` |
+| 周期 4 | USD 100.00 | 无 | USD 100.00 | 全价 |
+
+每笔折扣收费都在 `amount` 中包含全价，在 `discount_amount` 中包含折扣，并包含一行 `SUBSCRIPTION_PROMOTION` 折扣明细。该明细由 Yuno 添加，您无需发送。客户支付净额。以下是周期 2 的收费：
+
+```json Cycle 2 charge
+{
+  "amount": { "currency": "USD", "value": 100.00 },
+  "discount_amount": 20.00,
+  "additional_data": {
+    "order": {
+      "discounts": [
+        {
+          "type": "SUBSCRIPTION_PROMOTION",
+          "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+          "name": "Welcome 20% x3",
+          "unit_amount": 20.00
+        }
+      ]
+    }
+  }
+}
+```
+
+## 将促销附加到计划 {#attach-a-promotion-to-a-plan}
+
+附加操作使促销可供该计划上的订阅使用。请求包含：
+
+* `promotion_id`：现有促销的 ID。
+* `cycles`：折扣覆盖的收费次数。至少为 1。
+* `on_pause`（可选）：`KEEP`（默认）或 `END`。它决定暂停对促销的影响。请参阅[暂停、取消和重新激活](#pause-cancellation-and-reactivation)。
+
+附加关系不可编辑。要更改 `cycles`，请使用[从计划中移除促销](/reference/plans/remove-plan-promotion)移除该附加关系，然后重新附加。移除附加关系不会改变已经拥有该促销的订阅。
+
+[检索计划](/reference/plans/retrieve-plan)会在 `promotions` 列表中返回已附加的促销。每个条目都有 `status`，值为 `ENABLED` 或 `DISABLED`，读取自促销引擎。如果引擎没有响应，该条目的 `status` 为 `UNKNOWN`。
+
+当促销不存在、已过期或已附加到该计划时，附加会失败。请参阅[订阅促销错误代码](/reference/subscriptions/subscription-promotion-error-codes)。
+
+## 将促销应用到订阅 {#apply-a-promotion-to-a-subscription}
+
+您可以在创建订阅时应用促销，也可以之后通过更新应用。两者都接收一个包含 `id` 或 `code` 的 `promotion` 对象：
+
+```json Apply by ID
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+```json Apply by code
+{ "promotion": { "code": "WELCOME50" } }
+```
+
+订阅必须满足以下条件：
+
+* 状态为 `ACTIVE` 或 `TRIALING`。否则请求返回 `409 SUBSCRIPTION_STATUS_NOT_ELIGIBLE`。
+* 位于某个计划上。否则请求返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `SUBSCRIPTION_NOT_ON_A_PLAN`。
+* 该计划已附加该促销。否则请求返回 `422 PROMOTION_NOT_ATTACHED_TO_PLAN`。
+* 订阅的 `frequency.execution` 未设置为 `MERCHANT`。具有该设置的订阅（包括由服务提供商管理的订阅，例如 Pix Automático）会被拒绝并返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `EXECUTION_TYPE_NOT_SUPPORTED`。
+
+促销的条件（国家、货币和金额、支付方式类型、BIN，以及已存储卡的类型）只在您应用促销时检查一次。续订时不会再次检查。不满足条件的促销会返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `CONDITIONS_NOT_MET`。固定金额折扣需要以订阅货币表示的金额，否则请求返回原因 `CURRENCY_MISMATCH`。
+
+促销首次应用到某个订阅时，会消耗该促销的一次使用次数。再次将其应用到同一订阅不会再消耗一次。当没有剩余使用次数时，应用会失败，原因为 `USAGE_LIMIT_REACHED`。
+
+应用促销的请求不能携带其他内容。与 `plan_change` 一起发送时，会返回 `400 INVALID_PARAMETERS`。与任何其他字段（例如 `name` 或 `metadata`）一起发送时，会返回 `400 BAD_REQUEST`。无论哪种情况，都不会做任何更改。请在单独的请求中发送其他更改。
+
+应用成功后会返回包含 `promotion` 对象的订阅。请参阅[订阅促销对象](/reference/subscriptions/the-subscription-promotion-object)。
+
+### 再次应用会替换当前促销 {#applying-again-replaces-the-current-promotion}
+
+如果已有促销处于有效状态，应用另一个促销（或再次应用同一个促销）会以 `end_reason` `REPLACED` 结束当前副本。新副本从已使用 0 个周期开始。您可以通过这种方式为订阅提供更多折扣收费次数。例如，USD 100.00 计划上的某个订阅应用了“Welcome 20% x3”。周期 1 和周期 2 各收取 USD 80.00。在周期 2 收费后再次应用该促销。新副本从已使用 0 个周期开始，因此计数重新开始：
+
+| 收费 | 实收金额 | 计数 |
+| :----- | :---------- | :---- |
+| 周期 1 | USD 80.00 | 第 1 次（共 3 次），第一个副本 |
+| 周期 2 | USD 80.00 | 第 2 次（共 3 次），第一个副本，随后为 `REPLACED` |
+| 周期 3 | USD 80.00 | 第 1 次（共 3 次），新副本 |
+| 周期 4 | USD 80.00 | 第 2 次（共 3 次），新副本 |
+| 周期 5 | USD 80.00 | 第 3 次（共 3 次），新副本，`COMPLETED` |
+| 周期 6 | USD 100.00 | 全价 |
+
+促销变为 `COMPLETED` 或 `ENDED` 后，您可以应用同一个促销或另一个促销。新副本从 0 开始。
+
+## 每次收费包含的内容 {#what-each-charge-carries}
+
+当已计数的周期少于 `cycles` 时，每次续订都按计划价格减去折扣收费。折扣在每次收费时计算并存储，因此同一笔收费的重试使用相同的金额。续订不经过报价，因此不携带 `quote_id`：Yuno 会根据订阅的促销副本添加 `SUBSCRIPTION_PROMOTION` 明细。
+
+在以下情况下，一个周期会计入 `cycles`：
+
+* 收费已批准。
+* 该周期是试用周期。试用周期即使没有支付也会计数。
+* 该周期是 100% 周期（见下文）。
+
+已拒绝的收费不计数。已批准的重试计数一次，金额为相同的折扣金额。延迟到达的批准结果在到达时计数。
+
+当已计数的周期达到 `cycles` 时，促销变为 `COMPLETED`。下一次及之后的收费都按全价收取，不含折扣明细。
+
+续订不会调用促销引擎。引擎中断，或者促销被停用、过期或从计划中移除，都不会改变已在进行中的续订折扣。续订也不会检查您的组织是否开启了促销。
+
+### 舍入和金额类型 {#rounding-and-amount-types}
+
+* 百分比最多保留 2 位小数，例如 `12.5`。
+* 固定金额保留该货币的小数位数，例如 `25.00`。
+* 折扣按精确小数计算，并四舍五入（half up）到该货币的最小单位（USD 为 2 位）。例如，USD 19.99 的 33% 为 6.5967，舍入为 6.60，因此收费为 USD 13.39。
+* 大于价格的固定折扣会使收费为 0。此时该周期为 100% 周期。
+
+### 试用期 {#trial-periods}
+
+适用于试用阶段或任何其他 $0 阶段的促销，会应用于该阶段本身。促销从订阅创建之时起就存在于订阅上，已使用 `cycles` 中的 0 个，试用周期计为第一个促销周期（`cycles` 中的第 1 个）。试用周期没有可减去的折扣：该周期不收取任何费用。
+
+例如，一个 USD 100.00、带有 1 个月试用期并应用“50% x3”的计划，第 1 个月收取 USD 0.00（第 1 次，共 3 次），第 2 和第 3 个月各收取 USD 50.00（第 2 次和第 3 次，共 3 次），从第 4 个月起收取 USD 100.00。使用“50% x1”时，试用周期是唯一的促销周期：促销在该周期后变为 `COMPLETED`，第 2 个月按 USD 100.00 收费。
+
+对于有阶段的计划，试用周期的 `subscription.cycle_executed` 事件会携带 `discount_amount` 为 0 的 `promotion` 对象。
+
+### 100% 周期 {#100-cycles}
+
+如果折扣覆盖全部价格，该周期不收费。它会被标记为 `EXECUTED`，原因为 `FULL_DISCOUNT`，计为已使用，并且订阅会收到 [`subscription.cycle_executed`](/zh-hans/docs/webhooks/events) webhook。例如，“首月免费”（100% x1）会产生一个不收费即执行的第一个周期，计为第 1 次（共 1 次）。
+
+### 有多个价格阶段的计划 {#plans-with-several-price-phases}
+
+在有多个价格阶段的计划上，折扣应用于每个阶段的价格。有关阶段，请参阅[计划](/zh-hans/docs/payment-features/subscriptions/plans)。
+
+### 基于用量的计费 {#usage-based-billing}
+
+在有用量收费（计量器）的计划上，促销只对计划价格打折。它永远不会对用量打折。请参阅[基于用量的计费](/zh-hans/docs/payment-features/subscriptions/usage-based-billing)。
+
+### 只应用订阅自身的促销 {#only-the-subscriptions-own-promotion-applies}
+
+订阅收费只使用订阅自身的促销。不会再叠加其他促销，无论是自动促销还是使用代码的促销。折扣金额以 Yuno 订阅服务计算的金额为准。
+
+## 自动促销 {#automatic-promotions}
+
+类型为 `AUTOMATIC` 的促销无需代码即可应用。当 `AUTOMATIC` 促销附加到计划时，它会在该计划上创建订阅时应用一次。续订时不会再次评估，已经在该计划上的订阅也不会获得该促销。
+
+如果创建订阅的请求也发送了 `promotion`，则以折扣较大者为准。两个促销不会叠加。
+
+如果创建订阅时无法应用 `AUTOMATIC` 促销（因为它已停用、已过期或没有剩余使用次数），订阅会在不含该促销的情况下创建，请求仍然成功。如果促销服务没有响应，创建会失败并返回 `503` 或 `504`，不会创建任何内容，并且可以重试该请求。请参阅[创建订阅](/reference/subscriptions/create-subscription)。
+
+`first_period_paid` 设置为 `true` 创建的订阅，其第一个周期在 Yuno 之外支付。该周期不计入促销，因此折扣从第一次续订开始应用，持续促销允许的周期数。该第一个周期不会发送 `subscription.cycle_executed` 事件。`first_period_paid` 需要 `subscription_agreement_id`，并且不接受以试用开始的计划（两种情况都会返回 400 `BAD_REQUEST`）。
+
+<Warning>
+**计划的自动促销也可能对一次性支付打折**
+
+附加到计划的 `AUTOMATIC` 促销也可能对该账户的一次性支付（即非订阅收费的支付）打折。将促销附加到计划并不会将其限制为仅用于订阅。如上所述，订阅收费仍然只使用订阅自身的折扣。有关一次性促销的工作方式，请参阅[促销](/zh-hans/docs/payment-features/promotions)。
+</Warning>
+
+## 计划变更 {#plan-changes}
+
+当您使用[更新订阅](/reference/subscriptions/update-subscription)的 `plan_change` 对象更改订阅的计划时，您可以选择有效促销的处理方式。该选择包含两个字段：
+
+* `promotion_behavior`：`KEEP`（默认）会在新计划上保留该促销及其剩余周期。`END` 会以原因 `PLAN_CHANGE` 结束该促销。当订阅没有有效促销时，该字段会被忽略。
+* `apply_new_plan_promotion`：`true`（默认）会应用新计划的 `AUTOMATIC` 促销（如果有）。当前促销以 `PLAN_CHANGE` 结束，新计划的促销从 0 开始。`false` 不应用新计划的促销，由 `promotion_behavior` 决定当前促销的处理方式。
+
+结果取决于变更何时生效：
+
+| 变更生效时间 | `effective` | `billing_cycle_behavior` | `promotion_behavior: KEEP`（默认） | `promotion_behavior: END` |
+| :--------------------------- | :---------- | :----------------------- | :----------------------------------- | :------------------------ |
+| 立即，日期不变 | `IMMEDIATE` | `KEEP`（默认） | 下一次收费为新价格减去折扣。百分比按新价格重新计算。固定金额保持不变。 | 下一次收费为全价。 |
+| 立即，重新开始周期 | `IMMEDIATE` | `RESTART` | 新计划上的第一次收费享有折扣，并且计数。 | 新计划上的第一次收费为全价。 |
+| 在下一个周期 | `NEXT_BILLING_CYCLE`（默认） | 不适用 | 促销转移到生效日期。 | 促销保持有效直到生效日期，并在该日期结束。 |
+
+例如，在一个周期中途，USD 10.00 的 Basic 变更为 USD 20.00 的 Pro。该订阅有“Welcome 20% x6”，已使用 3 个周期。使用 `KEEP` 时，接下来的三次收费各为 USD 16.00（第 4、5、6 次，共 6 次），之后为 USD 20.00。使用 `END` 时，促销在变更时结束，每次收费均为 USD 20.00。
+
+其他规则：
+
+* 变更为另一种计费频率（例如从每月变为每年）默认不会结束促销。使用 `KEEP` 时，剩余周期会在新计划的计费周期上继续。
+* 新计划上未被跳过的试用期会计入剩余周期。
+* 取消已安排的变更也会撤销 `promotion_behavior` 的选择。
+* 使用其他货币的计划会被拒绝并返回 `400`。
+
+示例：一个应用了“Welcome 20%”（已使用 3 个周期中的 1 个）的 Monthly 订阅转到 USD 150.00 的 Plus，该计划有一个适用于 2 个周期的 `AUTOMATIC`“Plus 30%”。默认情况下（`apply_new_plan_promotion: true`），订阅在这 2 个周期中每个周期支付 USD 105.00，之后支付 USD 150.00。使用 `apply_new_plan_promotion: false` 和 `promotion_behavior: KEEP` 时，订阅在这 2 个周期中每个周期支付 USD 120.00，之后支付 USD 150.00。
+
+使用[更改订阅计划](/reference/subscriptions/change-subscription-plan)将已在某个计划上的订阅更改为另一个计划，会创建一个新订阅并取消原订阅。原订阅的促销以原因 `CANCELED` 结束，并且不会转移。新订阅会获得新计划的 `AUTOMATIC` 促销（如果有）。不在计划上的订阅会被原地附加到该计划：不会替换或取消任何内容，也不会添加自动促销。要保留已在某个计划上的订阅的当前促销，请改用 `promotion_behavior` 设置为 `KEEP` 的计划变更。
+
+## 暂停、取消和重新激活 {#pause-cancellation-and-reactivation}
+
+您在附加促销时选择的 `on_pause` 值决定暂停的影响：
+
+| `on_pause` | 订阅暂停时会发生什么 |
+| :--------- | :------------------------------------------- |
+| `KEEP`（默认） | 促销保持有效。订阅恢复后，其剩余周期继续。 |
+| `END` | 促销以原因 `PAUSE` 结束。订阅恢复后按全价收费。 |
+
+取消订阅会以原因 `CANCELED` 结束其促销。重新激活订阅不会重新开始该促销。
+
+## 从订阅中移除促销 {#remove-a-promotion-from-a-subscription}
+
+调用[从订阅中移除促销](/reference/subscriptions/remove-subscription-promotion)以移除有效促销。促销以原因 `REMOVED` 结束，下一次收费为全价。如果订阅没有有效促销，请求返回 `409 SUBSCRIPTION_PROMOTION_NOT_ACTIVE`。
+
+## 促销状态 {#promotion-states}
+
+已应用的促销在其周期用完前为 `ACTIVE`，用完后变为 `COMPLETED`；如果提前结束，则变为 `ENDED`。`end_reason` 字段告诉您提前结束的原因：
+
+| `end_reason` | 发生时间 |
+| :----------- | :-------------- |
+| `REPLACED` | 另一个促销或同一个促销被应用到订阅。 |
+| `REMOVED` | 促销从订阅中移除。 |
+| `PLAN_CHANGE` | 计划变更且促销结束，使用 `promotion_behavior: END` 或 `apply_new_plan_promotion: true`。 |
+| `PAUSE` | 订阅被暂停且 `on_pause` 为 `END`。 |
+| `CANCELED` | 订阅被取消。 |
+
+| 事件 | 对有效促销的影响 |
+| :---- | :----------------------------- |
+| 收费已批准，或试用周期 | 计数一个周期。当计数达到 `cycles` 时，促销变为 `COMPLETED`。 |
+| 收费已拒绝 | 无影响。该周期不计数。 |
+| 重试已批准 | 该周期计数一次，金额为相同的折扣金额。 |
+| 延迟到达的批准结果 | 该周期在结果到达时计数。 |
+| 促销从计划中移除、停用或过期 | 无影响。订阅上的副本继续有效。 |
+| 组织关闭促销 | 无法应用新的促销。进行中的促销继续有效。 |
+
+## Webhooks {#webhooks}
+
+| 事件 | 发送时间 | 促销数据 |
+| :---- | :-------------- | :------------- |
+| `subscription.promotion_applied` | 促销被应用到订阅时：在创建时（您发送的促销或计划的 `AUTOMATIC` 促销）、在支付链接创建订阅时、通过[更新订阅](/reference/subscriptions/update-subscription)（包括替换当前促销的再次应用），以及在使用 `apply_new_plan_promotion` 的计划变更时。选择 `PROMOTION_APPLIED` 触发器以接收该事件。 | `promotion`，即[订阅促销对象](/reference/subscriptions/the-subscription-promotion-object)，位于 `data` 中以及 `data.subscription` 内。 |
+| `subscription.cycle_executed` | 带有促销的订阅的某个周期被收费或执行时，包括 100% 周期。不含促销的全价收费不会发送此事件。 | 包含 `id`、`discount_amount` 和 `cycles_remaining` 的 `promotion`。 |
+
+促销结束时没有事件。要查看促销的状态，请读取订阅。有关完整的事件列表，请参阅[事件和触发器](/zh-hans/docs/webhooks/events)。
+
+## 支付链接和 checkout {#payment-links-and-checkout}
+
+通过支付链接创建的订阅可以在其首次支付中携带促销。在 checkout 和支付链接中，只有 `AUTOMATIC` 促销和商户在链接上设置的促销才会生效。买家无法输入代码。
+
+促销会在链接创建订阅时（买家付款之前）复制到订阅。目前订阅支付链接为一次性使用，会保存卡片，需要已识别的客户，并且只接受卡支付。这些链接上的促销遵循相同的条件。
+
+要将促销附加到链接，请在[创建支付链接](/reference/payment-links/create-payment-link)的 `subscription` 对象中发送 `promotion`，并带上 `id` 或 `code`。由商户在链接上设置，买家没有代码输入框。
+
+```json
+{ "subscription": { "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } } }
+```
+
+按 `code` 发送的促销在链接创建时计数。因此，一次性代码不能用于第二个链接：该链接会返回 `422 PROMOTION_NOT_APPLICABLE`，原因为 `USAGE_LIMIT_REACHED`，并且不会创建订阅。从未付款的链接仍会用掉其代码。按 `id` 发送的促销以及 `AUTOMATIC` 促销在订阅激活时计数，因此未付款的链接不会用掉它。
+
+在链接的首次支付中，Yuno 会在收取任何费用之前检查促销。如果检查无法完成，支付会被拒绝并返回 `422 PROMOTION_ENGINE_UNAVAILABLE`。如果支付的金额或促销与订阅的首次收费不匹配，则会被拒绝并返回 `422 PROMOTION_CONTEXT_MISMATCH`。在这两种情况下都不会收取任何费用。
+
+## 此版本不支持的功能 {#not-supported-in-this-release}
+
+* 同一订阅同时有两个促销。应用新促销会替换当前促销。
+* 按比例计费。计划变更不会按已使用的时间按比例收费。
+* 安排促销在未来日期生效。促销从下一次收费开始应用。
+* 编辑附加关系或订阅上的副本。请改为移除后重新附加。
+* 通过单步流程创建的订阅，例如通过支付创建订阅的流程，如 Pix Automático。
+* 一次性关闭某个商户所有进行中的促销。关闭该功能只会停止新的应用。
+* `frequency.execution` 设置为 `MERCHANT` 的订阅，包括由服务提供商管理的订阅，例如 Pix Automático。
+
+## 错误 {#errors}
+
+错误代码、对应的 HTTP 状态以及 `PROMOTION_NOT_APPLICABLE` 的原因列在[订阅促销错误代码](/reference/subscriptions/subscription-promotion-error-codes)中。
+
+## 相关内容 {#related}
+
+* [计划](/zh-hans/docs/payment-features/subscriptions/plans)
+* [促销](/zh-hans/docs/payment-features/promotions)（一次性支付的促销）
+* [将促销附加到计划](/reference/plans/attach-plan-promotion)
+* [从计划中移除促销](/reference/plans/remove-plan-promotion)
+* [从订阅中移除促销](/reference/subscriptions/remove-subscription-promotion)
+* [订阅促销对象](/reference/subscriptions/the-subscription-promotion-object)

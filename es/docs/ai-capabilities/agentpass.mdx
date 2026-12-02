@@ -1,0 +1,589 @@
+---
+title: "AgentPass"
+description: "Permite que agentes de IA compren por ti dentro de los límites que apruebas con tu passkey de Visa: conecta un asistente mediante MCP o integra la API para comercios para inscribir compradores y recibir credenciales de un solo uso."
+---
+
+AgentPass permite que los agentes de IA hagan compras dentro de los límites que tú apruebas. Un agente solo puede proponer: tú apruebas el comercio, el máximo por compra, el presupuesto y cuánto dura el permiso, y lo confirmas con tu Visa Payment Passkey. En cada compra, el agente recibe una credencial de Visa de un solo uso, verificada contra esos límites. Nunca ve el número de tu tarjeta.
+
+Yuno desarrolla y opera AgentPass. Las tarjetas se guardan en Yuno Vault, y las compras con Visa usan Visa Intelligent Commerce.
+
+Hay dos formas de usar AgentPass:
+
+* **[Conecta un asistente de IA](#connect-an-ai-assistant)**: agrega el servidor MCP de AgentPass a ChatGPT, Claude, Cursor o cualquier cliente MCP, y aprueba lo que el agente puede comprar.
+* **[API para comercios](#merchant-api)**: integra AgentPass en tu propio checkout, app o plataforma de agentes. Tu backend inscribe compradores, solicita aprobaciones de compra y recibe las credenciales, con las páginas alojadas bajo tu marca.
+
+<Note>
+  AgentPass aporta la tecnología y la credencial. Nunca envía, captura, reembolsa ni liquida un pago, y Yuno no retiene fondos. El comercio cobra la tarjeta como en cualquier otra compra.
+</Note>
+
+## Conecta un asistente de IA {#connect-an-ai-assistant}
+
+| Configuración | Valor |
+| --- | --- |
+| URL del servidor MCP | `https://prod.y.uno/wallet-mcp/mcp` |
+| Transporte | Streamable HTTP |
+| Inicio de sesión | OAuth 2.1 con PKCE |
+| Cuenta | Se crea al conectar, si aún no tienes una |
+| Duración del acceso | Hasta que desconectes el asistente o hasta que el cliente pase 30 días sin renovar su token |
+
+### Agrega el servidor a tu asistente {#add-the-server-to-your-assistant}
+
+<Tabs>
+  <Tab title="ChatGPT">
+    <Steps>
+      <Step title="Activa el modo de desarrollador">
+        En ChatGPT, abre **Settings** → **Security and login** y activa **Developer mode**.
+      </Step>
+      <Step title="Agrega la URL del MCP">
+        Abre **Plugins**, selecciona el botón de más y agrega la URL del servidor MCP con autenticación OAuth.
+      </Step>
+      <Step title="Inicia sesión y aprueba">
+        Inicia sesión en AgentPass, o crea tu cuenta, y aprueba la conexión.
+      </Step>
+    </Steps>
+
+    Las etiquetas cambian entre versiones de ChatGPT. Si las tuyas son distintas, sigue la [guía de conexión de OpenAI](https://developers.openai.com/plugins/deploy/connect-chatgpt).
+  </Tab>
+  <Tab title="Claude">
+    <Steps>
+      <Step title="Agrega un conector personalizado">
+        En Claude (web o escritorio), abre **Settings** → **Connectors** y elige **Add custom connector**.
+      </Step>
+      <Step title="Pega la URL">
+        Pega la URL del servidor MCP y guarda.
+      </Step>
+      <Step title="Conecta y aprueba">
+        Elige **Connect**, inicia sesión en AgentPass y aprueba la conexión.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Claude Code">
+    ```bash
+    claude mcp add --transport http yuno-wallet https://prod.y.uno/wallet-mcp/mcp
+    ```
+
+    Ejecuta el comando, abre `/mcp` en Claude Code, elige **Authenticate** y aprueba en AgentPass.
+  </Tab>
+  <Tab title="Codex">
+    ```bash
+    codex mcp add yuno-wallet --url https://prod.y.uno/wallet-mcp/mcp
+    codex mcp login yuno-wallet
+    ```
+
+    Ejecuta los dos comandos, inicia sesión en AgentPass en tu navegador y abre una nueva sesión de Codex.
+  </Tab>
+  <Tab title="Cursor">
+    Agrega el servidor a `~/.cursor/mcp.json`, o al `.cursor/mcp.json` del proyecto:
+
+    ```json
+    {
+      "mcpServers": {
+        "yuno-wallet": {
+          "url": "https://prod.y.uno/wallet-mcp/mcp"
+        }
+      }
+    }
+    ```
+
+    Abre **Cursor Settings** → **MCP**, elige **Connect** junto a `yuno-wallet` y aprueba en AgentPass.
+  </Tab>
+  <Tab title="Otros clientes MCP">
+    Cualquier cliente compatible con Streamable HTTP y OAuth 2.1 puede conectarse. Descubre todo a partir de la URL:
+
+    * Metadatos del recurso protegido en `/.well-known/oauth-protected-resource`
+    * Metadatos del servidor de autorización en `/.well-known/oauth-authorization-server`
+    * Registro dinámico de clientes y, luego, el flujo de código de autorización con PKCE S256
+
+    No necesitas clave de API, secreto de cliente ni registro previo.
+  </Tab>
+</Tabs>
+
+Después de que apruebas, el asistente aparece en **Agents** en AgentPass. Pídele que llame a `get_account` para confirmar la conexión.
+
+### Inicio de sesión y permisos {#sign-in-and-permissions}
+
+* La conexión usa OAuth estándar. El asistente recibe su propio token con alcance limitado; tu inicio de sesión en AgentPass nunca se comparte con él.
+* Antes de aprobar, ves el nombre del asistente, el operador que declara y el sitio web desde el que llega. Las conexiones desde chatgpt.com, claude.ai, cursor.com y grok.com aparecen como verificadas; cualquier otro origen se muestra tal como es.
+* Cada conexión nueva necesita tu consentimiento. Registrar un cliente lo identifica; no le da acceso.
+* Cada herramienta verifica su alcance, tu cuenta y la conexión en cada llamada. Una herramienta fuera de los alcances otorgados no aparece en la lista y no se puede llamar.
+
+| Alcance | Permite | Herramientas |
+| --- | --- | --- |
+| `wallet:read` | Leer metadatos enmascarados de las tarjetas, su disponibilidad y las autorizaciones. Verificar una compra contra una autorización. | `get_account`, `get_payment_setup_link`, `get_authorization`, `check_purchase`, `get_credential_request` |
+| `wallet:authorize` | Proponer una autorización de gasto. Nada se permite hasta que la apruebas. | `create_authorization` |
+| `wallet:credentials` | Solicitar una credencial de Visa de un solo uso dentro de una autorización aprobada e informar el resultado del checkout. | `issue_purchase_credential`, `report_credential_outcome` |
+| `wallet:purchase` | Emitir una tarjeta de prueba sintética que no se puede cobrar. Solo en implementaciones que permiten el modo de simulación. | `issue_temporary_card` |
+
+### Herramientas {#tools}
+
+Los montos son enteros en unidades menores (`2500` es 25.00 en USD). Las monedas son códigos ISO 4217, y los comercios se identifican por su host.
+
+| Herramienta | Tipo | Qué hace |
+| --- | --- | --- |
+| `get_account` | Lectura | Devuelve el AgentPass conectado: tarjetas enmascaradas (marca y últimos cuatro dígitos), la tarjeta predeterminada, si está lista para compras con Visa y las autorizaciones del agente. Llámala primero. Nunca devuelve un número de tarjeta, un código de seguridad ni un token. |
+| `get_payment_setup_link` | Lectura | Devuelve la página segura de AgentPass donde agregas una tarjeta con el formulario alojado de Yuno. El agente te envía el enlace y tú ingresas la tarjeta; un agente nunca debe pedir los datos de la tarjeta en el chat. |
+| `create_authorization` | Solicitud | Propone una autorización: para qué es, el máximo por compra, un presupuesto y un período, los comercios permitidos y un vencimiento. Devuelve una URL de aprobación para ti. La propuesta no se puede cambiar; para cambiar un límite, el agente propone una nueva. |
+| `get_authorization` | Lectura | Indica si aprobaste, rechazaste o revocaste una autorización, sus límites, su vencimiento y el presupuesto restante. Los agentes la consultan después de enviarte el enlace de aprobación. |
+| `check_purchase` | Lectura | Verifica si una compra cabe en una autorización activa y explica cualquier rechazo. No emite nada, no reserva nada y no contacta a ningún comercio. |
+| `issue_purchase_credential` | Credencial | Emite una credencial de pago de Visa para una compra, bajo una autorización aprobada y confirmada con passkey. El presupuesto se reserva antes de llamar a Visa. La credencial funciona una vez, en ese comercio, por ese monto, y vence. |
+| `get_credential_request` | Lectura | Muestra la vista segura de una solicitud de credencial: estado, últimos cuatro dígitos del token, tipo de dato dinámico y vencimiento. Nunca devuelve los valores de la credencial. |
+| `report_credential_outcome` | Solicitud | Registra el resultado del checkout (aprobado, rechazado, error o cancelado) y envía la confirmación de la transacción a Visa. Los agentes la llaman después de cada checkout. Informar el resultado no mueve dinero. |
+| `issue_temporary_card` | Credencial | Solo en implementaciones de prueba. Emite una tarjeta sintética que no se puede cobrar, vinculada a una compra y válida por cinco minutos como máximo. |
+
+Para `create_authorization` en modo de red (tu tarjeta Visa, confirmada con tu passkey), incluye exactamente un hostname de comercio en `merchants_allow`. Monedas admitidas: BHD, BRL, CLP, COP, EUR, GBP, JPY, KWD, MXN, OMR, PEN, TND y USD. El enlace de aprobación funciona durante 30 minutos y solo para el titular que inició sesión.
+
+### Una compra, paso a paso {#a-purchase-step-by-step}
+
+<Steps>
+  <Step title="Verifica la tarjeta">
+    `get_account` confirma que hay una tarjeta lista. Si no la hay, `get_payment_setup_link` te da la página para agregar una.
+  </Step>
+  <Step title="Propón los límites">
+    `create_authorization` propone los límites. Por ejemplo:
+
+    ```json
+    {
+      "title": "Coffee beans",
+      "natural_language_description": "Reorder one bag of house-blend coffee beans when we run low.",
+      "mode": "network",
+      "policy": {
+        "currency": "USD",
+        "per_purchase_max_minor": 3000,
+        "budget_minor": 6000,
+        "budget_period": "month",
+        "timezone": "America/New_York",
+        "valid_until": "2026-12-31T23:59:59Z",
+        "merchants_allow": ["shop.example.com"],
+        "categories_allow": []
+      },
+      "idempotency_key": "coffee-2026-11"
+    }
+    ```
+  </Step>
+  <Step title="Aprueba con tu passkey">
+    El agente te envía la `approval_url`. Apruebas en un plazo de 30 minutos y confirmas con tu passkey de Visa. `get_authorization` muestra tu decisión.
+  </Step>
+  <Step title="Verifica la compra">
+    Con el carrito listo, `check_purchase` confirma que la compra cabe en la autorización. No se reserva nada.
+  </Step>
+  <Step title="Obtén la credencial y paga">
+    `issue_purchase_credential` reserva el monto y devuelve una credencial de un solo uso para ese comercio y ese monto. El agente la usa en el checkout y sigue sus reglas de manejo.
+  </Step>
+  <Step title="Informa el resultado">
+    `report_credential_outcome` registra el resultado. Cada paso aparece en **Activity** en AgentPass.
+  </Step>
+</Steps>
+
+### Seguridad {#safety}
+
+* **Apruebas cada autorización.** Un agente solo puede proponer. No se puede gastar nada hasta que lo apruebes desde tu propio AgentPass con sesión iniciada, y las compras con Visa también necesitan tu passkey.
+* **Los límites se verifican en cada compra.** Se verifican el comercio, el máximo por compra, el presupuesto y el vencimiento, y el presupuesto se reserva antes de emitir cualquier credencial. Una autorización aprobada no se puede editar, solo reemplazar.
+* **El número de tu tarjeta queda fuera del chat.** Agregas las tarjetas con el formulario alojado de Yuno en Yuno Vault, y las consultas de la cuenta muestran las tarjetas guardadas solo como metadatos enmascarados. Emitir una credencial de compra devuelve los datos de pago que necesita el checkout, que pueden incluir tu dirección de facturación y de envío y tus datos de contacto.
+* **Las credenciales son de un solo uso.** Cada credencial está vinculada a un comercio y un monto, funciona una vez y vence. Nunca se vuelve a mostrar después de emitirse.
+* **Los reintentos no pueden gastar dos veces.** Las solicitudes que cambian algo llevan una clave de idempotencia. Reintenta con la misma clave y los mismos datos; una compra distinta necesita una clave nueva. Una vez emitida una credencial, un reintento devuelve `CREDENTIAL_ALREADY_ISSUED`.
+* **Puedes detener todo.** Desconecta un asistente desde **Agents**: su token deja de funcionar de inmediato. Revoca una autorización desde **Authorizations**: las credenciales ya emitidas aún pueden completarse, pero no se emiten nuevas.
+
+### Solución de problemas {#troubleshooting}
+
+**El asistente no puede llegar al servidor**
+
+Verifica que la URL termine en `/mcp` y sea la URL del servidor MCP de arriba, no la dirección del sitio web de AgentPass.
+
+**Faltan las herramientas después de conectar**
+
+Termina el inicio de sesión y la aprobación en el navegador, y luego abre una nueva conversación o sesión para que el cliente vuelva a cargar la lista de herramientas.
+
+**El agente dice que no hay ninguna tarjeta lista**
+
+Agrega una desde **Cards** en AgentPass, o pídele al agente un enlace de configuración. Las compras con Visa necesitan una tarjeta inscrita en Visa con una passkey.
+
+**Se rechazó una compra**
+
+La respuesta explica por qué: por ejemplo, un comercio fuera de la lista, un monto por encima del límite o un presupuesto agotado. El agente puede proponerte una nueva autorización para que la apruebes.
+
+**Venció el enlace de aprobación**
+
+Los enlaces duran 30 minutos. Pídele al agente que vuelva a proponer la autorización.
+
+## API para comercios {#merchant-api}
+
+Integra AgentPass en tu propio checkout, app o plataforma de agentes. Tu backend inscribe a un comprador, le pide que apruebe una compra exacta con su Visa Payment Passkey y recibe una credencial de Visa de un solo uso para completar el pago con tu propia integración. Los compradores ingresan los datos de su tarjeta en las páginas alojadas de AgentPass, no en tu app.
+
+### Cómo funciona el flujo del comercio {#how-the-merchant-flow-works}
+
+Tu backend llama a la API. El consentimiento, la tarjeta y la passkey se gestionan en las páginas alojadas de AgentPass.
+
+| Paso | Acción | Dónde | Resultado |
+| --- | --- | --- | --- |
+| 1 | Inscribe al comprador | Tu backend | `customer_id` |
+| 2 | El comprador crea su AgentPass y agrega una dirección de facturación y una tarjeta Visa | Página alojada | `next_action.url` |
+| 3 | El comprador registra y verifica una Visa Payment Passkey | Página alojada y Visa | |
+| 4 | Confirma que el comprador y la tarjeta están listos | Tu backend | `ready: true` |
+| 5 | Crea la compra por un monto exacto | Tu backend | `requires_action` |
+| 6 | El comprador revisa, aprueba y firma con la passkey | Página alojada y Visa | `credential_ready` |
+| 7 | Obtén la credencial de un solo uso | Tu backend | `credential_issued` |
+| 8 | Cobra la credencial | Tu integración de pagos | Tu pago |
+| 9 | Informa el resultado del pago | Tu backend | `outcome_reported` |
+
+**Tu plataforma** autentica al comprador, llama a la API desde su backend, abre las páginas alojadas, cobra la credencial con su propia integración de pagos e informa el resultado.
+
+**AgentPass** gestiona el registro de la tarjeta, el consentimiento y la verificación con passkey, genera el mandato de compra con Visa y entrega una credencial por cada compra aprobada.
+
+### Antes de empezar {#before-you-start}
+
+El equipo de AgentPass configura tu cuenta. Escribe a [agentpass@y.uno](mailto:agentpass@y.uno) para solicitar:
+
+| Elemento | Qué incluye |
+| --- | --- |
+| Claves de API | Claves de API de socio para sandbox y producción. Guárdalas solo en tu backend. |
+| Identidad del comercio | El nombre y la URL del comercio que ven los compradores al aprobar. |
+| País y moneda | Cada compra debe usar la moneda configurada. |
+| URLs de retorno | Las URLs exactas a las que vuelven los compradores. Cualquier otra URL se rechaza. |
+| Marca | Nombre, logo, color, fuente y navegación. Consulta [Personaliza las páginas alojadas](#brand-the-hosted-pages). |
+| Datos legales | Tu empresa como responsable del tratamiento en el aviso de privacidad de Visa. |
+
+Todas las llamadas son JSON de servidor a servidor sobre HTTPS. Cada entorno tiene su propia clave de API de socio y su propia configuración: desarrolla y prueba primero en sandbox.
+
+| Entorno | URL base |
+| --- | --- |
+| Producción | `https://prod.y.uno/wallet-api` |
+| Sandbox | `https://sandbox.y.uno/wallet-api` |
+
+Envía estos encabezados en cada solicitud, y un `Idempotency-Key` cuando el endpoint lo requiera:
+
+```http
+Authorization: Bearer {partner_api_key}
+Content-Type: application/json
+Accept: application/json
+```
+
+| Método | Ruta | Para qué sirve | `Idempotency-Key` |
+| --- | --- | --- | --- |
+| `POST` | `/v1/customers/enroll` | Crea o retoma un comprador y obtiene el enlace de configuración | |
+| `GET` | `/v1/customers/{customer_id}` | Estado del comprador y tarjetas enmascaradas | |
+| `POST` | `/v1/purchases` | Crea una compra y obtiene el enlace de aprobación | Obligatorio |
+| `GET` | `/v1/purchases/{purchase_id}` | Estado de la compra y resultado informado | |
+| `POST` | `/v1/purchases/{purchase_id}/sessions` | Renueva el enlace de aprobación | |
+| `POST` | `/v1/purchases/{purchase_id}/credentials` | Entrega la credencial, una sola vez | Obligatorio |
+| `POST` | `/v1/purchases/{purchase_id}/outcome` | Informa el resultado de tu pago | Obligatorio |
+
+* Los montos son enteros en la unidad menor de la moneda: `15990` es 159,90 BRL.
+* Los IDs tienen un prefijo: `usr_p` para compradores, `ins_` para tarjetas y `pur_` para compras. Guárdalos tal como se devuelven.
+* `Idempotency-Key` acepta de 1 a 128 caracteres ASCII imprimibles.
+* El cuerpo de la solicitud tiene un límite de 32 KiB, y los campos desconocidos se rechazan.
+* Las llamadas exitosas devuelven HTTP 200. Lee siempre `status` en el cuerpo, y `reason` cuando aparezca.
+
+### 1. Inscribe al comprador {#1-enroll-the-shopper}
+
+Tú autenticas al comprador. AgentPass gestiona el registro de la tarjeta y la verificación de Visa en sus páginas alojadas.
+
+```http
+POST /v1/customers/enroll
+```
+
+```json
+{
+  "external_customer_id": "shopper-123",
+  "name": "Ana Souza",
+  "email": "ana@example.com",
+  "return_url": "https://merchant.example/agentpass/return"
+}
+```
+
+`external_customer_id` es tu ID estable para el comprador, de hasta 128 caracteres. Opcionalmente, envía `saved_card_reference`: la referencia del método de pago guardado en la bóveda de Yuno de una tarjeta que el comprador ya guardó contigo. AgentPass verifica que pertenezca a ese comprador. Nunca envíes un número de tarjeta ni un código de seguridad.
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "external_customer_id": "shopper-123",
+  "status": "requires_action",
+  "cards": [],
+  "next_action": {
+    "type": "redirect",
+    "url": "{single_use_hosted_link}",
+    "expires_at": "2026-11-27T15:10:00Z"
+  }
+}
+```
+
+Abre `next_action.url` en el navegador del comprador. El comprador confirma la cuenta, agrega sus datos de facturación y una tarjeta Visa, acepta el aviso de AgentPass y tu consentimiento para compartir datos, y registra su passkey.
+
+<Warning>
+  Las passkeys necesitan un navegador completo. Prueba los WebViews dentro de apps antes de depender de ellos.
+</Warning>
+
+Volver a tu `return_url` no prueba que la configuración esté completa. Verifícalo:
+
+```http
+GET /v1/customers/{customer_id}
+```
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "external_customer_id": "shopper-123",
+  "status": "ready",
+  "cards": [
+    {
+      "card_id": "ins_{id}",
+      "brand": "VISA",
+      "last4": "4242",
+      "status": "active",
+      "ready": true
+    }
+  ]
+}
+```
+
+Continúa cuando `status` sea `ready` y usa una tarjeta con `ready: true`.
+
+* Repetir la inscripción con la misma identidad devuelve el mismo comprador y, si la configuración no terminó, un enlace nuevo.
+* El nombre, el correo y la referencia de la tarjeta guardada no pueden cambiar entre reintentos.
+* Los compradores están aislados por comercio y nunca se vinculan por correo.
+
+### 2. Crea la compra y obtén la aprobación {#2-create-the-purchase-and-get-it-approved}
+
+AgentPass convierte la compra en un mandato de Visa de un solo uso para tu comercio, por este monto exacto y durante 30 minutos. Envía un `Idempotency-Key` por compra:
+
+```http
+POST /v1/purchases
+Idempotency-Key: {one_key_per_purchase}
+```
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "card_id": "ins_{id}",
+  "order_reference": "order-456",
+  "amount_minor": 15990,
+  "currency": "BRL",
+  "description": "Running shoes, size 41",
+  "credential_format": "network_token",
+  "return_url": "https://merchant.example/agentpass/return"
+}
+```
+
+La respuesta incluye `purchase_id`, `status: requires_action` y un `next_action`. Guarda el ID de la compra y la clave. Reintentar con la misma clave y el mismo cuerpo devuelve la misma compra. La misma clave con un cuerpo distinto se rechaza con HTTP 409.
+
+Abre `next_action.url`. El comprador ve el nombre de tu comercio, el monto y la descripción, aprueba y firma con la passkey. Si el enlace expiró, solicita un nuevo enlace de un solo uso mientras el estado sea `requires_action`:
+
+```http
+POST /v1/purchases/{purchase_id}/sessions
+```
+
+```json
+{}
+```
+
+Volver a tu app no prueba la aprobación. Consulta la compra:
+
+```http
+GET /v1/purchases/{purchase_id}
+```
+
+```json
+{
+  "purchase_id": "pur_{32_hex}",
+  "customer_id": "usr_p{32_hex}",
+  "order_reference": "order-456",
+  "amount_minor": 15990,
+  "currency": "BRL",
+  "credential_format": "network_token",
+  "status": "credential_ready"
+}
+```
+
+* El monto, la moneda, la tarjeta y el formato de la credencial no pueden cambiar después de crear la compra.
+* La compra expira 30 minutos después de crearse. Renovar un enlace no la extiende.
+* Para un nuevo intento, crea una compra nueva con una clave nueva.
+
+### 3. Obtén la credencial, una sola vez {#3-retrieve-the-credential-once}
+
+Cuando la compra está en `credential_ready`, tu backend solicita la credencial:
+
+```http
+POST /v1/purchases/{purchase_id}/credentials
+Idempotency-Key: {key}
+```
+
+```json
+{}
+```
+
+La respuesta contiene datos de pago reales, en el formato que elegiste al crear la compra:
+
+<Tabs>
+  <Tab title="network_token (predeterminado)">
+    ```json
+    {
+      "purchase_id": "pur_{32_hex}",
+      "status": "credential_issued",
+      "format": "network_token",
+      "expires_at": "{timestamp}",
+      "network_token": {
+        "number": "{visa_token_number}",
+        "expiration_month": "{MM}",
+        "expiration_year": "{YYYY}",
+        "cryptogram": "{cryptogram}",
+        "eci": "{eci}",
+        "holder_name": "{name}"
+      }
+    }
+    ```
+
+    Para procesadores que aceptan un network token con criptograma y ECI.
+  </Tab>
+  <Tab title="card_form">
+    ```json
+    {
+      "purchase_id": "pur_{32_hex}",
+      "status": "credential_issued",
+      "format": "card_form",
+      "expires_at": "{timestamp}",
+      "card_form": {
+        "number": "{visa_token_number}",
+        "expiration_month": "{MM}",
+        "expiration_year": "{YYYY}",
+        "security_code": "{dynamic_code}",
+        "holder_name": "{name}"
+      }
+    }
+    ```
+
+    Para checkouts que necesitan número, fecha de vencimiento y código de seguridad. El código de seguridad es dinámico y de un solo uso.
+  </Tab>
+</Tabs>
+
+Nunca pongas un criptograma en un campo de código de seguridad. Confirma con tu procesador qué formato acepta.
+
+| Respuesta | Qué hacer |
+| --- | --- |
+| `credential_issued` | Cóbrala ahora con tu integración de pagos, antes de `expires_at`. |
+| `requires_action` (`CUSTOMER_ACTION_REQUIRED`, `PRIVACY_ACCEPTANCE_REQUIRED`) | El comprador debe terminar la configuración, aprobar la compra o aceptar el aviso y el consentimiento. No reintentes todavía. |
+| `refused` (`CREDENTIAL_ALREADY_ISSUED`) | Ya se entregó. Una clave nueva no la vuelve a entregar. |
+| `refused` (`PROVIDER_OUTCOME_UNKNOWN`) | La emisión se interrumpió. Consulta la compra y contacta al equipo de AgentPass para conciliar. No crees un duplicado. |
+| `refused` (`PURCHASE_NOT_READY`) | Expirada, revocada o fallida. Un nuevo intento necesita una compra nueva y una aprobación nueva. |
+
+<Warning>
+  Envía la credencial solo por tu flujo de pago del lado del servidor. Nunca la registres en logs, la almacenes ni la expongas a un navegador, chat, modelo de IA o telemetría. Solo la devuelve esta llamada, nunca un `GET`.
+</Warning>
+
+<Note>
+  Recibir una credencial no significa que el pago fue aprobado. El resultado del pago viene de tu integración de pagos.
+</Note>
+
+### 4. Informa el resultado del pago {#4-report-the-payment-outcome}
+
+Después de cobrar la credencial, informa a AgentPass qué pasó. AgentPass envía el resultado a Visa como confirmación de la compra.
+
+```http
+POST /v1/purchases/{purchase_id}/outcome
+Idempotency-Key: {key}
+```
+
+```json
+{
+  "outcome": "approved",
+  "merchant_order_id": "order-456"
+}
+```
+
+```json
+{
+  "purchase_id": "pur_{32_hex}",
+  "status": "outcome_reported",
+  "reported_outcome": "approved",
+  "outcome_source": "partner_reported",
+  "visa_confirmation": "accepted"
+}
+```
+
+* `outcome` es `approved`, `declined`, `error` o `cancelled`. Informa el resultado real de tu pago, incluidos los rechazos.
+* El monto y la moneda vienen de la compra, así que no los envías de nuevo.
+* Si la respuesta es `outcome_pending` (`visa_confirmation: pending`), envía el mismo informe más tarde. Un informe distinto para la misma compra se rechaza.
+* Informa solo después de que se entregó una credencial. Si no, la llamada devuelve 409 `CREDENTIAL_NOT_ISSUED`.
+
+### Estados de la compra {#purchase-statuses}
+
+| Estado | Significado |
+| --- | --- |
+| `setup_required` | La compra aún no tiene mandato porque la configuración del comprador no terminó. |
+| `requires_action` | Esperando que el comprador apruebe y firme con la passkey. |
+| `credential_ready` | Aprobada. Obtén la credencial. |
+| `credential_issued` | Credencial entregada. Cóbrala y luego informa el resultado. |
+| `requires_reconciliation` | Se desconoce el resultado de la emisión. Contacta al equipo de AgentPass y no crees un reemplazo. |
+| `outcome_pending` | Tu informe se guardó y la confirmación de Visa está pendiente. Reintenta el mismo informe. |
+| `outcome_reported` | Tu informe se confirmó a Visa. |
+| `expired` | Pasaron los 30 minutos antes de que se entregara una credencial. |
+| `failed`, `paused`, `revoked`, `retired` | No puede continuar. Crea una compra nueva si el comprador quiere reintentar. |
+
+### Personaliza las páginas alojadas {#brand-the-hosted-pages}
+
+Los compradores configuran AgentPass y aprueban compras en páginas alojadas. Por defecto, las páginas usan el diseño de AgentPass. Con tu marca, muestran tu nombre, logo, color y fuente. El equipo de AgentPass configura la marca; no se define por la API.
+
+| Configuración | Qué cambia | Valor predeterminado |
+| --- | --- | --- |
+| `name` | Nombre de la marca en el encabezado y los avisos. De 1 a 80 caracteres. | Tu nombre de socio seguido de "Agent Pass" |
+| `logo_url` | Tu logo. URL HTTPS absoluta, sin query string. Si no carga, se muestra el nombre como texto. | Ninguno: se muestra el nombre como texto |
+| `primary_color` | Botones, enlaces y resaltados. Hexadecimal de seis dígitos, por ejemplo `#e4572e`. | `#3e4fe0` |
+| `font` | Tipografía de las páginas alojadas: `geist`, `inter` o `manrope`. | `geist` |
+| `hide_navigation` | Oculta el menú, el perfil y la navegación de AgentPass, para que los compradores solo vean tus pasos de configuración y aprobación. | `false` |
+
+Ejemplo de configuración:
+
+```json
+{
+  "branding": {
+    "name": "Aurora Pay",
+    "logo_url": "https://cdn.aurora.example/logo.svg",
+    "primary_color": "#e4572e",
+    "font": "manrope",
+    "hide_navigation": true
+  }
+}
+```
+
+Las mismas páginas alojadas con el diseño predeterminado y con la configuración del ejemplo (Aurora Pay es un comercio ficticio):
+
+<Frame><img src="/images/reference/agentpass/branding-default-vs-branded.png" alt="Páginas de configuración y de aprobación de compra de AgentPass lado a lado: el diseño predeterminado con el nombre del socio como texto, botones azules y la fuente Geist, y la marca Aurora Pay con logo, botones naranjas y la fuente Manrope" /></Frame>
+
+La marca no cambia:
+
+* **Powered by Yuno**: el crédito de Yuno se mantiene en todas las páginas alojadas.
+* **Pantallas de Visa**: los pasos de passkey y verificación de Visa conservan el diseño de Visa.
+* **Consentimiento y términos**: el aviso de AgentPass y tu consentimiento para compartir datos siempre se muestran.
+* **Pasos obligatorios**: la marca nunca omite la configuración, la aprobación ni el regreso a tu app.
+
+Para solicitarla, escribe a [agentpass@y.uno](mailto:agentpass@y.uno) con tus valores, tu logo (SVG o un PNG de alta resolución con fondo transparente, alojado en HTTPS) y los entornos donde aplicarlos. Pide primero sandbox para revisar tu marca antes de que llegue a producción.
+
+### Errores {#errors}
+
+Los errores devuelven un cuerpo JSON con un `code` y un `message` (o `messages`):
+
+```json
+{ "code": "RATE_LIMITED", "message": "Retry after the current minute" }
+```
+
+| HTTP | Código | Qué hacer |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST`, `IDEMPOTENCY_KEY_REQUIRED` | Corrige la solicitud: un campo, la moneda, una URL de retorno que no está en la lista permitida o una clave faltante. |
+| 401 | `NOT_AUTHENTICATED` | Falta la clave de API de socio o no es válida. |
+| 403 | `PARTNER_NOT_ALLOWED` | Tu acceso de socio no está habilitado en este entorno. Contacta al equipo de AgentPass. |
+| 404 | `NOT_FOUND` | ID desconocido, o un comprador o una compra que pertenece a otro comercio. |
+| 409 | Códigos de conflicto | Por ejemplo, un `Idempotency-Key` reutilizado con un cuerpo distinto, una configuración incompleta, `PARTNER_ACCESS_REVOKED` (el comprador te desconectó) o `ACTION_NOT_REQUIRED`. |
+| 413, 415 | `REQUEST_TOO_LARGE`, `INVALID_CONTENT_TYPE` | Mantén el cuerpo por debajo de 32 KiB y envía `application/json`. |
+| 429 | `RATE_LIMITED` | Espera y reintenta después del minuto en curso. |
+| 502 | `BACKEND_UNAVAILABLE` | Reintenta la misma llamada con la misma clave. Para una credencial, consulta primero la compra. |
+
+### Lista de verificación para salir en vivo {#go-live-checklist}
+
+* Clave de API de socio guardada solo en el servidor, con un plan de rotación.
+* URLs de retorno, identidad del comercio, moneda y marca confirmadas con el equipo de AgentPass.
+* Claves de idempotencia guardadas antes de cada `POST` y reutilizadas en los reintentos.
+* Páginas alojadas probadas en todos los navegadores y contenedores de app que soportas.
+* Estado consultado después de cada regreso. Nunca confíes solo en la redirección.
+* Formato de credencial aceptado de punta a punta por tu procesador.
+* Credenciales fuera de logs, almacenamiento, analítica y contexto de IA.
+* Todos los resultados de pago informados, incluidos rechazos y cancelaciones.
+
+Para credenciales, marca, cambios de configuración o soporte, escribe al equipo de AgentPass a [agentpass@y.uno](mailto:agentpass@y.uno). Incluye el `purchase_id` o el `customer_id`, nunca una credencial ni una clave de API.
