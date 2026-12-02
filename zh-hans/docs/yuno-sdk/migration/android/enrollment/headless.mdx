@@ -1,0 +1,144 @@
+---
+title: "Headless 注册"
+description: "将 Android Headless 注册（Yuno.apiClientEnroll）迁移到统一 Transaction API。"
+---
+
+Headless 注册以前是纯令牌化 API：您在自己的 UI 中收集数据，调用 `apiClient.continueEnrollment(collectedData, context)`，并获得一个包含 `vaultedToken`、`customerSession` 和 `status` 的 `Map<String, Any?>`。
+
+在统一 API 中，headless 注册不再是单独的客户端。它与 `Transaction.start(activity, paymentSelected)` 相同，只是在 `PaymentMethodSelected` 上设置了 `transactionData`。SDK 在内部执行注册，并通过 `onStatus` 报告完成情况。
+
+## 开始之前 {#before-you-start}
+
+- 将 `com.yuno.sdk.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*` 导入（“代码对照”一节已列出）。您的公共 API 密钥和您的 backend 创建的客户会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 无需创建支付：注册期间不会调用 `createPayment`，因此覆盖它不会产生任何效果。
+
+## 代码对照 {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Headless enrollment
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.ApiClientEnroll
+import com.yuno.sdk.ApiClientEnroll.Companion.continueEnrollment
+import com.yuno.sdk.enrollment.EnrollmentCollectedData
+import com.yuno.sdk.enrollment.EnrollmentMethod
+import com.yuno.sdk.payments.CardData
+import com.yuno.sdk.payments.Detail
+
+class EnrollmentActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    suspend fun enroll() {
+        val apiClient = Yuno.apiClientEnroll(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            context = this,
+        )
+
+        val data = EnrollmentCollectedData(
+            customerSession = "session-from-backend",
+            paymentMethod = EnrollmentMethod(
+                type = "CARD",
+                card = CardData(
+                    detail = Detail(
+                        number = "4111...",
+                        securityCode = "123",
+                        expirationMonth = 12,
+                        expirationYear = 28,
+                        holderName = "John Doe",
+                    ),
+                ),
+            ),
+        )
+
+        val result = apiClient.continueEnrollment(data, context = this)
+        val vaultedToken = result["vaultedToken"]
+        val status = result["status"]
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+import com.yuno.payments.sdk.api.models.TransactionData
+import com.yuno.payments.sdk.api.models.CardData
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // On a successful status, retrieve the vaulted token from your
+        // backend's "list customer payment methods" endpoint.
+    }
+
+    fun enroll(card: CardData) {
+        val paymentSelected = PaymentMethodSelected(
+            type = "CARD",
+            transactionData = TransactionData(card = card),
+        )
+
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**重命名**：作用相同，名称变化。**移动**：值相同，归属对象变化。**移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是重命名之外您唯一需要做的事。
+
+### 初始化和配置 {#initialization-and-config}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | 重命名 | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | 重命名 | |
+| `EnrollmentCollectedData` / `EnrollmentMethod` | `PaymentMethodSelected` + `TransactionData` | 重命名 | 该封装对象拆分为两部分：支付方式放在 `PaymentMethodSelected` 上，收集的数据放在其 `transactionData` 下（见后续各行）。 |
+| `EnrollmentCollectedData.customerSession` 以及 `apiClientEnroll` 的 `customerSession` 参数 | `TransactionConfig.customerSession` | 移动 | 移至配置；只需传入一次。 |
+| `apiClientEnroll` 的 `countryCode` 参数 | `TransactionConfig.countryCode` | 移动 | |
+| `EnrollmentMethod.type` | `PaymentMethodSelected.type` | 移动 | 移至父对象。 |
+| `EnrollmentMethod.card`（包含嵌套 `Detail` 的 `CardData`） | `TransactionData.card`（`CardData`） | 移动 | 字段相同，位于 `transactionData` 命名空间下且为扁平结构：没有 `detail` 封装层。参见 [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。 |
+| *（无）* | `PaymentMethodSelected.vaultedToken` | 新增 | 无需任何操作。注册期间会忽略此字段：注册的目的就是生成存储令牌，因此尚无可引用的已关联令牌。 |
+
+### 控制器 {#controller}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| *（无）* | `TransactionController` | 新增 | 在某个类上实现它，并将其作为 `TransactionConfig.controller` 传入。SDK 不会保留它：请在整个交易期间保持其存活。 |
+| `continueEnrollment` 的 `Map<String, Any?>` 结果（`vaultedToken`、`customerSession`、`status`） | `onStatus(status: TransactionStatus)` | 移动 | 现在是唯一的结果 callback，每笔交易触发一次。`status` 和 `substatus` 来自 backend；SDK 自身只发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。**存储令牌不再返回给客户端**：收到成功状态后，请通过您 backend 的列出客户支付方式 endpoint 获取它。参见 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+
+### 入口点 {#entry-points}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `Yuno.apiClientEnroll(customerSession, countryCode, context)` | `Transaction(config)` | 重命名 | 交易对象取代 headless 客户端。先构建配置，再构建交易。所有调用都不再有 `Context` 参数：`SdkPayments.initialize` 会保留应用上下文。 |
+| 返回 `Map<String, Any?>` 的 `continueEnrollment(data, context)` | `start(paymentSelected)` | 重命名 | 将收集的数据作为 `PaymentMethodSelected` 上的 `transactionData` 传入。该调用不再返回结果：SDK 在内部执行注册，并通过 `onStatus` 报告完成情况。 |
+
+## 相关内容 {#related}
+
+- [注册功能](/zh-hans/docs/yuno-sdk/features/enrollment)。统一 API 的注册分步指南。
+- [Lite 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/lite)。SDK 为您呈现表单。
+- [Render 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/render)。自行嵌入 SDK 的表单。
+- [迁移 / Headless（支付）](/zh-hans/docs/yuno-sdk/migration/android/payment/headless)。Headless 子模式在支付方面的对应页面。
+- [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。预先收集数据的结构。

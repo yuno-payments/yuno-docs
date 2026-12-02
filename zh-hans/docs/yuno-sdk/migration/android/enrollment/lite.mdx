@@ -1,0 +1,114 @@
+---
+title: "Lite 注册"
+description: "将 Android Lite 注册（Activity.startEnrollment）迁移到统一 Transaction API。"
+---
+
+`startEnrollment` 以端到端方式运行注册流程：商户选择支付方式，SDK 渲染表单和结果页面。统一 API 中的等效写法是 `Transaction.start(activity = this, paymentSelected = PaymentMethodSelected(paymentMethodType = "<type>"))`：无需 `transactionData`，SDK 会为该类型渲染表单。除 `onStatus` 外无需覆盖任何控制器。
+
+## 开始之前 {#before-you-start}
+
+- 将 `com.yuno.sdk.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*` 导入（“代码对照”一节已列出）。您的公共 API 密钥和您的 backend 创建的客户会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 无需创建支付：注册期间不会调用 `createPayment`，因此覆盖它不会产生任何效果。
+
+## 代码对照 {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Lite enrollment
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.enrollment.initEnrollment
+import com.yuno.sdk.enrollment.startEnrollment
+
+class EnrollmentActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        initEnrollment { state ->
+            // state: "SUCCEEDED" / "REJECT" / "FAIL" / "PROCESSING" / "INTERNAL_ERROR" / "CANCELED"
+        }
+    }
+
+    fun enroll() {
+        startEnrollment(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            showEnrollmentStatus = true,
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // status.status comes from the backend. See /reference/status.
+    }
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+}
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**重命名**：作用相同，名称变化。**移动**：值相同，归属对象变化。**移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是重命名之外您唯一需要做的事。
+
+### 初始化和配置 {#initialization-and-config}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | 重命名 | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | 重命名 | 它会保留应用上下文：之后的调用都不接收 `Context` 参数。 |
+| `startEnrollment` 的 `customerSession` 参数 | `TransactionConfig.customerSession` | 移动 | 该参数变为配置字段。与 `checkoutSession` 互斥。 |
+| `startEnrollment` 的 `countryCode` 参数 | `TransactionConfig.countryCode` | 移动 | 该参数变为配置字段。 |
+| `YunoConfig.styles` / `YunoConfig.language` | `TransactionConfig.appearance` / `TransactionConfig.language` | 移动 | 按每笔交易传入，而不是在启动时传入一次。 |
+| `startEnrollment` 的 `showEnrollmentStatus` 参数 | `TransactionConfig.showStatusScreen` | 移动 | 作用相同。 |
+| *（无）* | `PaymentMethodSelected` | 新增 | 使用要注册的 `type` 构建它并传给 `start`：`paymentSelected` 始终不为 null。 |
+
+### 控制器 {#controller}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| 传给 `initEnrollment` 的 lambda（`callbackEnrollmentState`） | `TransactionController` | 重命名 | lambda 变为接口：实现 `TransactionController` 并将其作为 `TransactionConfig.controller` 传入。SDK 不会保留它：请在整个交易期间保持其存活。 |
+| `callbackEnrollmentState: (String?) -> Unit` | `onStatus(status: TransactionStatus)` | 重命名 | 仍是唯一的结果 callback，每笔交易触发一次，SDK 显示其结果页面时也是如此。原始状态字符串变为 `TransactionStatus` 对象：`status` 和 `substatus` 从 backend 透传；SDK 自身只发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。参见 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+
+### 入口点 {#entry-points}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `initEnrollment(callback)` + `startEnrollment(customerSession, countryCode, showEnrollmentStatus)` | `Transaction(config).start(activity, paymentSelected)` | 重命名 | 先构建配置，再调用 `start`。与以前一样，由您选择支付方式：通过 `paymentMethodType` 传入。SDK 不会渲染可注册支付方式的列表。 |
+
+## 相关内容 {#related}
+
+- [注册功能](/zh-hans/docs/yuno-sdk/features/enrollment)。统一 API 的注册分步指南。
+- [Render 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/render)。自行嵌入表单。
+- [Headless 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/headless)。在您自己的 UI 中收集数据。
+- [`TransactionConfig`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-config)。完整字段参考（包括 `customerSession`）。

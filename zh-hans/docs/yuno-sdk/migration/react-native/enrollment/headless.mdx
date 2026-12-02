@@ -1,0 +1,109 @@
+---
+title: "Headless 注册"
+description: "将 React Native Headless 注册（YunoSdk.continueEnrollment）迁移到统一 Transaction API。"
+---
+
+Headless 注册以前是纯令牌化调用：您在自己的 UI 中收集数据，调用 `YunoSdk.continueEnrollment(collectedData, customerSession, countryCode)`，并获得 `{ vaultedToken }`。在统一 API 中，它就是同一个注册 `Transaction`，只是在 `PaymentMethodSelected` 上设置了 `transactionData`。SDK 会跳过其表单，运行注册，并通过 `onStatus` 报告完成情况。
+
+## 开始之前 {#before-you-start}
+
+- 将 `@yuno-payments/yuno-sdk-react-native` 升级到 2.0.0 并运行 `pod install`。您的公共 API 密钥和您的 backend 创建的客户会话保持不变（[注册：开始之前](/zh-hans/docs/yuno-sdk/features/enrollment#before-you-start)）。
+- 在 Android 上，`minSdkVersion` 现在为 23。如果您的 `android/build.gradle` 对 Yuno 模块应用了 Compose 编译器插件（1.x 的变通方案），请删除该代码块：使用 2.0.0 时，构建会失败并报错“The Compose Compiler requires the Compose Runtime to be on the class path”。
+- 无需创建支付：注册期间不会调用 `createPayment`。
+
+## 代码对照 {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Headless enrollment
+import { YunoSdk, CardType } from '@yuno-payments/yuno-sdk-react-native';
+
+const { vaultedToken } = await YunoSdk.continueEnrollment(
+  {
+    customerSession,
+    paymentMethod: {
+      type: 'CARD',
+      card: {
+        save: true,
+        detail: {
+          number: cardNumber,
+          securityCode: cvv,
+          expirationMonth: 12,
+          expirationYear: 28,
+          holderName: holder,
+          type: CardType.CREDIT,
+        },
+      },
+    },
+  },
+  customerSession,
+  'CO'
+);
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const enrollment = new Transaction({
+  customerSession,
+  countryCode: 'CO',
+  controller: {
+    onStatus: (status) => {
+      console.log('Enrollment status:', status.status);
+    },
+  },
+});
+
+await enrollment.start({
+  type: 'CARD',
+  transactionData: {
+    card: {
+      number: cardNumber,
+      securityCode: cvv,
+      expirationMonth: 12,
+      expirationYear: 28,
+      holderName: holder,
+      type: 'CREDIT',
+    },
+  },
+});
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**重命名**：作用相同，名称变化。**移动**：值相同，归属对象变化。**移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是重命名之外您唯一需要做的事。
+
+### 初始化和配置 {#initialization-and-config}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | 重命名 | 现在它只接收密钥。`countryCode` 和 `language` 移至 `TransactionConfig`。 |
+| `EnrollmentCollectedData` / `EnrollmentMethod` | `PaymentMethodSelected` + `TransactionData` | 重命名 | 封装层一分为二：支付方式放在 `PaymentMethodSelected` 上，收集的数据放在其 `transactionData` 下（见下几行）。 |
+| `EnrollmentCollectedData.customerSession` 以及 `continueEnrollment` 的 `customerSession` 参数 | `TransactionConfig.customerSession` | 移动 | 在配置中传入一次即可。 |
+| `continueEnrollment` 的 `countryCode` 参数 | `TransactionConfig.countryCode` | 移动 | |
+| `paymentMethod.type` | `PaymentMethodSelected.type` | 移动 | 移至父对象。 |
+| `paymentMethod.card.detail` | `transactionData.card` | 移动 | 字段相同，归入 `transactionData` 命名空间并扁平化：没有 `detail` 封装层。`CardType.CREDIT` 和 `CardType.DEBIT` 变为字符串 `'CREDIT'` 和 `'DEBIT'`。参见 [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。 |
+| `paymentMethod.card.save` | *（已移除）* | 移除 | 删除它：注册始终会保存支付方式。 |
+| `paymentMethod.customer` | `transactionData.customer` | 移动 | 归入 `transactionData` 命名空间。 |
+
+### 控制器 {#controller}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| *（无）* | `TransactionConfig.controller` | 新增 | 一个包含 `onStatus` 的普通对象，在配置中传入。 |
+| `continueEnrollment` 返回的 `{ vaultedToken, error }` | `onStatus(status)` | 移动 | 现在是唯一的结果 callback，每笔交易触发一次。`status` 和 `substatus` 来自 backend：成功的注册报告 `ENROLLED`。SDK 自身只发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。**存储令牌不再返回给应用**：收到成功状态后，请通过您 backend 的列出客户支付方式 endpoint 获取它。参见 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+
+### 入口点 {#entry-points}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `YunoSdk.continueEnrollment(data, customerSession, countryCode)` | `new Transaction(config).start(paymentSelected)` | 重命名 | 将收集的数据作为 `PaymentMethodSelected` 上的 `transactionData` 传入。该调用不再返回结果：SDK 会运行注册，并通过 `onStatus` 报告完成情况。 |
+
+## 相关内容 {#related}
+
+- [注册功能](/zh-hans/docs/yuno-sdk/features/enrollment)。统一 API 的注册分步指南。
+- [Lite 注册](/zh-hans/docs/yuno-sdk/migration/react-native/enrollment/lite)。SDK 为您展示表单。
+- [Headless 支付](/zh-hans/docs/yuno-sdk/migration/react-native/payment/headless)。对应的支付流程。
+- [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。预先收集数据的结构。
