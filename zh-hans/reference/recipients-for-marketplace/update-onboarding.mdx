@@ -1,0 +1,57 @@
+---
+title: "更新 Onboarding"
+openapi: "/openapi/recipients-for-marketplace/update-onboarding.json PATCH /recipients/{recipient_id}/onboardings/{onboarding_id}"
+description: "更新现有收款方 onboarding 的数据或文件"
+---
+
+更新收款方的现有 onboarding。仅更新指定的字段。
+
+此 endpoint 更新收款方的现有 onboarding，让您在初次创建后修改 onboarding 详情。当您需要为 [拆分支付 marketplace](/zh-hans/docs/payment-features/split-payments-marketplace#/) 中的现有收款方更新服务提供商信息、文件、银行详情或其他 onboarding 参数时，请使用此 endpoint。
+
+## 前提条件 {#prerequisites}
+
+此 endpoint 需要一个通过 [创建 Onboarding](/zh-hans/reference/recipients-for-marketplace/create-onboarding) 创建的现有 onboarding
+
+## 之前已完成 onboarding 的账户 {#previously-onboarded-accounts}
+
+如需重新注册现有的 `PREVIOUSLY_ONBOARDED` onboarding（例如因账户 id 错误而以 `ERROR` 结束之后），请使用 `provider` 对象调用 `PATCH /v1/recipients/{recipient_id}/onboardings/{onboarding_id}`：`provider.id`、`provider.connection_id` 和账户 id。
+
+```json
+{
+  "provider": {
+    "id": "PROVIDER_ID",
+    "connection_id": "8fee3cc6-f3cb-455d-b139-973866111a03",
+    "recipient_id": "ACCOUNT_ID_AT_PROVIDER",
+    "balance_account_id": "BALANCE_ACCOUNT_ID_AT_PROVIDER"
+  }
+}
+```
+
+账户 id 与创建时相同：`provider.recipient_id`、`provider.recipient_additional_id`、`provider.balance_account_id`、`provider.legal_entity` 和 `provider.recipient_type`。服务提供商需要其中哪些 id 由其集成决定。这些 id 按原样转发。
+
+* **集成支持采用现有账户**：Yuno 向服务提供商重新注册，并应用其答复。Onboarding 变为 `SUCCEEDED`（webhook `onboarding.succeeded`），或变为 `ERROR`，服务提供商的消息位于 `response_message` 中（webhook `onboarding.error`）。服务提供商接受更正后的 id 后，处于 `ERROR` 的 onboarding 会变为 `SUCCEEDED`。
+* **其他任何服务提供商**：存储这些 id，且不会调用服务提供商。这些 id 不会在服务提供商处验证。
+
+不带服务提供商 id 的更新只会重新发送当前状态的通知，不会再次注册账户。
+
+哪些服务提供商支持采用现有账户由 Yuno 端按环境配置，而不是 API 字段。如需了解您的服务提供商连接是否支持此功能，请联系您的大客户经理。
+
+## 更新银行账户 {#updating-a-bank-account}
+
+对于带有服务提供商收款方 ID 的 Zoop 和 Pagar.me onboarding，显式的 `withdrawal_methods.bank` 更新会等待服务提供商的结果。它只更新所选的 onboarding；收款方默认账户和其他 onboarding 保持不变。
+
+Onboarding 只保存已确认的账户。银行更新结果不会改变其生命周期状态。当 onboarding 没有显示银行账户时，请发送完整的账户。有关部分结果、`400` 响应和 `409` 对账指引，请参阅 [银行错误和重试](/zh-hans/reference/recipients-for-marketplace/update-recipient-1#bank-errors-and-retries)。
+
+对于这些受支持的服务提供商绑定 onboarding，除 `documentation` 以外的非银行字段会保存在 Yuno 中，不会单独更新服务提供商资料。发送描述或 metadata 不会重新发送已保存的银行账户。在混合请求中，先处理银行账户；只有在其成功后才会保存其他字段。之前已完成 onboarding 的收款方在不含 `documentation` 的非银行更新中，保留现有的状态通知。
+
+例如，仅更改店铺的描述时，其已确认的出款账户和 onboarding 状态保持不变。如需更改出款账户，请显式包含 `withdrawal_methods.bank`。
+
+## 更新文件 {#updating-documentation}
+
+对于带有服务提供商收款方 ID 的 Zoop onboarding，包含 `documentation` 的请求会将该请求中的文件发送给 Zoop 并等待结果。这包括之前已完成 onboarding 的收款方。只发送请求中的文件类别，不会重新发送银行账户。
+
+- 如果 Zoop 接受这些文件，onboarding 会采用 Zoop 报告的状态和要求，并发送常规的 onboarding webhook。
+- 如果 Zoop 驳回这些文件，或者无法确认交付或由此产生的状态，响应为 `400`，代码为 `PROVIDER_OPERATION_FAILED`。文件会保存在 Yuno 中，onboarding 保留之前的状态和要求。只需重新发送 `documentation`。
+- 在同时更新银行账户的请求中，先处理银行更新。如果之后文件失败，`400` 也会报告银行结果。报告为 `APPLIED` 的银行更改保持已应用状态，因此只需重新发送 `documentation`。
+
+处于 `CANCELLED`、`BLOCKED`、`INACTIVE` 或 `TRANSFERRED` 状态的 onboarding 会以 `400 INVALID_STATE` 拒绝更新，但之前已完成 onboarding 的收款方除外：其更新会将 `documentation` 保存在 Yuno 中，而不会发送给服务提供商。`TERMINATED` onboarding 始终返回 `400 INVALID_STATE`。

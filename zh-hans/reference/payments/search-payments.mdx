@@ -1,0 +1,59 @@
+---
+title: "搜索支付"
+openapi: "/openapi/payments/search-payments.json GET /payments/search"
+description: "列出账户在最长 1 天的时间窗口内创建的支付，支持筛选和游标分页。"
+---
+
+此请求列出通过 `X-Account-Code` 标头发送的账户的支付。可用它将支付同步到数据仓库或构建管理面板。如需查找单笔支付，请改用[按 ID 检索支付](/zh-hans/reference/payments/retrieve-payment-by-id-v2)或[按商户订单 ID 检索支付](/zh-hans/reference/payments/retrieve-payment-by-merchant-order-id)。
+
+## 创建时间窗口 {#creation-window}
+
+`created_at_from` 和 `created_at_to` 是必填的日期时间，采用带时区偏移的 RFC 3339 格式，例如 `2026-11-03T00:00:00Z` 或 `2026-11-03T00:00:00-03:00`。`created_at_from` 包含边界值，`created_at_to` 不包含边界值，因此共享同一边界的连续时间窗口不会重叠。`created_at_to` 必须晚于 `created_at_from`，两者之间的时间窗口最长为 1 天（24 小时）。时间窗口更宽时会返回 `400 DATE_RANGE_TOO_WIDE`。如需覆盖更长的时间段，请按每个 24 小时窗口发送一个请求，例如连续的 UTC 日。
+
+## 筛选条件 {#filters}
+
+所有筛选条件均为可选，并以 AND 组合：
+
+| 参数 | 匹配 |
+| --- | --- |
+| `updated_at_from`、`updated_at_to` | 最后更新时间在此范围内的支付（`updated_at_from` 包含边界值，`updated_at_to` 不包含边界值） |
+| `status` | 状态为所发送状态中任意一个的支付，以逗号分隔（`status=SUCCEEDED,DECLINED`）或重复发送（`status=SUCCEEDED&status=DECLINED`） |
+| `customer_id` | 该客户（UUID）的支付 |
+| `country` | 该国家/地区的支付（ISO 3166-1 alpha-2，例如 `US`） |
+| `currency` | 使用该币种的支付（ISO 4217，例如 `USD`） |
+| `merchant_order_id` | 具有该商户订单 ID 的支付 |
+
+除 `status` 外，每个参数只发送一次。本页未列出的参数或值无效的筛选条件会返回 `400 INVALID_PARAMETERS`。
+
+## 分页 {#pagination}
+
+行按 `created_at` 升序排列。`limit` 设置每页大小，范围为 1 到 100，默认为 50。
+
+响应是一个包含三个字段的对象：
+
+| 字段 | 描述 |
+| --- | --- |
+| `payments` | 该页的行 |
+| `next_cursor` | 下一页的游标，最后一页时为 `null` |
+| `has_more` | 存在下一页时为 `true`，最后一页时为 `false` |
+
+要读取下一页，请将 `next_cursor` 值原样作为 `cursor` 发送，并使用与返回该游标的请求相同的 `X-Account-Code` 和筛选条件。持续分页，直到 `has_more` 为 `false`。被修改的游标，或与不同账户或不同筛选条件一起发送的游标，会返回 `400 INVALID_CURSOR`。分页只能向前进行。
+
+## 行 {#rows}
+
+每一行是支付的摘要：`id`、`account_id`、`merchant_order_id`、`description`、`country`、`status`、`sub_status`、`amount.value`、`amount.currency`、`payment_method.type`、`customer_payer.id`、`created_at` 和 `updated_at`。
+
+<Info>
+  行中不包含 `transactions` 数组。通过 `id` 检索支付即可获取完整的支付对象。
+</Info>
+
+## 错误 {#errors}
+
+错误使用 `code` 和 `messages` 信封结构。
+
+| 状态 | 代码 | 原因 |
+| --- | --- | --- |
+| 400 | `INVALID_PARAMETERS` | 缺少必填参数、参数不受支持或发送了多次，或者值无效：日期不是带时区偏移的 RFC 3339 格式、`created_at_to` 不晚于 `created_at_from`、`status` 未知、`customer_id` 或 `X-Account-Code` 不是 UUID，或者 `limit` 超出 1 到 100 的范围 |
+| 400 | `DATE_RANGE_TOO_WIDE` | `created_at_from` 与 `created_at_to` 之间的时间窗口超过 1 天（24 小时） |
+| 400 | `INVALID_CURSOR` | 游标被修改，或与返回该游标的请求使用了不同的账户或筛选条件 |
+| 400 | `INVALID_ACCOUNT_ID` | `X-Account-Code` 不是您组织下的账户 |

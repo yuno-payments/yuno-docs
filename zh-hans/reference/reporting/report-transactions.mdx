@@ -1,0 +1,105 @@
+---
+title: "上报 Yuno 之外的交易"
+openapi: "/openapi/reporting/report-transactions.json POST /reporting/transactions"
+description: "上报直接通过您的服务提供商处理的交易，使其作为支付显示在 Yuno 中，包括 Dashboard、列表和分析。"
+---
+
+此 endpoint 让 Yuno 能够看到您在 Yuno 交易路径之外**直接通过服务提供商**处理的流量。每个被接受的事件都会持久化为一笔**常规 Yuno 支付**，并通过 `origin` 字段加以区分：
+
+- `origin: YUNO`：由 Yuno 处理的支付（所有现有支付）。
+- `origin: REPORTED`：通过此 API 进入的支付。
+
+上报的支付会显示在 Dashboard、`GET /v1/payments` 和分析中（按 `origin` 筛选），但 Yuno **从不处理它们**：不路由、不调用服务提供商、不重试，也不发生资金流动。资金已经在您的服务提供商处完成流转，Yuno 只记录这一事实。
+
+<Note>
+**按组织启用**
+
+此 API 需要为您的组织激活。请联系您的大客户经理（KAM）启用。
+</Note>
+
+## 工作原理 {#how-it-works}
+
+1. 您直接通过服务提供商处理一笔交易（例如在您自己的 Adyen 账户上完成的一笔购买）。
+2. 您在此处上报该交易：单个事件，或最多 500 个事件的批次。对于对延迟敏感的集成，建议每批最多 100 个事件。完整的 500 个事件批次会同步处理，可能需要几秒钟。
+3. 每个被接受的事件都会创建**一笔支付**，包含一笔交易，其状态根据 `result` 和事件类型得出：
+   - 结果为 `SUCCEEDED` 的 `PURCHASE` 会使支付状态变为 `SUCCEEDED`。
+   - 结果为 `SUCCEEDED` 的 `AUTHORIZE` 会变为 `PENDING`，子状态为 `AUTHORIZED`。已批准的授权并不代表资金已捕获；这与 Yuno 处理的授权行为一致。
+   - 结果为 `SUCCEEDED` 的 `VERIFY` 会变为 `SUCCEEDED`，子状态为 `VERIFIED`。验证已完成，没有资金流动；这与 Yuno 处理的验证的持久化方式一致。
+   - `DECLINED` 会变为 `DECLINED`，`ERROR` 会变为 `ERROR`。
+
+在此版本中，支持的操作为 `PURCHASE`（默认）、`AUTHORIZE` 和 `VERIFY`。`VERIFY` 用于上报卡片验证（零金额授权），通常以 `amount.value: 0` 上报。生命周期事件（捕获、退款、拒付）已列入路线图。
+
+## 重试与去重 {#retries-and-deduplication}
+
+此 endpoint **没有幂等性标头，也不需要**。您为每个事件生成的 `report_id` 就是去重键。`report_id` 已被接收过的事件会计入 `duplicates`，无论何时到达、位于哪个批次，都不会被接收两次。网络故障后重试整个批次始终是安全的。
+
+由于仅由 `report_id` 决定，重复使用已接收的 `report_id` 但 payload *不同*的事件同样会被计为重复并被静默丢弃，因此切勿在不同交易之间重复使用 `report_id`。
+
+批次按**事件逐个**处理：一个无效事件会连同原因进入 `rejected[]`，批次中的其余事件不受影响。
+
+## 用于 BIN 级路由统计的卡片 BIN {#card-bin-for-bin-level-routing-statistics}
+
+对于 `CARD` 事件，您可以在 `payment_method_details.card.bin` 中发送卡片的 BIN，即卡号的前 **6 位或 8 位**数字，必须完全一致。BIN 不属于持卡人数据：它标识发卡机构和卡号段，而不是具体的卡片。
+
+提供 BIN 时，Yuno 会将其存储在上报的支付中（交易上的 `payment_method.detail.card.card_data.iin`），并在[路由推荐 API](/zh-hans/reference/organizations/routing/get-routing-recommendations) 中用它按 BIN 细分您的统计数据，这样同一 BIN 上的支付可以根据该 BIN 自身的历史记录排名，而不是根据全国范围的历史记录。
+
+- `payment_method_details` 以支付方式类型为键，目前仅支持 `card`，且仅适用于 `payment_method_type` 为 `CARD` 的事件。在任何其他类型的事件上发送 `card.bin`，或容器中包含任何其他键，都会导致该事件被拒绝。
+- BIN 必须恰好为 6 位或 8 位数字。7 位的值、更长的值或任何非纯数字的值都会导致事件被拒绝，并返回 `INVALID_EVENT`。
+- 省略 `payment_method_details` 或将其留空（`{}` 或 `{"card": {}}`）时，事件保持原样：不存储 BIN，事件仅用于国家和支付方式统计。
+
+## 用于发起方式级路由统计的 CIT / MIT 发起方式 {#cit--mit-initiation-for-initiation-level-routing-statistics}
+
+您可以在事件级别发送 `initiation`，告知 Yuno 每笔交易的发起方式：`CIT`（持卡人发起，客户在 checkout 时在场）或 `MIT`（商户发起，例如订阅续费）。不同服务提供商对 CIT 和 MIT 的批准情况差异很大，因此按发起方式拆分您的上报历史，可以让[路由推荐 API](/zh-hans/reference/organizations/routing/get-routing-recommendations) 根据支付自身发起类型的历史记录对其进行排名。
+
+- `initiation` 为可选字段，位于事件级别的扁平结构中，与 `token_type_used` 相同。它只接受 `CIT` 或 `MIT`；任何其他值都会导致该事件被拒绝，返回 `INVALID_EVENT` 和消息 `The field 'initiation' must be CIT or MIT.`
+- 省略 `initiation` 时，事件保持原样：仅用于不区分发起方式的统计，不携带 `payment.initiation` 的推荐请求不受影响。
+
+## 用于结果归因的推荐 ID {#recommendation-id-for-outcome-attribution}
+
+如果您使用[路由推荐 API](/zh-hans/reference/organizations/routing/get-routing-recommendations) 进行路由，请在上报的事件中发送该 API 为此支付返回的 `recommendation_id`。Yuno 会用它将上报的结果归因到确切的推荐，而不是通过 `merchant_order_id` 进行匹配。
+
+- `recommendation_id` 为可选字段，位于事件级别的扁平结构中，与 `initiation` 相同。请严格按返回的原样发送：小写的 UUID v4。任何其他值（包括空字符串）都会导致该事件被拒绝，返回 `INVALID_EVENT` 和消息 `The field 'recommendation_id' must be a UUID.`
+- Yuno 只检查格式，不会验证该推荐是否存在或是否属于您的账户，因此未知的值会被存储，但不会产生任何归因。
+- 请在首次上报该事件时发送。重新发送已接收的 `report_id` 会被计为重复，不会添加或更改 `recommendation_id`。
+- 省略 `recommendation_id` 或发送 `null` 时，事件保持原样。
+
+## 服务提供商原始响应 {#the-raw-provider-response}
+
+如果您包含 `raw_provider_response`（服务提供商的响应 payload，原样提供，最大 64 KB），Yuno 会在进行防御性卡片数据脱敏后存储它：主账号和安全码会在持久化之前被删除。任何 API 都不会返回该内容。
+
+建议发送此字段：它让 Yuno 之后能够丰富上报的支付信息（网络交易参考、拒绝原因），而无需再向您索取任何新信息。
+
+<Warning>
+**切勿在事件字段中发送卡片数据。** 上报的事件携带的是参考信息和结果，而不是持卡人数据。`payment_method_details.card.bin` 中的 BIN 是唯一接受的源自卡片的值，并且它不是卡号。卡号唯一可以传输的位置是 `raw_provider_response` 内部，并会在接收时被脱敏。
+</Warning>
+
+## 对上报支付的操作 {#operations-on-reported-payments}
+
+无法通过 Yuno 对上报的支付执行操作：对 `origin: REPORTED` 的支付发起退款或捕获请求会返回 `403 OPERATION_NOT_ALLOWED_FOR_REPORTED_PAYMENT`。请在您的服务提供商处执行该操作，并在生命周期事件可用后将其作为新事件上报。
+
+## 错误 {#errors}
+
+错误会返回一个 `code` 和一个 `messages` 数组。
+
+| HTTP | `code` | 触发情况 |
+| ---- | ------ | ---- |
+| 400 | `INVALID_REQUEST` | 请求体格式错误、缺少必填字段，或批次超过 500 个事件。 |
+| 400 | `INVALID_ACCOUNT_ID` | `account_id` 不存在或不属于您的组织。 |
+| 401 | `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` | 缺少 `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` 标头或标头无效。 |
+| 403 | `PRODUCT_NOT_ENABLED` | "The Transaction Reporting API is enabled per organization. Contact your Key Account Manager (KAM) to activate it." |
+
+### 按事件拒绝：`INVALID_EVENT` {#per-event-rejections-invalidevent}
+
+`INVALID_EVENT` 不是 HTTP 错误：批次本身会被接受（`202`），每个无效事件会连同此代码及其原因单独返回在 `rejected[]` 中，而批次的其余部分会正常接收：
+
+```json
+{
+  "accepted": 2,
+  "duplicates": 0,
+  "rejected": [
+    { "report_id": "merchant-rpt-000124", "code": "INVALID_EVENT", "messages": ["The field 'event_type' must be one of: PURCHASE, AUTHORIZE, VERIFY."] }
+  ]
+}
+```
+
+原因：无效的枚举值、错误的字段类型、未知字段、`payment_method_details.card.bin` 不是恰好 6 位或 8 位数字（或在非 `CARD` 事件上发送），或 `raw_provider_response` 超过 64 KB。

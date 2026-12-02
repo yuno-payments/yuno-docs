@@ -1,0 +1,51 @@
+---
+title: "创建 3DS2 设置"
+description: "为服务器到服务器集成注册 3D Secure 2 浏览器和设备数据，并获取用于后续支付的 three_d_secure_setup_id。"
+keywords: ["3DS2", "three_d_secure_setup_id", "browser_info", "device_fingerprints", "服务器到服务器"]
+openapi: "/openapi/three-d-secure-setups/create-three-d-secure-setup.json POST /three-d-secure/setups"
+---
+
+注册您的集成已收集的 3D Secure 2 设置数据：持卡人的浏览器环境以及任何预先计算的设备指纹。作为返回，您将获得一个 `three_d_secure_setup_id`，用于在后续的 `POST /v1/payments` 中引用。
+
+<Note>
+**仅适用于服务器到服务器集成**
+
+如果您运营服务器到服务器（B2B）集成，并在您这一侧通过您自己的 SDK、欺诈筛查服务提供商的采集器或您直接调用的 3DS2 服务器收集 3DS2 设备数据，请使用此 endpoint。
+
+如果您通过 Yuno Web/Mobile SDK 和结账会话进行集成，则可以完全跳过此 endpoint。SDK 会收集设备数据，并在 checkout 流程中自动注册。
+</Note>
+
+<Note>
+**仅为注册步骤**
+
+此 endpoint 不会调用发卡机构，不会呈现挑战，也不会绑定到特定的卡。卡和 `three_d_secure_setup_id` 会在支付调用中一起传递。
+</Note>
+
+<Warning>
+**设备数据质量很重要**
+
+支付服务提供商使用 `browser_info` 和 `device_fingerprints` 评估风险，并在提交支付时决定采用无摩擦流程还是挑战。缺失或过时的字段会提高挑战率。请按调用此 endpoint 时在持卡人浏览器中观察到的值原样发送。
+</Warning>
+
+<Note>
+**商户如何提供设备数据**
+
+`type` 字段告诉 Yuno 设备数据的收集来源。`MERCHANT_PROVIDED` 是目前唯一支持的值，表示您在您这一侧收集了浏览器环境和设备指纹，并直接传入。Yuno 不会为此 endpoint 运行自己的采集器。如果您需要 Yuno 采集浏览器/设备数据，请改用 [SDK 版本](/zh-hans/docs/payment-features/3ds-standalone)。
+</Note>
+
+## 如何使用响应 {#how-to-use-the-response}
+
+1. **存储 id**：在您这一侧将 `three_d_secure_setup_id` 与订单关联保存。
+2. **在支付中引用它**：在后续的[创建支付](/zh-hans/reference/payments/create-payment)中，将其与卡或存储令牌一起放在 `payment_method.detail.card.three_d_secure.three_d_secure_setup_id` 下传递。Yuno 会将已注册的 `browser_info` 和 `device_fingerprints` 附加到其发送给支付服务提供商的请求中。
+
+请注意，此请求需要 `X-Idempotency-Key`。在 24 小时的重放窗口内，相同的键和相同的 payload 会返回原始的设置 id。如需了解更多信息，请查看[身份验证](/zh-hans/reference/getting-started/authentication#idempotency)页面。
+
+## 字段规则和边界情况 {#field-rules-and-edge-cases}
+
+| 规则 | 行为 |
+|---|---|
+| `type` 设为 `MERCHANT_PROVIDED` 以外的值 | `400 INVALID_PARAMETERS`。其他值保留供将来使用。 |
+| `browser_info.platform` 设为不支持的值 | `400 INVALID_PARAMETERS`。允许的值：`WEB`、`IOS`、`ANDROID`。 |
+| 省略 `device_fingerprints` | 接受。对于未预先提供数据的任何服务提供商，Yuno 将跳过设备指纹补充。 |
+| 在您的账户中找不到 `device_fingerprints[*].provider_id` | 该条目会被静默丢弃；设置会使用其余条目继续进行。 |
+| `account_id` 不属于该 API 密钥 | 视为授权失败（`403`）。 |

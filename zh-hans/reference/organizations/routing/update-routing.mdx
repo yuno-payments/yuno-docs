@@ -1,0 +1,300 @@
+---
+title: "更新路由"
+description: "替换现有路由的完整配置，通过其 routing_id 识别。"
+openapi: "/openapi/organizations/routing/update-routing.json PATCH /routing/{routing_id}"
+---
+
+替换路由的完整配置。请求体的结构与[创建路由](/zh-hans/reference/organizations/routing/create-routing)相同：新的 `default_route` 和 `condition_sets[]` 会完全取代之前生效的状态。**不存在字段级合并。**
+
+`account_id` 和 `payment_method` 与 `routing_id` 绑定：它们在创建时设置，无法通过 `PATCH` 更改。两者仍然必须出现在请求体中，并且必须与该路由一致。
+
+这同样适用于百分比拆分：发送时不带 `start_split` 的条件集会恢复为步骤 1 上的单一入口，发送时不带 `next_split` 的输出只保留其声明的 `next`。如果您想保留路由已有的拆分，请先检索该路由。
+
+请求体中省略的内容并不都会被删除。请求省略的各个部分的处理结果如下：
+
+| 请求中省略的部分 | 结果 |
+|---|---|
+| 输出上的 `retry` | 按该位置存储的值保留。发送 `retry: false` 可关闭重试。 |
+| 已存储的 `CAPTURE` 或 `HOLD_FOR_REVIEW` 步骤，且其所挂接的输出发送时不带 `next` | 保留并重新挂接。省略它**不会**删除自动捕获；请改为将该输出指向另一个步骤。 |
+| `CAPTURE` 步骤上的 `action_delay` | 按存储的值保留。发送带有新 `action_delay` 的步骤可更改它。 |
+| 欺诈步骤上的 `fraud` | 按存储的值保留。如果发送了该字段，这六个字段会被替换。 |
+| 支付步骤上的 `network_token_on` | 按存储的值保留。发送 `network_token_on: false` 可将其关闭。发回已存储的值不会再次校验；只有更改后的值才会经过网络令牌检查。 |
+| 3DS 步骤上的 `three_d_secure_exemptions` | 按存储的值保留。发送 `three_d_secure_exemptions: []` 可将其清空。 |
+| 已存储的智能路由步骤 | **删除**。智能路由步骤属于请求本身：不携带该步骤的请求体（例如在此 API 能看到智能路由之前检索到的请求体）会将其删除。请先检索路由，再将该步骤发回。 |
+| `CANCEL` 或 `REVERT` 步骤 | 删除，与请求体未携带的任何其他步骤一样。 |
+| `start_split` / `next_split` | 重置：发送时不带 `start_split` 的条件集会恢复为步骤 1 上的单一入口，发送时不带 `next_split` 的输出只保留其 `next`。 |
+| API 不返回的部分（`REFUND`、`DECLINE` 和 `END` 操作、监控） | 完全按存储的内容保留，因此将[检索路由](/zh-hans/reference/organizations/routing/retrieve-routing)返回的内容发回，路由会保持原样。请在 Dashboard 中更改这些部分。请参阅 [API 不显示的内容](/zh-hans/reference/organizations/routing/routing-resource-shape#what-the-api-does-not-show)。 |
+
+### 路径参数 {#path-parameters}
+
+<ParamField path="routing_id" type="string" required>
+  [创建路由](/zh-hans/reference/organizations/routing/create-routing)返回的 id。
+</ParamField>
+
+### 请求体 {#body}
+
+<ParamField body="account_id" type="string (UUID)" required>
+  路由所属的账户。必须与路由的账户一致。
+</ParamField>
+
+<ParamField body="payment_method" type="enum" required>
+  必须与路由的 `payment_method` 一致。
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  自由格式的标签。
+</ParamField>
+
+<ParamField body="default_route" type="object" required>
+  没有任何 `condition_sets[]` 匹配时使用的路线。
+  <Expandable title="属性">
+    <ParamField body="start_split" type="object[]">
+      可选。按百分比将路线的入口拆分到多个步骤，格式为 `[{ "index": 1, "percentage": 45 }, { "index": 2, "percentage": 55 }]`。百分比为整数，总和必须为 `100`。省略时每笔支付都从步骤 1 开始。请参阅[百分比拆分](/zh-hans/reference/organizations/routing/routing-resource-shape#percentage-splits)。
+    </ParamField>
+    <ParamField body="steps" type="object[]" required>
+      每个步骤要么是一次服务提供商尝试，要么是一个[操作步骤](/zh-hans/reference/organizations/routing/routing-resource-shape#action-steps)。`index` 值从 1 开始连续编号。
+      <Expandable title="项">
+        <ParamField body="index" type="integer" required>
+            步骤序号。
+        </ParamField>
+        <ParamField body="provider_id" type="string">
+            服务提供商步骤（支付、欺诈、3DS 或身份验证服务提供商）必填，智能路由步骤上为 `SMART_ROUTING`；操作步骤上省略。必须与连接的服务提供商一致。
+        </ParamField>
+        <ParamField body="connection_id" type="UUID">
+            服务提供商步骤必填；操作步骤和智能路由步骤上省略。必须为 `ACTIVE`，并且支持该 `payment_method`。
+        </ParamField>
+        <ParamField body="fraud" type="object">
+            欺诈服务提供商步骤的配置：`rules`、`blocklists`、`allowlists`、`reviewlists`、`preset`（从 Dashboard 复制的代码，按原样保留）和 `report_only`。仅用于 `FRAUD` 服务提供商。请参阅[服务提供商步骤类型](/zh-hans/reference/organizations/routing/routing-resource-shape#provider-step-kinds)。
+        </ParamField>
+        <ParamField body="network_token_on" type="boolean">
+            仅用于 `CARD` 路由的支付服务提供商步骤。为 `true` 时，如果卡片有可用的网络令牌，则使用该网络令牌支付。组织必须已完成网络令牌接入，且服务提供商必须支持网络令牌（响应中的 `network_token_enable`），否则返回 `400 NETWORK_TOKEN_NOT_ONBOARDED` 或 `400 NETWORK_TOKEN_NOT_SUPPORTED`。省略时保留存储的值；发送 `false` 可将其关闭。请参阅[服务提供商步骤设置](/zh-hans/reference/organizations/routing/routing-resource-shape#provider-step-settings)。
+        </ParamField>
+        <ParamField body="three_d_secure_exemptions" type="string[]">
+            仅用于 3DS 服务提供商步骤。此步骤可应用的 [SCA 豁免](/zh-hans/docs/payment-features/sca-exemptions#allowed-values)，例如 `["LOW_VALUE", "TRANSACTION_RISK_ANALYSIS"]`。省略时保留存储的列表；发送 `[]` 可将其清空。请参阅[服务提供商步骤设置](/zh-hans/reference/organizations/routing/routing-resource-shape#provider-step-settings)。
+        </ParamField>
+        <ParamField body="smart_routing" type="object">
+            使该步骤成为智能路由步骤：`type`（`COSTS` 或 `LATENCY`）、`providers`（2 到 4 个 `{ provider_id, connection_id, network_token_on }` 支付服务提供商）、`no_retry_decline_types` 和 `no_retry_decline_group_ids`（拒绝组 id，包括 ISO 代码组）。仅限卡片路由，每条路线一个。请参阅[智能路由步骤](/zh-hans/reference/organizations/routing/routing-resource-shape#smart-routing-steps)。
+        </ParamField>
+        <ParamField body="action" type="enum">
+            使该步骤成为操作步骤：`CANCEL` 驳回支付，`CAPTURE` 捕获授权，`HOLD_FOR_REVIEW` 使其保持待处理状态以等待人工审核，`REVERT` 在支付之后运行的欺诈筛查结束后撤销该支付。`CAPTURE` 和 `HOLD_FOR_REVIEW` 只能从支付步骤或智能路由步骤的 `APPROVED` 或 `SUCCEEDED_GROUP` 输出到达，`REVERT` 只能从在支付之后运行的欺诈步骤的输出到达，`CANCEL` 永远不能从批准结果到达。操作步骤没有 `provider_id`、`connection_id` 或 `output`。请参阅[操作步骤](/zh-hans/reference/organizations/routing/routing-resource-shape#action-steps)。
+        </ParamField>
+        <ParamField body="action_delay" type="string">
+            仅在 `action = CAPTURE` 时使用。批准与捕获之间的 ISO-8601 时长，最少 `PT1M`，最多 `P7D`（例如 `PT5M`、`PT3H`、`P2D`）。省略时保留存储的延迟；不带该字段的新步骤会在批准处理完成后立即捕获。
+        </ParamField>
+        <ParamField body="output" type="object[]">
+          定义如何处理此步骤的每种可能结果。操作步骤上不允许使用。
+          <Expandable title="项">
+            <ParamField body="status" type="string" required>
+              触发此规则的结果状态：`APPROVED`、`DECLINED`、`DECLINE_GROUP`、`MAC_CODE_GROUP`、`ISO_CODE_GROUP`（仅限卡片支付，请参阅 [ISO 代码组](/zh-hans/reference/organizations/routing/routing-resource-shape#iso-code-groups)）、`SUCCEEDED_GROUP`、`PENDING`（仅限欺诈、3DS 和身份验证步骤）、`INTERNAL_ERROR`，或 `LIABILITY_SHIFTED`、`LIABILITY_NOT_SHIFTED` 和 `LIABILITY_NOT_REPORTED`（仅限 3DS 服务提供商步骤；它们按身份验证的责任转移细化 `APPROVED`，当步骤上没有匹配的状态时回退到 `APPROVED`，请参阅[责任转移输出](/zh-hans/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)）。
+            </ParamField>
+            <ParamField body="group_id" type="integer">
+              账户中某个组的 id，来自[列出拒绝组](/zh-hans/reference/organizations/routing/list-decline-groups)或[列出成功组](/zh-hans/reference/organizations/routing/list-succeeded-groups)。当 `status` 为 `MAC_CODE_GROUP` 或 `SUCCEEDED_GROUP` 时必填；在 `DECLINE_GROUP` 和 `ISO_CODE_GROUP` 上可选；其他情况下不允许使用。`MAC_CODE_GROUP` 接受 Merchant Advice Code 组；`DECLINE_GROUP` 接受拒绝组或 Merchant Advice Code 组；`ISO_CODE_GROUP` 只接受 ISO 代码组（请参阅[结果组](/zh-hans/reference/organizations/routing/routing-resource-shape#outcome-groups)）。
+            </ParamField>
+            <ParamField body="decline_types" type="string[]">
+              拒绝子状态（例如 `INSUFFICIENT_FUNDS`、`DECLINED_BY_BANK`），或在 `ISO_CODE_GROUP` 上使用的 ISO 8583 响应代码（例如 `51`、`9G`），每个值去除首尾空格后为 1 到 30 个字符，比较时不区分大小写。在 `DECLINE_GROUP` 和 `ISO_CODE_GROUP` 上，除非发送了 `group_id`，否则必填；发送 `group_id` 时，它必须与该组的成员一致。`SUCCEEDED_GROUP` 上不允许使用。
+            </ParamField>
+            <ParamField body="retry" type="boolean">
+              为 `true` 时，出现此结果后会先用同一服务提供商再尝试一次，然后再执行 `next`。仅用于 `DECLINED`、`INTERNAL_ERROR`、`DECLINE_GROUP` 和 `ISO_CODE_GROUP`；`MAC_CODE_GROUP` 仍然驳回 `retry: true`。省略时保留存储的值。有关 Merchant Advice Code 组上的 `DECLINE_GROUP` 条目，请参阅[重试](/zh-hans/reference/organizations/routing/routing-resource-shape#retry)。
+            </ParamField>
+            <ParamField body="next" type="integer">
+              要执行的下一个步骤的 `index`。如果不需要回退，请省略。与 `next_split` 一起使用时可选；如果两者都发送，它必须是 `next_split` 的第一个条目。
+            </ParamField>
+            <ParamField body="next_split" type="object[]">
+              按百分比将回退拆分到多个步骤，格式为 `[{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }]`。至少两个条目，百分比为整数且总和为 `100`。使用它时不需要 `next`。
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="condition_sets" type="object[]">
+  可选。按 `sort_number` 排序，第一个匹配的条件集生效。
+  <Expandable title="项">
+    <ParamField body="sort_number" type="integer" required>
+        条件集的优先级。
+    </ParamField>
+    <ParamField body="name" type="string" required>
+        条件集的标签。
+    </ParamField>
+    <ParamField body="conditions" type="object[]" required>
+        必须匹配的[条件](/zh-hans/reference/organizations/routing/routing-conditions)列表。除 `condition_type`、`conditional`、`values`、`key` 和 `currency` 之外，`TIME_PERIOD` 条件还携带其时间安排字段，`VOLUME_PAYMENTS_LIMIT` 条件携带其 `limit_by`、`payments_count` 和周期字段，`ORDER_ITEMS_AMOUNT` 条件携带其 `item_values`。
+    </ParamField>
+    <ParamField body="route" type="object" required>
+        此条件集匹配时要执行的步骤。结构与 `default_route` 相同，包括 `start_split`、`output[].next_split` 和操作步骤。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### 响应 {#response}
+
+<ResponseField name="id" type="string">
+  路由的唯一标识符。
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  账户的唯一标识符。
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  此路由适用的支付方式（例如 `CARD`）。
+</ResponseField>
+<ResponseField name="name" type="string">
+  路由的标签。
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  默认路由逻辑，结构如[检索路由](/zh-hans/reference/organizations/routing/retrieve-routing)所述。
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  可选的条件逻辑。
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X PATCH 'https://api.y.uno/v1/routing/8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Idempotency-Key: <UUID>' \
+  -d '{
+    "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+    "payment_method": "CARD",
+    "name": "Card routing v2 — business-hours rule and monthly limit",
+    "default_route": {
+      "steps": [
+        {
+          "index": 1,
+          "provider_id": "STRIPE",
+          "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+          "output": [
+            { "status": "DECLINED",       "next": 2, "retry": false },
+            { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+          ]
+        },
+        {
+          "index": 2,
+          "provider_id": "ADYEN",
+          "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        }
+      ]
+    },
+    "condition_sets": [
+      {
+        "sort_number": 1,
+        "name": "First USD 50,000 of the month via dLocal",
+        "conditions": [
+          { "condition_type": "VOLUME_PAYMENTS_LIMIT", "conditional": "LESS_OR_EQUAL_THAN", "values": ["50000"],
+            "currency": "USD", "limit_by": "VOLUME", "payments_count": "ALL",
+            "time_period_repeat_amount": 1, "time_period_repeat_frequency": "MONTHLY", "timezone": "-03:00" }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-2b3c-4d5e-8f6a-7b8c9d0e1f2a" }
+          ]
+        }
+      },
+      {
+        "sort_number": 2,
+        "name": "Business hours via Adyen",
+        "conditions": [
+          { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+            "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+            "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+            "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f" }
+          ]
+        }
+      }
+    ]
+  }'
+```
+
+```json 200 OK — Updated
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing v2 — business-hours rule and monthly limit",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "First USD 50,000 of the month via dLocal",
+      "conditions": [
+        { "condition_type": "VOLUME_PAYMENTS_LIMIT", "conditional": "LESS_OR_EQUAL_THAN", "values": ["50000"],
+          "currency": "USD", "limit_by": "VOLUME", "payments_count": "ALL",
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "MONTHLY", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-2b3c-4d5e-8f6a-7b8c9d0e1f2a", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    },
+    {
+      "sort_number": 2,
+      "name": "Business hours via Adyen",
+      "conditions": [
+        { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+          "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+          "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-13T09:18:42Z"
+}
+```
+
+```json 400 — Immutable Payment Method
+{
+  "code": "ROUTING_PAYMENT_METHOD_IMMUTABLE",
+  "messages": ["payment_method cannot be changed once the routing is created. Stored payment_method='CARD', requested='PIX'."]
+}
+```
+
+```json 400 — Group of the wrong kind
+{
+  "code": "INVALID_ROUTE_CONFIGURATION",
+  "messages": ["output.group_id=1044 is a DECLINE_GROUP group and cannot be used with status MAC_CODE_GROUP"]
+}
+```
+</CodeGroup>
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` |
+| --- | --- |
+| `404` | `ROUTING_NOT_FOUND`<br />未知的 `routing_id`，或该 id 属于其他账户。 |
+| `400` | `INVALID_PARAMETERS`<br />某个字段缺失或值无效：步骤既没有 `provider_id` 也没有 `action`，`status` 或 `action` 超出其枚举范围，在非 `CAPTURE` 步骤上使用了 `action_delay`，`group_id` 格式错误。`messages` 会指出出错的字段。 |
+| `400` | `INVALID_FORMAT`<br />某个字段的类型或格式错误：`time_period_start_time` / `time_period_end_time` 不是 `HH:mm:ss`，`TIME_PERIOD` 条件的 `values` 中的日期不是 ISO-8601，`time_period_repeat_amount` 或 `sort_number` 不是整数，`retry` 不是布尔值。`messages` 会指出该字段。 |
+| `400` | `INVALID_ROUTE_CONFIGURATION`<br />违反路线规则：步骤索引不连续，`next` 或拆分分支指向不存在的步骤，拆分总和不为 100 或导致某个步骤无法到达，`CAPTURE` 或 `HOLD_FOR_REVIEW` 步骤并非只从 `APPROVED` 到达，`action_delay` 小于 1 分钟或大于 7 天，在不支持 `retry` 的状态上使用它，或在已存储路由尚未重试的 Merchant Advice Code 组上使用它（请参阅[重试](/zh-hans/reference/organizations/routing/routing-resource-shape#retry)），`group_id` 未知、属于其他账户或类型错误，`decline_types` 与组不一致，在非 3DS 服务提供商步骤上使用 `LIABILITY_SHIFTED`、`LIABILITY_NOT_SHIFTED` 或 `LIABILITY_NOT_REPORTED`，或将它们与 `group_id`、`decline_types` 或 `retry: true` 一起使用（请参阅[责任转移输出](/zh-hans/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)），条件违反其 `condition_type` 的规则，或者找不到该账户和服务提供商对应的 `connection_id`。`messages` 会说明违反了哪条规则。 |
+| `400` | `INVALID_VOLUME_LIMIT_CURRENCY`、`INVALID_VOLUME_LIMIT_PERIOD`、`UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`<br />`VOLUME_PAYMENTS_LIMIT` 条件的币种、周期或时区无效。请参阅[交易量和笔数限额](/zh-hans/reference/organizations/routing/routing-conditions#volume-and-count-limits-volume_payments_limit)。 |
+| `400` | `INVALID_PROVIDER_ID`<br />`provider_id` 格式无效。 |
+| `400` | `ROUTING_PAYMENT_METHOD_IMMUTABLE`<br />请求体中的 `payment_method` 与路由的 `payment_method` 不一致。 |
+| `409` | `ROUTING_VERSION_CONFLICT`<br />另一个并发的 `PATCH` 在发布竞争中胜出。 |
+| `401` | `NOT_AUTHENTICATED`<br />缺少 `public-api-key` 或 `private-secret-key` 标头。 |
+| `401` | `INVALID_CREDENTIALS`<br />密钥对错误，或使用了 Dashboard **Customized API key**。请改用账户密钥或组织密钥。 |
+
+</div>
