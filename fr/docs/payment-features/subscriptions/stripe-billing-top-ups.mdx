@@ -1,18 +1,18 @@
 ---
 title: "Payer une facture Stripe (recharges)"
-description: "Encaissez avec Yuno le paiement d'une facture Stripe précise, comme une recharge de solde, et laissez Yuno signaler le résultat à la facture"
+description: "Encaissez avec Yuno le paiement d'une facture Stripe précise, comme une recharge de solde, et laissez Yuno reporter le résultat sur la facture"
 ---
 
-Certains débits ne font pas partie d'un abonnement : un client recharge un solde, ou paie une facture que vous avez créée à la main. Créez la facture dans Stripe et encaissez le paiement avec Yuno, via vos propres prestataires et règles de routage. Yuno signale le résultat à la facture, et Stripe la marque comme payée.
+Certains débits ne font pas partie d'un abonnement : un client recharge un solde, ou paie une facture que vous avez créée à la main. Créez la facture dans Stripe et encaissez le paiement avec Yuno, via vos propres prestataires et règles de routage. Yuno reporte le résultat sur la facture, et Stripe la marque comme payée.
 
 Vous liez le paiement à la facture avec l'objet `external_invoice` sur [Créer un paiement](/fr/reference/payments/create-payment). Il fonctionne pour les factures ponctuelles et pour les factures des abonnements Stripe Billing. Les [règles de montant](#amount-rules) diffèrent entre les deux.
 
 <Warning>
 **Le paiement d'une facture Stripe est activé par compte**
 
-Le paiement d'une facture Stripe est désactivé par défaut. Yuno l'active pour chaque compte Yuno dont l'onboarding Stripe Billing est fait, et il vérifie le `account_id` du paiement : un autre compte de la même organisation n'est pas activé tant que son onboarding n'est pas fait aussi. Demandez à votre Technical Account Manager ou à votre Key Account Manager de l'activer, d'abord dans le sandbox puis en production.
+Le paiement d'une facture Stripe est désactivé par défaut. Yuno l'active pour chaque compte Yuno dont l'onboarding Stripe Billing est terminé, et il vérifie le `account_id` du paiement : un autre compte de la même organisation n'est pas activé tant que son onboarding n'est pas fait aussi. Demandez à votre Technical Account Manager ou à votre Key Account Manager de l'activer, d'abord dans le sandbox puis en production.
 
-Envoyez `external_invoice` uniquement depuis un compte activé. Yuno ne le refuse pas depuis les autres comptes, mais il ne peut pas vérifier la facture avant le débit ni signaler le paiement à Stripe : le client peut donc être débité alors que la facture reste ouverte.
+Envoyez `external_invoice` uniquement depuis un compte activé. Yuno ne le refuse pas s'il provient d'autres comptes, mais il ne peut pas vérifier la facture avant le débit ni signaler le paiement à Stripe : le client peut donc être débité alors que la facture reste ouverte.
 </Warning>
 
 ## Fonctionnement {#how-it-works}
@@ -82,7 +82,7 @@ Quand le paiement est créé, la réponse renvoie l'objet :
 }
 ```
 
-[Récupérer un paiement](/reference/payments/retrieve-payment-by-id) renvoie le même objet, et les [webhooks](/fr/docs/webhooks/object-and-examples#payment-webhook-v2) de paiement le portent aussi. Un paiement créé sans `external_invoice` n'a pas cette clé.
+[Récupérer un paiement](/fr/reference/payments/retrieve-payment-by-id) renvoie le même objet, et les [webhooks](/fr/docs/webhooks/object-and-examples#payment-webhook-v2) de paiement le portent aussi. Un paiement créé sans `external_invoice` n'a pas cette clé.
 
 ## Règles de montant {#amount-rules}
 
@@ -101,7 +101,7 @@ Un montant inférieur est accepté et la facture reste ouverte pour le reste, le
 
 **Vous encaissez le reste.** Yuno ne débite jamais le reste de lui-même. Pour l'encaisser, envoyez un autre paiement avec le même `external_invoice` pour le montant restant. Vous pouvez répéter l'opération autant de fois que nécessaire, jusqu'à ce que la facture soit payée. Chaque paiement réussi a son propre enregistrement de paiement dans Stripe, et la facture devient payée quand il ne reste plus rien.
 
-Si ce qui reste est inférieur au débit minimum de Stripe pour la devise (0,50 USD pour les dollars américains), Stripe marque la facture comme payée, diminue son montant dû et ajoute le reliquat au solde Stripe du client, à débiter avec la prochaine facture du client.
+Si ce qui reste est inférieur au montant minimal de débit de Stripe pour la devise (0,50 USD pour les dollars américains), Stripe marque la facture comme payée, diminue son montant dû et ajoute le reliquat au solde Stripe du client, à débiter avec la prochaine facture du client.
 
 ### Factures des abonnements que Stripe débite automatiquement {#invoices-of-subscriptions-that-stripe-charges-automatically}
 
@@ -115,7 +115,7 @@ Une facture de renouvellement que Stripe crée en brouillon ne peut pas être pa
 
 ## Ce que Yuno vérifie avant de débiter {#what-yuno-checks-before-it-charges}
 
-Avant de toucher une carte, Yuno vérifie la facture dans Stripe. Quand la vérification refuse le paiement, rien n'est débité et aucun paiement n'est créé. La réponse est un HTTP 400 avec ce corps :
+Avant tout débit de carte, Yuno vérifie la facture dans Stripe. Quand la vérification refuse le paiement, rien n'est débité et aucun paiement n'est créé. La réponse est un HTTP 400 avec ce corps :
 
 ```json
 {
@@ -149,29 +149,29 @@ Si Yuno ne peut pas vérifier la facture à ce moment-là, par exemple parce que
 
 * **Réessayer la même requête.** Une nouvelle tentative avec le même `X-Idempotency-Key` renvoie le même paiement et n'est pas débitée deux fois.
 * **Réessayer après un refus.** Un paiement refusé laisse la facture ouverte. Pour réessayer, créez un nouveau paiement pour la facture avec un nouveau `X-Idempotency-Key`.
-* **Ne payez pas une facture deux fois.** Dès que Stripe affiche la facture comme payée, un nouveau paiement pour elle est refusé avec `EXTERNAL_INVOICE_NOT_OPEN`. Yuno signale un paiement à Stripe peu après sa réussite, pas au moment de la réponse de l'API, donc un second paiement envoyé avant n'est pas refusé. Envoyez un seul paiement à la fois pour chaque facture, et attendez que Stripe l'affiche sur la facture avant d'en envoyer un autre. Si un client est débité deux fois, contactez votre Technical Account Manager.
+* **Ne payez pas une facture deux fois.** Dès que Stripe affiche la facture comme payée, un nouveau paiement pour elle est refusé avec `EXTERNAL_INVOICE_NOT_OPEN`. Yuno signale un paiement à Stripe peu après sa réussite, pas au moment de la réponse de l'API, donc un second paiement envoyé avant ce moment n'est pas refusé. Envoyez un seul paiement à la fois pour chaque facture, et attendez que Stripe l'affiche sur la facture avant d'en envoyer un autre. Si un client est débité deux fois, contactez votre Technical Account Manager.
 
 ## Remboursements {#refunds}
 
 Remboursez un paiement effectué avec `external_invoice` via l'API ou le dashboard Yuno, comme pour tout paiement. Yuno signale le remboursement à Stripe sur l'enregistrement du paiement. Ce qu'il fait d'autre dépend de la facture :
 
 * **La facture est payée.** Yuno signale le remboursement sur l'enregistrement du paiement et ajoute à la facture un **avoir** du montant remboursé, pour que votre comptabilité Stripe reste cohérente. Les remboursements partiels sont pris en charge, chacun avec son propre avoir, et les remboursements d'un paiement ne dépassent jamais le paiement.
-* **La facture est encore ouverte (payée en partie).** Yuno signale le remboursement sur l'enregistrement du paiement et n'ajoute **aucun avoir**. Dans Stripe, la facture continue de compter ce paiement comme payé, et tout avoir que vous y ajoutez réduit aussi ce que le client doit encore, donc la façon de régler le reste de la facture est votre décision dans Stripe.
+* **La facture est encore ouverte (payée en partie).** Yuno signale le remboursement sur l'enregistrement du paiement et n'ajoute **aucun avoir**. Dans Stripe, la facture continue de compter ce paiement comme payé, et tout avoir que vous y ajoutez réduit aussi ce que le client doit encore, c'est donc à vous de décider dans Stripe comment régler le reste de la facture.
 
 ## Payer une facture Stripe avec un lien de paiement {#pay-a-stripe-invoice-with-a-payment-link}
 
-[`POST /v1/payment-links`](/reference/payment-links/create-payment-link) accepte un objet `external_invoice` facultatif. `id` est obligatoire et doit faire de 3 à 255 caractères après suppression des espaces. `customer_id` est facultatif et doit faire de 3 à 255 caractères. La réponse du lien renvoie l'objet.
+[`POST /v1/payment-links`](/fr/reference/payment-links/create-payment-link) accepte un objet `external_invoice` facultatif. `id` est obligatoire et doit faire de 3 à 255 caractères après suppression des espaces. `customer_id` est facultatif et doit faire de 3 à 255 caractères. La réponse du lien renvoie l'objet.
 
 * `external_invoice` ne peut pas être combiné avec le bloc `subscription`, ni avec une liste `taxes` non vide. L'un ou l'autre renvoie `400`.
 * Votre compte doit être activé pour les factures externes (consultez la remarque en haut de la page). Yuno ne refuse pas un lien d'un compte non activé, mais il ne peut pas vérifier la facture quand le client paie ni signaler le paiement à Stripe.
 * Si vous envoyez un en-tête `X-Account-Code`, ce doit être le compte indiqué dans `account_id`. Sinon l'API renvoie `400 INVALID_REQUEST` : "Invalid Request. The account-code header does not match account_id. With external_invoice, send the same account in both or omit the header."
 * `external_invoice` ne peut pas être modifié après la création du lien. Une mise à jour qui le contient renvoie `400`.
 
-Quand le client paie le lien, Yuno vérifie d'abord la facture Stripe : elle doit être ouverte, le montant du lien doit être égal au montant restant sur la facture, dans la même devise, et quand vous avez envoyé `customer_id`, ce doit être le client de la facture. Si la vérification refuse le paiement, rien n'est débité, Yuno annule le lien et la tentative de paiement est refusée avec `400` et l'un de ces codes. Créez un nouveau lien une fois que la facture peut être payée. Créer un lien ne vérifie pas la facture, et si Yuno ne peut pas la vérifier quand le client paie (par exemple, Stripe ne répond pas à temps), le paiement se poursuit sans la vérification.
+Quand le client paie via le lien, Yuno vérifie d'abord la facture Stripe : elle doit être ouverte, le montant du lien doit être égal au montant restant sur la facture, dans la même devise, et quand vous avez envoyé `customer_id`, ce doit être le client de la facture. Si la vérification refuse le paiement, rien n'est débité, Yuno annule le lien et la tentative de paiement est refusée avec `400` et l'un de ces codes. Créez un nouveau lien une fois que la facture peut être payée. Créer un lien ne vérifie pas la facture, et si Yuno ne peut pas la vérifier quand le client paie (par exemple, Stripe ne répond pas à temps), le paiement se poursuit sans la vérification.
 
 | Statut et code | Quand |
 | --- | --- |
-| `400 EXTERNAL_INVOICE_AMOUNT_NOT_EQUAL` | Le montant du lien n'est pas le montant restant sur la facture, inférieur ou supérieur. |
+| `400 EXTERNAL_INVOICE_AMOUNT_NOT_EQUAL` | Le montant du lien n'est pas égal au montant restant sur la facture (il est inférieur ou supérieur). |
 | `400 EXTERNAL_INVOICE_NOT_OPEN` | La facture n'est pas ouverte, donc elle ne peut pas être payée. |
 | `400 EXTERNAL_INVOICE_CURRENCY_MISMATCH` | La devise du paiement n'est pas celle de la facture. |
 | `400 EXTERNAL_INVOICE_CUSTOMER_MISMATCH` | Le `customer_id` que vous avez envoyé n'est pas le client de la facture. |
@@ -182,7 +182,7 @@ Quand le paiement réussit, Yuno le signale à la facture dans Stripe et le ratt
 
 Pour une facture d'un abonnement dont Yuno gère les paiements, la carte utilisée devient le moyen de paiement par défaut de l'abonnement pour les prochains renouvellements quand vous avez créé le lien avec `vault_on_success: true` (cela exige `customer_payer.id` et `one_time_use: true`) et que le payeur est le client de l'abonnement. Sinon le paiement est quand même signalé et l'abonnement garde son moyen de paiement.
 
-Pour une facture qui appartient à un abonnement, Yuno suspend la prochaine nouvelle tentative automatique de Stripe sur la facture tant qu'un paiement sur le lien est en cours, pour que le client ne soit pas débité deux fois. La suspension prend fin quand le paiement réussit, est refusé ou échoue, ou que le lien expire ou est annulé, et dans tous les cas après 24 heures.
+Pour une facture qui appartient à un abonnement, Yuno suspend la prochaine nouvelle tentative automatique de Stripe sur la facture tant qu'un paiement sur le lien est en cours, pour que le client ne soit pas débité deux fois. La suspension prend fin quand le paiement réussit, est refusé ou échoue, ou que le lien expire ou est annulé, et au plus tard après 24 heures.
 
 ## Vos métadonnées de paiement sur l'enregistrement de paiement Stripe {#your-payment-metadata-on-the-stripe-payment-record}
 
@@ -196,7 +196,7 @@ Un renouvellement porte les `metadata` du paiement qui a démarré l'abonnement.
 
 `metadata` est une liste d'objets `{key, value}`. Un objet à la place d'une liste renvoie `400`. Les métadonnées sont envoyées lors du premier rapport d'un paiement et à chaque tentative suivante, donc l'enregistrement porte toujours l'ensemble complet.
 
-Créer un paiement accepte jusqu'à 120 entrées, avec des clés jusqu'à 48 caractères et des valeurs jusqu'à 512. Stripe en accepte moins, donc chaque enregistrement de paiement prend au plus 47 entrées de votre part :
+L'endpoint Créer un paiement accepte jusqu'à 120 entrées, avec des clés jusqu'à 48 caractères et des valeurs jusqu'à 512. Stripe en accepte moins, donc chaque enregistrement de paiement prend au plus 47 entrées de votre part :
 
 * des clés jusqu'à 40 caractères, et des valeurs jusqu'à 500 caractères, comptés en caractères (points de code Unicode) ;
 * une valeur de plus de 500 caractères est coupée à 500 caractères ;
@@ -213,4 +213,4 @@ Copier les métadonnées vers Stripe ne fait jamais échouer un paiement ni son 
 * **`external_invoice` avec `external_subscription` ou `subscription`.** Chacun de ces objets indique à Yuno où signaler le paiement : `external_invoice` à une facture Stripe précise, `external_subscription` à un abonnement Stripe Billing, et `subscription` à un abonnement Yuno. Un paiement ne peut être signalé qu'à un seul endroit, donc Yuno refuse la combinaison avec `400 INVALID_REQUEST`. Pour payer une facture d'un abonnement Stripe, envoyez uniquement `external_invoice` : Stripe lie déjà la facture à son abonnement.
 * **`external_invoice` sur `POST /v2/payments` (paiements multi-moyens).** Seul `POST /v1/payments` lit `external_invoice`. La route multi-moyens n'a pas ce champ et l'ignore sans erreur : le paiement est débité, mais il n'est pas lié à la facture et Stripe n'est pas mis à jour. Utilisez `POST /v1/payments`.
 * **Un devis de promotion Yuno sur un paiement avec `external_invoice`.** Les promotions ne s'appliquent pas au paiement d'une facture Stripe. Le montant de ce paiement est fixé par la facture dans Stripe, donc Yuno refuse le devis avec `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED` au lieu de débiter un montant remisé que la facture n'attend pas. Pour accorder une remise, appliquez-la à la facture dans Stripe avant d'encaisser le paiement.
-* **Les paiements seulement autorisés, ou partiellement capturés.** Yuno ne signale un paiement à la facture qu'une fois qu'il est capturé en totalité, car ce n'est qu'alors que son montant est définitif. Une autorisation peut encore être libérée ou capturée pour moins, donc la signaler pourrait marquer la facture comme payée avec de l'argent qui n'est jamais encaissé. Capturez le montant total.
+* **Les paiements seulement autorisés, ou partiellement capturés.** Yuno ne signale un paiement à la facture qu'une fois qu'il est capturé en totalité, car ce n'est qu'alors que son montant est définitif. Une autorisation peut encore être libérée ou capturée pour moins, donc la signaler pourrait marquer la facture comme payée avec de l'argent qui ne sera jamais encaissé. Capturez le montant total.

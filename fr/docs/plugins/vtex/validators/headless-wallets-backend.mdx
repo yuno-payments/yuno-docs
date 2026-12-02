@@ -90,7 +90,7 @@ code « semble correct » : citez la ligne qui le prouve.
 - Le nom est propre à chaque boutique. Le backend doit connaître le nom de l'affiliation Yuno de production de chaque boutique, tel qu'il apparaît
   dans l'administration VTEX sous Payments > Affiliations.
 - Envoyez le même nom dans les deux appels. Le paiement est lié à la session ouverte par le premier appel et au compte Yuno
-  de l'affiliation que résout le second appel ; deux noms associent donc une session d'un compte à
+  de l'affiliation que résout le second appel ; deux noms différents associent donc la session d'un compte à
   un autre compte.
 - FAIL si l'un des appels omet `affiliationName` ou envoie `''`, `null` ou `None`.
 - FAIL si le nom est codé en dur avec une seule valeur alors que le backend dessert des boutiques dont l'affiliation de production
@@ -98,7 +98,7 @@ code « semble correct » : citez la ligne qui le prouve.
 - FAIL si les deux appels peuvent envoyer des noms différents pour une même commande.
 - Indiquez la valeur envoyée dans chaque appel, l'endroit où le backend la lit, et si la boutique a plus d'une
   affiliation du prestataire Yuno. Si le code ne permet pas de le savoir, dites-le et demandez la liste des affiliations de la boutique.
-- Symptôme : le bouton du portefeuille échoue dans certaines boutiques et fonctionne dans d'autres, le preflight répond le 500 ci-dessus, et
+- Symptôme : le bouton du portefeuille échoue dans certaines boutiques et fonctionne dans d'autres, le preflight répond par le 500 ci-dessus, et
   les paiements par carte dans les mêmes boutiques fonctionnent. Le même 500 apparaît aussi lorsque la recherche d'affiliation de la boutique échoue
   côté VTEX, quel que soit le nom envoyé ; un 500 seul ne prouve donc pas qu'un nom est erroné.
 
@@ -126,7 +126,7 @@ par rapport au type envoyé par le backend. Une différence conduit le connecteu
 
 ### 5. Le montant, la devise et le pays sont identiques dans les deux appels et dans la commande {#5-amount-currency-and-country-are-the-same-in-both-calls-and-in-the-order}
 
-- Les `payment.amount.value`, `payment.amount.currency` et `payment.country` du paiement preflight doivent être les
+- Les `payment.amount.value`, `payment.amount.currency` et `payment.country` du paiement preflight doivent correspondre aux
   `amount`, `currency` et `country` du preflight de session. Le connecteur stocke avec la session une empreinte SHA-256 de
   `amount:currency:country` et la recalcule à partir du paiement preflight.
 - Une différence renvoie
@@ -163,8 +163,8 @@ FAIL si les portefeuilles sont proposés sans vérifier que le panier peut produ
 | Route | Réponse | Signification | Ce que fait le backend |
 | --- | --- | --- | --- |
 | Preflight de session | `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}` | Un champ est manquant, ou le montant est `0` | Corriger la requête ; ne pas réessayer |
-| Les deux | `404 {"error":"Yuno affiliation not found"}` | Le `affiliationName` n'existe pas dans cette boutique. Sur le paiement preflight, il peut aussi suivre un échec de recherche d'affiliation côté VTEX | Vérifier le nom par rapport aux affiliations de la boutique (contrôle 2) ; sur le paiement preflight, réessayer d'abord une fois |
-| Preflight de session | `500 {"error":"Failed to create preflight session"}` | La session n'a pas pu être créée | Réessayer une fois après un court délai ; un second 500 indique le nom de l'affiliation (contrôle 2) ou un échec de recherche d'affiliation côté VTEX ; le corps est le même dans les deux cas |
+| Les deux | `404 {"error":"Yuno affiliation not found"}` | L'`affiliationName` n'existe pas dans cette boutique. Sur le paiement preflight, il peut aussi faire suite à un échec de recherche d'affiliation côté VTEX | Vérifier le nom par rapport aux affiliations de la boutique (contrôle 2) ; sur le paiement preflight, réessayer d'abord une fois |
+| Preflight de session | `500 {"error":"Failed to create preflight session"}` | La session n'a pas pu être créée | Réessayer une fois après un court délai ; un second 500 met en cause le nom de l'affiliation (contrôle 2) ou un échec de recherche d'affiliation côté VTEX ; le corps est le même dans les deux cas |
 | Paiement preflight | `400 {"error":"Missing required fields: orderFormId, payment"}` | Un champ est manquant | Corriger la requête ; ne pas réessayer |
 | Paiement preflight | `404 {"error":"Preflight session not found for this orderFormId"}` | Aucun preflight de session pour ce formulaire de commande | Exécuter d'abord le preflight de session, avec le même `orderFormId` |
 | Paiement preflight | `409` différence d'empreinte (contrôle 5) | Le montant, la devise ou le pays a changé | Relancer le preflight et redémarrer le portefeuille avec la nouvelle session |
@@ -196,7 +196,7 @@ FAIL si les portefeuilles sont proposés sans vérifier que le panier peut produ
 | **Autre non-2xx** (p. ex. 500 `CHK0223`) | Paiement refusé ; le corps de l'erreur contient le message du connecteur, par exemple la session expirée ou non concordante du contrôle 5 | Signaler une erreur à l'application ; journaliser la réponse |
 | **2xx** | Non refusé : **approuvé ou encore en attente** ; VTEX répond de la même façon dans les deux cas | Lire la commande |
 
-Après un 2xx, `GET /api/checkout/pub/orders/order-group/{orderGroup}` et décidez à partir du `status` de chaque commande :
+Après un 2xx, appelez `GET /api/checkout/pub/orders/order-group/{orderGroup}` et décidez à partir du `status` de chaque commande :
 `payment-approved` (ou tout état ultérieur) signifie un succès, `payment-pending` signifie que le paiement est encore
 en cours de traitement.
 
@@ -219,17 +219,17 @@ Terminez par les échecs classés par impact, chacun avec le correctif en une li
 
 ## Diagnostics à collecter sur une commande en échec {#diagnostics-to-capture-from-a-failing-order}
 
-Lorsque les contrôles réussissent et que le portefeuille ne se termine toujours pas, collectez et envoyez :
+Lorsque les contrôles réussissent et que le paiement par portefeuille n'aboutit toujours pas, collectez et envoyez :
 
 1. L'hôte de la boutique et l'`orderFormId`.
-2. Le `affiliationName` envoyé dans chaque appel.
+2. L'`affiliationName` envoyé dans chaque appel.
 3. Pour chaque appel, l'horodatage UTC, le statut HTTP et le corps de la réponse. Omettez le jeton et les clés.
 4. Le `checkoutSession` de la réponse du preflight de session.
-5. Le `orderGroup` VTEX, le statut HTTP et le corps du `gatewayCallback`, et le statut de la commande lu ensuite.
+5. L'`orderGroup` VTEX, le statut HTTP et le corps du `gatewayCallback`, et le statut de la commande lu ensuite.
 6. La version du connecteur VTEX installée dans la boutique, depuis l'administration VTEX. Le connecteur ne définit aucun en-tête
    de version sur ces routes.
 
-Cela suffit pour aligner les appels de votre backend avec la trace serveur de la session côté Yuno.
+Cela suffit pour faire correspondre les appels de votre backend à la trace serveur de la session côté Yuno.
 
 ## Versions {#versions}
 

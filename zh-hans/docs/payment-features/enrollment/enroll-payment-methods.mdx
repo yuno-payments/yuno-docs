@@ -1,0 +1,136 @@
+---
+title: "注册支付方式"
+description: "将客户的支付方式存储在 Yuno 的 vault 中，以便在多个服务提供商之间进行定期扣款和重试"
+---
+
+注册功能让您能够将客户的支付方式安全地存储在 Yuno 的 vault 中，以供日后使用。当您注册支付方式时，Yuno 会生成一个 `vaulted_token`，它引用支付详情而不会暴露敏感信息。这样即可在保持 PCI 合规的同时，实现定期支付、订阅以及跨服务提供商的重试。
+
+<Note>
+**Vaulted Token**
+
+Vaulted Token 在支付方式完成注册并与客户信息一同存储后创建。您可以在后续支付中使用所创建的 Vaulted Token 来识别该支付方式。
+</Note>
+
+## 可注册的支付方式 {#available-payment-methods-for-enrollment}
+
+| 支付方式                   | 类型                   |
+| -------------------------- | ---------------------- |
+| **银行卡**                 | `CARD`                 |
+| **Nupay**                  | `NU_PAY_ENROLLMENT`    |
+| **PayPal**                 | `PAYPAL_ENROLLMENT`    |
+| **Daviplata**              | `DAVIPLATA_ENROLLMENT` |
+| **MercadoPago Wallet**     | `WALLET_CONNECT`       |
+| **dLocal Yape**            | `YAPE_ENROLLMENT`      |
+| **dLocal Smart PIX**       | `SMART_PIX`            |
+| **Astropay**               | `ASTROPAY_ENROLLABLE`  |
+| **Nequi**\*                | `NEQUI`                |
+| **Bancolombia Tokenbox**\* | `BANCOLOMBIA_TOKENBOX` |
+| **Adyen PIX Biométrico**   | `PIX_BIOMETRICO`       |
+| **DolarApp**               | `DOLARAPP`             |
+| **KCP KakaoPay**\*\*       | `KAKAO_PAY`            |
+| **KCP PAYCO**\*\*          | `KCP_PAYCO`            |
+
+(\*) 仅限 SDK。有关集成详情，请参阅 [SDK 文档](/docs/sdks/overview/quickstart)。
+(\*\*) 仅限 Web SDK。有关集成详情，请参阅 [Lite Web 注册文档](/docs/sdks/lite-web/enrollment)。
+
+## 要求 {#requirements}
+
+* 从 [Yuno Dashboard](https://dashboard.y.uno/developers) 获取您的 [API 凭证](/zh-hans/docs/using-yuno/settings/developers-credentials)：
+  * `public-api-key`
+  * `private-secret-key`
+  * `account_id`
+* 在您的 Yuno Dashboard 上 [设置连接](/zh-hans/docs/using-yuno/dashboard-overview/connections)。添加一个需要注册的支付方式。
+* 为该支付方式 [创建路由](/zh-hans/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing)，以定义其处理方式。
+* [配置 checkout builder](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder)，使已连接的支付方式可用。
+
+## 步骤概要 {#steps-summary}
+
+要将支付方式注册到客户账户：
+
+1. [创建客户](/reference/customers/create-customer)
+2. [创建客户会话](/reference/customer-sessions-enrollment/create-customer-session)（仅适用于 Checkout 工作流）
+3. （可选）检索可注册的支付方式：[Checkout 工作流](/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout)
+4. 注册支付方式：[Checkout 工作流](/reference/payment-methods-checkout/enroll-payment-method-checkout)/[Direct 工作流](/reference/payment-methods-direct-workflow/enroll-payment-method-api)
+5. 检索支付方式：[Direct 工作流](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)
+
+## 注册支付方式 {#enroll-a-payment-method}
+
+### 第 1 步：创建客户 {#step-1-create-a-customer}
+
+通过 [创建客户](/reference/customers/create-customer) endpoint 登记客户信息。同时提供 `merchant_customer_id`，即您的系统中用于标识该客户的唯一标识符。
+
+<Note>
+**客户补充信息**
+
+电话、账单地址和配送地址等可选信息并非注册支付方式所必需，但部分服务提供商会将其用于欺诈检查。如果您包含这些字段，某些子字段将变为必填。
+</Note>
+
+创建客户后，您将收到一个在 Yuno 中标识该客户的 `id`。如果您的客户已有 `id`，请跳过此步骤。
+
+### 第 2 步：创建客户会话 {#step-2-create-a-customer-session}
+
+<Warning>
+**工作流要求**
+
+注册工作流因支付方式类型而异：
+
+* **Checkout 工作流**：大多数支付方式都需要客户会话（银行卡、Nupay、PayPal、Daviplata、dLocal 支付方式、Astropay、Adyen PIX Biométrico）
+* **Direct 工作流**：仅适用于银行卡（符合 PCI 合规要求的商户）。使用第 1 步中生成的客户 `id` 直接进入第 3 步。
+* **SDK 工作流**：Nequi 和 Bancolombia Tokenbox 等支付方式需要通过 SDK 实现。WALLET\_CONNECT（MercadoPago）同时支持 SDK 和 Checkout 工作流。有关详情，请参阅 [SDK 文档](/docs/sdks/overview/quickstart)。
+* **SDK Seamless 工作流**：您可以在创建支付时设置 `vault_on_success: true`，从而在 seamless 支付流程中注册支付方式。如果支付成功，该支付方式将自动完成注册。对于钱包（Apple Pay / Google Pay），该支付工具会以隐藏记录的形式存入 vault：`vaulted_token` 会在支付响应中返回，但不会出现在客户的支付方式列表中，请参阅 [第 5 步](#step-5-retrieve-payment-methods) 中的说明。
+</Warning>
+
+使用 [创建客户会话](/reference/customer-sessions-enrollment/create-customer-session) endpoint 创建客户会话，以存储客户的支付偏好。将第 1 步中的 `id` 用作 `customer_id`。
+
+响应会返回一个 `customer_session`，您将使用它来注册支付方式。
+
+### 第 3 步：检索可注册的支付方式 {#step-3-retrieve-payment-methods-to-enroll}
+
+此 **可选步骤** 会列出客户可以注册的所有可用支付方式。如果您已经知道要注册哪种支付方式，请直接进入 [第 4 步](#step-4-enroll-a-payment-method)。
+
+要列出可用的支付方式，请使用 Retrieve Payment Methods To Enroll endpoint。对于 [Checkout 工作流](/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout)，请在请求中包含 `customer_session`。Direct 工作流目前不支持检索可注册的支付方式。
+
+响应会返回一个 `payment_methods` 数组，其中包含所有可注册的支付方式。在下一步中使用此响应中的 `type` 字段。
+
+<Note>
+**可用的支付方式**
+
+只有您已连接、配置路由并添加到 checkout 的支付方式才会出现在响应中。
+</Note>
+
+### 第 4 步：注册支付方式 {#step-4-enroll-a-payment-method}
+
+使用以下 endpoint 之一注册支付方式：
+
+* [**Checkout 工作流**](/reference/payment-methods-checkout/enroll-payment-method-checkout)：将支付方式的 `type` 传给 `payment_method_type` 参数。支持的类型包括：`CARD`、`NU_PAY_ENROLLMENT`、`PAYPAL_ENROLLMENT`、`DAVIPLATA_ENROLLMENT`、`WALLET_CONNECT`、`YAPE_ENROLLMENT`、`SMART_PIX`、`ASTROPAY_ENROLLABLE`、`PIX_BIOMETRICO`。
+* [**Direct 工作流**](/reference/payment-methods-direct-workflow/enroll-payment-method-api)：将支付方式的 `type` 传给 `type` 参数。（仅适用于符合 PCI 合规要求的商户所使用的 `CARD` 支付方式）
+* [**SDK 工作流**](/docs/sdks/overview/quickstart)：`NEQUI` 和 `BANCOLOMBIA_TOKENBOX` 等支付方式需要通过 SDK 实现。`WALLET_CONNECT`（MercadoPago）同时支持 SDK 和 Checkout 工作流。
+
+注册响应包含一个指向支付服务提供商页面的重定向 URL。第 5 步说明了在哪里找到它以及如何完成注册。
+
+### 第 5 步：检索支付方式 {#step-5-retrieve-payment-methods}
+
+客户必须在支付服务提供商页面上完成授权。根据您的工作流获取授权 URL：
+
+* **Checkout 工作流**：注册 URL 出现在第 4 步的注册响应中，位于 `provider.redirect.init_url`。
+* **Direct 工作流**：您将在第 4 步中收到最终状态（仅限银行卡）。
+
+将用户重定向以完成授权。注册完成后，继续执行下一步。
+
+要确认注册，请检索已注册的支付方式，并验证 `status` 是否为 `ENROLLED`。
+
+<Note>
+**通过钱包存入 vault 的支付工具不会被列出**
+
+通过钱包支付（设置了 `vault_on_success: true` 的 Apple Pay / Google Pay）存入 vault 的支付工具会以隐藏记录的形式存储：即使其 `vaulted_token` 有效且可用于扣款，它们也不会出现在已注册支付方式列表中。请从支付响应中保存该令牌，并在需要时通过 [按 ID 检索已注册的支付方式](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) 单独解析。请参阅 [存储凭证](/zh-hans/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay)。
+</Note>
+
+<Note>
+**Fingerprint**
+
+注册信用卡时，响应中会包含一个 `fingerprint` 字段，用于在您的整个组织内代表该客户的银行卡。如果客户多次注册同一张卡，会生成多个 `vaulted_token` 值，但 `fingerprint` 保持不变，便于您在自己这一侧进行去重。请参阅 [卡 Fingerprint](/zh-hans/docs/security-and-compliance/fingerprint)。
+
+fingerprint 在注册后可用，但对于某些服务提供商可能为 `null`。在将其用于去重之前，请务必检查它是否存在。
+
+当交易使用已注册的信用卡时，fingerprint 也会出现在支付响应中。
+</Note>

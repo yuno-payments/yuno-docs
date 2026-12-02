@@ -1,0 +1,38 @@
+---
+title: "Mettre à jour un bénéficiaire"
+openapi: "/openapi/fr/recipients-for-marketplace/update-recipient-1.json PATCH /recipients/{recipient_id}"
+description: "Mettez à jour les détails d'un bénéficiaire de marketplace existant, identifié par son recipient_id."
+---
+
+Met à jour un bénéficiaire existant. Seuls les champs indiqués sont mis à jour.
+
+## Mises à jour du compte bancaire {#bank-account-updates}
+
+Pour les onboardings Zoop et Pagar.me ayant un ID de bénéficiaire chez le prestataire, une mise à jour explicite de `withdrawal_methods.bank` attend le résultat du prestataire. Les autres champs du bénéficiaire conservent leur comportement de mise à jour actuel.
+
+Sans `onboarding_id`, Yuno combine les champs bancaires que vous envoyez avec le compte bancaire enregistré du bénéficiaire pour former un seul compte destiné aux onboardings éligibles. Il ne combine pas votre requête avec le compte bancaire, différent, de chaque prestataire. Envoyez un compte complet si le compte enregistré ne fournit pas les champs manquants. Les types de compte acceptés sont `CHECKINGS` et `SAVINGS`.
+
+Avec `onboarding_id`, la mise à jour bancaire cible uniquement cet onboarding et laisse inchangés le compte par défaut du bénéficiaire et les autres onboardings. Les champs omis proviennent du compte enregistré de l'onboarding, ou du compte par défaut du bénéficiaire si l'onboarding n'a pas d'enregistrement bancaire. Si l'onboarding n'affiche aucun compte bancaire, envoyez un compte complet.
+
+Par exemple, un magasin change son compte de versement de A à B. Zoop confirme B, mais Pagar.me ne confirme pas le changement. Yuno conserve B pour Zoop, préserve le compte enregistré précédemment chez Pagar.me et met à jour le compte par défaut du bénéficiaire avec B. La requête renvoie une erreur décrivant les résultats. **Une erreur ne signifie pas que tous les prestataires sont restés inchangés.** Les changements réussis chez les prestataires ne sont pas annulés.
+
+Le compte par défaut du bénéficiaire est mis à jour dès qu'au moins un prestataire confirme la mise à jour. Si tous les prestataires sollicités refusent ou ont un résultat inconnu, l'ancien compte par défaut est conservé. Lorsqu'il n'existe aucune cible éligible liée à un prestataire, le compte peut être enregistré localement. La lecture d'un compte enregistré depuis Yuno n'est pas une confirmation indépendante d'un résultat inconnu chez un prestataire.
+
+Les mises à jour bancaires ne s'appliquent pas aux onboardings en `ERROR`, `BLOCKED`, `CANCELLED`, `INACTIVE`, `TRANSFERRED` ou `TERMINATED`. Cibler l'un d'eux (avec `onboarding_id`, [Mettre à jour un onboarding](/fr/reference/recipients-for-marketplace/update-onboarding) ou [Poursuivre un onboarding](/fr/reference/recipients-for-marketplace/continue-onboarding)) renvoie `400 INVALID_STATE` ; une mise à jour au niveau du bénéficiaire sans `onboarding_id` les ignore et conserve leur compte précédent.
+
+## Erreurs bancaires et nouvelles tentatives {#bank-errors-and-retries}
+
+| Réponse | Signification | Action |
+| --- | --- | --- |
+| `400 INVALID_PARAMETERS` | Le compte est incomplet ou non valide, ou un prestataire l'a explicitement refusé. Une requête multi-prestataires a pu tout de même être appliquée chez un autre prestataire. | Lisez tous les messages de résultat et corrigez les champs indiqués. |
+| `400 INVALID_STATE` | L'onboarding ciblé a un statut qui n'accepte pas les mises à jour bancaires. Aucune requête n'est envoyée au prestataire. | Ne réessayez pas la mise à jour bancaire sur cet onboarding. |
+| `400 REQUEST_CANNOT_BE_PROCESSED` | Soit l'admission de la mise à jour bancaire n'était pas disponible et aucune requête n'a été envoyée au prestataire, soit au moins un prestataire a confirmé le compte bancaire (indiqué comme `APPLIED` dans les messages) et une mise à jour ultérieure non bancaire a échoué. | Si un prestataire est indiqué comme `APPLIED`, ne renvoyez pas le compte bancaire ; soumettez à nouveau uniquement les autres modifications non bancaires. Sinon, réessayez la même requête prévue. |
+| `400 OPERATION_NOT_SUPPORTED_BY_PROVIDER` | Sans `onboarding_id`, le bénéficiaire a aussi un onboarding dont le prestataire ne prend pas en charge les mises à jour bancaires. Les prestataires pris en charge indiqués comme `APPLIED` ont été mis à jour. | Lisez les messages de résultat. Pour modifier uniquement un prestataire pris en charge, envoyez `onboarding_id`. |
+| `409 PROVIDER_TIMEOUT_AMBIGUOUS` | Au moins un résultat n'est pas confirmé. Cela peut inclure des refus de prestataires que le connecteur ne peut pas distinguer d'une écriture incertaine. | Lisez d'abord les messages de résultat. S'ils indiquent que le prestataire a créé le compte mais ne l'a pas défini comme compte de règlement, ou que le compte de règlement a changé, corrigez-le chez le prestataire au lieu de renvoyer la requête. Sinon, inspectez le compte chez le prestataire avant de soumettre un autre compte bancaire, et renvoyez le même compte prévu après le délai d'attente d'environ trois minutes. |
+| `409 ONBOARDING_OPERATION_IN_PROGRESS` | Une autre opération détient le compte, ou une ou plusieurs cibles n'ont pas pu être sollicitées. | Suivez les indications de la réponse et réessayez la même requête prévue. |
+
+Le délai d'attente réduit les opérations qui se chevauchent ; il ne garantit pas qu'une écriture tardive chez un prestataire soit terminée. Ne réessayez pas automatiquement avec un compte différent. Les messages de diagnostic peuvent identifier des noms de champs sûrs tout en omettant les détails sensibles du prestataire.
+
+Dans une requête contenant à la fois des champs bancaires et d'autres champs du bénéficiaire, Yuno traite d'abord le compte bancaire. Lorsque des mises à jour chez les prestataires sont tentées, les autres champs ne sont traités qu'après qu'au moins un prestataire a confirmé le compte bancaire. Yuno peut tout de même renvoyer une erreur pour les prestataires restants. Les changements bancaires confirmés ne sont pas annulés si une mise à jour non bancaire ultérieure échoue.
+
+Les résultats bancaires ne modifient pas en eux-mêmes le statut du cycle de vie de l'onboarding. Les prestataires peuvent envoyer indépendamment des événements d'onboarding après un changement bancaire, de sorte qu'un webhook d'onboarding peut tout de même arriver.

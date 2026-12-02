@@ -1,0 +1,133 @@
+---
+title: "Récupérer un routage"
+description: "Renvoie la configuration active actuelle d'un routage, identifié par son routing_id."
+openapi: "/openapi/fr/organizations/routing/retrieve-routing.json GET /routing/{routing_id}"
+---
+
+Renvoie la configuration active actuelle du routage, dans la même forme que celle acceptée par [Create a Routing](/fr/reference/organizations/routing/create-routing) et [Update a Routing](/fr/reference/organizations/routing/update-routing), ce qui vous permet de renvoyer le résultat dans un `PATCH`. Par rapport au corps d'une requête, la réponse contient aussi :
+
+- `retry` sur chaque sortie (`false` quand il n'est pas défini).
+- `group_id`, `group_name` et `decline_types` sur les sorties `DECLINE_GROUP` et `MAC_CODE_GROUP` ; `group_id` et `group_name` sur les sorties `SUCCEEDED_GROUP`.
+- `action` et `action_delay` sur les étapes d'action, et `output: []` sur celles-ci.
+- `provider_type` et `timeout` sur chaque étape de prestataire, `network_token_enable` et `network_token_on` sur les étapes de paiement, `three_d_secure_exemptions` sur les étapes 3DS, `fraud` sur les étapes de fraude et `smart_routing` sur les étapes de routage intelligent.
+- Les champs de calendrier et de limite des conditions `TIME_PERIOD` et `VOLUME_PAYMENTS_LIMIT`.
+- `start_split` quand l'entrée est répartie et `output[].next_split` quand un repli est réparti ; les deux sont omis dans les autres cas.
+- Les champs sans valeur reviennent sous la forme `null` (`next`, `decline_types`, `key`, `currency`) ; les exemples ci-dessous les omettent par souci de concision.
+
+Les parties d'un routage que l'API ne peut pas exprimer sont omises de la réponse et conservées telles quelles lors d'une mise à jour. Voir [Ce que l'API n'affiche pas](/fr/reference/organizations/routing/routing-resource-shape#what-the-api-does-not-show).
+
+### Paramètres de chemin {#path-parameters}
+
+<ParamField path="routing_id" type="string" required>
+  L'ID renvoyé par [Create a Routing](/fr/reference/organizations/routing/create-routing). Doit appartenir au compte auquel votre clé d'API est rattachée.
+</ParamField>
+
+### Réponse {#response}
+
+<ResponseField name="id" type="string">
+  Identifiant unique du routage.
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  Identifiant unique du compte.
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  Le moyen de paiement auquel ce routage s'applique (par ex. `CARD`).
+</ResponseField>
+<ResponseField name="name" type="string">
+  Libellé du routage.
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  La logique de routage par défaut. Voir [Routing Resource Shape](/fr/reference/organizations/routing/routing-resource-shape) pour tous les champs de `steps[]` et `output[]`.
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  Logique conditionnelle facultative.
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  Horodatage ISO 8601.
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  Horodatage ISO 8601.
+</ResponseField>
+<ResponseField name="warnings" type="string[]">
+  Liste facultative d'avertissements d'orchestration non bloquants (par ex. `MONITOR_REDISTRIBUTION_DEFERRED`).
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X GET 'https://api.y.uno/v1/routing/8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>'
+```
+
+```json 200 OK
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing — Stripe primary, Adyen fallback",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "APPROVED",       "next": 3, "retry": false },
+          { "status": "DECLINE_GROUP",  "group_id": 1044, "group_name": "Soft declines",
+            "decline_types": ["DECLINED_BY_BANK", "RESTRICTED_BY_BANK"], "next": 2, "retry": true },
+          { "status": "MAC_CODE_GROUP", "group_id": 4542, "group_name": "Do not retry",
+            "decline_types": ["NO_RETRY_POLICY", "NO_RETRY_SECURITY"], "retry": false },
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      {
+        "index": 2,
+        "provider_id": "ADYEN",
+        "connection_id": "b2c4d5e6-1a2b-3c4d-5e6f-7a8b9c0d1e2f",
+        "output": [
+          { "status": "APPROVED",        "next": 3, "retry": false },
+          { "status": "SUCCEEDED_GROUP", "group_id": 430, "group_name": "Pending review", "next": 4, "retry": false }
+        ]
+      },
+      { "index": 3, "action": "CAPTURE", "action_delay": "PT5M", "output": [] },
+      { "index": 4, "action": "HOLD_FOR_REVIEW", "output": [] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "Business hours via Adyen",
+      "conditions": [
+        { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+          "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+          "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-...", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-12T14:30:00Z"
+}
+```
+
+```json 404 Not Found
+{
+  "code": "ROUTING_NOT_FOUND",
+  "messages": ["Routing '...' was not found"]
+}
+```
+</CodeGroup>
+
+### Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `404` | `ROUTING_NOT_FOUND` | `routing_id` inconnu, ou l'ID appartient à un autre compte. |
+| `401` | `NOT_AUTHENTICATED` | En-tête `public-api-key` ou `private-secret-key` manquant. |
+| `401` | `INVALID_CREDENTIALS` | Mauvaise paire de clés, ou une **Customized API key** du Dashboard a été utilisée. Utilisez plutôt une clé de compte ou une clé d'organisation. |
+
+</div>

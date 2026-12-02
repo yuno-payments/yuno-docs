@@ -1,0 +1,38 @@
+---
+title: "Créer une promotion"
+openapi: "/openapi/fr/promotions/create-promotion.json POST /promotions"
+description: "Crée une promotion par code : un code que vous envoyez ou que Yuno construit à partir de votre préfixe, une remise, une fenêtre de dates, les conditions qu'un paiement doit remplir et, en option, le nombre maximal d'utilisations."
+noindex: true
+---
+
+<Warning>
+**Promotions est activé par organisation**
+
+Cet endpoint fonctionne uniquement après que Yuno a activé Promotions pour votre organisation. Jusque-là, il répond `404 PROMOTION_NOT_FOUND`. Demandez à votre Technical Account Manager ou à votre Key Account Manager. Consultez [Promotions](/fr/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+<Note>
+**Les promotions ne peuvent pas être modifiées**
+
+Il n'existe ni endpoint de mise à jour ni endpoint de suppression. Pour changer une remise, une date, une condition ou le code, [désactivez la promotion](/reference/promotions/disable-promotion) et créez-en une nouvelle.
+</Note>
+
+Cet endpoint crée des promotions par code. Un client en utilise une lorsque votre serveur envoie son code dans [Create Payment](/fr/reference/payments/create-payment). Consultez [Promotion codes](/fr/docs/payment-features/promotion-codes) pour le flux complet.
+
+## Ce dont la requête a besoin {#what-the-request-needs}
+
+* **Le compte provient de l'en-tête `X-Account-Code`.** La promotion appartient à ce compte. Un corps qui contient `account_id` est refusé avec `400 INVALID_PARAMETERS`, tout comme un corps qui répète `redemption` ou l'un de ses membres (les noms sont comparés sans tenir compte de la casse).
+* **`X-Idempotency-Key` est obligatoire.** Il s'agit d'un texte quelconque de 1 à 64 caractères. La même clé sur le même compte renvoie la première promotion avec `201`, et Yuno ne compare pas le corps. Une requête sans clé valide est refusée avec `400` avant la lecture du corps.
+* **`redemption.mode` vaut `CODE`** et vous envoyez exactement un seul entre `redemption.code` et `redemption.prefix`. Si vous n'envoyez ni l'un ni l'autre, la réponse est `400 INVALID_REQUEST` avec `redemption: CODE_OR_PREFIX_REQUIRED` ; si vous envoyez les deux, la réponse est `redemption: CODE_AND_PREFIX_EXCLUSIVE`. Chaque réponse ajoute le message `Send exactly one of redemption.code or redemption.prefix.`. Un `null`, un texte vide et un texte composé uniquement d'espaces comptent comme non envoyés. Un `redemption.code` non valide, envoyé avec un préfixe, compte comme les deux.
+* **Un code que vous envoyez compte de 3 à 32 caractères :** lettres, chiffres, `_` et `-`, quelle que soit la casse. Yuno supprime les espaces autour du code et le stocke en majuscules. Un code avec un caractère en dehors de cet ensemble répond `redemption.code: CODE_CHARACTERS`, et un code de longueur incorrecte répond `redemption.code: CODE_LENGTH`.
+* **Un préfixe construit le code.** Le préfixe compte de 1 à 8 lettres ou chiffres (`A-Z`, `a-z`, `0-9`). Yuno le convertit en majuscules et construit le code à partir du préfixe et d'un suffixe aléatoire de 5 caractères pris parmi `A-Z` et `2-9`, sans `0`, `O`, `1`, `I` et `L`. Par exemple, le préfixe `SUMMER` peut donner `SUMMERK7P2X`. Le `201` indique le code dans `redemption.code`. Un caractère en dehors de `A-Z`, `a-z` et `0-9` répond `redemption.prefix: FORMAT`, et plus de 8 caractères répond `redemption.prefix: LENGTH`. Yuno ne construit jamais un code déjà détenu par une autre promotion de votre compte, quel que soit son statut. Une création avec préfixe ne répond jamais `409 CODE_ALREADY_EXISTS`. La même `X-Idempotency-Key` renvoie la même promotion avec le même code. Si Yuno ne peut pas construire de code, la création échoue avec `500 INTERNAL_ERROR` et Yuno ne stocke rien : renvoyez la requête.
+* **Un code est unique par compte.** Une autre promotion du compte qui n'est pas désactivée, avec un calendrier qui chevauche celui de la nouvelle, ne peut pas détenir le même code, et aucun code de lot du compte ne peut le détenir non plus : la requête répond `409 CODE_ALREADY_EXISTS`. Un code est de nouveau libre lorsque la promotion précédente est désactivée, ou lorsque son calendrier se termine au moment du début de la nouvelle, ou avant.
+* **Les conditions sont `countries` et `amounts`.** Un code s'applique à l'ensemble du paiement, quel que soit le moyen de paiement. Une condition `bins`, `payment_methods` ou `card_types` répond `400 INVALID_REQUEST` avec `conditions.bins: FORBIDDEN`, `conditions.payment_methods: FORBIDDEN` ou `conditions.card_types: FORBIDDEN`.
+* **`limits.total` est facultatif.** Il s'agit du nombre maximal d'utilisations que le code accepte, un nombre entier de 1 à 2147483647. Une promotion sans `limits` n'a aucun plafond, et sa réponse indique `limits: null`. Yuno compte une utilisation lorsqu'un paiement prend le code. Consultez [Uses and limits](/fr/docs/payment-features/promotion-codes#uses-and-limits).
+* **Le corps fait au plus 256 KiB.** Un corps plus volumineux répond `413 REQUEST_ENTITY_TOO_LARGE`.
+
+## Ce que contient la réponse {#what-the-answer-holds}
+
+`201` renvoie la promotion, telle que la décrit [The Promotion Object](/reference/promotions/the-promotion-object), avec `status` calculé à partir de `schedule` et `limits.used` à `0`. Chaque membre est présent, avec `null` pour une valeur absente. `redemption.code` contient le code, que vous l'ayez envoyé ou que Yuno l'ait construit à partir de votre préfixe.
+
+Il existe deux types de `400`. `INVALID_PARAMETERS` provient des vérifications que Yuno effectue avant de lire la promotion : les en-têtes, `account_id`, `redemption.mode`. `INVALID_REQUEST` provient des règles de la promotion elle-même, avec un message `path: RULE` pour chaque chemin en échec, dans l'ordre des vérifications. [Promotion Error Codes](/fr/reference/promotions/promotion-error-codes) les répertorie.

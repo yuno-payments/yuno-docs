@@ -1,0 +1,236 @@
+---
+title: Paiements Web
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Intégrez les flux de paiement full-checkout sur le web, de l'initialisation du SDK à la gestion des nouvelles tentatives de paiement"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Le Web SDK facilite l'intégration des flux de paiement dans vos expériences web et navigateur.
+
+## Ressources supplémentaires {#additional-resources}
+
+* Yuno propose une [bibliothèque TypeScript](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) qui complète le SDK.
+* Consultez [Choisir l'intégration qui vous convient](/fr/docs/sdks/overview/choose-integration) si vous ne savez pas quel flux suivre.
+* Consultez l'[application de démonstration](https://github.com/yuno-payments/yuno-sdk-web) pour une implémentation complète (à cloner depuis le dépôt).
+
+## Prérequis {#requirements}
+
+* Un [client](/fr/reference/customers/create-customer) créé dans Yuno et une [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) : référencez chaque API lors de la configuration de votre backend.
+* Clé d'API publique (à obtenir dans le [Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials**)
+
+La première étape consiste à inclure la bibliothèque dans votre projet. Le guide d'intégration propose trois méthodes flexibles :
+
+1. **Inclusion directe du script HTML** : ajoutez la balise script à votre page.
+2. **Injection dynamique de JavaScript** : chargez le SDK à l'exécution.
+3. **Installation du module NPM** : installez via npm (recommandé).
+
+**Option 1 : NPM (recommandé)**
+
+```bash
+npm install @yuno-payments/sdk-web
+```
+
+Avec le paquet NPM, `loadScript` injecte le script du SDK et se résout avec l'objet `Yuno`. Passez `sri: true` pour que le navigateur vérifie le script par rapport à son hachage publié. L'initialisation est une étape distincte : appelez `Yuno.initialize` avec votre clé d'API publique pour obtenir l'instance que vous utilisez dans le reste de l'intégration.
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript({ sri: true });
+const yuno = await Yuno.initialize('YOUR_PUBLIC_KEY');
+```
+
+<Tip>
+`loadScript()` ne commence à télécharger le SDK que lorsque votre application l'appelle. Ajoutez un preload pour `main.js` et des preconnects vers les hôtes de Yuno dans le `<head>` de votre HTML afin que le téléchargement démarre pendant le chargement de la page. Consultez [Précharger le script du SDK](/fr/docs/sdks/resources/references/web#preload-the-sdk-script).
+</Tip>
+
+**Option 2 : balise script HTML**
+
+```html
+<script 
+  src="https://sdk-web.y.uno/v1.10/main.js"
+  async
+  defer
+></script>
+```
+
+<Note>
+`v1.10` est un chemin global : il reçoit tous les correctifs publiés sur cette ligne, vous obtenez donc les corrections sans modifier votre intégration.
+
+N'ajoutez pas d'attribut `integrity` à cette URL. Comme le fichier est republié à chaque correctif, tout hachage que vous y épinglez cesse de correspondre et le navigateur bloque le script. Subresource Integrity exige plutôt l'URL immuable de la version complète : consultez [Subresource Integrity](/fr/docs/sdks/resources/references/web#subresource-integrity-sri).
+</Note>
+
+**Option 3 : JavaScript dynamique**
+
+```javascript
+const script = document.createElement('script');
+script.src = 'https://sdk-web.y.uno/v1.10/main.js';
+script.async = true;
+script.defer = true;
+document.head.appendChild(script);
+```
+
+Une fois l'étape 1 terminée, passez à l'intégration full-checkout.
+
+## Paramètres {#parameters}
+
+Voici les paramètres couverts dans ce guide. Pour la liste complète des paramètres et des callbacks, consultez la [référence commune du Web SDK](/fr/docs/sdks/resources/references/web).
+
+| Paramètre                         | Description                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`                 | ID de la session de paiement provenant de votre backend (API Create checkout session). Obligatoire pour tous les flux. |
+| `elementSelector`                 | Sélecteur CSS de l'élément où le SDK se monte (par exemple `#root`).                                          |
+| `countryCode`                     | Code pays ISO où le paiement s'exécute (par exemple `FR`, `US`).                                              |
+| `language`                        | Code de langue de l'interface (par exemple `fr-FR`, `ar`). Facultatif ; par défaut, la langue du navigateur lorsqu'elle est disponible. |
+| `showLoading`                     | Affiche l'indicateur de chargement du SDK. Facultatif.                                                        |
+| `showPaymentStatus`               | Affiche l'écran de résultat du paiement. Facultatif.                                                          |
+| `createPayment(oneTimeToken, tokenWithInformation)` | Callback : envoyez le jeton à usage unique à votre backend pour créer le paiement (accepte `tokenWithInformation` conforme au [schéma de réponse du jeton SDK checkout](/fr/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)) ; appelez ensuite `await yuno.continuePayment()`. |
+| `paymentResult(status, subStatus)` | Callback : le paiement est terminé. Reçoit le [statut du paiement](/fr/reference/payments/status-and-response-codes/payment) (par exemple `SUCCEEDED`, `DECLINED`, `PENDING`) et un `subStatus` facultatif qui le précise. Consultez [Étapes annulées par l'acheteur](/fr/docs/sdks/resources/references/web#shopper-cancelled-steps). |
+| `error(message, data)`        | Callback : erreur pendant le flux.                                                                                |
+| `onLoading`                       | Callback : mises à jour de l'état de chargement.                                                              |
+| `onChange`                        | Indique si le formulaire de paiement est complet. Reçoit `{ form: { isValid } }`. À utiliser avec `showPayButton: false` pour contrôler votre propre bouton de paiement. Disponible depuis la v1.10.11. |
+| `card`                            | Options du formulaire de carte (par exemple `onChange`, `isCreditCardProcessingOnly`). Facultatif.            |
+
+## full-checkout {#full-checkout}
+
+Implémentez l'intégration Full de Yuno : une interface de checkout préconçue avec un contrôle total sur l'image de marque, les formulaires et le flux. Utilisez-la lorsque vous voulez que Yuno affiche l'expérience de checkout pendant que vous gérez la création du client et de la session de paiement sur votre backend.
+
+### Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+Suivez les étapes de [Inclure la bibliothèque dans votre projet](#include-the-library-in-your-project) ci-dessus.
+
+### Étape 2 : initialiser le SDK {#step-2-initialize-the-sdk}
+
+Après avoir inclus la bibliothèque ([étape 1](#step-1-include-the-library-in-your-project)), initialisez le SDK. Consultez le [guide de démarrage rapide](/fr/docs/sdks/overview/quickstart#web-sdk-integration) pour l'initialisation.
+
+### Étape 3 : démarrer le processus de checkout {#step-3-start-the-checkout-process}
+
+Utilisez la fonction `await yuno.startCheckout()` pour démarrer le processus de checkout avec les paramètres nécessaires.
+
+Consultez [Paramètres](#parameters) pour toutes les options. Pour le style, les thèmes et les configurations supplémentaires, consultez [Personnalisations du SDK](/fr/docs/sdks/resources/references/web).
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+  elementSelector: "#root",
+  countryCode: "FR",
+  language: "fr-FR",
+  showLoading: true,
+  issuersFormEnable: true,
+  showPaymentStatus: true,
+  card: {
+    isCreditCardProcessingOnly: true,
+    onChange: ({ error, data }) => {
+      if (error) {
+        console.log('Card form error:', error);
+      } else {
+        console.log('Card form data:', data);
+      }
+    },
+  },
+  onLoading: (args) => {
+    console.log(args);
+  },
+  onPaymentMethodSelected: () => {
+    console.log("Payment method selected");
+  },
+  paymentResult: (status) => {
+    console.log("Payment result:", status);
+  },
+  error: (message, data) => {
+    console.error("Payment error:", message, data);
+  },
+  async createPayment(oneTimeToken) {
+    await createPayment({ oneTimeToken, checkoutSession });
+    await yuno.continuePayment({ showPaymentStatus: true });
+  },
+});
+```
+
+Par défaut, le Yuno SDK s'affiche sous forme de modale. Vous pouvez indiquer l'élément dans lequel le SDK s'affiche. Consultez [Mode de rendu](/fr/docs/sdks/resources/references/web#render-mode) pour plus de détails.
+
+Pour tous les APM (Google Pay, Apple Pay, PayPal), `onPaymentMethodSelected` se déclenche lorsque le client choisit le moyen de paiement (avant le début du flux de paiement). Définissez `onPaymentMethodSelected` dans `await yuno.startCheckout()` avant `await yuno.mountCheckout()`. Pour PayPal, la feuille de paiement s'ouvre immédiatement après la sélection, sans clic de confirmation supplémentaire.
+
+### Étape 4 : monter le SDK {#step-4-mount-the-sdk}
+
+Affichez les moyens de paiement :
+
+```javascript
+await yuno.mountCheckout();
+```
+
+### Étape 5 : lancer le processus de paiement {#step-5-initiate-the-payment-process}
+
+Appelez `await yuno.startPayment()` pour lancer le flux de paiement une fois que l'utilisateur a sélectionné un moyen de paiement :
+
+```javascript
+const PayButton = document.querySelector("#button-pay");
+
+PayButton.addEventListener("click", async () => {
+  await yuno.startPayment();
+});
+```
+
+### Étape 6 : obtenir le jeton à usage unique (OTT) {#step-6-get-the-ott-one-time-token}
+
+Une fois que le client a rempli les données demandées dans les formulaires de paiement de Yuno, le SDK fournit le jeton à usage unique. La fonction de configuration `createPayment(oneTimeToken)` est alors déclenchée avec le jeton à usage unique.
+
+```javascript
+createPayment(oneTimeToken);
+```
+
+Vous pouvez aussi utiliser `tokenWithInformation` (ou l'inspecter comme second argument) pour recevoir des informations supplémentaires fournies par le client dans le checkout (conformes au [schéma du jeton SDK checkout](/fr/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)), telles que les paiements échelonnés, le type et le numéro de document, ou, pour les virements ACH, `tokenWithInformation.bank_transfer?.bank_name` (Web SDK 1.11.24 / 1.10.26 ; les numéros de compte et de routage ne sont jamais renvoyés) :
+
+```javascript
+async function createPayment(oneTimeToken, tokenWithInformation) {
+  // Read ACH bank name if needed:
+  const bankName = tokenWithInformation.bank_transfer?.bank_name;
+  
+  await createPayment({ oneTimeToken, checkoutSession });
+  await yuno.continuePayment({ showPaymentStatus: true });
+}
+```
+
+Lorsqu'une [promotion](/fr/docs/payment-features/promotions) s'applique à la carte, `tokenWithInformation.quote` contient sa ligne de remise, `{ "type": "YUNO_PROMOTION", "quote_id": "…" }`. Envoyez-la avec le jeton à votre backend et ajoutez-la au paiement à l'étape 7. Consultez [Promotions](/fr/docs/sdks/resources/references/web#promotions).
+
+Utilisez le loader par défaut de Yuno ou implémentez le vôtre avec la configuration requise.
+
+### Étape 7 : créer le paiement {#step-7-create-the-payment}
+
+Créez un paiement avec l'[endpoint Create Payment](/fr/reference/payments/create-payment). Le backend du commerçant doit appeler cet endpoint pour créer le paiement dans Yuno avec le jeton à usage unique et la session de paiement. Si `tokenWithInformation.quote` était présent, envoyez le `amount` d'origine et ajoutez cette ligne telle quelle : `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`, sinon le paiement est débité en totalité.
+
+Après l'étape 6, le flux de paiement de base est implémenté. Testez avec la session de paiement et le jeton à usage unique. Pour les fonctionnalités supplémentaires, consultez [Fonctionnalités complémentaires](#complementary-features).
+
+**Obligatoire** : après avoir créé un paiement, intégrez la méthode `continuePayment`. Lorsque la réponse de l'API définit `sdk_action_required` à `true`, appelez `await yuno.continuePayment()` pour présenter les écrans nécessaires.
+
+Les paiements par carte qui reviennent `DECLINED` ou `ERROR` exigent aussi d'appeler `continuePayment` pour lancer la nouvelle tentative de paiement (le formulaire de carte reste ouvert avec le refus affiché) ; si aucun de ces cas ne s'applique, appelez `unmountSdk` pour nettoyer. Consultez [Nouvelle tentative de paiement](/fr/docs/sdks/resources/references/web#payment-retry) pour plus de détails.
+
+### Valeur de retour de `continuePayment` ou null {#continuepayment-return-value-or-null}
+
+Pour les moyens de paiement qui exigent une action côté commerçant (par exemple lorsque le prestataire de paiement exige une URL de redirection dans une webview), la méthode `await yuno.continuePayment()` renvoie soit un objet avec la structure suivante, soit null :
+
+```typescript
+{
+  action: 'REDIRECT_URL'
+  type: string
+  redirect: {
+    init_url: string
+    success_url: string
+    error_url: string
+  }
+} | null
+```
+
+Lorsque la méthode renvoie un objet, vous pouvez gérer les flux de paiement de votre application qui exigent une gestion personnalisée de la redirection. Lorsqu'elle renvoie null, aucune action supplémentaire côté commerçant n'est nécessaire.
+
+### Fonctionnalités complémentaires {#complementary-features}
+
+Pour le style, les thèmes, les options de formulaire et les configurations supplémentaires, consultez [Personnalisations du SDK](/fr/docs/sdks/resources/references/web). [Changelog](/fr/changelog/web#v1-3-0).
+
+## Référence commune {#common-reference}
+
+Pour le détail complet des paramètres et des personnalisations, consultez la [référence commune du Web SDK](/fr/docs/sdks/resources/references/web).

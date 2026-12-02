@@ -1,0 +1,337 @@
+---
+title: "3D Secure"
+description: "在您的卡路由中将 3D Secure 2 作为一个步骤运行一次，并在任何服务提供商处使用同一认证结果。包括流程、结果、配置和集成选项。"
+---
+
+import { AuthOnceFlow } from '/snippets/three-d-secure/AuthOnceFlow.jsx';
+
+Yuno 3DS 在您的卡路由中将 3D Secure 2 认证作为独立步骤运行，在支付到达支付服务提供商之前完成。认证结果（ECI、密文和 Directory Server 交易 ID）存储在支付上，因此路由中的任何服务提供商都可以使用它。
+
+## 认证一次，路由到任何服务提供商 {#authenticate-once-route-to-any-provider}
+
+当由支付服务提供商为您运行 3DS 时，认证通常只归属于该服务提供商。如果该服务提供商拒绝支付，而您改用另一家重试，第二家服务提供商会启动自己的认证，您的客户会遇到第二次挑战。
+
+使用 Yuno 3DS 时，先进行认证，再交给服务提供商。如果服务提供商 A 拒绝且您的路由配置了备用方案，Yuno 会将同一认证数据发送给服务提供商 B。您的客户无需再次认证。
+
+<AuthOnceFlow
+  label="两种支付流程的比较。使用内置于服务提供商的 3DS：客户付款，完成由服务提供商 A 运行的 3DS 挑战，服务提供商 A 拒绝，客户必须为服务提供商 B 完成第二次 3DS 挑战，然后服务提供商 B 尝试授权。使用 Yuno 3DS：客户付款，完成一次由 Yuno 运行的 3DS 挑战，服务提供商 A 拒绝，服务提供商 B 收到同一认证结果并批准。"
+  lanes={[
+    {
+      eyebrow: '不使用 Yuno',
+      title: '每个服务提供商内置 3DS',
+      count: '2',
+      result: '次挑战，针对同一笔购买',
+      steps: [
+        { kind: 'customer', title: '客户付款', body: '在 checkout 时提交卡详细信息' },
+        { kind: 'auth', title: '3DS 挑战', body: '由服务提供商 A 运行，仅对服务提供商 A 有效' },
+        { kind: 'declined', title: '服务提供商 A', tag: '已拒绝', body: '认证无法转移到其他服务提供商' },
+        { kind: 'repeat', title: '3DS 挑战', tag: '再次', body: '服务提供商 B 启动自己的认证' },
+        { kind: 'provider', title: '服务提供商 B', body: '尝试授权（如果客户仍在等待）' },
+      ],
+    },
+    {
+      eyebrow: '使用 Yuno',
+      title: 'Yuno 3DS 作为路由步骤',
+      highlight: true,
+      count: '1',
+      result: '次挑战，无论路由尝试多少家服务提供商',
+      steps: [
+        { kind: 'customer', title: '客户付款', body: '在 checkout 时提交卡详细信息' },
+        { kind: 'auth', title: '3DS 挑战', body: '由 Yuno 在任何服务提供商之前运行' },
+        { kind: 'declined', title: '服务提供商 A', tag: '已拒绝', body: '路由沿其 Declined 分支继续' },
+        { kind: 'approved', title: '服务提供商 B', tag: '已批准', body: '收到相同的 ECI 和密文' },
+      ],
+    },
+  ]}
+/>
+
+| 步骤 | 每个服务提供商内置 3DS | Yuno 3DS 作为路由步骤 |
+| :--- | :--- | :--- |
+| 认证 | 由服务提供商 A 运行，与服务提供商 A 绑定 | 由 Yuno 在任何服务提供商之前运行 |
+| 服务提供商 A 拒绝 | 认证结果丢失 | 认证结果保留在支付上 |
+| 在服务提供商 B 上重试 | 客户需完成第二次挑战 | 服务提供商 B 收到相同的 ECI 和密文 |
+| 一笔购买的挑战次数 | 两次 | 一次 |
+
+### 在您的路由中如何运作 {#how-it-works-in-your-route}
+
+1. 在您的 CARD 路由中，在服务提供商步骤之前添加 **3DS** 步骤。请参阅 [为您的支付配置 3D Secure](#configuring-3d-secure-for-your-payments)。
+2. Yuno 对客户进行一次认证。当发卡机构在后台批准时，流程为无摩擦；当发卡机构要求时，则为挑战。
+3. Yuno 将附带认证结果的支付发送给第一家服务提供商。
+4. 如果该服务提供商拒绝或返回错误，路由将沿您配置的 **Declined** 或 **Error** 分支继续。请参阅 [备用尝试和支付结果](/zh-hans/docs/using-yuno/dashboard-overview/routing#fallback-attempts-and-payment-outcomes)。
+5. 下一家服务提供商收到相同的认证结果。支付响应会在 [`three_d_secure` 对象](#yuno-3d-secure-2-integration) 中返回该结果。
+
+<Note>
+备用尝试是一次新的授权。发卡机构仍可能拒绝它。请读取每笔支付的 `liability_shift`，而不是根据支付状态推断。
+</Note>
+
+## 选择您的集成方式 {#choose-your-integration}
+
+| 集成方式 | 由谁运行认证 | 何时使用 | 指南 |
+| :--- | :--- | :--- | :--- |
+| Yuno SDK | Yuno。SDK 收集设备数据并显示挑战 | 您在 Web 或移动端使用 Yuno Checkout | [开始使用 Yuno SDK](/zh-hans/docs/yuno-sdk/get-started) |
+| 直接 API | Yuno。您将客户重定向到 `redirect_url` | 您符合 PCI 要求，并从您的服务器创建支付 | [3DS 配置和测试](/zh-hans/docs/direct-integration-use-cases/3ds-configuration-and-testing) |
+| 3DS Standalone | Yuno。仅认证，不涉及服务提供商，也不进行授权 | 您希望获取 ECI 和密文，以便在其他地方授权 | [3DS Standalone](/zh-hans/docs/payment-features/3ds-standalone) |
+| 外部 3DS | 您自己的 3DS 服务器或 MPI | 您已自行认证，只需将结果发送给 Yuno | [创建支付](/zh-hans/reference/payments/create-payment) |
+
+每个选项的要求见 [Yuno 3D Secure 2 集成](#yuno-3d-secure-2-integration)。
+
+## 认证结果 {#authentication-outcomes}
+
+| 结果 | 客户看到的内容 | 您获得的内容 |
+| :--- | :--- | :--- |
+| 无摩擦 | 无。发卡机构在后台完成认证 | ECI 和密文 |
+| 挑战 | 一次性密码或银行应用中的确认 | 客户通过挑战后获得 ECI 和密文 |
+| 仅数据 | 无。交易数据与发卡机构共享，且不要求挑战 | 一条认证记录（`pares_status` `I`，通常为 ECI 04）。没有责任转移：欺诈责任仍由您承担 |
+| 失败或被拒绝 | 挑战失败，或在发卡机构拒绝时无任何显示 | 一笔 `DECLINED` 支付，且没有责任转移 |
+
+[3DS Standalone](/zh-hans/docs/payment-features/3ds-standalone#authentication-outcomes) 展示了每种结果的完整响应。如需请求发卡机构对符合条件的支付跳过挑战，请参阅 [SCA 豁免](/zh-hans/docs/payment-features/sca-exemptions)。
+
+## 为您的支付配置 3D Secure {#configuring-3d-secure-for-your-payments}
+
+<Note>
+**Yuno SDK：3DS 在交易内部运行**
+
+使用 [Yuno SDK](/zh-hans/docs/yuno-sdk/get-started) 时，无需单独设置 3DS，也无需按顺序发起额外调用。SDK 会创建支付，在路由或发卡机构要求时运行 3DS，并将最终状态传递给 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。如果您使用 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment) 从自己的 backend 创建支付，SDK 仍会运行 3DS 并报告结果。完整流程请参阅 [交易如何流转](/zh-hans/docs/yuno-sdk/how-a-transaction-flows)。
+</Note>
+
+<Note>
+**Yuno SDK 中的挑战体验**：SDK 会自行呈现挑战，因此您无需打开挑战 URL 或处理重定向。在移动端，挑战默认在全屏 WebView 中运行。在 Android 上，添加 Netcetera 3DS 模块即可在您的应用中以原生方式运行挑战，适用于支付和注册。在 iOS 3.x 上，原生模块尚不可用，因此挑战在 WebView 中运行。设置方法请参阅 [原生模块](/zh-hans/docs/yuno-sdk/features/native-modules)。
+</Note>
+
+<Note>
+**使用旧版 SDK？** 旧版 SDK 在过渡期间继续受支持，3DS 的工作方式如下：
+
+- Full、Lite 和 Seamless：从 SDK v1.1 起，`continuePayment()` 会处理 3DS，无需单独设置。请参阅 [旧版 Web SDK 指南](/docs/sdks/full-checkout/web-payments)。
+- 无头 Web：调用 `getThreeDSecureChallenge`，并使用 `embedded=true` 打开返回的 URL，即可在 iFrame 中显示挑战，而不是整页重定向，适用于桌面端和移动 Web。不使用 `embedded=true` 时，挑战会在新标签页中打开。请参阅 [第 6 步](/docs/sdks/headless-web/payment#step-6-get-the-3ds-challenge-url)。这仅适用于 Yuno 的 Web 3DS 服务提供商。
+- 原生移动应用：挑战通过 Netcetera 的原生 3DS SDK 在应用内运行。请参阅 [iOS](/docs/sdks/external-native-modules/netcetera-3ds-ios) 和 [Android](/docs/sdks/external-native-modules/netcetera-3ds-android) 指南。
+</Note>
+
+您可以决定您的系统是否实施 3DS2。3DS2 验证步骤是在定义卡的 [动态路由](/zh-hans/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing) 时添加的。开始配置卡路由时，您可以在定义支付服务提供商之前添加 3DS2 步骤。添加 3DS2 验证步骤后，当使用卡的支付发起时，Yuno 系统会分析该卡是否需要额外的挑战。如果需要额外的挑战，用户将被重定向到银行环境以完成授权。否则，支付流程将正常进行。
+
+要使用 3DS DIRECT 工作流创建支付，您需要满足一些要求。
+
+### 要求 {#requirements}
+
+使用 3DS DIRECT 之前，您需要在 [Yuno Dashboard](https://dashboard.y.uno/) 中启用 3DS，并指定您希望客户能够使用它的场景。可以在 Yuno Dashboard 的以下位置进行配置：**Routing > Card Routes > 3DS Step**。这些场景必须在您的 CARD 路由中指定。此外，您还需要在支付服务提供商连接中提供以下 3DS 设置数据：
+
+* **Acquirer BIN**：用于清算和结算交易的银行识别号（BIN），以及获准使用该号码的国家/地区。此值因卡品牌而异：请为您将要认证的每个卡品牌分别申请一个（请参阅下方警告）。
+* **Merchant ID**：由收单机构提供的签约编号。
+* **Merchant Category Code (MCC)**：收单机构会提供代表您商户类别的特定代码。
+* **Merchant's Name**：开展商业交易的公司或实体的正式名称或商号。
+* **Merchant URL**：商户的网站或在线平台。
+* **Country Code**：需要处理支付的国家/地区，遵循 [ISO 3166-1](/reference/country-reference) 标准国家/地区代码。
+
+<Warning>
+**收单机构 BIN 因卡品牌而异，并且它不是 ICA 或 Seller ID**
+
+每个卡组织的 Directory Server 只接受携带已在该卡组织注册的收单机构 BIN 的认证请求。从收单机构收集 3DS 凭证时，请注意：
+
+* 为您计划认证的**每个卡品牌**（Visa、Mastercard、American Express、Discover/Diners）分别申请一个收单机构 BIN。为一个品牌注册的 BIN 不适用于另一个品牌，例如，Visa 收单 BIN（以 4 开头）对 Mastercard 认证无效。
+* 对于 **Mastercard**，收单机构有时会提供其 ICA 编号（Mastercard 会员标识符，通常以零开头），而不是收单机构 BIN。Mastercard Directory Server 不接受 ICA：认证会因 EMV 3DS 错误 `303` 而失败（“Access denied, invalid endpoint / acquirerBIN not recognized”）。请明确向您的收单机构索取**为 Identity Check (EMV 3DS) 注册的 Mastercard 收单 BIN**，该值应在 Mastercard 的 BIN 范围内（2 系列或 5 系列）。
+* 对于 **American Express 和 Discover**，Seller ID 或 SE 编号是您在这些网络中的商户标识符（对应 Acquirer Merchant ID），它不是该品牌的收单机构 BIN。两个值都是必需的。
+
+如果认证因来自 Directory Server 的错误 `303` 而失败，则说明为该品牌配置的收单机构 BIN 有误或未注册 3DS。请向您的收单机构索取正确的值，例如：*“For each card network (Visa, Mastercard, American Express, Discover), please provide the acquirer BIN registered with the scheme's Directory Server for EMV 3DS authentication with an external 3DS Server, together with our Acquirer Merchant ID and MCC as registered with the scheme.”*
+</Warning>
+
+<Note>
+**使用外部 MPI 进行认证**
+
+如果您使用外部 MPI 执行认证，则需要以下参数才能与服务提供商成功建立连接：
+
+* 收单机构 BIN
+* 收单机构国家/地区代码
+* Merchant ID
+* MCC
+</Note>
+
+## Yuno 3D Secure 2 集成 {#yuno-3d-secure-2-integration}
+
+根据您的需求，有多种方式可以在 Yuno 中集成 3DS。
+
+一般而言，3DS 集成在第一步需要为支付会话提供 `setup_id`/`device_fingerprint` 用于安全分析，而该 id 只能通过执行由 3DS 授权服务提供商支持的 SDK/JS 获得。使用我们的 SDK 时，**我们会为您处理所有逻辑**，因此您无需担心不同服务提供商的需求。
+
+因此，根据您的 Yuno 集成方式，您有三种不同的选项：
+
+1. **Checkout 集成**：Checkout 工作流是 Yuno 提供的 [Checkout](/zh-hans/docs/yuno-sdk/get-started) 解决方案的一部分。使用我们的 SDK，我们即可处理与外部服务提供商 3DS 要求和执行相关的所有逻辑。如果您想为 3DS 分析定义特定情况，可以在 Yuno Dashboard 的 CARD 路由中定义。
+2. **外部集成**：使用您自己的 3DS，然后在 [支付创建](/zh-hans/reference/payments/create-payment) 中发送相应的授权字段（card\_data：eci、cryptogram 等）。仅适用于符合 PCI 要求的商户。
+3. **直接集成**：Direct 工作流仅适用于符合 PCI 要求的商户。它提供了一种创建支付和验证用户信息的简便方式，商户只需执行一次请求即可创建支付。要成功实施直接集成，请按照 [集成指南](/zh-hans/docs/direct-integration-use-cases/direct-flow) 中列出的步骤操作，并按说明提供所需信息。对于每笔支付，您将获得：
+   1. `PENDING/WAITING_ADDITIONAL_STEP` 状态/子状态。
+   2. 设置为 `true` 的 `sdk_action_required`。
+   3. 在 `payment.payment_method.payment_method_detail.card` 中定义的 `redirect_url`。
+
+您负责将客户重定向到 `redirect_url` 提供的 URL，以便我们收集设备信息，并在必要时向客户呈现挑战。客户成功完成 3DS 挑战后，将被自动重定向到 `callback_url`，即您使用 Create Payment endpoint 创建支付时提供的地址。
+
+在每种场景下，Yuno [webhooks](/zh-hans/docs/webhooks/configure-webhooks) 都会及时通知您 3DS 挑战的结果和最终支付状态。这可确保您实时获得支付交易进度和完成情况的更新。此外，您始终可以使用我们的 [获取支付服务](/reference/payments/retrieve-payment-by-id) 获取支付信息。
+
+为每种场景执行 3DS 后，您将在支付响应的 `payment_method.detail.card.card_data.three_d_secure` 对象中收到所有必要信息：
+
+| 字段 | 描述 | 示例 |
+| :--------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
+| version | 指所使用的 EMV 3-D Secure 规范的协议版本。1.0、2.0、2.1.0、2.2.0、2.2.1。 | 2.2.1 |
+| electronic\_commerce\_indicator | 此字段必须填写 3d Secure 服务提供的 ECI 字段结果。电子商务指示符（ECI）告知发卡机构该交易是否受到 VbV 或 MCSC 等安全协议的保护。Visa 和 MasterCard 要求所有 3-D Secure 交易在授权请求中填写此值（MAX: 2, MIN: 0）。 | 04 |
+| cryptogram | 3DSecure 服务提供的密文值，证明持卡人已通过认证（MAX: 40, MIN: 0）。 | BA0BB1Z3N5Q4kjkBU3c3ELGUsJY = |
+| transaction\_id | 对于 3DS v1：这是唯一交易标识符。它由 MPI 自动生成，长度通常为 28 字节，采用 base64 编码，通常称为 XID（MAX: 40, MIN: 0）。对于 3DS v2：由 DS 分配、用于标识单笔交易的通用唯一交易标识符（MAX: 36, MIN:36）。 | Ex for V1: “TjY0MjAxRjA4MD4987DUzMzYyNjU=” Ex for V2: “c4e59ceb-a382-4d6a-bc87-385d591fa09d” |
+| directory\_server\_transaction\_id | 认证期间由 Mastercard 目录服务器生成的交易 ID（MAX 255; MIN 3）。 | f38e6948-5388-41a6-bca4-b49723c19437 |
+| pares\_status | 表示 3-D Secure 流程中持卡人认证的结果。它告知您认证是成功（Y）、失败（N）、无法完成（U），还是仅为尝试（A）。 | Y |
+| acs\_id | 在 3-D Secure 认证过程中由访问控制服务器（ACS）提供的唯一标识符。 | ACS-1234567890 |
+| liability\_shift | Boolean 值，表示认证后欺诈责任是否从商户转移到发卡机构：转移到发卡机构时为 `true`，由商户保留时为 `false`。也可能为 `null`，包括某些认证成功的情况。如果您意外看到 `null`，且您依赖此字段处理拒付，请联系 Yuno 支持团队。 | true |
+
+<Warning>
+**请勿根据支付状态推断责任转移**
+
+`SUCCEEDED` 支付表示授权已获批准，并不表示欺诈责任已转移到发卡机构。根据卡组织规则，SCA 豁免或尝试认证（`pares_status` `A`）可能使责任仍由您承担。
+
+请读取每笔交易支付响应中的 `liability_shift`。将 `null` 视为“未知”，切勿视为 `true`。如果您依赖此字段处理拒付，并在认证成功后收到 `null`，请联系 Yuno 支持团队。
+</Warning>
+
+### 按责任转移进行路由 {#route-by-liability-shift}
+
+`liability_shift` 值也可以驱动 [路由](/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)。路由中的 3DS 服务提供商步骤可以根据该值分支，提供三个细化 `APPROVED` 的输出：`LIABILITY_SHIFTED`（`true`）、`LIABILITY_NOT_SHIFTED`（`false`）和 `LIABILITY_NOT_REPORTED`（无值）。当与结果匹配的输出不在该步骤上时，路由将沿 `APPROVED` 继续。
+
+同一认证所报告的值取决于 3DS 服务提供商。仅数据认证（`pares_status` `I`）可能以 `false` 或无值的形式返回，而某些 3DS 服务提供商即使在认证成功时也不报告任何值。在依赖这些输出之一之前，请检查您的支付针对您所用 3DS 服务提供商返回的 `liability_shift`。
+
+要阻止仅数据认证，请在该步骤上同时连接 `LIABILITY_NOT_SHIFTED` 和 `LIABILITY_NOT_REPORTED`。如果您的 3DS 服务提供商对成功的认证不报告任何值，`LIABILITY_NOT_REPORTED` 将接收所有这些认证。
+
+在 Visa 交易中，`cryptogram` 代表持卡人认证验证值（CAVV），这是发卡机构在线上购买期间生成的加密值，作为支付认证的证据，用于获得拒付保护资格。Mastercard 交易携带一个等效值，称为账户持有人认证值（AAV）或通用持卡人认证字段（UCAF）。提交交易进行授权时，商户必须包含 CAVV 或 AAV/UCAF，以证明持卡人已通过认证。
+
+```json Example
+[...]
+     "payment_method": {
+        "vaulted_token": "",
+        "type": "CARD",
+        "vault_on_success": false,
+        "token": "",
+        "detail": {
+            "card": {
+                "verify": false,
+                "capture": false,
+                "installments": 1,
+                "installments_plan_id": null,
+                "first_installment_deferral": 0,
+                "installments_type": "MERCHANT",
+                "installment_amount": null,
+                "soft_descriptor": "",
+                "authorization_code": "",
+                "retrieval_reference_number": "",
+                "acquirer_reference_number": "",
+                "voucher": null,
+                "card_data": {
+                    "holder_name": "John Doe",
+                    "iin": "40000000",
+                    "lfd": "1026",
+                    "number_length": 16,
+                    "security_code_length": 3,
+                    "brand": "VISA",
+                    "issuer_name": "",
+                    "issuer_code": null,
+                    "category": "STANDARD",
+                    "type": "CREDIT",
+                    "three_d_secure": {
+                        "version": "2.1.0",
+                        "electronic_commerce_indicator": null,
+                        "cryptogram": null,
+                        "transaction_id": null,
+                        "directory_server_transaction_id": null,
+                        "pares_status": null,
+                        "acs_id": "z1A6ZTh7NopIhdb2R420"
+                    }
+                }
+[...]
+```
+
+### 交易状态 {#transactions-status}
+
+3DS 交易的运作方式与常规购买交易类似。它会经历代表授权过程的不同状态。一旦 3DS 交易被标记为 SUCCEEDED，Yuno 就会转到处理方并生成 PURCHASE 交易以向客户扣款。下表描述了所有可能的状态及其说明。
+
+| 状态 | 描述 |
+| :---------- | :--------------------------------------------------------------------- |
+| CREATED | 支付已创建，正在等待 Yuno 的 SDK 会话 id。 |
+| PENDING | 需要挑战，Yuno 返回 `redirect_url`。 |
+| IN\_PROCESS | 用户正在完成挑战。 |
+| SUCCEEDED | 挑战已正确完成。 |
+| DECLINED | 挑战已完成，但被银行拒绝。 |
+| ERROR | 重定向到用户挑战时发生错误。 |
+
+如前所述，如果支付处于 PENDING/WAITING\_ADDITIONAL\_STEP 状态，则在需要挑战时，3DS 交易将处于 PENDING 状态。挑战完成后，无论成功与否，支付和交易都将更新为相应状态（SUCCEEDED 或 DECLINED）。
+
+### 在特定场景中使用 3DS {#using-3ds-for-specific-scenarios}
+
+在 Yuno Dashboard 中配置 CARD 路由时，您可以使用 [可用条件](/zh-hans/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing) 指定在哪些情况下执行 3DS。如前所述，根据所用的集成方式，执行 3DS 需要一些预备步骤。
+
+## 什么是 3D Secure？ {#what-is-3d-secure}
+
+3D Secure（或 3DS）是一种用于线上支付的安全协议，旨在防止在无卡（CNP）交易中欺诈性使用信用卡。该协议于 1999 年开发，要求客户在购买过程中完成额外的验证步骤以进行身份认证，从而降低欺诈风险。以下流程展示了使用 3DS 的支付过程：
+
+<Frame>![3D Secure 流程图，展示购物者、商户、Yuno、收单机构、卡组织、发卡机构、MPI、DS 和 ACS 之间的编号步骤](/images/reference/3d-secure/image1.png)</Frame>
+
+其中：
+
+* **商户插件接口（MPI）** 通过促进商户、卡组织 Directory Server 和持卡人发卡银行之间的安全信息交换来发起验证流程。
+* **卡组织目录服务器（DS）** 充当集中式数据库，帮助识别相应的持卡人发卡银行以及要使用的对应认证方法。
+* **发卡机构访问控制服务器（ACS）** 负责在 3DS 交易期间验证和确认持卡人身份。发卡机构 ACS 接收认证请求，并根据银行预先定义的规则和政策执行风险评估和认证检查。
+
+3D Secure 2（或 3DS2）于 2016 年发布，是原始 3DS 协议的更新版本，使用生物识别和基于令牌的认证等动态认证方法，而原始 3DS 协议依赖静态密码。3DS2 旨在为最终用户在认证期间提供更流畅的流程，带来更好的用户体验。由主要卡品牌拥有的组织 EMVCo 开发并管理这两个协议。所有主要卡品牌已于 2022年10月停止支持第一版 3DS。因此，集成 3DS2 验证步骤对于保障您客户的体验和安全至关重要。Yuno 已为您的业务提供简便的 3DS2 集成。
+
+<div className="company_card_wrapper">
+<Columns cols={3}>
+  <Card horizontal title="Visa" icon="https://icons.prod.y.uno/visa_logosimbolo.png" />
+
+  <Card horizontal title="Mastercard" icon="https://icons.prod.y.uno/mastercard_logosimbolo.png" />
+
+  <Card horizontal title="American Express" icon="https://icons.prod.y.uno/amex_logosimbolo.png" />
+
+  <Card horizontal title="JCB" icon="https://icons.prod.y.uno/jcb_logosimbolo.png" />
+
+  <Card horizontal title="Diners Club" icon="https://icons.prod.y.uno/dinnersclub_logosimbolo.png" />
+
+  <Card horizontal title="UnionPay" icon="https://icons.prod.y.uno/unionpay_logosimbolo.png" />
+
+  <Card horizontal title="Cartes Bancaires" icon="https://icons.prod.y.uno/cartabancaire_logosimbolo.png" />
+</Columns>
+</div>
+
+## 3D Secure 2 的优势 {#benefits-of-3d-secure-2}
+
+如前所述，3DS2 的开发旨在提升用户体验，并使 3DS 协议适应现代支付环境。
+
+### 为新技术做好准备 {#prepared-for-new-technologies}
+
+3DS2 在设计时考虑了智能手机的兴起，使银行能够通过其手机银行应用提供创新的认证体验，例如使用 fingerprint 或面部识别的生物识别认证。因此，商户可以提供多种符合消费者偏好和技术进步的认证方法，从而实现更便捷、更安全的认证流程。
+
+### 集成能力 {#integration-capabilities}
+
+在集成方面，3DS2 包含一个 SDK 组件，可实现与移动应用的原生集成。因此，商户可以在自己的应用内认证交易。现在，挑战流程直接在移动 checkout 流程中进行，无需整页重定向，提供更顺畅的用户体验。
+
+### 可用于认证的数据量 {#amount-of-data-available-for-authentication}
+
+3DS2 允许企业在每笔交易中向持卡人的银行交换多十倍的数据。这包括支付相关数据（例如配送地址）以及上下文数据（例如客户的设备 ID 或以往交易历史）。这使银行能够评估交易的风险等级，并有可能在无需持卡人额外输入的情况下认证支付。因此，使用 3DS2 协议的支付可能经历**无摩擦流程**或**挑战流程**来完成支付。
+
+#### 无摩擦流程 {#frictionless-flow}
+
+在无摩擦流程中，客户数据无需任何手动输入即可得到确认。当系统识别并验证客户设备，且数据在后台交换时，就会出现这种情况。由于客户已通过这些信息被识别和验证，支付系统无需发出额外请求。
+
+#### 挑战流程 {#challenge-flow}
+
+当存储的信息不足以验证客户时，就会出现挑战流程。由于客户身份未得到确认，系统需要额外的步骤来验证客户，使用一次性密码或生物识别验证。根据验证系统的不同，客户可能会被重定向到发卡机构的页面以输入必要信息。
+
+使用 3DS2 可带来更顺畅、更无摩擦的用户体验。3DS2 带来的改进数据流和决策能力可降低购物车放弃率，并提高转化率。
+
+## 3D Secure 2 支付 {#3d-secure-2-payment}
+
+在 checkout 流程中添加 3DS2 验证步骤会改变常规工作流。下面是完整 checkout 的流程图以及每个步骤的说明，帮助您更好地理解该流程。
+
+<Frame>![3DS2 checkout 流程图：创建支付、3DS 启用检查、客户信息、挑战、授权、成功或拒绝](/images/reference/3d-secure/image2.png)</Frame>
+
+1. 客户提供卡数据以发起商户 checkout 流程。
+2. 商户系统检查是否支持 3DS2。
+3. 如果商户不支持 3DS2，checkout 流程将按常规支付工作流进行，不使用 3DS2 验证。
+4. 如果商户支持 3DS2，Yuno 会将交易信息发送给发卡机构的 3DS 服务提供商以评估交易风险。根据地区或市场的法律限制，这些数据包括持卡人和设备信息，例如设备 ID、MAC 地址、地理位置、以往交易等。
+5. 发卡机构的 3DS 服务提供商判断该交易是否为高风险，以及是否需要挑战进行额外验证。
+6. 如果不需要挑战（无摩擦流程），支付将进入授权步骤。
+7. 如果需要挑战（挑战流程），则会向持卡人呈现挑战以验证其身份。此验证可使用生物识别和/或双重认证，例如一次性密码或 fingerprint。
+8. 系统检查持卡人是否成功完成挑战。
+9. 如果持卡人成功验证身份，支付将进入授权步骤。
+10. 如果持卡人未能验证身份，支付将被取消。
+11. 商户向发卡机构确认该交易是否获得授权。
+12. 如果交易获得授权，支付将被成功处理。
+13. 如果交易未获授权，支付将被取消或拒绝。

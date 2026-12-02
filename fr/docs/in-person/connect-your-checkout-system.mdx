@@ -1,0 +1,109 @@
+---
+hidden: true
+noindex: true
+title: "Connecter votre système de caisse"
+description: "Comment votre système de caisse communique avec le terminal POS dans le type Local : appairage, appels effectués, récupération d'une vente après un plantage, annulations, remboursements, clôture de lot et reçus."
+---
+
+Dans le type Local, votre système de caisse communique uniquement avec le terminal POS, à l'intérieur du magasin. Il ne communique jamais avec l'acquéreur et ne touche jamais aux données de la carte ni au code PIN. Cette page liste ce que votre système de caisse envoie, ce qu'il reçoit en retour et les règles qui évitent de débiter un titulaire de carte deux fois.
+
+Les appels ci-dessous peuvent être effectués directement depuis votre logiciel de caisse, ou via le SDK Yuno de votre plateforme si vous préférez une bibliothèque cliente à du HTTP brut. Si votre système de caisse parle déjà un protocole de terminal, la Yuno Payment App peut exposer cette même interface, afin que votre logiciel de caisse change le moins possible. L'interface ci-dessous est celle que Yuno fournit pour les nouvelles intégrations.
+
+## Transport et appairage {#transport-and-pairing}
+
+- **Réseau du magasin :** HTTPS vers l'adresse IP du terminal POS sur le port 8443, avec TLS mutuel.
+- **Câble :** USB ou RS-232, qui transporte les mêmes messages, chacun signé avec la clé du système de caisse.
+
+Chaque terminal POS accepte les commandes d'un seul système de caisse appairé. Pour l'appairage, un superviseur ouvre **Settings › Pair checkout** sur le terminal, qui affiche un code à six chiffres et le début de l'empreinte du certificat du terminal. Votre système de caisse vérifie l'empreinte, envoie le code avec une demande de certificat et stocke le certificat client reçu en retour. À partir de là, chaque appel utilise ce certificat. L'appairage d'un nouveau système de caisse révoque le précédent.
+
+## Les appels {#the-calls}
+
+| Appel | Ce qu'il fait |
+| --- | --- |
+| `POST /pairing` | Appairer ce système de caisse avec le terminal POS (une fois par caisse) |
+| `GET /status` | Le terminal est-il prêt ? Pendant une vente : à quelle étape il se trouve et ce que voit le titulaire de la carte |
+| `POST /sales` | Démarrer une vente et attendre le résultat |
+| `POST /sales/abort` | Annuler la vente pendant que le terminal attend encore la carte |
+| `POST /voids` | Annuler une vente approuvée avant la clôture de son lot |
+| `POST /refunds` | Rembourser tout ou partie d'une vente, avec la carte |
+| `POST /batches/close` | Clôturer les lots du terminal (si votre magasin clôture depuis la caisse) |
+| `GET /transactions?pos_reference=` | Retrouver une vente grâce à votre référence, par exemple après un plantage |
+| `GET /transactions/{payment_id}/receipt` | Lignes du reçu pour une réimpression |
+
+## Une vente {#a-sale}
+
+```json Request · POST /sales
+{
+  "amount": { "value": 125.00, "currency": "USD" },
+  "pos_reference": "ORD-48213",
+  "cashier_id": "0457",
+  "installments": { "count": 6 }
+}
+```
+
+Champs facultatifs : `installments` lorsque le client a choisi un plan à la caisse, et `subscription` (un ID de plan) pour démarrer un abonnement avec cette vente ; consultez [Paiements et événements](/fr/docs/in-person/payments-and-events#subscriptions-started-in-store).
+
+L'appel reste ouvert pendant que le client paie (jusqu'à 120 secondes pour la carte) et retourne lorsque la vente est terminée. Réglez le délai d'attente HTTP de votre système de caisse au-dessus de cette durée, par exemple 150 secondes.
+
+```json Response (approved)
+{
+  "payment_id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "pos_reference": "ORD-48213",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "response_code": "SUCCEEDED",
+  "amount": { "value": 125.00, "currency": "USD" },
+  "installments": { "count": 6 },
+  "card": { "brand": "VISA", "lfd": "4242", "entry_mode": "CHIP", "cardholder_verification": "ONLINE_PIN" },
+  "acquirer": { "code": "ACQUIRER_A", "acquirer_merchant_id": "8012345", "acquirer_terminal_id": "TA104512" },
+  "authorization_code": "004312",
+  "retrieval_reference_number": "627412003812",
+  "receipt": { "cardholder_copy": ["..."], "merchant_copy": ["..."] }
+}
+```
+
+Le `payment_id` est créé par le terminal POS au démarrage de la vente et correspond au même ID que vous voyez dans l'API Payments, les webhooks et les rapports. Stockez-le avec votre commande.
+
+| Résultat (`status` / `sub_status`) | Ce qui s'est passé | Ce que fait le système de caisse |
+| --- | --- | --- |
+| `SUCCEEDED` / `APPROVED` | Approuvé | Clôturer le ticket, imprimer |
+| `DECLINED` / `DECLINED` | Refusé ; `response_code` indique pourquoi | Afficher le motif, proposer une autre carte ou un autre moyen de règlement |
+| `CANCELED` / `ABORTED` | Annulé avant la carte, ou aucune carte à temps | Rien n'a été débité ; recommencer quand vous êtes prêt |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | L'acquéreur n'a pas répondu ; le terminal a annulé auprès du même acquéreur | Aucun débit ne subsiste ; réessayer, la prochaine tentative peut être envoyée à un autre acquéreur |
+
+Une vente refusée est une réponse `200` normale, pas une erreur. Les erreurs (`TERMINAL_BUSY`, `NOT_PAIRED`, `NO_ACQUIRER_AVAILABLE`…) signifient qu'aucune vente n'a été démarrée.
+
+## Ne jamais débiter deux fois {#never-charge-twice}
+
+<Frame caption="Ce que fait le système de caisse lorsqu'il a perdu la réponse à une vente.">
+  <img src="/images/in-person/recovery.svg" alt="Récupération à la caisse : réessayer avec la même clé d'idempotence si vous l'avez encore ; sinon, rechercher par votre référence et réutiliser une vente approuvée ; ne démarrer une nouvelle vente que si aucune n'existe" />
+</Frame>
+
+- **Envoyez une clé d'idempotence** (`X-Idempotency-Key`) avec chaque vente et conservez-la avec le ticket. Si votre connexion tombe, réessayez avec la même clé : le terminal retourne la vente déjà en cours ou terminée au lieu d'en démarrer une autre.
+- **Après un plantage ou une réponse perdue, vérifiez avant de débiter.** Appelez `GET /transactions?pos_reference=ORD-48213`. S'il existe une vente approuvée, utilisez-la ; ne démarrez une nouvelle vente que s'il n'y en a aucune ou si la dernière s'est terminée sans approbation.
+- **Réutiliser votre référence est autorisé** après un refus, une annulation ou un délai dépassé (le client essaie une autre carte). Elle n'est rejetée que si cette référence a déjà une vente approuvée.
+
+## Annulations et remboursements {#voids-and-refunds}
+
+<Frame caption="Quand une vente peut être annulée et quand elle ne peut être que remboursée.">
+  <img src="/images/in-person/void-refund-timeline.svg" alt="Chronologie : une annulation est possible de la vente approuvée jusqu'à la clôture du lot ; un remboursement est possible à partir de la vente, pendant le règlement et le dépôt" />
+</Frame>
+
+|  | Annulation | Remboursement |
+| --- | --- | --- |
+| Quand | Avant la clôture du lot de la vente | À tout moment après la vente |
+| Où | Le terminal POS qui a encaissé la vente | N'importe quel terminal POS du magasin avec cet acquéreur, ou le dashboard et l'API |
+| Carte | Non nécessaire | Présente sur le terminal et vérifiée par rapport à l'originale ; non nécessaire depuis le dashboard ou l'API |
+| Montant | La vente entière | Tout ou partie |
+| Envoyé à | L'acquéreur d'origine de la vente, toujours | L'acquéreur d'origine de la vente, toujours |
+| Paiement ensuite | `CANCELED` | `REFUNDED`, ou `SUCCEEDED` / `PARTIALLY_REFUNDED` |
+
+Les annulations et les remboursements ne suivent jamais les règles de routage : ils vont à l'acquéreur qui a approuvé la vente. Si l'acquéreur refuse ou ne répond pas, la vente reste en l'état.
+
+## Clôture de lot {#batch-close}
+
+Yuno Cloud conserve un lot ouvert par terminal et par jour ouvré. Par défaut, il est clôturé chaque nuit à l'heure limite définie pour le magasin ; votre système de caisse peut aussi le clôturer avec `POST /batches/close`, et un terminal éteint à l'heure limite est clôturé par Yuno en son nom. Après la clôture, l'acquéreur règle le lot et une vente ne peut plus être annulée, seulement remboursée.
+
+## Reçus {#receipts}
+
+Le terminal retourne les lignes du reçu et votre système de caisse les imprime ; les terminaux équipés d'une imprimante peuvent aussi les imprimer. L'exemplaire du titulaire de la carte comporte la marque de la carte et les quatre derniers chiffres, le libellé de l'application et l'AID, le mode de saisie, le plan de paiement en plusieurs fois, le code d'autorisation et la référence ; il ne comporte pas l'identifiant complet du commerçant ou du terminal. Le texte d'en-tête et de pied de page provient de la configuration du magasin.

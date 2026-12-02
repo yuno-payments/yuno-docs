@@ -1,0 +1,364 @@
+---
+title: Secure Fields (Paiement)
+excerpt: ''
+deprecated: false
+hidden: false
+metadata:
+  title: ''
+  description: ''
+  robots: index
+next:
+  description: ''
+description: "Implémentez le checkout secure-fields sur le Web, en générant un jeton à usage unique et en gérant les défis 3DS"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Implémentez le checkout secure-fields de Yuno dans votre application en suivant ces étapes.
+
+Yuno fournit une [bibliothèque TypeScript](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) pour toutes les méthodes disponibles.
+
+## Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+Avant de poursuivre l'implémentation de secure-fields, consultez la [présentation de l'intégration du SDK](/fr/docs/sdks/overview/quickstart) pour des instructions détaillées sur l'intégration correcte du SDK dans votre projet.
+
+Le guide d'intégration propose trois méthodes flexibles :
+
+1. Inclusion directe d'un script HTML
+2. Injection dynamique en JavaScript
+3. Installation du module NPM
+
+Après avoir intégré le SDK, passez aux étapes restantes de cette page.
+
+## Étape 2 : initialiser secure fields avec la clé publique {#step-2-initialize-secure-fields-with-the-public-key}
+
+Dans votre application JavaScript, créez une instance de la classe `Yuno` en fournissant un `PUBLIC_API_KEY` valide :
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+```
+
+Consultez la [page des identifiants](/fr/reference/getting-started/authentication) pour plus d'informations.
+
+## Étape 3 : démarrer le processus de checkout {#step-3-start-the-checkout-process}
+
+Utilisez la fonction `secureFields` et fournissez les paramètres de configuration nécessaires :
+
+Les paramètres essentiels sont `countryCode`, qui détermine le pays pour lequel le processus de paiement est configuré, et `checkoutSession`, qui fait référence à la session de paiement du paiement en cours.
+
+### Paramètres {#parameters}
+
+Configurez les secure fields avec les options suivantes :
+
+| Paramètre           | Description                                                                                                                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `countryCode`       | Ce paramètre indique le pays pour lequel le processus de paiement est configuré. Utilisez une valeur `ENUM` représentant le code du pays souhaité. Vous trouverez la liste complète des pays pris en charge et de leurs codes sur la page [Couverture par pays](/fr/docs/sdks/resources/country-coverage). |
+| `checkoutSession`   | Fait référence à la [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) du paiement en cours. `Example: '438413b7-4921-41e4-b8f3-28a5a0141638'`                                                                                                                                                            |
+| `installmentEnable` | Facultatif, vaut `false` par défaut. Lorsque `true`, le champ `pan` renvoie les plans de paiements échelonnés disponibles pour la carte dans son callback `onChange`, afin que vous puissiez afficher votre propre sélecteur de paiements échelonnés. Consultez [Données disponibles dans le callback onChange](#data-available-in-onchange-callback). |
+
+```javascript
+const secureFields = await yuno.secureFields({
+  countryCode: country,
+  checkoutSession,
+  installmentEnable: false
+});
+```
+
+Les paiements peuvent être initiés par le client (CIT) ou par le commerçant (MIT). Consultez [Stored credentials](/fr/docs/payment-features/stored-credentials). Ces étapes couvrent les transactions initiées par le client (uniques ; sans récurrence).
+
+## Étape 4 : monter les secure-fields {#step-4-mount-the-secure-fields}
+
+Après avoir défini les paramètres, définissez, configurez et montez les secure-fields. Pour chaque champ, définissez `name` et `options` dans `secureFields.create`.
+
+Configurations :
+
+| Paramètres                      | Description                                                                                                                                                                         |
+| :------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                          | Les noms de champ disponibles sont **cvv**, **pan** ou **expiration**.                                                                                                              |
+| `options.placeholder`           | Texte indicatif par défaut du champ.                                                                                                                                                |
+| `options.styles`                | Styles CSS supplémentaires pour le champ en cours.                                                                                                                                  |
+| `options.externalFonts`         | Polices à charger dans l'iframe du champ : `[{ family_name: 'Inter', files: [{ weight: 400, url: 'https://…/inter-400.woff2' }] }]`. Charge uniquement les fichiers ; référencez `family_name` depuis `font-family` dans `options.styles`. Chaque champ est sa propre iframe, donc transmettez-le à chaque champ qui utilise la police. L'hôte de la police doit autoriser les requêtes cross-origin. |
+| `options.label`                 | Libellé visible du champ.                                                                                                                                                           |
+| `options.showError`             | Définit si les erreurs seront affichées. Les options disponibles sont `true` et `false`.                                                                                            |
+| `options.onChange`              | Une fonction auxiliaire configurable qui s'exécute lorsque le contenu du champ change. Indique si les champs ont des erreurs ou des données supplémentaires.                         |
+| `options.onBlur`                | Une fonction auxiliaire configurable qui s'exécute lorsque le champ de saisie perd le focus.                                                                                        |
+| `options.validationType`        | Quand exécuter la validation. Valeurs possibles : `'on_change'` (pendant la saisie), `'on_blur'` (lorsque le champ perd le focus), `'on_blur_full'` (validation complète à la perte du focus). Valeur par défaut dans les flux de checkout : `'on_blur_full'`. Hors des flux de checkout : aucune valeur par défaut, définissez-la explicitement si vous voulez une validation. Recommandé à la place de `validateOnBlur`, qui est obsolète. |
+| `options.validateOnBlur`        | **Obsolète.** Utilisez `validationType` à la place. Lorsque `true`, la validation s'exécute quand le champ perd le focus. Remplacé par `validationType: 'on_blur'` (ou `'on_blur_full'` pour une validation complète à la perte du focus). Toujours accepté à l'exécution mais retiré des types TypeScript. |
+| `options.onFocus`               | Une fonction auxiliaire configurable qui s'exécute lorsque le champ de saisie reçoit le focus.                                                                                      |
+| `options.onRenderedSecureField` | Une fonction auxiliaire configurable qui s'exécute lorsque l'élément a fini de s'afficher.                                                                                          |
+| `options.errorMessage`          | Permet de définir le message d'erreur du champ.                                                                                                                                     |
+| `options.inputMode`             | _(v1.2+ uniquement)_ Définit le type de clavier à afficher sur les appareils mobiles. Valeurs possibles : `'numeric'` (par défaut) ou `'text'`.                                      |
+
+**Comportement de la validation (`validationType`) :** utilisez `options.validationType` pour contrôler quand le champ est validé : `'on_change'` valide pendant la saisie ; `'on_blur'` valide lorsque le champ perd le focus ; `'on_blur_full'` exécute une validation complète à la perte du focus. **Par défaut :** dans les flux de checkout, `'on_blur_full'`. Hors des flux de checkout, il n'y a pas de valeur par défaut : indiquez `validationType` si vous voulez une validation. Si vous utilisiez auparavant `validateOnBlur: true`, passez à `validationType: 'on_blur'` ou, pour une validation complète à la perte du focus, à `validationType: 'on_blur_full'`.
+
+Une fois les paramètres définis, vous afficherez le Secure Field créé avec la fonction `render` en sélectionnant un élément HTML à l'aide d'un sélecteur CSS valide (`#`, `.`, `[data-*]`).
+
+### Données disponibles dans le callback onChange {#data-available-in-onchange-callback}
+
+Lorsque le callback `onChange` du champ `pan` est déclenché, le paramètre `data` contient :
+
+* `cardIIN` : détails de l'émetteur de la carte, y compris le schéma, la marque, le type et l'émetteur.
+* `isCardIINLoading` : `true` pendant le chargement de l'IIN de la carte.
+* `installments` : plans de paiements échelonnés pour les cartes de crédit lorsque `installmentEnable` vaut `true`. Chaque élément comporte `installmentId`, `installment` (nombre de paiements échelonnés), `amount` et `type`.
+* `fullInstallmentsInfo` : la réponse complète des paiements échelonnés, y compris le `id` du plan.
+* `isInstallmentLoading` : `true` pendant le chargement des plans de paiements échelonnés.
+
+Utilisez `installments` pour afficher votre propre sélecteur de paiements échelonnés, puis envoyez le plan sélectionné lorsque vous générez le jeton :
+
+```javascript
+let selectedInstallment
+let installmentPlanId
+
+const secureNumber = secureFields.create({
+  name: 'pan',
+  options: {
+    onChange: ({ data }) => {
+      if (data?.isInstallmentLoading) return
+      installmentPlanId = data?.fullInstallmentsInfo?.id
+      renderInstallmentSelector(data?.installments ?? [], (plan) => {
+        selectedInstallment = plan
+      })
+    },
+  },
+})
+
+const oneTimeToken = await secureFields.generateToken({
+  cardHolderName: 'John Doe',
+  installment: selectedInstallment && {
+    id: installmentPlanId,
+    value: selectedInstallment.installment,
+    installment_selected_id: selectedInstallment.installmentId,
+    amount: selectedInstallment.amount,
+  },
+})
+```
+
+Dans `installment`, `id` est l'identifiant du plan issu de `fullInstallmentsInfo`, `value` est le nombre de paiements échelonnés et `installment_selected_id` est le `installmentId` de l'option sélectionnée.
+
+Exemple avec trois secure fields :
+
+```javascript
+const secureNumber = secureFields.create({
+    name: 'pan',
+    options: {
+      placeholder: '0000 0000 0000 0000',
+      styles: ``,
+      label: 'Card Number',
+      showError: true,
+      errorMessage: "Custom Error",
+      validationType: 'on_blur_full', // validates fully on blur (default in checkout)
+      onChange: ({ error,data }) => {
+        if (error) {
+          console.log('error_pan')
+        } else {
+          console.log('not_error_pan')
+        }
+      },
+      onBlur() {
+        console.log('blur_pan')
+      },
+      onFocus: () => {
+        console.log('focus_pan')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureNumber.render('#pan')
+
+  const secureExpiration = secureFields.create({
+    name: 'expiration',
+    options: {
+      placeholder: 'MM / YY',
+      styles: ``,
+      label: 'Card Expiration',
+      showError: true,
+      errorMessage: "Custom Error",
+      onChange: ({ error }) => {
+        if (error) {
+          console.log('error_expiration')
+        } else {
+          console.log('not_error_expiration')
+        }
+      },
+      onBlur() {
+        console.log('blur_expiration')
+      },
+      onFocus: () => {
+        console.log('focus_expiration')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureExpiration.render('#expiration')
+
+
+  const secureCvv = secureFields.create({
+    name: 'cvv',
+    options: {
+      placeholder: 'CVV',
+      styles: ``,
+      label: 'CVV',
+      showError: true,
+      errorMessage: "Custom Error",
+      onChange: ({ error }) => {
+        if (error) {
+          console.log('error_cvv')
+        } else {
+          console.log('not_error_cvv')
+        }
+      },
+      onBlur() {
+        console.log('blur_cvv')
+      },
+      onFocus: () => {
+        console.log('focus_cvv')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureCvv.render('#cvv')
+```
+
+Ci-dessous, vous pouvez voir un GIF montrant comment configurer les secure-fields :
+
+<div
+  style={{
+  backgroundColor: "#FFFFFF",
+  padding: "16px",
+  display: "flex",
+  justifyContent: "center",
+  borderRadius: "14px",
+  maxWidth: "500px",
+  margin: "auto"
+}}
+>
+  <Image align="center" src="https://files.readme.io/9cca28f-secure-fields-checkout-sdk-1.gif" width="500px" />
+</div>
+
+## Étape 5 : générer un jeton à usage unique (OTT) {#step-5-generate-an-ott-one-time-token}
+
+Avec toutes les informations de l'utilisateur en main, démarrez le paiement en créant un jeton à usage unique (OTT) avec la fonction `secureFields.generateToken`. Comme il s'agit d'une fonction asynchrone, utilisez `try/catch` pour gérer les erreurs déclenchées. Lorsque vous utilisez un jeton enregistré avec le SDK, toutes les informations de fraude des prestataires que vous avez configurés dans votre routage des cartes sont collectées et rattachées au jeton à usage unique ; vous pouvez ajouter des informations de paiements échelonnés et un code de sécurité si le prestataire l'exige.
+
+### Paramètres de génération du jeton {#generate-token-parameters}
+
+| Paramètre         | Description                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `checkoutSession` | Facultatif (`generateToken` uniquement : ne le transmettez pas à `generateTokenWithInformation`) : identifiant de session de paiement différent pour conserver les données de la carte après des erreurs de paiement |
+| `cardHolderName`  | Obligatoire : nom du titulaire de la carte                                             |
+| `saveCard`        | Facultatif : indique s'il faut enregistrer la carte pour de futurs paiements           |
+| `vaultedToken`    | Facultatif : à utiliser si vous avez un moyen de paiement déjà inscrit                 |
+| `installment`     | Facultatif : requis uniquement si un plan de paiements échelonnés est configuré pour le compte |
+
+```javascript
+const oneTimeToken = await secureFields.generateToken({
+  checkoutSession: '{{the checkout session id}}',
+  cardHolderName: 'John Deer',
+  saveCard: true,
+  vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+  installment: {
+            id: string,
+            value: number,
+            amount: {
+                currency: string,
+                value: string,
+                total_value: string,
+            },
+        },
+  customer: {
+    document: {
+      document_number: '1090209924',
+      document_type: 'CC',
+    },
+  },
+  cardType: 'CREDIT'
+})
+```
+
+`cardType` est facultatif. Si vous l'omettez, Yuno détecte le type de carte à partir du numéro de la carte. Ne l'envoyez que si vous en êtes sûr, car un type erroné peut provoquer un refus.
+
+Vous pouvez aussi utiliser `secureFields.generateTokenWithInformation` pour recevoir toute information supplémentaire que le client fournit au checkout, comme les paiements échelonnés ou le type/numéro de document. Créez un jeton à usage unique avec gestion des erreurs :
+
+```javascript
+const oneTimeTokenWithInformation = await secureFields.generateTokenWithInformation({ 
+  cardHolderName: 'John Deer',
+  saveCard: true,
+  vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+  installment: {
+            id: string,
+            value: number,
+            amount: {
+                currency: string,
+                value: string,
+                total_value: string,
+            },
+        },
+  customer: {
+    document: {
+      document_number: '1090209924',
+      document_type: 'CC',
+    },
+  },
+  cardType: 'CREDIT'
+})
+```
+
+<Warning>
+Ne transmettez pas `checkoutSession` à `generateTokenWithInformation` : définissez-le uniquement sur l'objet `secureFields({ ... })`. Consultez [Payment retry](/fr/docs/sdks/resources/references/web#payment-retry) pour plus de détails.
+</Warning>
+
+## Étape 6 : créer le paiement {#step-6-create-the-payment}
+
+Après avoir reçu le jeton à usage unique, vous pouvez créer le paiement avec l'une des options suivantes :
+
+* Créez le paiement avec l'[endpoint Create Payment](/fr/reference/payments/create-payment).
+* Utilisez la fonction `createPayment`.
+
+Les deux options exigent que vous fournissiez le `oneTimeToken` et le `checkoutSession`. Comme la création du paiement peut générer des erreurs, Yuno vous recommande d'utiliser ici une fonction try/catch.
+
+Vérifiez le statut du paiement avec `yuno.mountStatusPayment`. Exemple (`createPayment` et `mountStatusPayment`) :
+
+### Flux de création du paiement {#payment-creation-flow}
+
+1. **Create Payment** : utilisez la fonction `createPayment` avec le jeton à usage unique et la session de paiement
+2. **Vérifier l'action du SDK** : si `sdk_action_required` est vrai, appelez `yuno.continuePayment()` pour les actions supplémentaires du client
+3. **Monter le statut** : si aucune action du SDK n'est requise, utilisez `yuno.mountStatusPayment()` pour afficher le statut du paiement
+
+### Paramètres de mountStatusPayment {#mount-status-payment-parameters}
+
+| Paramètre           | Description                                            |
+| ------------------- | ------------------------------------------------------ |
+| `checkoutSession`   | L'identifiant de la session de paiement                |
+| `countryCode`       | Code du pays pour le processus de paiement             |
+| `language`          | Langue de l'affichage du statut                        |
+| `paymentResult` | Fonction callback qui reçoit les mises à jour du statut du paiement |
+
+```javascript
+const payment = await createPayment({ oneTimeToken, checkoutSession })
+
+if (payment.checkout.sdk_action_required) {
+      await yuno.continuePayment()
+} else {
+  await yuno.mountStatusPayment({
+    checkoutSession: checkoutSession,
+    countryCode: 'US',
+    language: 'en',
+    paymentResult(data) {
+      console.log('paymentResult', data)
+    },
+  })
+}
+```
+
+## Fonctionnalités complémentaires {#complementary-features}
+
+Pour le style, les thèmes, les options de formulaire et les configurations supplémentaires, consultez [Personnalisations du SDK](/fr/docs/sdks/resources/references/web).

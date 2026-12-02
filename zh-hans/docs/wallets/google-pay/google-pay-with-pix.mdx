@@ -1,0 +1,174 @@
+---
+title: "Google Pay 与 PIX"
+description: "说明 Google Pay 如何在巴西将 PIX 作为异步支付选项展示。"
+---
+
+在巴西，Yuno 支持将 Google Pay™ 作为 PIX 支付的界面。客户在结账时选择 Google Pay，支付通过巴西的即时支付系统 PIX 处理。这将 Google Pay 已存储支付方式的便利性与 PIX 的实时结算结合在一起。
+
+<Note>
+  Google Pay 与 PIX 仅在巴西可用，交易币种为 BRL（巴西雷亚尔）。
+</Note>
+
+## 什么是 Google Pay PIX {#what-is-google-pay-pix}
+
+Google Pay PIX 使用 **Open Finance**，通过 Google Pay 钱包实现 PIX 支付。客户无需打开银行应用来完成 PIX 转账，而是可以直接通过 Google Wallet 支付，使 checkout 体验更快、更便捷。
+
+要使用 Google Pay PIX 支付，最终客户必须先在其 Google Wallet 中为 PIX 支付配置一个银行账户。Google 在 [Set up PIX in Google Wallet](https://support.google.com/wallet/answer/14600929?hl=pt-BR) 中提供了设置说明。
+
+## 工作原理 {#how-it-works}
+
+从商户的角度来看，Google Pay + PIX 支付的表现与标准的异步 PIX 支付相同，尽管客户是从 Google Pay 开始的。
+
+1. 客户在结账时选择 Google Pay。
+2. Google Pay 在 Google Pay 支付表单中将 PIX 作为支付选项展示。
+3. 客户选择一个可以发起 PIX 转账的银行或凭证，并授权支付。
+4. Yuno 以 `PENDING` 状态创建支付，并根据服务提供商和配置返回标准的 PIX 要素（二维码、复制粘贴代码或 deeplink）。确切的字段名称请参阅 [PIX 响应字段](/reference/payments/payment-examples/bank-transfer#pix)。
+5. 客户通过其银行完成 PIX 转账。
+6. 银行向服务提供商确认转账，服务提供商再通知 Yuno。
+7. Yuno 将支付状态更新为 `SUCCEEDED` 并触发 webhook。
+
+```mermaid
+sequenceDiagram
+    participant Customer
+    participant GooglePay as Google Pay
+    participant Merchant
+    participant Yuno
+    participant Provider
+    participant Bank
+
+    Customer->>GooglePay: Selects Google Pay
+    GooglePay->>Customer: Shows PIX option
+    Customer->>GooglePay: Authorizes PIX payment
+    GooglePay->>Merchant: Returns payment data
+    Merchant->>Yuno: Creates payment
+    Yuno->>Provider: Routes PIX payment
+    Provider-->>Yuno: Returns PIX artifacts
+    Yuno-->>Merchant: Payment PENDING + PIX artifacts
+    Merchant-->>Customer: Displays QR code / instructions
+    Customer->>Bank: Completes PIX transfer
+    Bank->>Provider: Confirms transfer
+    Provider->>Yuno: Payment confirmed
+    Yuno->>Merchant: Webhook: SUCCEEDED
+```
+
+## 支持的服务提供商 {#supported-providers}
+
+Google Pay PIX 目前可通过以下服务提供商使用：
+
+* **Adyen**
+* **Santander**
+* **Itau**
+
+对于其他服务提供商，请联系您的 Yuno 客户经理，讨论可用性并确定集成的优先级。
+
+## 要求 {#requirements}
+
+* 一个已连接到[受支持服务提供商](#supported-providers)的 Yuno 账户
+* 交易必须使用 **BRL**（巴西雷亚尔）
+* 客户必须在其 [Google Wallet](https://support.google.com/wallet/answer/14600929?hl=pt-BR) 中为 PIX 配置银行账户
+
+## 集成 {#integration}
+
+Google Pay 与 PIX 遵循与 Google Pay 卡支付相同的集成模式。请选择适合您架构的集成方式：
+
+* **[SDK 集成](/zh-hans/docs/wallets/google-pay/google-pay-sdk-integration)**：Yuno 的 SDK 处理完整流程，包括在 Google Pay 中将 PIX 作为选项展示。
+* **[直接集成](/zh-hans/docs/wallets/google-pay/google-pay-direct-integration)**：您管理 Google Pay frontend，并将 PIX 支付令牌传给 Yuno。
+* **[服务提供商集成](/zh-hans/docs/wallets/google-pay/integration-via-provider-google-pay)**：您的支付服务提供商处理 Google Pay + PIX 流程。
+
+创建支付时，将 `payment_method.type` 设置为 `GOOGLE_PAY_PIX`。这会告知 Yuno 该支付是通过 Google Pay 发起的 PIX 交易。
+
+## 支付请求 {#payment-request}
+
+使用 `GOOGLE_PAY_PIX` 支付方式类型创建支付。将国家/地区设置为 `BR`，将币种设置为 `BRL`：
+
+```json
+{
+  "account_id": "your-account-id",
+  "description": "Google Pay PIX payment",
+  "merchant_order_id": "order-456",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 5000
+  },
+  "customer_payer": {
+    "email": "customer@example.com"
+  },
+  "payment_method": {
+    "type": "GOOGLE_PAY_PIX"
+  }
+}
+```
+
+<Note>
+  对于 Google Pay PIX，请使用 `payment_method.type = GOOGLE_PAY_PIX`，而不是 `GOOGLE_PAY`。这与使用 `GOOGLE_PAY` 的 Google Pay 卡支付不同。
+</Note>
+
+## 支付状态 {#payment-statuses}
+
+Google Pay 与 PIX 是**异步**的。与通常会立即得出结果的 Google Pay 卡支付不同，PIX 支付在等待银行转账完成期间会处于待处理状态。
+
+| 状态      | 描述                                                       |
+| ----------- | ----------------------------------------------------------------- |
+| `PENDING`   | 支付已创建。PIX 转账尚未完成。     |
+| `SUCCEEDED` | 银行已确认 PIX 转账。资金已结算。          |
+| `EXPIRED`   | PIX 支付未在到期截止时间前完成。 |
+| `DECLINED`  | 支付被服务提供商或银行拒绝。                 |
+
+### 状态生命周期 {#status-lifecycle}
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING: Payment created
+    PENDING --> SUCCEEDED: Bank confirms PIX transfer
+    PENDING --> EXPIRED: PIX expiration deadline reached
+    PENDING --> DECLINED: Provider/bank declines
+    SUCCEEDED --> [*]
+    EXPIRED --> [*]
+    DECLINED --> [*]
+```
+
+## 处理用户取消 {#handling-user-cancellation}
+
+如果客户在完成银行转账之前关闭了 Google Pay 表单或 PIX 说明界面：
+
+* **frontend/SDK** 会报告用户已离开流程（例如，SDK 返回用户已取消的状态）。
+* **API 中的支付仍为 `PENDING`**。PIX 参考仍然有效，客户仍可通过其银行应用完成转账。
+* 只有在到达到期截止时间时，PIX 支付才会变为 `EXPIRED`，而不是在用户关闭界面时。
+
+您的 checkout 应通过以下方式处理这种情况：
+
+1. 如果客户返回同一会话，**重新显示 PIX 说明**，因为 PIX 参考仍然有效。
+2. 如果您的 UX 支持，**让客户稍后支付**。PIX 代码在到期前一直有效。
+3. 通过 `GET /v1/payments/{id}` **轮询支付状态**，或监听 webhooks，以检测转账何时完成。
+
+## Webhooks {#webhooks}
+
+所有状态转换都会触发标准支付 webhooks。webhook payload 的结构与其他任何 Yuno 支付通知相同。
+
+监控以下事件：
+
+* **支付成功**：PIX 转账已完成。更新您的订单状态并向客户确认。
+* **支付已过期**：PIX 截止时间已过，但未完成转账。停止显示二维码或 PIX 说明，并提示客户发起新的支付。
+
+配置详情请参阅 [Webhooks](/zh-hans/docs/webhooks)。
+
+## 与卡支付的区别 {#differences-from-card-payments}
+
+| 方面                         | Google Pay 与卡            | Google Pay 与 PIX                           |
+| ------------------------------ | -------------------------------- | --------------------------------------------- |
+| 处理                     | 通常为同步              | 异步（在银行确认前为 PENDING）    |
+| 结算                     | 取决于服务提供商和收单机构 | 即时（PIX 网络）                         |
+| 币种                       | 支持多种币种    | 仅 BRL                                      |
+| 国家/地区                        | 全球可用              | 仅限巴西                                   |
+| 退款                        | 标准退款流程             | PIX 退款流程                               |
+| 定期支付             | 通过 vault 令牌支持     | 不支持                                 |
+| 结账后的客户操作 | 无需操作                    | 必须通过银行完成 PIX 转账           |
+| 到期                     | 不适用                              | PIX 参考根据服务提供商/Yuno 规则过期 |
+
+## 相关文档 {#related-documentation}
+
+* [Google Pay 概览](/zh-hans/docs/wallets/google-pay)
+* [Google Pay SDK 集成](/zh-hans/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Google Pay Direct 集成](/zh-hans/docs/wallets/google-pay/google-pay-direct-integration)
+* [通过服务提供商集成 Google Pay](/zh-hans/docs/wallets/google-pay/integration-via-provider-google-pay)

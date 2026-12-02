@@ -1,0 +1,363 @@
+---
+title: "Annuler un abonnement"
+openapi: "/openapi/fr/subscriptions/cancel-subscription.json POST /subscriptions/{subscription_id}/cancel"
+description: "Annule un abonnement immédiatement, ou programme l'annulation pour une date ou un cycle de facturation futurs."
+---
+
+L'appel de cet endpoint avec un corps vide (ou sans corps du tout) annule l'abonnement immédiatement,
+en changeant son `status` en `CANCELED`. Ce comportement est inchangé et reste définitif : une fois immédiate,
+l'annulation ne peut pas être révoquée.
+
+Vous pouvez annuler depuis `CREATED`, `ACTIVE`, `TRIALING`, `PAST_DUE` et `PAUSED`. `COMPLETED` et
+`CANCELED` sont terminaux : annuler depuis l'un ou l'autre renvoie donc `400 INVALID_STATE`, y compris une seconde
+annulation sur un abonnement déjà annulé. Consultez [Statut des abonnements](/fr/reference/subscriptions/status-subscriptions).
+
+## Remboursement lors d'une annulation immédiate {#refund-on-immediate-cancel}
+
+<Note>
+**Organisations autorisées uniquement**
+
+Le calcul d'un devis de remboursement est activé par organisation, indépendamment de l'annulation programmée. Si vos appels
+renvoient `400` `"Refund quote is not enabled for this organization."`, contactez votre représentant Yuno
+pour le faire activer.
+</Note>
+
+Envoyez un mode `refund` avec une annulation immédiate (un `schedule` absent) pour que Yuno calcule un
+devis de remboursement pour le cycle de facturation en cours. Yuno ne fait que **calculer** le devis : il ne déplace jamais d'argent.
+`refund.execution` dans la réponse vaut toujours `"MERCHANT"` : vous exécutez vous-même le remboursement sur
+votre propre circuit de paiement, en utilisant le montant du devis comme donnée d'entrée.
+
+```json Cancel with a prorated refund
+{
+  "refund": "PRORATED"
+}
+```
+
+| Valeur | Comportement |
+|---|---|
+| `NONE` (par défaut) | Aucun remboursement n'est calculé. Identique à l'absence de la clé `refund`. |
+| `PRORATED` | Rembourse la part inutilisée du cycle en cours, selon les jours calendaires. |
+| `FULL` | Rembourse la totalité du montant prélevé pour le cycle en cours. |
+| `CUSTOM` | Rembourse un montant fourni par le commerçant, plafonné à ce qui a été prélevé pour le cycle. |
+
+`refund` ne peut pas être combiné avec `schedule` : envoyer les deux, ou envoyer `refund` avec
+`"schedule": null`, est rejeté avec `400` avant que quoi que ce soit ne soit écrit. `refund: NONE`, ou omettre
+`refund` complètement, fonctionne toujours normalement avec `schedule`.
+
+### La base du remboursement {#the-refund-basis}
+
+Chaque mode de remboursement est calculé sur la même base : **le paiement capturé le plus récent de
+l'abonnement**, jamais le prix catalogue de l'abonnement lui-même, et jamais une estimation. Pour un cycle qui
+comportait une promotion, ces montants sont le net payé après la remise, et `basis.charged_amount`
+l'indique. Si le cycle en cours n'a aucun paiement capturé (un refus, un paiement encore en attente,
+ou un trou), `PRORATED`, `FULL` et `CUSTOM` renvoient tous `400 REFUND_NOT_AVAILABLE`, sauf pour une véritable
+phase à `$0` (une phase d'essai ou promotionnelle sans rien prélever) ou un cycle entièrement couvert par une
+promotion, qui renvoie `200` avec `amount: 0.00`. Il n'y a rien à rembourser dans ce cas, mais ce n'est pas
+une erreur.
+
+Un abonnement `PAST_DUE` n'a aucun paiement capturé pour le cycle en cours, la même règle
+s'applique donc : `refund: NONE` (ou un `refund` absent) annule toujours normalement, mais tout autre mode renvoie
+`400 REFUND_NOT_AVAILABLE` avec `current_status: "PAST_DUE"`.
+
+### PRORATED {#prorated}
+
+Rembourse les jours inutilisés du cycle en cours, selon un calcul sur les dates calendaires, jamais en heures ou
+en minutes :
+
+- `period_start` : la date à laquelle le dernier paiement capturé a été prélevé.
+- `period_end` : la date à laquelle le cycle en cours se termine naturellement, plafonnée à `availability.finish_at` lorsque
+  l'abonnement en a un et qu'il tombe plus tôt.
+- `unused_days = period_days − used_days`, où `used_days` compte le jour de l'annulation comme un jour entier
+  utilisé : annuler à n'importe quel moment du jour 10 d'un cycle de 30 jours compte toujours 10 jours utilisés.
+- `amount = charged_amount × unused_days / period_days`, arrondi `HALF_UP` aux unités mineures
+  de la devise.
+
+Par exemple, un cycle de 30 jours prélevé à `$30.00`, annulé le jour 10 : 10 jours utilisés, 20 jours inutilisés,
+`amount = 30.00 × 20/30 = 20.00`.
+
+```json Cancel with a prorated refund — response
+{
+  "refund": {
+    "mode": "PRORATED",
+    "amount": { "value": 20.00, "currency": "USD" },
+    "unused_days": 20,
+    "period_days": 30,
+    "basis": {
+      "billing_cycle": 4,
+      "charged_amount": { "value": 30.00, "currency": "USD" },
+      "payment_id": "<example>",
+      "charged_at": "<example>"
+    },
+    "execution": "MERCHANT",
+    "quoted_at": "<example>"
+  }
+}
+```
+
+Un abonnement facturé à l'heure ou à la minute n'a pas de notion pertinente de « jour », donc `PRORATED`
+renvoie dans ce cas `400` `"proration is not available for sub-daily cadences"`. `FULL` et `CUSTOM` ne sont pas
+concernés : les deux fonctionnent toujours sur une cadence infra-journalière.
+
+### FULL {#full}
+
+Rembourse la totalité de `basis.charged_amount` du cycle en cours : `amount` est toujours exactement égal à
+`basis.charged_amount`, et `unused_days` est égal à `period_days` (tout le cycle est traité
+comme inutilisé).
+
+### CUSTOM {#custom}
+
+Un remboursement `CUSTOM` tire son montant de l'une de deux sources, dans cet ordre :
+
+1. `refund_amount` dans la requête d'annulation, si vous en envoyez un.
+2. Sinon, le `refund_rule` configuré sur l'abonnement.
+
+Si aucun des deux n'existe, l'annulation est rejetée avec `400` `BAD_REQUEST` :
+`"refund: CUSTOM requires refund_amount or a configured refund_rule."` `CUSTOM` ne se rabat jamais sur
+un montant calculé. `refund_rule` se définit à la [création](/fr/reference/subscriptions/create-subscription#setting-a-refund-rule)
+ou lors de la [mise à jour](/fr/reference/subscriptions/update-subscription#setting-a-refund-rule) et se décrit dans
+[l'objet Subscription](/fr/reference/subscriptions/the-subscription-object).
+
+```json Cancel G — the request's refund_amount wins over the configured refund_rule
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5000, "currency": "COP" }
+}
+// refund.amount.value: 5000 — the configured refund_rule (a FIXED rule for 10000) is not used
+```
+
+```json Cancel H — no refund_amount sent, the configured refund_rule wins
+{
+  "refund": "CUSTOM"
+}
+// refund.amount.value: 10000 — the subscription's stored FIXED refund_rule
+```
+
+<Note>
+**Disponibilité**
+
+Un `refund_rule` configuré est disponible pour les organisations qui y ont accès ; contactez Yuno. Pour une
+organisation qui n'y a pas encore accès, `CUSTOM` se comporte exactement comme aujourd'hui : `refund_amount` dans
+la requête est obligatoire, et un `refund_rule` ne peut jamais être configuré pour cette organisation
+au départ.
+</Note>
+
+Envoyez `refund_amount` avec `"refund": "CUSTOM"` pour rembourser un montant précis au lieu d'un montant
+calculé ou issu d'une règle :
+
+```json Cancel with a custom refund amount
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5.00, "currency": "USD" }
+}
+```
+
+`amount` dans la réponse est votre `refund_amount` renvoyé exactement tel quel, sans être recalculé ni arrondi
+de nouveau. `refund_amount.value` doit être supérieur à `0` et ne doit pas dépasser le montant
+prélevé du cycle en cours, et `refund_amount.currency` doit correspondre à la devise de l'abonnement.
+
+### Lire l'objet refund {#reading-the-refund-object}
+
+`refund` vaut `null` lorsque `refund` était `NONE` ou omis. Sinon :
+
+| Champ | Description |
+|---|---|
+| `mode` | `PRORATED`, `FULL` ou `CUSTOM` : reprend ce qui a été demandé. |
+| `amount` | Le montant du remboursement calculé (ou renvoyé tel quel pour `CUSTOM`). |
+| `unused_days` / `period_days` | Les données en jours à partir desquelles le montant a été calculé. Pour `FULL`, `unused_days` est égal à `period_days` : tout le cycle compte comme inutilisé. |
+| `basis.billing_cycle` | Le cycle de facturation sur lequel le remboursement a été calculé. |
+| `basis.charged_amount` | Le montant réellement prélevé pour ce cycle : le plafond du remboursement. |
+| `basis.payment_id` | L'id du paiement capturé lui-même. `null` pour un devis de phase `$0` sans paiement de référence. |
+| `basis.charged_at` | Le moment où ce paiement a été capturé. `null` pour un devis de phase `$0` sans paiement de référence. |
+| `execution` | Toujours `"MERCHANT"` : Yuno calcule le devis, vous exécutez le remboursement. |
+| `quoted_at` | Le moment où ce devis a été calculé. |
+
+### Où apparaît `refund` {#where-refund-appears}
+
+- **La réponse `200` de l'annulation** comporte toujours la clé `refund` : `null` lorsqu'aucun devis n'a été calculé,
+  l'objet dans le cas contraire.
+- **`GET /v1/subscriptions/{id}`** et **`GET /v1/subscriptions?merchant_reference=...`** renvoient aussi le
+  dernier `refund` *calculé*, dès qu'il en existe un : annuler avec un devis de remboursement le conserve, il
+  continue donc d'apparaître à chaque lecture ultérieure de cet abonnement via l'un ou l'autre.
+- **`GET /v1/subscriptions`** (la liste paginée) ne renvoie **pas** `refund` pour chaque entrée, que
+  l'abonnement ait été annulé ou non avec un devis : l'élément de la liste est un format de résumé plus petit que
+  l'objet abonnement complet, et `refund` ne fait pas partie des champs qu'il inclut.
+- **Le webhook `subscription.cancel`** renvoie `refund` uniquement lorsqu'un devis a réellement été calculé
+  (`PRORATED`/`FULL`/`CUSTOM`) : il est absent, et non `null`, pour une annulation `NONE`/sans remboursement.
+
+## Programmer une annulation à la place {#scheduling-a-cancellation-instead}
+
+<Note>
+**Organisations autorisées uniquement**
+
+L'annulation programmée est activée par organisation. Si vos appels renvoient `400` `"Scheduled
+cancellation is not enabled for this organization."`, contactez votre représentant Yuno pour la
+faire activer.
+</Note>
+
+Envoyez un objet `schedule` pour différer l'annulation au lieu de l'appliquer maintenant. L'abonnement
+reste dans son statut actuel, la facturation se poursuit normalement, jusqu'au déclenchement de la programmation.
+
+```json Schedule after 3 more billing cycles
+{
+  "schedule": {
+    "after_cycles": 3
+  }
+}
+```
+
+```json Schedule for a specific date
+{
+  "schedule": {
+    "at": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+`schedule` prend exactement l'un des champs suivants :
+
+| Champ | Type | Règles |
+|---|---|---|
+| `after_cycles` | integer | 1 à 60, et ne peut pas dépasser les cycles de facturation restants de l'abonnement (`billing_cycles.total − billing_cycles.current`, lorsque le plan a un total). |
+| `at` | Timestamp | ISO-8601 avec un décalage UTC, doit être dans le futur, et doit tomber avant `availability.finish_at` lorsque l'abonnement en a un. |
+
+L'envoi des deux ou d'aucun renvoie `400`.
+
+Un abonnement `PIX_AUTOMATIC` facturé avec `frequency.execution: MERCHANT` ne peut pas programmer une
+annulation : programmez-la avec `at` ou `after_cycles` sur un autre type de moyen de paiement, ou annulez
+immédiatement à la place.
+
+### Comportement pendant les nouvelles tentatives {#behavior-while-retries-are-running}
+
+<Note>
+**`past_due_behavior` est renvoyé dans `cancel_scheduled`, en attente de confirmation du produit**
+
+Le moteur inscrit actuellement la valeur de `past_due_behavior` résolue pour la programmation (valeur explicite,
+ou valeur par défaut `EXHAUST_RETRIES`) dans le champ `cancel_scheduled.past_due_behavior` de chaque
+réponse. Considérez ce renvoi comme provisoire tant que le produit ne l'a pas confirmé comme contrat externe
+voulu : il peut changer.
+</Note>
+
+`past_due_behavior` détermine ce que fait une annulation programmée si l'abonnement est `PAST_DUE`
+au moment où la programmation se déclencherait autrement :
+
+| Valeur | Comportement |
+|---|---|
+| `EXHAUST_RETRIES` (par défaut) | L'annulation programmée attend : les nouvelles tentatives continuent pour le cycle en cours, et l'annulation ne se déclenche qu'une fois que l'abonnement quitte `PAST_DUE` (rétabli ou nouvelles tentatives épuisées). |
+| `SKIP_RETRIES` | L'annulation programmée se déclenche immédiatement, sans attendre la fin des nouvelles tentatives en cours. |
+
+```json Schedule and skip retries if PAST_DUE when it fires
+{
+  "schedule": {
+    "after_cycles": 1,
+    "past_due_behavior": "SKIP_RETRIES"
+  }
+}
+```
+
+Indépendamment de `past_due_behavior`, annuler un abonnement `PAST_DUE`, que ce soit immédiatement ou
+parce qu'une programmation est arrivée à échéance, ne génère jamais d'erreur et arrête toujours les nouvelles tentatives de ce cycle. Consultez
+[Statut des abonnements](/fr/reference/subscriptions/status-subscriptions) et
+[Nouvelles tentatives](/fr/docs/payment-features/subscriptions/retries).
+
+<Note>
+La gestion des remboursements n'est disponible que pour une annulation **immédiate** : consultez
+[Remboursement lors d'une annulation immédiate](#refund-on-immediate-cancel). Elle n'est pas fournie avec l'annulation
+programmée : une requête `schedule` ne peut pas non plus comporter de mode `refund`.
+</Note>
+
+## Annuler une annulation programmée {#undoing-a-scheduled-cancellation}
+
+Envoyez `"schedule": null` pour effacer une programmation en attente. L'abonnement n'est pas affecté par ailleurs : aucun
+changement de statut, aucun prélèvement.
+
+```json Undo a scheduled cancellation
+{
+  "schedule": null
+}
+```
+
+Envoyer `"schedule": null` alors que rien n'est programmé est sans effet : `200`, `cancel_scheduled` reste
+`null`, et aucun webhook n'est envoyé. Lorsqu'une programmation est effacée, `subscription.cancel_schedule_canceled`
+est émis à la place.
+
+## Lire le résultat {#reading-the-result}
+
+La réponse reprend le même format [Subscription](/fr/reference/subscriptions/the-subscription-object)
+que tous les autres endpoints d'abonnement. Quatre champs sont pertinents ici :
+
+- `cancel_scheduled` : `null` lorsqu'aucune annulation n'est en attente, sinon le `mode` de la programmation,
+  `after_cycles`/`at`, `requested_at` et `past_due_behavior`.
+- `retries.stopped`, `retries.attempts_made`, `retries.outcome`, `retries.next_retry_at` : renseignés
+  chaque fois que l'abonnement est `PAST_DUE` ou a un `cancel_scheduled` en attente ; omis sinon.
+- `unpaid_cycle` : présent lorsque le cycle de facturation en cours est `PAST_DUE` et n'a pas été réglé.
+- `refund` : `null` (ou absent lors des lectures hors annulation) lorsqu'aucun devis de remboursement n'a été calculé, sinon le
+  montant du devis et sa base. Consultez [Remboursement lors d'une annulation immédiate](#refund-on-immediate-cancel).
+
+<Note>
+**La persistance de `retries` et `unpaid_cycle` après l'annulation est en attente de confirmation du produit**
+
+Les deux champs sont calculés à partir de l'état en direct de l'abonnement au moment de la requête. Savoir si un `GET
+/v1/subscriptions/{id}` émis après que l'abonnement a atteint `CANCELED` continue de renvoyer l'instantané des
+nouvelles tentatives et le cycle impayé du cycle qui était en cours, ou les omet une fois l'état terminal, n'est
+pas encore confirmé comme un contrat stable : vérifiez avec une réponse réelle avant de vous y fier.
+</Note>
+
+Consultez [l'objet Subscription](/fr/reference/subscriptions/the-subscription-object) pour la
+référence complète des champs.
+
+## Programmer une annulation sur un abonnement en pause {#scheduling-a-cancellation-on-a-paused-subscription}
+
+Un abonnement en pause peut toujours être programmé pour l'annulation. `schedule.after_cycles` est rejeté
+tant que l'abonnement est `PAUSED`, car une pause gèle l'horloge de facturation et il n'y a aucune
+limite de cycle à partir de laquelle compter :
+
+```json 400 — after_cycles on a paused subscription
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."
+  ]
+}
+```
+
+`schedule.at` n'a pas cette restriction : il n'a pas besoin d'horloge de cycle, il est donc accepté normalement sur un
+abonnement `PAUSED`. Consultez [Mettre un abonnement en pause](/fr/reference/subscriptions/pause-subscription).
+
+## Webhooks {#webhooks}
+
+- `subscription.cancel_scheduled` : envoyé lorsqu'une annulation est programmée via cet endpoint.
+- `subscription.cancel_schedule_canceled` : envoyé lorsqu'une annulation programmée en attente est annulée via
+  `"schedule": null`.
+
+Une annulation immédiate (corps vide, ou programmation arrivée à échéance) émet toujours `subscription.cancel`
+comme avant : la programmation n'émet ses propres événements que pour les actions de programmation et d'annulation elles-mêmes.
+Le payload de `subscription.cancel` comporte aussi `refund`, selon la même règle que la réponse d'annulation
+elle-même : présent uniquement lorsqu'un devis a réellement été calculé (`PRORATED`/`FULL`/`CUSTOM`), absent pour une
+annulation `NONE`/sans remboursement.
+
+## Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `400` | `BAD_REQUEST` | Une clé de premier niveau non reconnue, ou une clé non reconnue dans `schedule`. |
+| `400` | `BAD_REQUEST` | `schedule` comporte à la fois `at` et `after_cycles`, ou aucun des deux. |
+| `400` | `BAD_REQUEST` | `after_cycles` n'est pas un entier compris entre 1 et 60, ou dépasse les cycles de facturation restants. |
+| `400` | `BAD_REQUEST` | `after_cycles` est envoyé alors que l'abonnement est `PAUSED` : `"schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."` |
+| `400` | `BAD_REQUEST` | `at` n'est pas une date-heure ISO-8601 avec un décalage UTC, n'est pas dans le futur, ou tombe à la date de `availability.finish_at` ou après. |
+| `400` | `BAD_REQUEST` | `past_due_behavior` n'est ni `EXHAUST_RETRIES` ni `SKIP_RETRIES`. |
+| `400` | `BAD_REQUEST` | L'annulation programmée n'est pas activée pour cette organisation. |
+| `400` | `BAD_REQUEST` | Un abonnement `PIX_AUTOMATIC` facturé avec `frequency.execution: MERCHANT` ne peut pas programmer d'annulation. |
+| `400` | `BAD_REQUEST` | `refund` n'est pas l'une des valeurs `NONE`, `PRORATED`, `FULL`, `CUSTOM`. |
+| `400` | `BAD_REQUEST` | `refund` (tout mode autre que `NONE`) est combiné avec `schedule`, y compris `"schedule": null`. |
+| `400` | `BAD_REQUEST` | Le calcul d'un devis de remboursement n'est pas activé pour cette organisation (`refund: NONE`/absent n'est jamais restreint). |
+| `400` | `BAD_REQUEST` | `refund_amount` est envoyé sans `refund: CUSTOM`. |
+| `400` | `BAD_REQUEST` | `refund: CUSTOM` est envoyé sans `refund_amount` ni `refund_rule` configuré sur l'abonnement : `"refund: CUSTOM requires refund_amount or a configured refund_rule."` |
+| `400` | `BAD_REQUEST` | `refund_amount.value` est manquant, n'est pas supérieur à `0`, ou dépasse le montant prélevé du cycle en cours (le plafond). |
+| `400` | `BAD_REQUEST` | `refund_amount.currency` est manquant ou ne correspond pas à la devise de l'abonnement. |
+| `400` | `BAD_REQUEST` | `refund: PRORATED` sur une cadence infra-journalière (`HOUR`/`MINUTE`). |
+| `400` | `REFUND_NOT_AVAILABLE` | `refund` n'est pas `NONE`, et le cycle de facturation en cours n'a aucun paiement capturé sur lequel rembourser (inclut tous les cas `PAST_DUE`). Comporte `current_status`. |
+| `400` | `INVALID_STATE` | Le statut de l'abonnement ne permet pas l'annulation (`COMPLETED` ou déjà `CANCELED`). |
+
+</div>

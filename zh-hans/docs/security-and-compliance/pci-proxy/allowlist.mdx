@@ -1,0 +1,182 @@
+---
+title: "目标地址允许列表"
+description: "注册允许您的 PCI Proxy 调用的第三方主机。每个目标地址都必须先加入您的允许列表，代理才会向其发送卡数据。"
+keywords: ["pci proxy", "允许列表", "目标地址", "安全"]
+---
+
+PCI Proxy 只会将卡数据发送到您已明确注册的主机。这是一项
+刻意设置的安全控制：即使您的 API 凭证被盗，攻击者也无法将
+您存储的卡转发到您从未批准的服务器。不存在“任意主机”模式。
+
+您可以自助管理允许列表：您添加的主机名在几分钟内即可使用，无需
+提交支持工单。
+
+<Warning>
+**不在允许列表中的目标地址会被拒绝**
+
+向未注册主机发出的代理请求会返回 `403 DESTINATION_NOT_ALLOWED`。请先使用下方的 endpoint
+注册该主机。
+</Warning>
+
+## 匹配的工作方式 {#how-matching-works}
+
+代理只会转发到已在您的允许列表中注册**并已启用**的主机。
+主机名采用精确匹配：
+
+* **不区分大小写：**`API.Stripe.com` 和 `api.stripe.com` 是同一主机。
+* **不支持通配符：**`api.example.com` 不会授权 `sandbox.example.com`。
+* **子域名需要单独注册。**
+
+向未注册的主机，或已注册但处于 `DISABLED` 状态的主机发出的请求，会在读取任何卡数据之前被拒绝，并返回
+`403 DESTINATION_NOT_ALLOWED`。
+
+## 注册目标地址 {#register-a-destination}
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hostname": "api.example-processor.com",
+    "purpose": "Direct acquiring — Processor X",
+    "account_id": null
+  }'
+```
+
+返回 `201` 以及所创建的条目，该条目初始处于 `ENABLED` 状态。已注册的主机名
+会返回 `409 DESTINATION_EXISTS`；不是纯公共主机名的值
+（URL、带端口或路径的主机、IP 地址或通配符）会返回 `422 INVALID_HOSTNAME`；
+不是您组织有效账户的 `account_id` 会返回 `400 INVALID_ACCOUNT_ID`。
+
+`account_id` 为可选项。保留为 `null`（默认值）时，该目标地址对您组织中的**每个
+账户**都允许使用。将其设置为特定账户 ID，即可将目标地址的范围限定为
+仅该账户：此后该主机只能在以该账户名义发出的代理请求中使用。
+
+目标地址对象返回 `id`、`hostname`、`purpose`、`account_id`、`status`
+（`ENABLED` / `DISABLED`）、`created_at` 和 `updated_at`。通过 API 调用时，操作者
+是您的 API 密钥，因此该对象不包含用户 email。
+
+<Tip>
+**对发往此目标地址的转发进行认证**
+
+目标地址还可以携带持久化的认证信息（dLocal HMAC 签名配置或
+mTLS 客户端证书），这样代理会为您认证每一次转发，而无需您
+在每个请求中发送凭证。可在注册时添加 `authentication` 数组，也可以稍后再
+管理。请参阅[目标地址认证](/zh-hans/docs/security-and-compliance/pci-proxy/destination-authentication)。
+</Tip>
+
+## 列出您的目标地址 {#list-your-destinations}
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+返回 `{"destinations": [ ... ]}`。如果不带下方的标头，此调用只返回您组织范围的
+目标地址（`account_id: null`）。
+
+<Warning>
+**账户范围的目标地址需要 `X-account-code` 标头**
+
+如上文[注册目标地址](#register-a-destination)中所述，设置了 `account_id` 注册的目标地址
+的范围限定于该账户。只有当您在请求中传入 `X-account-code: {account_id}` 时，
+此调用才会返回它：
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "X-account-code: $ACCOUNT_ID"
+```
+
+该标头是叠加性的，而不是严格的筛选条件：带上它时，您会获得该账户的目标地址
+以及您组织范围的目标地址。不带它时，您只会获得组织范围的目标地址（`account_id: null`）。
+账户范围的目标地址在不带标头的普通列表中缺失时并不会被删除，它
+只是被排除在外。这是目标地址已成功注册
+却似乎始终不显示的最常见原因。
+</Warning>
+
+<Note>
+**转发调用使用不同的账户标头**
+
+上述 endpoint（列出、注册、移除、启用、禁用）使用 `X-account-code`。
+[转发代理](/zh-hans/docs/security-and-compliance/pci-proxy/forward-proxy)调用本身使用
+另一个标头 `yuno-account-id`，两者携带相同的 `account_id`。向账户范围的目标地址转发时如果省略
+`yuno-account-id`，您会收到与未注册主机相同的
+`403 DESTINATION_NOT_ALLOWED`。
+</Note>
+
+## 移除目标地址 {#remove-a-destination}
+
+```sh
+curl -X DELETE "https://api.y.uno/v1/pci-proxy/destinations/{id}" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+返回 `204`。移除目标地址会立即生效：下一个发往
+该主机的代理请求将被拒绝。
+
+如果目标地址在注册时设置了 `account_id`，请在此调用中同样传入 `X-account-code: {account_id}`，
+方式与[列出您的目标地址](#list-your-destinations)时相同，
+否则会被视为未找到。
+
+## 启用或禁用目标地址 {#enable-or-disable-a-destination}
+
+您可以**禁用**主机，而不是将其移除：记录（及其审计历史）会被保留，
+但转发路径将停止使用它。重新**启用**即可恢复使用。这适用于
+临时暂停某个目标地址而不丢失其配置。
+
+```sh
+# Turn a destination off (keeps the record)
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/disable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+
+# Re-enable a disabled destination
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/enable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+每个调用都返回 `200` 以及更新后的目标地址对象（其 `status` 设置为 `DISABLED` 或
+`ENABLED`）。转发路径只使用 `ENABLED` 目标地址；向 `DISABLED`
+主机发出的请求会返回 `403 DESTINATION_NOT_ALLOWED`。
+
+同样的 `X-account-code: {account_id}` 标头也适用于此处：如果目标地址在注册时
+设置了 `account_id`，请包含该标头，否则调用会将目标地址视为未找到。
+
+目标地址会经历三种状态：
+
+```text
+      create
+        │
+        ▼
+   ┌───────────┐   disable    ┌────────────┐
+   │  ENABLED  │ ───────────► │  DISABLED  │
+   │ (usable)  │ ◄─────────── │ (blocked)  │
+   └───────────┘    enable    └────────────┘
+        │                           │
+        └──────────── delete ───────┘
+                       │
+                       ▼
+                   (removed)
+```
+
+## 审计跟踪 {#audit-trail}
+
+每一次允许列表变更（**添加、移除、启用和禁用**）都会写入只追加的
+审计日志，记录变更人、变更时间以及对应的主机名。即使目标地址已被移除，审计记录
+仍会保留，因此删除操作永远不会无迹可寻：您始终可以查看是谁
+在何时移除了某个主机。无法通过 API 修改或清除这些审计记录。
+
+<Note>
+**认真对待新增目标地址和删除提醒**
+
+添加或移除目标地址是一项敏感操作：它会改变您的卡可以被发送到的位置。
+Yuno 建议限制可以管理允许列表的人员，启用允许列表
+变更通知，并审查任何意外的新增或删除：它们是
+dashboard 账户遭到入侵的警报线。
+</Note>

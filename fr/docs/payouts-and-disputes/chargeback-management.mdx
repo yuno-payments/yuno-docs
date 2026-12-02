@@ -1,9 +1,9 @@
 ---
 title: "Gestion des rétrofacturations"
-description: "Explique les états des rétrofacturations et des litiges, l'envoi de preuves et la gestion de la déviation des prélitiges chez les prestataires"
+description: "Explique les états des rétrofacturations et des litiges, l'envoi de preuves et la gestion des prélitiges évités chez les prestataires"
 ---
 
-Yuno propose une solution unifiée et automatisée pour gérer les litiges, ce qui vous permet de gérer les rétrofacturations de tous les prestataires depuis un seul dashboard. La plateforme Yuno automatise les workflows, vous aide à récupérer des revenus et vous garde prêt pour les audits.
+Yuno propose une solution unifiée et automatisée pour gérer les litiges, ce qui vous permet de gérer les rétrofacturations de tous les prestataires depuis un seul dashboard. La plateforme Yuno automatise les workflows, vous aide à récupérer des revenus et vous permet d'être toujours prêt pour les audits.
 
 ## Qu'est-ce qu'une rétrofacturation ? {#what-is-a-chargeback}
 
@@ -69,22 +69,22 @@ Les états des rétrofacturations dans Yuno représentent les différentes étap
 
 </div>
 
-## Prélitiges (déviations) {#predisputes-deflections}
+## Prélitiges (litiges évités) {#predisputes-deflections}
 
-Lorsqu'un prestataire ou un réseau signale explicitement une déviation de prélitige, Yuno :
+Lorsqu'un prestataire ou un réseau signale explicitement un prélitige évité, Yuno :
 
 * Crée une transaction `CHARGEBACK` avec `status = PREVENTED` afin que vous puissiez vérifier qu'une rétrofacturation a été évitée
-* Définit le paiement avec `status = CHARGEBACK` et `sub_status = LOST` pour refléter le résultat financier
+* Passe le paiement à `status = CHARGEBACK` et `sub_status = LOST` pour refléter le résultat financier
 * Émet uniquement le webhook de rétrofacturation pour la transaction `CHARGEBACK / PREVENTED` (pas de webhook de remboursement distinct)
 * Applique l'idempotence pour éviter les transactions et les notifications en double
 
 Détails supplémentaires :
 
-* Aucune preuve requise : les déviations de prélitige ne nécessitent pas d'envoi de preuves
+* Aucune preuve requise : les prélitiges évités ne nécessitent pas d'envoi de preuves
 * Correspondance de l'ID de litige : l'ID de litige est égal à l'ID de la transaction de rétrofacturation
 * Champs facultatifs : les webhooks de rétrofacturation peuvent inclure `provider_dispute_id` et `is_pre_dispute` pour indiquer les cas issus d'un prélitige
 
-`PREVENTED` est utilisé uniquement pour les transactions de type `CHARGEBACK`. Ce n'est pas un état final : si l'émetteur annule ensuite le résultat et que le prestataire signale le litige comme gagné, la transaction passe à `WON` et le paiement revient à `status = SUCCEEDED`.
+Sur une transaction `CHARGEBACK`, `PREVENTED` n'est pas un état final : si l'émetteur annule ensuite le résultat et que le prestataire signale le litige comme gagné, la transaction passe à `WON` et le paiement revient à `status = SUCCEEDED`.
 
 ### Exemple de prélitige {#example-predispute}
 
@@ -108,13 +108,44 @@ Détails supplémentaires :
 }
 ```
 
+## Alertes de pré-rétrofacturation (Ethoca et Verifi) {#pre-chargeback-alerts-ethoca-and-verifi}
+
+Ethoca (Mastercard) et Verifi (Visa) vous alertent lorsqu'un titulaire de la carte conteste un paiement auprès de sa banque, avant que cela ne devienne une rétrofacturation. Si vous répondez à temps, généralement par un remboursement, le litige s'arrête là et ne compte pas comme une rétrofacturation.
+
+Comment une alerte vous parvient :
+
+1. Yuno rapproche l'alerte de votre paiement et ajoute une transaction de type `PRE_CHARGEBACK` avec le statut `PENDING_REVIEW`.
+2. Vous recevez le webhook `payment.pre_chargeback`. Sur ces transactions, il contient `alert_source` (`ETHOCA` ou `VERIFI`) et `deadline` (ISO 8601, le moment où le réseau cesse d'attendre votre réponse).
+3. Vous répondez avant la date limite, de l'une des deux façons suivantes :
+   * Remboursez via l'[endpoint de remboursement](/fr/reference/payments/refund-payment). Un remboursement qui couvre le montant de l'alerte clôt l'alerte avec le statut `REFUNDED` et Yuno répond au réseau à votre place. Vous pouvez envoyer l'ID de transaction de l'alerte dans `pre_chargeback_id` sur le remboursement pour lier explicitement les deux.
+   * Appelez [Settle a pre-chargeback alert](/fr/reference/payments/settle-pre-chargeback) avec votre résultat. Avec `REFUNDED`, Yuno émet lui-même le remboursement manquant, un seul appel suffit.
+
+| Réseau | Délai de réponse | Yuno répond à votre place à |
+| --- | --- | --- |
+| Ethoca | 24 heures | 23 heures après l'arrivée de l'alerte chez Yuno |
+| Verifi | 72 heures | 66 heures après la réception du dossier par Verifi |
+
+Lorsque l'alerte porte sa propre date limite, Yuno répond plus tôt si cette date est plus proche : Ethoca à 23 heures ou 1 heure avant la date limite, Verifi à 66 heures ou 6 heures avant la date limite, selon ce qui arrive en premier. Si personne n'a répondu d'ici là :
+
+* Lorsqu'un remboursement confirmé couvre l'alerte, Yuno répond `REFUNDED` et la transaction passe à `SUCCEEDED`.
+* Lorsque le remboursement est encore en attente, Yuno patiente et réessaie jusqu'à la date limite. S'il est toujours en attente à la date limite, Yuno n'envoie rien et l'alerte reste en `PENDING_REVIEW`.
+* Dans les autres cas, y compris un remboursement échoué ou partiel, Yuno répond `MISSED` et la transaction passe à `EXPIRED`.
+
+Un paiement déjà entièrement remboursé à l'arrivée de l'alerte est clôturé immédiatement.
+
+### Alertes Verifi RDR déjà résolues par l'émetteur {#verifi-rdr-alerts-already-resolved-by-the-issuer}
+
+Certaines alertes Verifi arrivent déjà résolues : en vertu d'une règle Rapid Dispute Resolution (RDR), l'émetteur a crédité le titulaire de la carte avant que vous n'en soyez informé. Pour ces alertes, Yuno ajoute la transaction `PRE_CHARGEBACK` avec le statut `PREVENTED`, `resolution` à `ISSUER_CREDITED` et `is_pre_dispute` à `true`. Il n'y a pas de date limite et rien à répondre : l'endpoint de règlement la refuse avec `INVALID_STATUS`. Le statut du paiement lui-même ne change pas.
+
+Les alertes de pré-rétrofacturation n'existent qu'en production. Il n'y a aucun déclencheur sandbox pour elles aujourd'hui.
+
 ## Principaux avantages de la gestion des rétrofacturations avec Yuno {#key-benefits-of-managing-chargebacks-with-yuno}
 
 Yuno simplifie et optimise votre gestion des rétrofacturations grâce à plusieurs avantages clés :
 
 ### Tous vos litiges dans un workflow intégré {#all-your-disputes-in-one-integrated-workflow}
 
-Regroupez les données de rétrofacturation de tous vos prestataires de paiement dans un seul dashboard. Qu'il s'agisse de Visa, de Mastercard ou d'un acquéreur local, vous pouvez suivre, répondre et gérer les litiges de manière centralisée.
+Regroupez les données de rétrofacturation de tous vos prestataires de paiement dans un seul dashboard. Qu'il s'agisse de Visa, de Mastercard ou d'un acquéreur local, vous pouvez suivre et gérer les litiges, et y répondre, de manière centralisée.
 
 ### Réponse simplifiée aux rétrofacturations {#streamlined-chargeback-response}
 
@@ -177,14 +208,14 @@ L'endpoint renvoie une structure de réponse de paiement standard qui contient l
 
 ### Mise à jour des preuves d'un litige {#updating-dispute-evidence}
 
-Si vous devez ajouter des preuves supplémentaires à un litige existant, vous pouvez utiliser l'endpoint [Update Dispute](/reference/payments/update-dispute). Cela vous permet de fournir des documents complémentaires après l'envoi initial du litige.
+Si vous devez ajouter des preuves supplémentaires à un litige existant, vous pouvez utiliser l'endpoint [Update Dispute](/fr/reference/payments/update-dispute). Cela vous permet de fournir des documents complémentaires après l'envoi initial du litige.
 
 <Info>
 **Remarques importantes**
 
 * **Statut inchangé** : l'ajout de preuves supplémentaires ne modifie pas le statut de la rétrofacturation. Le statut reste le même quelles que soient les mises à jour.
 * **Prise en charge par le prestataire** : tous les prestataires ne prennent pas en charge la mise à jour des litiges. Si un prestataire ne la prend pas en charge, vous recevrez une réponse d'erreur contrôlée, et le statut de la rétrofacturation restera inchangé.
-* **Consultation des informations d'un litige** : utilisez l'endpoint [Retrieve Payment by ID](/reference/payments/retrieve-payment-by-id) pour vérifier le statut actuel d'une rétrofacturation/d'un litige. La réponse inclut les détails de la transaction avec les informations de rétrofacturation.
+* **Consultation des informations d'un litige** : utilisez l'endpoint [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id) pour vérifier le statut actuel d'une rétrofacturation/d'un litige. La réponse inclut les détails de la transaction avec les informations de rétrofacturation.
 </Info>
 
-Consultez les sections de référence [Disputes API](/reference/payments/disputes) et [Update Dispute API](/reference/payments/update-dispute) pour plus d'informations.
+Consultez les sections de référence [Disputes API](/fr/reference/payments/disputes) et [Update Dispute API](/fr/reference/payments/update-dispute) pour plus d'informations.

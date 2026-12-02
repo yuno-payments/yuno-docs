@@ -1,0 +1,110 @@
+---
+title: "令牌"
+description: "比较一次性令牌、vault 令牌和网络令牌，以及 Yuno 的令牌化如何缩小 PCI 合规范围。"
+---
+
+Yuno 提供完全托管的 PCI DSS Level 1 令牌化服务。当客户提供其支付详情时，Yuno 会用令牌替换敏感数据。令牌是代表原始凭证的非敏感字符串。您的系统只会存储和传输令牌，绝不会接触原始卡数据。
+
+这种方式可以显著缩小您的 PCI 合规范围。大多数使用 Yuno SDK 的商户无需进行完整审计，只需填写一份简短的自我评估问卷（SAQ A）。有关更多详细信息，请参阅 [PCI 合规](/zh-hans/docs/security-and-compliance/pci-compliance)。
+
+## Yuno 令牌化覆盖范围 {#yuno-tokenization-coverage}
+
+Yuno 的令牌化平台不仅限于卡。凡是经由 Yuno 的任何支付方式都会签发令牌，包括：
+
+* **信用卡和借记卡**
+* **数字钱包**，例如 Apple Pay、Google Pay 和 Click to Pay
+* **银行转账和本地支付方式**，包括 ACH、PIX 及其他区域性替代方式
+* **替代支付方式**，例如先买后付、代金券等
+
+无论采用哪种支付方式，令牌的抽象方式都是一致的：您的集成只需存储一个标识符，并在支付时将其传递给 Yuno。
+
+## 令牌类型 {#token-types}
+
+Yuno 签发 3 种类型的令牌，分别适用于不同的集成场景。
+
+### 一次性令牌 {#one-time-use-token}
+
+使用 Yuno SDK 时，所有必要的支付信息都会被收集并存储在一个一次性令牌中，该令牌仅限于单个[结账会话](/zh-hans/docs/basic-concepts/sessions)。此令牌在创建支付时使用一次，之后不能重复使用。
+
+一次性令牌适用于：
+
+* 未存储支付方式的访客 checkout
+* 不需要 vault 存储的单次交易
+
+<Note>
+**支付成功时存入 vault**
+
+在令牌请求中设置 `vault_on_success: true`，或在支付中设置 `payment_method.vault_on_success: true`，即可在支付成功时自动注册该支付方式并将其存入 vault。这样无需单独的注册步骤，即可将一次性令牌转换为持久的 vault 令牌。
+</Note>
+
+### Vault 令牌 {#vaulted-token}
+
+当支付方式完成[注册](/zh-hans/docs/payment-features/enrollment/enroll-payment-methods)，并与客户信息一起安全存储在 Yuno 的集中式 vault 中时，就会创建 vault 令牌。您可以使用 vault 令牌授权将来的支付，而无需客户重新输入其详细信息。
+
+Vault 令牌适用于：
+
+* 已保存支付方式的回头客
+* 订阅和定期计费
+* 一键 checkout 流程
+
+Vault 令牌会一直保留，直到客户取消注册该支付方式或该令牌被明确删除。由于 vault 令牌存储在集中式 vault 中，它们可用于连接到您 Yuno 账户的所有处理商。切换或添加服务提供商时，无需重新令牌化。
+
+### 网络令牌 {#network-token}
+
+网络令牌是卡的主账号（PAN）的数字化表示，由 Visa、Mastercard 或 American Express 等卡组织直接签发。启用网络令牌化后，Yuno 会自动为所有已注册的卡配置和管理网络令牌。这些令牌会在授权过程中替代实际的卡数据。
+
+网络令牌适用于：
+
+* 需要最大限度提高授权率的高价值定期交易
+* 需要在卡组织层面增强欺诈防护的场景
+
+与 vault 令牌不同，网络令牌由卡组织管理，并会在卡续期或补发时**自动更新**。这样可以减少非自愿拒绝，而无需商户或持卡人执行任何操作。
+
+<Note>
+**了解更多**
+
+有关网络令牌、生命周期状态和集成选项的完整概述，请参阅[网络令牌](/zh-hans/docs/security-and-compliance/network-tokens)。
+</Note>
+
+### 服务提供商令牌 {#provider-token}
+
+某些支付方式在服务提供商处完成授权，例如通过 EBANX 进行的 Pix Automático 授权。服务提供商使用其自己的引用来标识该授权，即**服务提供商令牌**。Yuno 会将其存储在客户的 vault 支付方式中，因此您的集成永远不会直接处理它：您使用 `vaulted_token` 收款，Yuno 会随支付一起发送服务提供商令牌。只有签发该令牌的服务提供商才能使用它，因此请将使用该 `vaulted_token` 的支付路由到该服务提供商；Yuno 会将其发送给您的路由所选择的服务提供商。
+
+### 在支付时保存支付方式 {#saving-a-payment-method-while-paying}
+
+对于通过 EBANX 进行的 Pix，授权会在首次支付时创建：请在该支付中发送 `payment_method.vault_on_success: true`。Yuno 会存储服务提供商令牌，并为客户保存该支付方式：
+
+1. **首次支付（客户发起）**：使用客户（`customer_payer.id`）、`payment_method.vault_on_success: true` 以及描述该授权的 `subscription` 块创建支付。客户会在您的页面之外批准该授权。
+2. **Vault 令牌**：支付一经创建，已保存的支付方式就会出现在[检索已注册的支付方式](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)中；支付达到 `SUCCEEDED` 后，其令牌会出现在[检索支付](/reference/payments/retrieve-payment-by-id-v2)的 `transactions[].payment_method.vaulted_token` 中。该令牌不在创建响应中。请仅在客户批准后再使用它收款：在此之前，收款会被拒绝。
+3. **后续支付（商户发起）**：发送 `payment_method.vaulted_token`。Yuno 会使用已存储的授权收款，无需客户再次批准。
+4. **Checkout**：当您使用回头客的 `customer_id` 创建结账会话时，他们会在 SDK checkout 中看到已保存的 Pix，并可一键支付。
+
+如果您已经持有在 Yuno 之外创建的卡服务提供商令牌，请使用 `type: "CARD"`、`provider_data.token_source: "PROVIDER_TOKEN"`，并在 `provider_data.id` 中填写服务提供商、在 `provider_data.connection_id` 中填写连接、在 `provider_data.payment_method_token` 中填写服务提供商引用，将每个令牌[注册](/reference/payment-methods-direct-workflow/enroll-payment-method-api)一次。Yuno 会返回一个 `vaulted_token`，您可以以相同的方式使用它。
+
+有关完整示例，请参阅[支付成功时存入 vault 的 Pix](/zh-hans/docs/payment-features/subscriptions/pix-automatico#pix-with-vault-on-success)。
+
+## 令牌比较 {#token-comparison}
+
+|                         | 一次性令牌              | Vault 令牌                      | 网络令牌                                  |
+| :---------------------- | :------------------------------ | :--------------------------------- | :--------------------------------------------- |
+| **创建方**          | Yuno SDK，按结账会话创建  | Yuno，在注册时创建                 | 卡组织（Visa、Mastercard、Amex）         |
+| **有效期**            | 单笔交易              | 持久有效，直到取消注册        | 由卡组织自动续期                   |
+| **使用场景**            | 访客 checkout、单次支付 | 回头客、订阅 | 定期支付、更高的授权率 |
+| **跨处理商**     | 否                              | 是                                | 是                                            |
+| **需要注册** | 否                              | 是                                | 是（自动应用于已注册的卡）  |
+
+## 其他令牌化功能 {#additional-tokenization-capabilities}
+
+### 卡 fingerprint {#card-fingerprinting}
+
+通过 Yuno 注册的每张卡都会获得一个 `fingerprint`，这是一个从 PAN 派生的稳定的加密标识符。同一张卡多次注册时，其 fingerprint 保持一致。这样，您无需访问或存储原始卡号，即可检测重复项并对 vault 进行去重。请参阅[卡 Fingerprint](/zh-hans/docs/security-and-compliance/fingerprint)。
+
+### 自动卡更新 {#automatic-card-updates}
+
+当发卡机构更新卡号或有效期时，Yuno 的 Card Account Updater 会自动刷新 vault 中的卡。这样无需持卡人执行任何操作即可让您的 vault 保持最新，从而减少因卡数据过期导致的拒绝。请参阅 [Card Account Updater](/zh-hans/docs/additional-services/card-account-updater)。
+
+### 令牌迁移 {#token-migration}
+
+如果您要从其他服务提供商迁移到 Yuno，Yuno 支持将您现有的令牌化卡直接导入 Yuno vault。您的客户可以保留其已保存的支付方式，您也可以保留其完整历史记录，且无需重新注册。请参阅[令牌迁移流程](/zh-hans/docs/security-and-compliance/data-migration-processes/token-migration-process)。
+
+如果您需要将 vault 数据迁移到其他服务提供商，Yuno 也支持导出令牌。请参阅[从 Yuno 导出令牌](/zh-hans/docs/security-and-compliance/data-migration-processes/exporting-tokens-from-yuno)。

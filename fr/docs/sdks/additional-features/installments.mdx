@@ -1,0 +1,264 @@
+---
+title: Paiements échelonnés
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Recevez une notification lorsque l'acheteur sélectionne une option de paiement échelonné dans le formulaire de carte sur Web, iOS et Android"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Enregistrez le callback facultatif `onInstallmentSelected` pour garder le total de votre panier synchronisé avec le plan de paiement échelonné que l'acheteur choisit dans le formulaire de carte. Le SDK vous notifie lorsqu'un paiement échelonné par défaut est présélectionné et à chaque fois que l'acheteur modifie la sélection. Il vous notifie aussi lorsque le plan est recalculé (par exemple, après un changement de BIN).
+
+Le callback est facultatif sur toutes les plateformes : si vous ne l'enregistrez pas, le comportement du SDK reste inchangé. Les exceptions levées dans votre callback sont interceptées par le SDK et n'interrompent jamais le flux de paiement.
+
+| Plateforme | Disponible à partir de | Où l'enregistrer |
+| -------- | -------------- | ----------------- |
+| Web      | SDK `1.6.7`    | `card.onInstallmentSelected` dans `startCheckout` |
+| iOS      | SDK `2.21.0`   | `onInstallmentSelected(_:)` sur `YunoPaymentDelegate` |
+| Android  | SDK `2.20.0`   | Paramètre `onInstallmentSelected` de `startCheckout` |
+
+## Implémentation {#implementation}
+
+<Tabs>
+<Tab title="Web">
+
+### Fournir vos propres options de paiement échelonné avec `onGetInstallments` {#supply-your-own-installment-options-with-ongetinstallments}
+
+Disponible à partir du SDK Web **1.6.7**. Transmettez `onGetInstallments` dans les options `card` ; le SDK l'appelle dès qu'il connaît le BIN de la carte et affiche dans le sélecteur de paiements échelonnés tout ce que vous renvoyez. Le callback a un délai d'expiration de 10 secondes ; en cas de dépassement du délai, d'erreur levée, ou si le callback renvoie un tableau vide, `undefined` ou rien, le SDK revient aux plans de paiement échelonné configurés dans Yuno.
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session.checkout_session,
+  elementSelector: '#payment-form',
+  countryCode: 'BR',
+  card: {
+    onGetInstallments: async ({ bin, brand, cardType, amount, currency }) => {
+      const plans = await fetch(`/api/installments?bin=${bin}&amount=${amount}`).then((r) => r.json())
+      return plans.map((plan) => ({
+        installment: plan.count,
+        label: plan.label,
+        amount: { currency, value: plan.value, total_value: plan.total },
+      }))
+    },
+  },
+  // ...
+})
+```
+
+Le callback reçoit un seul argument de type objet et peut être asynchrone :
+
+```typescript
+type OnGetInstallments = (args: {
+  bin: string
+  brand: string
+  cardType: string
+  issuerCode?: string
+  issuerName?: string
+  amount?: string
+  currency?: string
+}) => MerchantInstallmentOption[] | void | Promise<MerchantInstallmentOption[] | void>
+
+type MerchantInstallmentOption = {
+  installment: number
+  label: string
+  amount?: {
+    currency: string
+    value: string
+    total_value: string
+  }
+  additionalData?: Record<string, unknown>
+}
+```
+
+| Argument | Type | Description |
+| --- | --- | --- |
+| `bin` | `string` | Le BIN de la carte (premiers chiffres), résolu par Yuno. Le callback n'est pas appelé tant que le BIN n'est pas connu. |
+| `brand` | `string` | Marque de la carte, par exemple `VISA`, `MASTERCARD`. |
+| `cardType` | `string` | `CREDIT` ou `DEBIT`. |
+| `issuerCode`, `issuerName` | `string` | Banque émettrice, lorsque Yuno peut la déterminer. |
+| `amount`, `currency` | `string` | Le montant de la session de paiement sous forme de chaîne, et sa devise. |
+
+| Champ renvoyé | Type | Description |
+| --- | --- | --- |
+| `installment` | `number` | Nombre de paiements échelonnés, par exemple `3`. Utilisé comme clé de l'option, veillez donc à ce qu'il soit unique. |
+| `label` | `string` | Le texte exact affiché dans le sélecteur, dans la langue de l'acheteur. |
+| `amount` | `object` | `currency`, `value` (par paiement échelonné) et `total_value` facultatifs, sous forme de chaînes. Transmis à `onInstallmentSelected`. |
+| `additionalData` | `object` | Facultatif. Accepté par le type mais actuellement omis de `onInstallmentSelected` (réservé à un usage futur). |
+
+Le SDK appelle de nouveau `onGetInstallments` chaque fois que le BIN ou le montant change, et ignore une réponse obsolète si un appel plus récent a démarré. Les options que vous renvoyez sont signalées à `onInstallmentSelected` avec `isMerchantInstallment: true`.
+
+### Réagir au choix de l'acheteur avec `onInstallmentSelected` {#react-to-the-shoppers-choice-with-oninstallmentselected}
+
+Transmettez le callback dans les options `card` de `startCheckout` :
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session.checkout_session,
+  elementSelector: '#payment-form',
+  countryCode: 'BR',
+  card: {
+    onInstallmentSelected: (selection) => {
+      if (!selection) {
+        // The previous selection no longer applies: restore your base total
+        return
+      }
+      const { installment, label, amount, isMerchantInstallment } = selection
+      // Update your cart total, e.g. with amount?.total_value
+      console.log('Installment selected:', { installment, label, amount, isMerchantInstallment })
+    },
+  },
+  // ...
+})
+```
+
+Le callback reçoit un seul argument de type objet, ou `null` lorsque la sélection précédente n'est plus valide :
+
+```typescript
+type OnInstallmentSelected = (args: {
+  installment: number
+  label: string
+  amount?: {
+    currency: string
+    value: string
+    total_value: string
+  }
+  installmentId?: string   // 1.11.28+
+  type?: string            // 1.11.28+
+  rate?: number            // 1.11.28+
+  financialCosts?: Array<{ type, rate, formattedValue }>  // 1.11.28+
+  additionalData?: Record<string, unknown>
+  isMerchantInstallment: boolean
+} | null) => void
+```
+
+| Champ                   | Type      | Description                                                                                                                                    |
+| ----------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `installment`           | `number`  | Nombre de paiements échelonnés sélectionné (par exemple `3`).                                                                                  |
+| `label`                 | `string`  | Le libellé exact du paiement échelonné affiché dans le formulaire, localisé (par exemple `3x de R$875.00 - Total R$2,625.00`).                 |
+| `amount`                | `object`  | Facultatif. `currency`, `value` et `total_value` sous forme de chaînes brutes, exactement comme le plan de paiement échelonné les renvoie.     |
+| `installmentId`         | `string`  | Facultatif, à partir du SDK `1.11.28`. ID du plan de paiement échelonné auquel appartient l'option. Les options d'un même plan le partagent, combinez-le donc avec `installment` pour identifier l'option. Envoyé avec le jeton à usage unique. |
+| `type`                  | `string`  | Facultatif, à partir du SDK `1.11.28`. Le type de plan de paiement échelonné. |
+| `rate`                  | `number`  | Facultatif, à partir du SDK `1.11.28`. TAEG de l'option, tiré de l'entrée `APR` de `financialCosts`. `undefined` s'il n'y en a pas. |
+| `financialCosts`        | `array`   | Facultatif, à partir du SDK `1.11.28`. Détail des coûts financiers de l'option de paiement échelonné, contenant `type`, `rate` et `formattedValue`. |
+| `additionalData`        | `object`  | Réservé à un usage futur. Actuellement toujours `undefined`.                                                                                   |
+| `isMerchantInstallment` | `boolean` | `true` lorsque l'option sélectionnée a été fournie par votre propre callback `onGetInstallments` (paiements échelonnés du commerçant) ; `false` pour les plans fournis par Yuno. |
+
+Lorsque l'option sélectionnée provient de votre callback `onGetInstallments` (`isMerchantInstallment: true`), `installmentId`, `type`, `rate` et `financialCosts` sont `undefined`, et le jeton à usage unique est créé avec `installment: null`.
+
+Sémantique de déclenchement :
+
+* Se déclenche avec la sélection actuelle dès que le plan s'affiche et qu'un paiement échelonné par défaut est présélectionné, afin que votre total soit correct dès le premier affichage.
+* Se déclenche à chaque sélection de l'acheteur.
+* Se redéclenche avec la sélection actuelle lorsque les options disponibles changent (par exemple, un changement de BIN recalcule le plan).
+* Se déclenche avec `null` lorsque des options précédemment notifiées cessent d'être disponibles, par exemple lorsque l'acheteur passe à une carte sans paiement échelonné (à partir du SDK `1.10.3`). Il ne se déclenche que si une sélection a déjà été notifiée, donc les formulaires qui n'ont jamais proposé de paiements échelonnés restent silencieux.
+* Fonctionne dans tous les flux de carte, y compris les champs sécurisés et Click to Pay.
+
+</Tab>
+
+<Tab title="iOS">
+
+Implémentez la méthode facultative `onInstallmentSelected(_:)` de `YunoPaymentDelegate` :
+
+```swift
+class ViewController: UIViewController, YunoPaymentDelegate {
+
+    // ... required YunoPaymentDelegate implementation ...
+
+    func onInstallmentSelected(_ installmentSelected: YunoInstallmentSelected?) {
+        guard let installmentSelected else {
+            // Installments are no longer available — restore your base total
+            return
+        }
+        // Update your cart total, e.g. with installmentSelected.amount?.totalValue
+    }
+}
+```
+
+La méthode reçoit une charge utile `YunoInstallmentSelected?` :
+
+```swift
+@objc public final class YunoInstallmentSelected: NSObject {
+    @objc public let installment: Int
+    @objc public let label: String
+    @objc public let amount: YunoInstallmentAmount?
+    @objc public let additionalData: [String: Any]?
+}
+
+@objc public final class YunoInstallmentAmount: NSObject {
+    @objc public let currency: String
+    @objc public let value: String
+    @objc public let totalValue: String
+}
+```
+
+| Champ                   | Type                     | Description                                                                                               |
+| ----------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                    | Nombre de paiements échelonnés sélectionné (par exemple `3`).                                             |
+| `label`                 | `String`                 | Le libellé exact du paiement échelonné affiché dans le formulaire, localisé (par exemple `3x of R$ 500,31 - Total R$ 1.500,93`). |
+| `amount`                | `YunoInstallmentAmount?` | `currency`, `value` et `totalValue` sous forme de chaînes brutes, exactement comme le plan de paiement échelonné les renvoie. |
+| `additionalData`        | `[String: Any]?`         | L'objet `additional_data` de l'option sélectionnée, lorsque le service de paiement échelonné le fournit.  |
+
+Sémantique de déclenchement :
+
+* Se déclenche une fois lorsqu'un paiement échelonné par défaut est présélectionné au chargement du plan, afin que votre total soit correct dès le premier affichage.
+* Se déclenche à chaque sélection de l'acheteur, et avec la valeur par défaut recalculée après un changement du plan (par exemple, un changement de BIN).
+* Se déclenche une fois avec `nil` lorsqu'une sélection précédemment signalée ne s'applique plus (par exemple, l'acheteur passe à une carte sans paiement échelonné). Rétablissez votre total de base. Il n'est jamais appelé avec `nil` avant que la première sélection soit signalée.
+* Livré sur le thread principal. La méthode est facultative ; l'omettre laisse le comportement du SDK inchangé.
+
+</Tab>
+
+<Tab title="Android">
+
+Transmettez le callback lors de l'appel à `startCheckout` :
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message -> /* ... */ },
+  onInstallmentSelected = { selection ->
+    if (selection != null) {
+      // Update your cart total, e.g. with selection.amount?.totalValue
+    } else {
+      // Installments are no longer available — restore your base total
+    }
+  },
+)
+```
+
+Le callback reçoit une charge utile `InstallmentSelected?` :
+
+```kotlin
+data class InstallmentSelected(
+    val installment: Int,
+    val label: String,
+    val amount: InstallmentAmount? = null,
+    val additionalData: Map<String, Any?>? = null,
+)
+
+data class InstallmentAmount(
+    val currency: String,
+    val value: String,
+    val totalValue: String,
+)
+```
+
+| Champ                   | Type                 | Description                                                                                             |
+| ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                | Nombre de paiements échelonnés sélectionné (par exemple `3`).                                           |
+| `label`                 | `String`             | Le libellé exact du paiement échelonné affiché dans le formulaire, localisé (par exemple `3x de R$875.00 - Total R$2,625.00`). |
+| `amount`                | `InstallmentAmount?` | `currency`, `value` et `totalValue` sous forme de chaînes brutes, exactement comme le plan de paiement échelonné les renvoie. |
+| `additionalData`        | `Map<String, Any?>?` | Réservé à un usage futur. Actuellement toujours `null`.                                                 |
+
+Conditions de déclenchement :
+
+* Se déclenche une fois lorsqu'un paiement échelonné par défaut est présélectionné à l'affichage du plan, afin que votre total soit correct dès le premier affichage.
+* Se déclenche à chaque sélection de l'acheteur, et avec la valeur par défaut recalculée après un changement du plan (par exemple, un changement de BIN).
+* Se déclenche une fois avec `null` lorsque les paiements échelonnés cessent d'être disponibles après qu'une sélection a déjà été signalée (par exemple, l'acheteur passe à une carte sans paiement échelonné). Rétablissez votre total de base.
+* Ne se déclenche pas lorsque le formulaire de carte s'affiche sans paiements échelonnés. Le callback s'exécute sur le thread principal, et ne pas enregistrer de callback laisse le comportement du SDK inchangé.
+
+</Tab>
+</Tabs>
