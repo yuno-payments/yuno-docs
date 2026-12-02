@@ -1,0 +1,238 @@
+---
+title: "验证器：VTEX headless 钱包（backend）"
+sidebarTitle: "Headless 钱包（backend）"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "一份供 AI 编码代理使用的只读检查清单，用于审核代表应用或网站调用 VTEX 连接器 preflight 路由以处理 Google Pay、Apple Pay、Samsung Pay 和 Click to Pay 的 backend 服务。"
+---
+
+将此文件放到您的 backend 服务的根目录，然后向 Claude Code 提出：
+
+> Validate my Yuno VTEX headless wallet backend following CLAUDE.md.
+
+它会根据 VTEX 连接器的延迟 preflight 约定（见下方流程）审核服务器代码，
+并报告问题所在的文件和行。它只读取代码：除非您要求，否则不会做任何更改。
+
+## 何时使用此验证器 {#when-to-use-this-validator}
+
+当您的某个服务器代表移动应用或网站调用这两个 preflight 路由时使用它：即一个 backend
+服务，或在 `https://<store-host>` 上调用这些路由的 Node、Python 或 Java 客户端：
+
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight`
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight/payments`
+
+您的 backend 从应用接收钱包令牌并将其交给连接器。应用或店面
+本身从不调用连接器。
+
+当应用直接调用这些路由时，请改用 [Flutter](/zh-hans/docs/plugins/vtex/validators/headless-wallets-flutter)
+或 [React Native](/zh-hans/docs/plugins/vtex/validators/headless-wallets-react-native) 验证器。当您的 backend 只做转发时，
+也请在应用上运行该验证器：SDK 初始化和令牌监听器都在应用中。
+
+## 所验证的流程 {#the-flow-being-validated}
+
+```
+App: VTEX cart (Steps 1–5, total final)
+Backend → POST /session/preflight          { orderFormId, amount, currency, country, affiliationName }
+                                           → { checkoutSession, publicApiKey }
+Backend → App: checkoutSession, publicApiKey
+App: SDK initialized with publicApiKey → wallet sheet → one-time token
+App → Backend: token
+Backend → POST /session/preflight/payments { orderFormId, payment (with the token), affiliationName,
+                                             createPaymentInAuth: true }
+                                           → { deferred: true }
+VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+VTEX 订单（步骤 6 至 8）**仅在** `/session/preflight/payments` 返回
+`{ deferred: true }` 之后才会下达。在步骤 8 之前，支付在 Yuno 中并不存在。结果来自 VTEX（检查 11）。
+
+两个路由都是店铺的公开路由：它们不需要 VTEX 应用密钥或令牌。下文描述的行为
+对应 VTEX 连接器 4.2.378。
+
+## 检查项 {#checks}
+
+将每一项报告为 PASS / FAIL / N/A，并附上证据（file:line）。不要因为代码
+“看起来正确”就认定检查通过：请引用证明它的那一行。
+
+### 1. 会话 preflight 在钱包之前运行，并带有每个字段 {#1-session-preflight-runs-before-the-wallet-with-every-field}
+
+- 请求体包含 `orderFormId`、`amount`、`currency`、`country` 和 `affiliationName`（检查 2）。
+- `orderFormId` 是下达订单所用的 VTEX order form。在授权时，连接器通过 VTEX 订单的 order form 查找
+  所存储的会话，因此使用不同的 id 会导致所存储的支付未被使用。
+- `amount` 是 JSON **十进制单位的数字**（`845.90`），不是分（`84590`），也不是字符串。缺少某个
+  字段，或金额为 `0` 时，返回
+  `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}`。字符串金额能通过
+  该检查，但随后会以 `500 {"error":"Failed to create preflight session"}` 失败。
+- `country` 是 alpha-2（`BR`）或 alpha-3（`BRA`）代码；连接器会将两者都规范化为 alpha-2。
+- 返回为 `200 { checkoutSession, publicApiKey }`。
+- 如果任何字段可能缺失、金额是字符串或以分为单位，或者 preflight 可能在运费、
+  优惠券和分期付款最终确定之前运行，则为 FAIL。
+- 针对同一 `orderFormId` 的第二次 preflight 会替换所存储的会话。当购物车总额变化时，
+  backend 会重新运行 preflight，应用会使用新的 `checkoutSession` 重新启动钱包。如果在
+  会话有效期间购物车可以变化而不重新运行 preflight，则为 FAIL。
+
+### 2. 两次 preflight 调用都指定生产环境关联 {#2-both-preflight-calls-name-the-production-affiliation}
+
+`affiliationName` 在两个请求体中都是可选的，但 backend 必须在两者中都发送它。
+
+- 没有它，或为空字符串时，连接器会按 VTEX 列出的顺序，选取店铺中第一个
+  实现名称包含 "Yuno"（不区分大小写）的关联。VTEX 关联不带测试或生产环境标志，因此排在生产关联之前的测试
+  关联（在 VTEX 管理后台中状态为 "Teste"）就是被使用的那个。此时会话
+  会使用测试关联的凭证打开，并在这些凭证对生产环境无效时失败
+  （例如一个不存在的 Account ID），preflight 返回
+  `500 {"error":"Failed to create preflight session"}`。
+- 指定名称时，连接器会查找名称完全相同（拼写和大小写一致）的关联。店铺中
+  不存在的名称会在两个路由上都返回 `404 {"error":"Yuno affiliation not found"}`。
+- 名称按店铺区分。backend 必须知道每个店铺的生产环境 Yuno 关联的名称，即
+  VTEX 管理后台中 Payments > Affiliations 下显示的名称。
+- 在两次调用中发送相同的名称。支付绑定到第一次调用打开的会话，以及第二次调用解析出的关联所属的 Yuno
+  账户，因此两个不同的名称会将一个账户的会话与
+  另一个账户配对。
+- 如果任一调用省略 `affiliationName` 或发送 `''`、`null` 或 `None`，则为 FAIL。
+- 如果名称被硬编码为一个值，而 backend 所服务的店铺中有生产环境关联
+  使用不同的名称，则为 FAIL。
+- 如果两次调用可能为同一订单发送不同的名称，则为 FAIL。
+- 报告每次调用中发送的值、backend 从何处读取该值，以及店铺是否有不止一个
+  Yuno 服务提供商的关联。当无法从代码判断时，请说明这一点并索要店铺的关联列表。
+- 症状：钱包按钮在部分店铺失败、在其他店铺正常，preflight 返回上述 500，而
+  同一店铺中的卡支付正常。当 VTEX 端的店铺关联查询失败时，无论发送什么名称，
+  也会出现同样的 500，因此仅凭 500 不能证明名称错误。
+
+### 3. Preflight 支付仅在获得非空令牌后运行 {#3-the-preflight-payment-runs-only-after-a-non-empty-token}
+
+- 请求体为 `{ orderFormId, payment, affiliationName, createPaymentInAuth: true }`，其
+  `orderFormId` 和 `affiliationName` 与会话 preflight 相同。`payment` 包含 `payment_method.type`、
+  `payment_method.token`、`amount.value`、`amount.currency` 和 `country`。
+- 仅当应用已交付非空令牌时才发起调用，绝不在钱包界面关闭之前，
+  也绝不通过定时器发起。如果在 `token` 为空、`null` 或缺失时仍可发起调用，则为 FAIL。
+- 请求体中包含 `createPaymentInAuth: true`。没有它，连接器会立即在 Yuno 中
+  创建支付，而此时 VTEX 订单尚不存在。如果缺少它或它可能为 `false`，则为 FAIL。
+- 返回为 `200 {"deferred":true}`。如果在此返回到达之前就可以下达 VTEX 订单，则为 FAIL。
+- 原因：连接器接受不含令牌的请求体并返回 `{ deferred: true }`。失败只会在
+  授权时显现，表现为一个带有 `Deferred preflight payment creation failed` 的被拒绝订单。
+- 延迟创建仅适用于 `GOOGLE_PAY`、`APPLE_PAY`、`SAMSUNG_PAY` 和 `CLICK_TO_PAY`。任何其他
+  `payment_method.type` 都会返回
+  `400 {"error":"Deferred payment creation is only supported for GOOGLE_PAY, APPLE_PAY, SAMSUNG_PAY, CLICK_TO_PAY"}`。
+
+### 4. 支付方式类型与 VTEX 授权的一致 {#4-payment-method-type-matches-what-vtex-authorizes}
+
+Preflight 支付中的 `payment_method.type` 必须对应下达订单所用的 VTEX 支付方式
+（`Apple Pay` / `Google Pay` / `Samsung Pay` / `C2P`）。将步骤 5 和步骤 7 中使用的 `paymentSystem`
+与 backend 发送的类型进行核对。不一致会使连接器忽略所存储的支付。
+
+### 5. 金额、币种和国家在两次调用和订单中保持一致 {#5-amount-currency-and-country-are-the-same-in-both-calls-and-in-the-order}
+
+- Preflight 支付的 `payment.amount.value`、`payment.amount.currency` 和 `payment.country` 必须是
+  会话 preflight 的 `amount`、`currency` 和 `country`。连接器会随会话存储
+  `amount:currency:country` 的 SHA-256 fingerprint，并根据 preflight 支付重新计算。
+- 不一致时返回
+  `409 {"error":"Preflight session does not match the current payment payload. Please re-run preflight."}`。
+  金额、币种或国家缺失或不是数字时返回
+  `400 {"error":"Missing required fields for preflight validation: amount, currency, country"}`。
+- 在授权时，连接器会根据 VTEX 订单的金额、币种和
+  国家（订单的账单国家或 preflight 支付中发送的国家）重新计算 fingerprint，并检查会话是否未超过 5 小时。任一项失败时，订单会
+  被拒绝，并显示 `Preflight session expired or does not match the order. Please retry.`
+- 如果两次调用从不同来源读取金额（一次用购物车总额，另一次用订单
+  总额），或发送的金额可能与 VTEX 订单的总额不同，则为 FAIL。
+
+### 6. 每个订单只使用一个店铺 host {#6-one-store-host-per-order}
+
+会话 preflight、preflight 支付和下单都使用同一个 VTEX 店铺 host。连接器
+读取被调用店铺的关联。如果连接器基础 URL 和 checkout 基础 URL
+可能指向不同的 VTEX 账户（例如为多个店铺配置了单一 host），则为 FAIL。
+
+### 7. 拆分订单不提供钱包 {#7-split-orders-are-not-offered-with-wallets}
+
+由多个卖家履约的购物车会变成多个 VTEX 订单，而一个钱包令牌无法覆盖它们。
+如果在未检查购物车能否生成单一订单的情况下提供钱包，则为 FAIL。
+
+### 8. Backend 从不调用 Payment App 路由 {#8-the-backend-never-calls-the-payment-app-routes}
+
+- 令牌只发送到 `/session/preflight/payments`。如果 backend 将其发送到 `/payments/yuno`
+  （标准 checkout 的 Payment App 路由），则为 FAIL。
+- 如果 backend 轮询 `/payments/yuno/status`，则为 FAIL。该路由需要标准
+  checkout 的加密会话；没有它，连接器会返回 `200`，只带时间戳而没有支付状态。结果来自
+  VTEX（检查 11）。
+
+### 9. 错误会被处理、记录，且最多重试一次 {#9-errors-are-handled-logged-and-retried-at-most-once}
+
+| 路由 | 返回 | 含义 | Backend 的处理 |
+| --- | --- | --- | --- |
+| 会话 preflight | `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}` | 缺少某个字段，或金额为 `0` | 修正请求；不要重试 |
+| 两者 | `404 {"error":"Yuno affiliation not found"}` | 该 `affiliationName` 在此店铺中不存在。在 preflight 支付中，它也可能出现在 VTEX 端关联查询失败之后 | 将名称与店铺的关联进行核对（检查 2）；对于 preflight 支付，先重试一次 |
+| 会话 preflight | `500 {"error":"Failed to create preflight session"}` | 无法创建会话 | 短暂延迟后重试一次；第二次 500 表示关联名称有误（检查 2）或 VTEX 端关联查询失败；两者的响应体相同 |
+| Preflight 支付 | `400 {"error":"Missing required fields: orderFormId, payment"}` | 缺少某个字段 | 修正请求；不要重试 |
+| Preflight 支付 | `404 {"error":"Preflight session not found for this orderFormId"}` | 该 order form 没有会话 preflight | 先使用相同的 `orderFormId` 运行会话 preflight |
+| Preflight 支付 | `409` fingerprint 不一致（检查 5） | 金额、币种或国家发生了变化 | 重新运行 preflight，并使用新会话重新启动钱包 |
+| Preflight 支付 | `500 {"error":"Failed to create preflight payment"}` | 无法存储支付请求体 | 短暂延迟后重试一次 |
+
+- 针对同一 `orderFormId` 重新运行会话 preflight 会替换所存储的会话，因此重试一次
+  是安全的。
+- 记录每次失败调用的店铺 host、`orderFormId`、路由、HTTP 状态和响应体。
+  如果失败被吞掉，或被转换成不带状态的通用错误，则为 FAIL。
+- 如果 backend 记录了钱包令牌、完整的公共 API 密钥或任何 Yuno 私钥，则为 FAIL。
+- 如果 backend 循环重试，或在不重新运行 preflight 的情况下让失败的订单保持有效，则为 FAIL。
+
+### 10. 公共 API 密钥原样传给应用，且不被保留 {#10-the-public-api-key-goes-to-the-app-unchanged-and-is-not-kept}
+
+- 会话 preflight 返回中的 `publicApiKey` 是该调用所解析出的关联的密钥。
+  应用的 SDK 必须使用完全相同的值进行初始化。
+- 如果 backend 用自身配置中的密钥替换它、按店铺或按应用安装缓存它，
+  或将其重用于另一个订单，则为 FAIL。请从每次 preflight 返回中读取它。
+- Backend 不需要 Yuno 私钥：关联的凭证由连接器持有。如果
+  backend 为此流程配置了 Yuno 私有密钥，则为 FAIL。
+
+### 11. 结果从 VTEX 读取，而不是从 preflight 返回中读取 {#11-the-outcome-is-read-from-vtex-not-from-the-preflight-answers}
+
+`{ deferred: true }` 仅表示请求体已被存储。结果来自步骤 8 和订单：
+
+| `gatewayCallback` 返回 | 含义 | Backend 的处理 |
+|---|---|---|
+| **428** | 连接器没有使用所存储的请求体，而是返回了 Payment App payload，例如在支付方式不一致时（检查 4） | 向应用报告错误；记录响应 |
+| **其他非 2xx**（例如 500 `CHK0223`） | 支付被拒绝；错误响应体包含连接器的消息，例如检查 5 中会话过期或不一致的情况 | 向应用报告错误；记录响应 |
+| **2xx** | 未被拒绝：**已批准或仍待处理**；VTEX 对两者的返回相同 | 读取订单 |
+
+收到 2xx 后，调用 `GET /api/checkout/pub/orders/order-group/{orderGroup}`，并根据每个订单的 `status` 作出判断：
+`payment-approved`（或任何之后的状态）表示成功，`payment-pending` 表示支付仍在
+处理中。
+
+- 如果 backend 在收到 `{ deferred: true }` 时就向应用报告成功，或在未读取订单的情况下
+  将 2xx 视为已批准，则为 FAIL。
+
+## 报告格式 {#report-format}
+
+```
+CHECK  1  Session preflight fields      PASS  src/vtex/preflight.ts:41
+CHECK  2  Affiliation name              FAIL  src/vtex/preflight.ts:44 — affiliationName not sent; the store has
+                                              two Yuno affiliations, the test one listed first
+CHECK  3  Preflight payment after token PASS  src/vtex/handoff.ts:88
+...
+CHECK 11  Outcome from VTEX             FAIL  src/vtex/order.ts:120 — 2xx from gatewayCallback reported as approved
+Connector routes on: https://<store-host>, affiliationName "<value>"
+```
+
+最后按影响程度列出失败项，每项附上一行修复说明。
+
+## 从失败订单中收集的诊断信息 {#diagnostics-to-capture-from-a-failing-order}
+
+当检查都通过而钱包仍无法完成时，请收集并发送：
+
+1. 店铺 host 和 `orderFormId`。
+2. 每次调用中发送的 `affiliationName`。
+3. 每次调用的 UTC 时间戳、HTTP 状态和响应体。不要包含令牌和密钥。
+4. 会话 preflight 返回中的 `checkoutSession`。
+5. VTEX `orderGroup`、`gatewayCallback` 的 HTTP 状态和响应体，以及之后读取的订单状态。
+6. 店铺中安装的 VTEX 连接器版本（从 VTEX 管理后台获取）。连接器不会在这些路由上设置版本
+   标头。
+
+这些信息足以将您的 backend 调用与 Yuno 端该会话的服务器跟踪记录对应起来。
+
+## 版本 {#versions}
+
+这些检查描述的是 VTEX 连接器 4.2.378 及更高版本。对于流程的应用端（SDK 初始化、
+令牌监听器、原生设置），请在应用上运行 [Flutter](/zh-hans/docs/plugins/vtex/validators/headless-wallets-flutter) 或
+[React Native](/zh-hans/docs/plugins/vtex/validators/headless-wallets-react-native) 验证器。
