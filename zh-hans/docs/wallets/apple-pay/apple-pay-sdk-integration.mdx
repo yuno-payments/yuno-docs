@@ -1,0 +1,171 @@
+---
+title: "设置和一次性支付"
+description: "为您的 iOS 应用添加 Apple Pay 功能，创建结账会话，并使用 Yuno SDK 处理一次性 Apple Pay 支付。"
+---
+
+本指南提供了将 Apple Pay 与 Yuno SDK 集成的完整流程，适用于一次性支付和定期支付。SDK 通过处理支付令牌管理并提供内置安全性，简化了 Apple Pay 集成。
+
+<Note>
+  **需要设置**
+
+  在实现 Apple Pay 支付之前，请确保您已完成[前提条件](/zh-hans/docs/wallets/apple-pay/prerequisites-apple-pay)。
+</Note>
+
+<Note>
+  **测试环境**
+
+  iOS Simulator 不支持 Apple Pay。要测试 Apple Pay 功能，您必须使用实体 iOS 设备。
+</Note>
+
+<Note>
+  网页上的 Apple Pay 并不限于 Safari 或 Apple 设备。它还可以在 iPhone、iPad 和 macOS 上的第三方浏览器中使用，并通过 Apple 的跨设备支付流程在 Windows 上的任意浏览器中使用。完整的支持矩阵请参阅[支持的设备和浏览器](/docs/apple-pay#supported-devices-and-browsers)。
+</Note>
+
+<Note>
+  **跨源 Iframe 嵌入（Web SDK 1.11.31+）**
+
+  将 checkout 嵌入托管在不同域名上的 iframe 时，Safari 要求针对顶层父页面的域名验证 Apple Pay 商户会话。Web SDK 会自动检测这一情况。顶层域名必须在 Apple Pay 连接上注册，否则会话会回退到 iframe 的域名。您可以使用 `externalButtons.applePay.topLevelDomain` 显式指定父域名或禁用检测。请参阅 [Web SDK 参考](/docs/sdks/resources/references/web#apple-pay)。
+</Note>
+
+## Apple Pay 概览 {#apple-pay-overview}
+
+1. 客户在其 iOS 设备上发起支付
+2. 通过 Apple SDK 接收 `payment_token`
+3. 使用 Yuno 创建结账会话
+4. Yuno 通过您配置的服务提供商进行处理，并返回响应
+5. 通过 webhooks 监控响应状态
+
+## 添加 Apple Pay 功能 {#add-apple-pay-capability}
+
+要为您的 iOS 应用添加 Apple Pay 功能：
+
+1. 在 Xcode 中，在导航器中选择您的项目
+2. 选择您的应用 target
+3. 前往 **Signing & Capabilities** 标签页
+4. 点击 **\+ Capability** 并搜索“Apple Pay”
+5. 添加 **Apple Pay** 功能
+6. 在 Apple Pay 部分配置您的 Merchant ID
+
+<Warning>
+  请确保您的 Apple Pay Merchant ID 与您在 Yuno Dashboard 服务提供商连接中配置的一致。
+</Warning>
+
+## 使用 SDK 的一次性支付 {#one-time-payments-with-sdk}
+
+### 创建结账会话 {#create-checkout-session}
+
+使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session) endpoint 为一次性 Apple Pay 交易创建支付会话：
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "payment_description": "Apple Pay one-time payment",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  }
+}
+```
+
+#### 自定义支付表单（`summary_items`） {#customize-the-payment-sheet-summaryitems}
+
+要显示逐项价格明细或控制 Apple Pay 支付表单上显示的内容，请在创建结账会话时包含顶层的 `summary_items` 数组：
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "amount": {
+    "currency": "USD",
+    "value": 115
+  },
+  "summary_items": [
+    {
+      "id": "subtotal",
+      "label": "Subtotal",
+      "amount": { "currency": "USD", "value": 100 }
+    },
+    {
+      "id": "tax",
+      "label": "Tax",
+      "amount": { "currency": "USD", "value": 15 }
+    },
+    {
+      "id": "total",
+      "label": "Your Business Name",
+      "amount": { "currency": "USD", "value": 115 }
+    }
+  ]
+}
+```
+
+iOS 和 Web SDK 会将 `summary_items` 映射到 Apple Pay 支付表单：
+- 前面的项目显示为单独的明细项。
+- **最后一项**表示总计。
+- Apple Pay 会在表单上紧接“Pay”之后显示总计的标签（例如“Pay Your Business Name”）。请将此标签设置为您的企业名称或商户名称，而不是“Total”，以便表单向客户清楚地标明您的企业。
+
+`summary_items` 中每个项目的币种都必须与会话币种一致。如果您还提供钱包内配送方式选择，请参阅 [Fast Checkout Shipping](/zh-hans/docs/payment-features/fast-checkout-shipping)，了解如何按配送方式配置 `summary_items`。
+
+### 处理支付 {#process-the-payment}
+
+SDK 会自动处理 Apple Pay 流程。客户完成 Apple Pay 授权后，支付会立即得到处理。
+
+### 请求联系信息 {#requesting-contact-information}
+
+您可以直接在 [Checkout Builder](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder#required-fields) 中配置 Apple Pay 向客户请求哪些联系字段。可用字段如下：
+
+- Email
+- 电话
+- 持卡人姓名
+- 账单地址
+- 收货地址
+
+当在 Checkout Builder 中将其中任一字段启用为必填时，Apple Pay 支付表单会在完成支付前提示客户提供或确认该信息。收集到的数据随后会包含在 OTT 响应中。
+
+<Note>
+  每增加一个必填字段，都会为 Apple Pay 支付表单增加一个额外步骤，从而增加客户的摩擦。这可能会对转化率产生负面影响。Yuno 建议仅启用对您的业务或监管要求确实必要的字段。
+</Note>
+
+<Note>
+  对于 Apple Pay，持卡人姓名默认处于禁用状态，这与卡不同，卡默认启用该字段。如果您的集成需要，请在 Checkout Builder 中启用它。
+</Note>
+
+| 平台 | 最低版本 |
+|----------|-----------------|
+| Web      | 1.8.0           |
+| iOS      | 2.15.0          |
+
+#### Apple Pay 无法提供的信息 {#details-apple-pay-cannot-supply}
+
+某些服务提供商需要 Apple Pay 表单无法返回的字段，例如证件号码（例如巴西的 CPF）。下表显示了在您的账户启用钱包详细信息表单时，每个字段的来源：
+
+| 在 Checkout Builder 中设为必填的字段 | 来源 |
+|---|---|
+| 持卡人姓名、email、电话、账单地址、收货地址 | Apple Pay 表单 |
+| 名字、姓氏 | Apple Pay 表单：Yuno 向表单请求姓名，并分别发送名字和姓氏 |
+| 证件 | Apple Pay 表单打开前的一个简短表单 |
+
+当证件为必填，而您没有在结账会话的 `customer` 对象中发送它时，Web SDK 会照常显示 Apple Pay 按钮。客户点击该按钮后，一个简短表单只会询问缺失的字段，下方显示 Apple Pay 按钮。该按钮会打开 Apple Pay 表单，这些值会随支付一起发送。如果您已经发送了这些值，客户可以像以前一样一键支付。Yuno 绝不会替换您或钱包发送的值。
+
+如果没有该表单，Apple Pay 表单仍会提供持卡人姓名、email、电话和地址，但不会收集名字、姓氏和证件：请在创建结账会话时在 `customer` 中发送它们。
+
+| 平台 | 可用性 |
+|----------|--------------|
+| Web 1.11.61 及更高版本（Full checkout，包括托管支付链接） | 按账户启用。请联系您的 Yuno 客户经理。 |
+| Yuno SDK for Web 2.9.0 及更高版本（[`paymentMethodList`](/docs/yuno-sdk/features/payment-methods-list) 中的钱包按钮） | 默认开启。要关闭它，请让您的客户经理将 `wallet_missing_details_enabled` 设置为 `false`。 |
+| iOS、Android | 不可用 |
+
+## 后续步骤 {#next-steps}
+
+- [定期支付](/zh-hans/docs/wallets/apple-pay/sdk-integration/recurring-payments)。使用存储令牌的客户发起的交易和商户发起的交易。
+- [快捷 checkout](/zh-hans/docs/wallets/apple-pay/sdk-integration/express-checkout)。支付表单上的订单明细、配送方式和收货地址更新。
+- [卡过滤器和须知事项](/zh-hans/docs/wallets/apple-pay/sdk-integration/card-filters-and-good-to-know)。筛选符合条件的卡，从一次性令牌中读取 DPAN BIN，并处理取消操作。
+
+## 相关文档 {#related-documentation}
+
+- [Apple Pay 前提条件](/zh-hans/docs/wallets/apple-pay/prerequisites-apple-pay)
+- [Apple Pay 直接集成](/zh-hans/docs/wallets/apple-pay/apple-pay-direct-integration)
+- [Webhooks](/zh-hans/docs/webhooks)
