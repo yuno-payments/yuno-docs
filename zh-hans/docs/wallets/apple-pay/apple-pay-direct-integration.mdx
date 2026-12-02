@@ -1,0 +1,259 @@
+---
+title: "直接集成"
+description: "将 Apple Pay 直接与 Yuno 的 API 集成，用于一次性支付以及定期 CIT/MIT 支付。"
+---
+
+本指南介绍如何将 Apple Pay 直接与 Yuno 的 API 集成。直接集成让您完全掌控支付流程，非常适合需要自定义实现或已有支付系统的商户。
+
+Yuno 的 Apple Pay 直接集成支持一次性支付和定期支付（适用于订阅和其他定期交易）。
+
+<Note>
+  在实现 Apple Pay 支付之前，请确保您已完成 [Apple Pay 前提条件](/zh-hans/docs/wallets/apple-pay/prerequisites-apple-pay)。
+</Note>
+
+## Apple Pay 概览 {#apple-pay-overview}
+
+1. 客户在其 iOS 设备上发起支付
+2. 通过 Apple SDK 接收 `payment_token`
+3. 使用 Yuno [创建支付](/zh-hans/reference/payments/create-payment)，并包含字符串化的令牌
+4. Yuno 通过您配置的一个或多个服务提供商进行处理，并返回响应
+5. 通过 [webhooks](/zh-hans/docs/webhooks) 监控响应状态
+
+## 请求字段 {#request-fields}
+
+Apple Pay 的[创建支付](/zh-hans/reference/payments/create-payment)请求使用以下字段。要求按流程列出：一次性、CIT（定期系列中的第一笔支付）和 MIT（后续定期支付）。
+
+| 字段 | 一次性 | CIT | MIT |
+| --- | --- | --- | --- |
+| `account_id` | 必填 | 必填 | 必填 |
+| `description` | 必填 | 必填 | 必填 |
+| `country` | 必填 | 必填 | 必填 |
+| `merchant_order_id` | 必填 | 必填 | 必填 |
+| `amount.currency`、`amount.value` | 必填 | 必填 | 必填 |
+| `workflow` | 必填：`"DIRECT"` | 必填：`"DIRECT"` | 必填：`"DIRECT"` |
+| `payment_method.type` | 必填：`"APPLE_PAY"` | 必填：`"APPLE_PAY"` | 必填：`"CARD"`（也接受 `"APPLE_PAY"`） |
+| `payment_method.detail.wallet.payment_token` | 必填 | 必填 | 不发送 |
+| `payment_method.vaulted_token` | 不发送 | 不发送 | 必填 |
+| `payment_method.vault_on_success` | 可选 | 必填：`true` | 不发送 |
+| `payment_method.detail.wallet.stored_credentials` | 不发送 | 必填：`usage: "FIRST"` | 不发送 |
+| `payment_method.detail.card.stored_credentials` | 不发送 | 不发送 | 必填：`usage: "USED"` |
+| `customer_payer` | 可选 | 存储时必填：`customer_payer.id` | 可选 |
+| `soft_descriptor`（位于 `detail.wallet` 内，MIT 则位于 `detail.card` 内） | 可选 | 可选 | 可选 |
+
+<Note>
+  * `payment_token` 是以 JSON 字符串形式（字符串化）发送的完整 Apple Pay SDK 响应。
+  * 如果您不发送 `workflow: "DIRECT"`，API 会改为要求提供 `checkout.session`。
+  * `vault_on_success` 需要 `customer_payer.id`。`customer_payer.id` 必须引用一个已有的客户（请先使用[创建客户](/reference/customers/create-customer)创建）。没有它，支付仍会成功，但不会存储任何内容：响应中带有空的 `vaulted_token`，且没有错误。
+  * 每次调用创建支付时都请发送 `X-Idempotency-Key` 标头，以避免重复扣款。
+  * Apple Pay 的必填字段对每个服务提供商都相同。没有任何服务提供商要求为 Apple Pay 提供额外的客户数据字段。
+</Note>
+
+## 一次性支付 {#one-time-payments}
+
+要集成单笔交易（例如在线购买），请使用 Yuno 的 API [创建支付](/zh-hans/reference/payments/create-payment)。这需要您从 Apple SDK 的响应中获取某些信息，该响应在客户授权支付时生成。
+
+### Apple Pay 响应示例 {#example-apple-pay-response}
+
+Apple Pay SDK 会返回如下例所示的对象，我们将此响应称为 `payment_token`。
+
+```json
+{
+  "paymentMethod": {
+    "type": "credit",
+    "displayName": "Visa 3748",
+    "network": "Visa"
+  },
+  "paymentData": {
+    "data": "B5NSQI0TdXuLwqadBCL0yOwtik/rJx7v41xxE8rNSlFBTHR2W88iRck7a6bH...",
+    "signature": "MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...",
+    "header": {
+      "publicKeyHash": "YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf/1gBMM=",
+      "ephemeralPublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...",
+      "transactionId": "87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f"
+    },
+    "version": "EC_v1"
+  }
+}
+```
+
+### 一次性支付请求示例 {#example-one-time-payment-request}
+
+以下是使用 Yuno Direct API 发起一次性 Apple Pay 支付请求的示例。该请求在 `payment_token` 中包含从 Apple Pay SDK 收到的**字符串化** Apple Pay 响应，以及金额、币种和账户信息等必填字段。请根据您的集成需要调整这些值。
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 20cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: '\
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0954",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST"
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay one-time payment",
+    "merchant_order_id": "order-123"
+}'
+```
+
+## 使用 Direct API 的定期支付 {#recurring-payments-with-direct-api}
+
+通过直接集成实现定期 Apple Pay 支付，需要实现客户发起的交易（CIT）和商户发起的交易（MIT）。
+
+* **客户发起的交易（CIT）：**客户授权定期支付的第一笔交易。此交易会生成一个 `vaulted_token` 供将来使用。
+
+* **商户发起的交易（MIT）：**使用 `vaulted_token`、无需客户交互的后续自动交易。
+
+### 客户发起的交易（CIT） {#customer-initiated-transaction-cit}
+
+当客户授权订阅且您已获得 Apple SDK 的响应后，请在 Yuno 的[创建支付 API](/zh-hans/reference/payments/create-payment) 中使用字符串化的 `payment_token` 来创建 CIT。
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 30cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vault_on_success": true,
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "FIRST"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### CIT 的关键参数 {#key-parameters-for-cit}
+
+* **`vault_on_success: true`**：表示这是一次定期支付设置，并为将来的 MIT 交易生成存储令牌
+* **`detail.wallet.stored_credentials.usage: FIRST`**：表示这是定期系列中的首笔交易
+* **`detail.wallet.payment_token`**：必须是字符串化的 Apple SDK 响应，即 `payment_token`
+
+### CIT 响应处理 {#cit-response-handling}
+
+CIT 成功后，您将收到包含 `vaulted_token` 的响应。它可用于后续交易。请将其以加密形式静态存储，并仅允许需要用它创建 MIT 扣款的系统访问。
+
+<Note>
+  支付响应是返回 `vaulted_token` 的唯一位置。钱包存储的支付工具有意不包含在[检索已注册的支付方式](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)中，因此不要依赖客户的支付方式列表来重新找回该令牌：请在 CIT 成功时将其持久保存（连同您需要的任何显示元数据）。已存储的令牌仍可通过[按 ID 检索已注册的支付方式](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api)单独解析。有关已存储钱包令牌的标记规则，请参阅[存储凭证](/zh-hans/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay)。
+</Note>
+
+```json
+{
+  "id": "61533a3b-f971-422f-a839-9af61f8ec9ab",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "id": "7a2f1c44-3d57-4a9c-9ef0-3c0b5a8d2e1f",
+    "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6"
+  }
+}
+```
+
+### 商户发起的交易（MIT） {#merchant-initiated-transaction-mit}
+
+MIT 交易使用 CIT 中的 `vaulted_token`，为定期计费自动处理。
+
+#### MIT 请求示例 {#example-mit-request}
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 4793b6aa-b2b3-4296-8477-37316f27c287' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6",
+        "type": "CARD",
+        "detail": {
+            "card": {
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "USED"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### MIT 的关键参数 {#key-parameters-for-mit}
+
+* **`vaulted_token`**：在 CIT 期间生成的存储令牌
+* **`detail.card.stored_credentials.usage: "USED"`**：表示这是定期系列中的后续交易
+* **无需 `payment_token`**：改用已存储的 `vaulted_token`
+
+## 故障排除 {#troubleshooting}
+
+* **商户验证失败**：请验证 Apple Pay 证书和 merchant ID 配置
+* **Apple 令牌无效或已过期**：从 Apple SDK 获取新的令牌，并确保其已字符串化
+* **不支持的卡组织或国家/地区**：确认您的服务提供商支持所请求币种/国家/地区的 Apple Pay
+* **重复扣款**：调用创建支付时始终发送 `Idempotency-Key`
+
+## 相关文档 {#related-documentation}
+
+* [Apple Pay 前提条件](/zh-hans/docs/wallets/apple-pay/prerequisites-apple-pay)
+* [Apple Pay SDK 集成](/zh-hans/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [创建支付 API](/zh-hans/reference/payments/create-payment)
+* [订阅管理](/zh-hans/docs/payment-features/subscriptions)
+* [Webhooks](/zh-hans/docs/webhooks)
