@@ -136,6 +136,9 @@ test("webhook payloads page explains provider_settlement_at under data and leave
   assert.match(intro, /final status/);
   assert.match(intro, /`created_at`/);
   assert.match(intro, /is sent again with the value/);
+  assert.match(intro, /When the provider reports it after the transaction's webhook was already sent/);
+  assert.match(intro, /or later reports a different settlement time/);
+  assert.match(intro, /not on the event type plus the idempotency key, or this update is dropped/);
   assert.match(intro, /the same value reported again sends nothing/);
   assert.match(intro, /De-duplicate deliveries on `webhook-id` \(see \[De-duplication\]\(\/docs\/webhooks#de-duplication\)\)/);
   assert.match(read("reference/payments/the-payment-object.mdx"), /If the provider later reports a different time, the value is replaced\./);
