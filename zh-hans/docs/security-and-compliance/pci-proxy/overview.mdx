@@ -1,0 +1,89 @@
+---
+title: "PCI Proxy 概述"
+description: "通过 Yuno 的 PCI DSS Level 1 环境将原始卡数据发送到任意第三方 API，而无需让您自己的系统进入 PCI 范围。"
+keywords: ["pci proxy", "forward proxy", "去令牌化", "vaulted_token", "pci 合规"]
+---
+
+某些支付操作需要将原始卡数据发送给第三方：Yuno 未为您编排的处理机构、航空公司或酒店供应商 API、欺诈或发卡机构服务，或您自己的收单连接。直接处理这些数据会使您的系统进入完整的 PCI DSS 范围。
+
+Yuno PCI Proxy 让您的服务器能够**通过 Yuno 的 PCI DSS Level 1 环境**向任意第三方 API 发起 HTTPS 请求。您发送一个普通的 API 请求，通过 `vaulted_token` 引用您存储的卡；Yuno 在其安全环境中将这些引用替换为真实卡数据，并将请求转发到目标地址。原始卡号永远不会接触您的基础设施，因此您的 PCI 范围不会改变。
+
+<Note>
+**要求**
+
+PCI Proxy 适用于您已在 Yuno 中存储的卡。当客户在 checkout 过程中保存支付方式，或您通过[注册支付方式](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint 注册支付方式时，卡即被存储。
+</Note>
+
+<Warning>
+**目标地址必须加入允许列表**
+
+代理只会调用您已在目标地址允许列表中注册的主机。发往
+未注册主机的请求会被拒绝，并返回 `DESTINATION_NOT_ALLOWED`。注册为自助操作，
+几分钟内即可生效，请参阅[目标地址允许列表](/zh-hans/docs/security-and-compliance/pci-proxy/allowlist)。
+</Warning>
+
+## 工作原理 {#how-it-works}
+
+1. 您的服务器向 `https://api.y.uno/v1/pci-proxy/forward` 发送 HTTPS 请求，并使用您标准的 Yuno API 凭证进行认证。
+2. 您将完整的目标地址 URL（包括其路径和查询参数）放入 `yuno-proxy-destination-url` 标头中，并在请求正文或标头中使用 `{{vaulted_token.<TOKEN>.number}}` 等表达式引用卡数据。
+3. 在 Yuno 的 PCI 环境中，代理将每个表达式解析为真实卡数据，然后通过 TLS 将您的请求（相同的方法、标头和正文）转发到目标地址。
+4. 目标地址的响应会返回给您，同时附带诊断标头，告诉您代理执行了哪些操作。
+
+代理是透传的：Yuno 不会存储您的请求或目标地址的响应，请求和响应正文也永远不会写入日志。
+
+## 响应中的卡数据 {#card-data-in-responses}
+
+如果目标地址在其响应中回显完整卡号，将其返回给您会使您的系统重新进入 PCI 范围。为防止这种情况，代理会扫描每个响应中的卡号：包括它刚刚注入的卡号，以及任何其他有效卡号。
+
+默认情况下，代理会**遮盖**这些卡号，仅保留最后四位数字，并在 `yuno-proxy-response-redactions` 响应标头中报告遮盖的数量；非零值表示您的目标地址正在返回您不应接收的卡数据。Yuno 也可以选择配置为（作为服务范围的设置，而非按账户设置）改为**拒绝**任何包含卡数据的响应，并返回 `502 RESPONSE_BLOCKED`。
+
+## 您可以引用的卡数据 {#card-data-you-can-reference}
+
+| 表达式 | 解析为 |
+|---|---|
+| `{{vaulted_token.<TOKEN>.number}}` | 卡号（PAN） |
+| `{{vaulted_token.<TOKEN>.expiration_month}}` | 两位数的到期月份（`MM`） |
+| `{{vaulted_token.<TOKEN>.expiration_year}}` | 四位数的到期年份（`YYYY`） |
+| `{{vaulted_token.<TOKEN>.holder_name}}` | 持卡人姓名 |
+| `{{vaulted_token.<TOKEN>.network_token_number}}` | 网络令牌号码（DPAN），当卡具有网络令牌时 |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_month}}` | 网络令牌的两位数到期月份（`MM`） |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_year}}` | 网络令牌的四位数到期年份（`YYYY`） |
+| `{{vaulted_token.<TOKEN>.network_transaction_id}}` | 网络交易 ID（NTID）：卡组织为存储卡的原始交易提供的参考编号，许多处理机构在处理商户发起的交易时需要它 |
+
+`<TOKEN>` 必须是属于您组织的 `vaulted_token`。不存在或属于其他组织的令牌会在读取任何卡数据之前被拒绝，并返回 `EXPRESSION_RESOLUTION_FAILED`。数据不可用的字段也会以同样方式失败，例如卡没有网络令牌时的 `network_token_*` 字段，或卡没有 NTID 时的 `network_transaction_id`。所有字段都可以在同一个请求中混合使用。
+
+<Note>
+**不是服务提供商令牌，也不是密文**
+
+这些表达式将 vault 令牌解析为与其一同存储的数据：卡（PAN、到期日期、持卡人姓名）、其网络令牌（DPAN 及其到期日期）以及其网络交易 ID。服务提供商令牌不会被解析。**密文**也不会：密文是按交易生成的，因此如果您的目标地址需要密文，请在转发之前通过[生成网络令牌密文](/reference/network-tokens/generate-network-token-cryptogram)获取，并将该值直接包含在请求正文中。如果您的组织未通过 PCI 认证，请使用 `include_network_token: false` 进行请求：仅含密文的响应不携带任何等同于 PAN 的数据，而 `network_token_number` 表达式会在转发时解析 DPAN。
+</Note>
+
+<Note>
+**安全码（CVV）表达式有有效期**
+
+`{{vaulted_token.<TOKEN>.security_code}}` 仅在安全码仍然可用时才能解析，默认为注册后 3 小时内。安全码永远不会被存储：它在您的客户输入后会被短暂保留，一旦该时间窗口结束，Yuno 就会停止提供它。请在注册卡时将其作为 `card.security_code` 提供，并在依赖它之前检查支付方式上的 `card_data.security_code_expires_in`。超出该时间窗口后，如果您的目标地址需要 CVV，请自行将其直接包含在请求正文中；代理会转发它而不存储。请注意，传输原始安全码会使该请求保留在您的 PCI 范围内。
+</Note>
+
+## 您的 PCI 范围 {#your-pci-scope}
+
+当您将 PCI Proxy 与 Yuno 的 SDK 一起用于收集卡时，原始卡数据永远不会进入您的系统：数据从客户流向 Yuno，再从 Yuno 流向您选择的目标地址。以这种方式运营的大多数商户都符合 **SAQ A** 自我评估的条件。请参阅 [PCI 合规](/zh-hans/docs/security-and-compliance/pci-compliance)，全面了解 Yuno 如何缩小您的 PCI 范围。
+
+## 安全控制 {#security-controls}
+
+* **仅限 HTTPS。** 代理通过 TLS 1.2 或更高版本连接目标地址，且仅使用 443 端口。目标地址必须是公共 DNS 主机名，IP 地址和内部网络会被拒绝。
+* **凭证隔离。** 您的 Yuno API 凭证和所有 `yuno-*` 标头会在请求转发之前被移除。目标地址只能看到您希望它看到的标头。
+* **不存储，不记录日志。** 代理仅在请求的生命周期内将卡数据保存在内存中。请求和响应正文不会出现在日志和追踪记录中。
+* **完整的审计记录。** 每次调用都会生成一条审计记录（调用者、时间、目标地址、结果，从不包含卡数据）。
+
+## 限制 {#limits}
+
+| 限制 | 值 |
+|---|---|
+| 请求和响应正文大小 | 1 MB |
+| 每个请求中不同 vault 令牌的数量 | 20 |
+| 目标地址超时 | 默认 30 秒，可通过 `yuno-proxy-timeout` 标头配置，最长 120 秒 |
+| 支持的方法 | `GET`、`POST`、`PUT`、`PATCH`、`DELETE` |
+
+## 开始使用 {#get-started}
+
+请按照 [Forward Proxy 指南](/zh-hans/docs/security-and-compliance/pci-proxy/forward-proxy)逐步完成集成，或直接前往 [API 参考](/reference/pci-proxy/invoke-forward-proxy)。
