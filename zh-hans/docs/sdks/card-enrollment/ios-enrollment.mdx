@@ -1,0 +1,256 @@
+---
+title: iOS 注册
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "在 iOS 上使用 full-checkout 注册支付方式，通过注册 delegate 处理结果"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+iOS SDK 让您可以轻松实现注册流程，将支付方式保存到客户账户。
+
+按照与 [full-checkout](/docs/sdks/full-checkout/ios-payments#include-the-library-in-your-project) 相同的步骤在项目中引入库。
+
+## 其他资源 {#additional-resources}
+
+- 如果您不确定应采用哪种流程，请参阅[选择适合您的集成方式](/zh-hans/docs/sdks/overview/choose-integration)。
+- 查看[发布说明](/changelog/ios)或访问 [Yuno iOS SDK 代码库](https://github.com/yuno-payments/yuno-sdk-ios)，确认可用的最新 SDK 版本。
+
+- [full-checkout 注册（iOS）](#full-checkout-enrollment-ios)：使用预构建 UI 组件自动注册
+
+## 要求 {#requirements}
+
+* [Swift Package Manager](https://www.swift.org/package-manager/)
+* iOS 14.0 或更高版本
+* 有效的 Yuno 账户，以及 API 凭证（从 [Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials** 获取）
+* 注册前，使用[创建客户 endpoint](/reference/customers/create-customer) 创建客户
+
+## 参数 {#parameters}
+
+有关参数的完整列表，请参阅 [iOS SDK 通用参考](/zh-hans/docs/sdks/resources/references/ios)。
+
+| 参数 | 说明 |
+|-----------|-------------|
+| `customerSession` | 来自创建客户会话 API 的客户会话 ID。必填。 |
+| `countryCode` | ISO 国家代码（例如 `BR`）。必填。 |
+| `language` | UI 的语言代码。可选。 |
+| `viewController` | 用于展示注册流程的 UIViewController。使用 delegate 时必填。 |
+| `yunoEnrollmentResult(_:)` | Delegate：注册完成并返回结果。 |
+| `YunoConfig`（初始化） | 可选：`appearance`、`saveCardEnabled`。请参阅通用参考。 |
+
+## full-checkout 注册（iOS） {#full-checkout-enrollment-ios}
+
+Yuno full-checkout iOS SDK 提供带预构建 UI 的注册、卡片注册、状态处理和基本错误管理。请参阅上文的[要求](#requirements)部分。
+
+### 步骤 1：创建客户和客户会话 {#step-1-create-a-customer-and-customer-session}
+
+在注册支付方式之前，使用[创建客户 endpoint](/reference/customers/create-customer) 在 Yuno 系统中创建客户。此 endpoint 会返回 `customer_id`，您将用它把已注册的支付方式与特定客户关联。
+
+然后使用[创建客户会话](/reference/customer-sessions-enrollment/create-customer-session) endpoint 创建客户会话。调用注册方法时将使用该会话信息。
+
+```json
+POST /v1/customer-session
+
+{
+  "country": "BR",
+  "customer_id": "6c85a4e3-0a6c-423d-a12a-10045320ab4a"
+}
+```
+
+响应中包含 `customer_session` ID，您将在下一步中使用它。
+
+同时，在您的服务器上为该客户会话创建[注册支付方式对象](/reference/payment-methods-checkout/enroll-payment-method-checkout)，以定义客户可以注册哪种支付方式。请将您的私有 API 密钥保存在服务器上。
+
+### 步骤 2：在项目中引入库 {#step-2-include-the-library-in-your-project}
+
+在项目中引入库的方式与支付流程相同。请按照其中[在项目中引入库](/docs/sdks/full-checkout/ios-payments#include-the-library-in-your-project)的步骤操作。
+
+#### Swift Package Manager {#swift-package-manager}
+
+YunoSDK 已不再发布到 CocoaPods，最后一个 CocoaPods 版本是 2.30.0。
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+将 `YunoSDK`（动态）或 `YunoSDK-Static`（静态，即 CocoaPods 提供的形式）添加到您的应用 target，切勿同时添加两者。
+
+查看[发布说明](/changelog/ios)或 [Yuno iOS SDK 代码库](https://github.com/yuno-payments/yuno-sdk-ios)，了解当前的 SDK 版本。
+
+### 步骤 3：使用公钥初始化 SDK {#step-3-initialize-sdk-with-the-public-key}
+
+初始化 SDK：
+
+1. 从 [Yuno Dashboard](https://dashboard.y.uno/) 获取您的公共 API 密钥
+2. 使用您的 API 密钥调用 `Yuno.initialize()` 初始化 SDK：
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY",
+    config: YunoConfig(),
+    callback: { print("Yuno SDK initialized") }
+)
+```
+
+使用 `YunoConfig` 数据类自定义 SDK 的行为。调用 `Yuno.initialize()` 时请包含此配置。例如：
+
+```swift
+struct YunoConfig {
+    var appearance: Appearance? = nil
+    var saveCardEnabled: Bool = false
+}
+```
+
+### 步骤 4：实现注册 delegate {#step-4-implement-the-enrollment-delegate}
+
+创建一个采用 `YunoEnrollmentDelegate` 协议的类：
+
+<Info>
+**Swift 6 并发要求**
+
+如果您使用 Swift 6，在实现 `YunoEnrollmentDelegate` 协议时需要考虑特定的并发问题。有关详细的实现选项和最佳实践，请参阅 [Swift 6 并发](/zh-hans/docs/sdks/resources/swift-6-concurrency)指南。
+</Info>
+
+```swift
+protocol YunoEnrollmentDelegate: AnyObject {
+    var customerSession: String { get }
+    var countryCode: String { get }
+    var language: String? { get }
+    var viewController: UIViewController? { get }
+
+    func yunoEnrollmentResult(_ result: Yuno.Result)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoEnrollmentDelegate {
+    var customerSession: String { "cus_ses_123456" }
+    var countryCode: String { "BR" }
+    var language: String? { "en" }
+    var viewController: UIViewController? { self }
+
+    func yunoEnrollmentResult(_ result: Yuno.Result) {
+        switch result.status {
+        case .succeeded:
+            print("Enrollment successful")
+        case .fail:
+            print("Enrollment failed")
+        case .processing:
+            print("Enrollment processing")
+        case .reject:
+            print("Enrollment rejected")
+        case .userCancelled:
+            print("User canceled")
+        case .internalError:
+            print("Internal error")
+        @unknown default:
+            break
+        }
+    }
+}
+```
+
+#### 选项 {#options}
+
+| 参数 | 说明 |
+|-----------|-------------|
+| `customerSession` | 客户会话的唯一标识符。 |
+| `countryCode` | 进行注册的国家代码。有关支持的国家，请参阅[国家覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。 |
+| `language` | 注册表单的语言代码（例如 `"en"`、`"es"`、`"pt"`）。请参阅[支持的语言](/zh-hans/docs/sdks/resources/languages-supported)。 |
+| `viewController` | 用于展示注册流程的 `UIViewController`。正确展示 UI 时必需。 |
+| `yunoEnrollmentResult(_:)` | 注册流程完成并返回最终结果时调用。 |
+
+### 步骤 5：启动注册流程 {#step-5-start-the-enrollment-process}
+
+调用 `enrollPayment()` 方法以显示注册流程：
+
+```swift
+func startEnrollment() {
+    Yuno.enrollPayment(with: self, showPaymentStatus: true)
+}
+```
+
+SDK 使用您在 delegate 中提供的 `viewController`，以模态方式展示一个全屏 `UIViewController`。在 SwiftUI 中，请封装一个 `UIViewController`，并通过 `viewController` 属性返回它。
+
+#### 选项 {#options-1}
+
+| 参数 | 类型 | 说明 |
+|-----------|------|-------------|
+| `delegate` | `YunoEnrollmentDelegate` | 处理注册 callback 的 delegate 对象。 |
+| `showPaymentStatus` | `Bool` | 是否在注册过程中显示状态视图。为 `true` 时，SDK 显示默认状态页面。为 `false` 时，您需要通过 callback 自行处理状态显示。 |
+
+在 SwiftUI 中，请封装一个 `UIViewController`，并从 `viewController` 属性返回它，以便 SDK 展示 UI。
+
+### 步骤 6：处理 deep link 返回（可选） {#step-6-handle-deep-link-return-optional}
+
+仅当注册流程使用 deep link 时才需要。如果您的支付方式不使用 deep link，请跳过此步骤。否则，请在您的 `AppDelegate` 中处理返回：
+
+```swift
+func application(_ app: UIApplication,
+                 open url: URL,
+                 options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+
+    guard url.scheme == "yunoexample" else { return false }
+
+    return Yuno.receiveDeeplink(url)
+}
+```
+
+请确保 `url.scheme` 与创建 `customer_session` 时使用的 `callback_url` 一致。
+
+### 步骤 7：处理注册结果 {#step-7-handle-enrollment-result}
+
+SDK 会调用您的 `yunoEnrollmentResult(_:)` delegate 方法并传入最终状态：
+
+```swift
+func yunoEnrollmentResult(_ result: Yuno.Result) {
+    switch result.status {
+    case .succeeded:
+        print("Enrollment successful")
+        // Navigate to success screen or update UI
+    case .fail:
+        print("Enrollment failed")
+        // Show error message
+    case .processing:
+        print("Enrollment still processing")
+        // Show processing message
+    case .reject:
+        print("Enrollment rejected")
+        // Show rejection message
+    case .userCancelled:
+        print("User canceled")
+        // Handle cancellation
+    case .internalError:
+        print("Internal error occurred")
+        // Show error message
+    @unknown default:
+        break
+    }
+}
+```
+
+#### 注册结果状态 {#enrollment-result-states}
+
+| 状态 | 说明 | 是否需要操作 |
+|-------|-------------|-----------------|
+| `succeeded` | 注册成功完成 | 否 |
+| `fail` | 由于验证或技术问题导致注册失败 | 是：调查原因并重试 |
+| `processing` | 注册处理中，等待批准 | 否 |
+| `reject` | 注册被拒绝（数据无效、检测到欺诈等） | 是：告知用户并建议后续操作 |
+| `internalError` | 发生意外的内部错误 | 是：需要技术介入 |
+| `userCancelled` | 用户取消了注册 | 否 |
+
+`Yuno.Result` 不包含令牌。除了高层级的 `status` 外，它还提供 `substatus` 和 `message`（SDK 2.27.0 及更高版本）。
+
+### 补充功能 {#complementary-features}
+
+有关样式、主题、表单选项和其他配置，请参阅 [SDK 自定义](/zh-hans/docs/sdks/customization/ios)。
+
+## 通用参考 {#common-reference}
+
+有关完整的参数和自定义详情，请参阅 [iOS SDK 通用参考](/zh-hans/docs/sdks/resources/references/ios)。

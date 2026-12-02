@@ -1,0 +1,525 @@
+---
+title: Flutter
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "集成 Yuno 的 Flutter SDK 以实现支付和注册流程，包括样式、自定义和故障排除"
+---
+按照以下步骤集成 Yuno 的 Flutter SDK，以实现 Lite 支付和注册流程。
+
+## 要求 {#requirements}
+
+* 已安装 Flutter SDK（包含 Dart）。
+* iOS 14.0 或更高版本。
+* Android minSdkVersion 21 或更高版本。
+* 已启用 Java 8 和 AndroidX。
+* Android Gradle 插件 4.0.0 或更高版本。
+* Proguard 6.2.2 或更高版本。
+* Kotlin Gradle 插件 1.4.0 或更高版本。
+* 在 Android 上，`MainActivity` 使用 `FlutterFragmentActivity`。
+
+## 将 SDK 添加到您的项目 {#adding-the-sdk-to-your-project}
+
+本节同时适用于支付和注册流程。在实现任一流程之前，请先完成以下步骤。
+
+### Flutter 包 {#flutter-package}
+
+将 Yuno 包添加到您的 Flutter 项目：
+
+```bash
+flutter pub add yuno
+```
+
+### Android 配置 {#android-configuration}
+
+将 Yuno Maven 仓库添加到项目级的 `android/build.gradle`：
+
+```groovy
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+  }
+}
+```
+
+在 `MainActivity.kt` 中使用 `FlutterFragmentActivity`：
+
+```kotlin
+class MainActivity: FlutterFragmentActivity()
+```
+
+创建自定义 `Application` 并初始化原生 SDK：
+
+```kotlin
+import android.app.Application
+import com.yuno_flutter.yuno_sdk_android.YunoSdkAndroidPlugin
+
+class MyApp : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    YunoSdkAndroidPlugin.initSdk(this, "YUNO_API_KEY")
+  }
+}
+```
+
+然后在 `AndroidManifest.xml` 中注册该 Application 类：
+
+```xml
+<application
+  android:name=".MyApp">
+```
+
+### iOS 配置 {#ios-configuration}
+
+除安装 Flutter 包外，无需其他 iOS 专属配置。iOS 外观自定义在 SDK 初始化期间通过 `IosConfig` 进行配置（请参阅[自定义](#customizations)部分）。
+
+## 支付 {#payment}
+
+按照以下步骤在您的 Flutter 应用中集成 Yuno 支付流程。
+
+<Steps>
+  <Step title="创建客户和结账会话">
+    在发起支付之前，使用 Yuno 的服务器端 API 创建客户和结账会话。
+    * 使用[创建客户](/reference/customers/create-customer)来表示进行支付的人。
+    * 使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)来定义交易详情。
+    保留返回的 `checkout_session` ID，供后续步骤使用。
+  </Step>
+
+  <Step title="初始化 SDK">
+    在您的 Flutter 应用中初始化 Yuno SDK，通常在 `main.dart` 中的 `runApp` 之前进行。
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+      yunoConfig: const YunoConfig(),
+      iosConfig: const IosConfig(),
+    );
+    ```
+  </Step>
+
+  <Step title="启动 checkout 流程">
+    在您的 widget 树中设置支付监听器（例如 `YunoPaymentListener`）以接收事件。
+    ```dart
+    YunoPaymentListener(
+      listener: (context, state) {
+        final ott = state.token;
+        if (ott.isNotEmpty) {
+          // Send ott to your backend
+        }
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="发起支付">
+    使用所选的支付方式调用 `startPaymentLite`，启动 Lite 支付流程。
+    ```dart
+    await Yuno.startPaymentLite(
+      arguments: StartPayment(
+        checkoutSession: checkoutSessionId,
+        methodSelected: const MethodSelected(
+          paymentMethodType: 'CARD',
+        ),
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="获取 OTT（一次性令牌）">
+    用户填写完表单后，SDK 会生成一个 OTT，并将其传递给您的 `YunoPaymentListener`。
+    ```dart
+    listener: (context, state) {
+      final ott = state.token;
+      if (ott.isNotEmpty) {
+        // Send ott to your backend
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="创建支付">
+    使用第 5 步中的 OTT，通过[创建支付](/zh-hans/reference/payments/create-payment) endpoint 在您的 backend 中创建支付。
+  </Step>
+
+  <Step title="继续支付">
+    如果响应包含 `sdk_action_required: true`，请调用 `continuePayment` 来处理 3DS 或重定向。
+    ```dart
+    await Yuno.continuePayment(showPaymentStatus: true);
+    ```
+  </Step>
+</Steps>
+
+### 支付状态验证 {#payment-status-validation}
+
+当用户与支付流程交互时，SDK 会管理 frontend SDK 状态与 backend 支付状态之间的关系。了解这一区别有助于您在应用中正确处理支付状态。
+
+#### 同步支付方式（Apple Pay 和 Google Pay） {#sync-payment-methods-apple-pay-and-google-pay}
+
+对于 Apple Pay 和 Google Pay 等同步支付方式，如果用户在收到支付服务提供商（PSP）响应之前取消或关闭钱包界面：
+
+* **SDK 状态**：返回 `cancelByUser`（CANCELLED_BY_USER）
+* **Backend 支付状态**：保持为 `PENDING`，直到 PSP 超时或商户取消
+* **重要**：在此场景下，SDK 不会返回 `reject` 或 `processing`
+
+#### 异步支付方式（PIX 和基于二维码的支付方式） {#async-payment-methods-pix-and-qr-based-methods}
+
+对于异步支付方式，如果用户在完成支付之前关闭支付窗口：
+
+* **SDK 状态**：返回 `cancelByUser`\*。
+* **Backend 支付状态**：保持为 `PENDING`，支付码在过期前仍然有效。
+* **结账会话复用**：重新打开同一个结账会话时，可以显示同一个有效的支付码。
+* **不会自动取消**：用户关闭窗口时，支付不会在 backend 上自动取消。
+* **确认状态**：`cancelByUser` 表示购物者离开了该页面，并不表示支付失败。在显示取消信息之前，请通过 webhook 或 `GET /v1/payments/{payment_id}` 确认最终状态。
+
+<Note>
+\* 显示支付码或凭证的支付方式（PIX 二维码、boleto、OXXO 及类似方式）以及 Pix Parcelado，在用户关闭页面时会返回 `processing` 和子状态 `CLOSED_BY_USER`，而不是 `cancelByUser`。该支付在 backend 上保持为 `PENDING`，仍可完成。
+</Note>
+
+#### 已过期的异步支付 {#expired-async-payments}
+
+如果 PIX 二维码自然过期：
+
+* **Backend 状态**：更新为 `EXPIRED`
+* **SDK 状态**：SDK callback 和轮询 endpoint 一致返回 `EXPIRED`
+
+### 读取状态消息和子状态 {#reading-the-status-message-and-substatus}
+
+从 `yuno` **1.0.19**（原生 Android SDK 2.22.0 / iOS 2.23.1）起，支付和注册结果会附带额外的详细信息，您可以从监听器的 `state` 中与状态一起读取：
+
+```dart
+YunoPaymentListener(
+  listener: (context, state) {
+    final status = state.paymentStatus; // reject, succeeded, fail, processing, internalError, cancelByUser
+    final substatus = state.substatus;  // e.g. CLOSED_BY_USER (nullable)
+    final message = state.message;      // structured detail (nullable)
+
+    if (message != null) {
+      debugPrint('${message.source} · ${message.code} · ${message.reason}');
+    }
+  },
+  child: YourWidget(),
+)
+```
+
+在 `YunoEnrollmentListener` 中，可以通过 `state.enrollmentStatus`、`state.substatus` 和 `state.message` 获取相同的字段。
+
+**`state.message`（`YunoStatusMessage?`）**
+
+| 字段 | 类型 | 描述 |
+| --- | --- | --- |
+| `source` | `String` | 消息的来源，通常为 `backend` 或 `sdk`。 |
+| `code` | `String?` | 表示该状态的机器可读代码。 |
+| `reason` | `String?` | 人类可读的说明。 |
+| `raw` | `String?` | 原生 SDK 提供的原始 payload。 |
+| `context` | `String?` | 有关该状态的附加上下文。 |
+
+**`state.substatus`（`String?`）**
+
+更细粒度的状态。在 iOS 上，它对应 `Yuno.Result.substatus`；在 Android 上，对应原生的 `PaymentSubStates` 值（例如 `CLOSED_BY_USER`）。当原生层未提供该值时（包括 Android 注册），它为 `null`。
+
+<Note>
+只有当交易**已拒绝**或**被驳回**，或者状态为**内部错误**时，才会填充 `state.message`。对于任何其他结果（例如支付成功或处理中），它为 `null`。
+</Note>
+
+`message` 和 `substatus` 都可能为 `null`，因此使用前务必进行 null 检查。
+
+## 注册 {#enrollment}
+
+按照以下步骤在您的 Flutter 应用中注册支付方式。
+
+<Steps>
+  <Step title="创建客户和会话">
+    使用[创建客户会话](/reference/customer-sessions-enrollment/create-customer-session) endpoint，在您的 backend 中创建客户和 `customer_session`。
+  </Step>
+
+  <Step title="初始化 SDK">
+    确保已使用您的 API 密钥和配置初始化 SDK。
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+    );
+    ```
+  </Step>
+
+  <Step title="启动注册流程">
+    设置 `YunoEnrollmentListener` 以接收状态更新。
+    ```dart
+    YunoEnrollmentListener(
+      listener: (context, state) {
+        final status = state.enrollmentStatus;
+        // Handle status updates
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="发起注册">
+    使用客户会话 ID 调用 `enrollmentPayment`。
+    ```dart
+    await Yuno.enrollmentPayment(
+      arguments: EnrollmentArguments(
+        customerSession: customerSessionId,
+        showPaymentStatus: true,
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="监听状态">
+    通过您的监听器 callback 监控注册状态。
+    ```dart
+    listener: (context, state) {
+      final status = state.enrollmentStatus;
+      // Handle completion or errors
+    }
+    ```
+  </Step>
+
+  <Step title="处理 deep link（可选）">
+    对于使用外部身份验证的支付方式，请将重定向 URL 传递给 SDK。有关如何捕获 `uri`，请参阅[处理 deeplink 返回](#handling-the-deeplink-return)。
+    ```dart
+    await Yuno.receiveDeeplink(url: uri);
+    ```
+  </Step>
+</Steps>
+
+## 处理 deeplink 返回 {#handling-the-deeplink-return}
+
+基于重定向的支付方式（部分 APM、外部 3DS 以及使用外部身份验证的注册）会将用户带离您的应用，并通过 deeplink 将其带回。捕获该返回 URL 并将其传递给 `Yuno.receiveDeeplink`。这同时适用于支付和注册流程。
+
+监听传入的链接（例如使用 [`app_links`](https://pub.dev/packages/app_links) 包），并将 URL 传递给 `Yuno.receiveDeeplink`。既要处理冷启动链接（由 deeplink 打开应用），也要处理应用已在运行时收到的链接。
+
+```dart
+late AppLinks _appLinks;
+StreamSubscription<Uri>? _linkSubscription;
+
+Future<void> _initDeepLinks() async {
+  _appLinks = AppLinks();
+
+  // App opened from a deeplink (cold start)
+  final initialLink = await _appLinks.getInitialLink();
+  if (initialLink != null) _handleDeepLink(initialLink);
+
+  // App already running
+  _linkSubscription = _appLinks.uriLinkStream.listen(_handleDeepLink);
+}
+
+void _handleDeepLink(Uri uri) {
+  // Forward the redirect back to the SDK
+  // (optionally gate on your own callback scheme/host)
+  Yuno.receiveDeeplink(url: uri);
+}
+```
+
+## 参数 {#parameters}
+
+有关完整的参数和选项列表，请参阅以下各小节。
+
+### `Yuno.init` {#yunoinit}
+
+| 参数     | 描述                                                                     |
+| :------------ | :------------------------------------------------------------------------------ |
+| `apiKey`      | 您的 Yuno 公共 API 密钥。                                                       |
+| `countryCode` | 进行支付的国家/地区。请参阅[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。 |
+| `yunoConfig`  | SDK 配置选项。请参阅下方的 `YunoConfig`。                              |
+| `iosConfig`   | iOS 外观配置。请参阅下方的 `IosConfig`。                            |
+
+### `YunoConfig` {#yunoconfig}
+
+| 参数             | 描述                                                                                                                                                                                                                                                                                                                                   |
+| :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lang`                | 定义支付表单中使用的语言。将其设置为以下可用选项之一：en（英语）、es（西班牙语）、pt（葡萄牙语）、ms（马来语）、id（印度尼西亚语）、th（泰语）、ar（阿拉伯语）、hi（印地语）、bn（孟加拉语）、ml（马拉雅拉姆语）、ur（乌尔都语）。有关更多详情，请参阅[支持的语言](#supported-languages)。                                                                                       |
+| `saveCardEnable`      | 在银行卡流程中启用“保存卡片”复选框，允许用户保存卡片以供将来支付。默认值：`false`。                                                                                                                                                                                                                    |
+| `keepLoader`          | 在流程中保持 SDK 加载指示器可见，以便您通过 `Yuno.hideLoader()` 手动隐藏它。默认值：`false`。                                                                                                                                                                                                                        |
+
+### `IosConfig` {#iosconfig}
+
+| 参数    | 描述                                                                                                                                                  |
+| :----------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appearance` | 仅适用于 iOS 的外观自定义。有关详细的样式选项，请参阅下方的 [`Appearance`](#appearance-ios) 和[自定义](#customizations)部分。 |
+
+### `Appearance`（iOS） {#appearance-ios}
+
+| 参数                              | 描述                                      |
+| :------------------------------------- | :----------------------------------------------- |
+| `fontFamily`                           | iOS 字体系列名称。                            |
+| `accentColor`                          | 用于突出显示和活动元素的强调色。 |
+| `buttonBackgrounColor`                | 主按钮背景色。                 |
+| `buttonTitleBackgrounColor`           | 主按钮标题颜色。                      |
+| `buttonBorderBackgrounColor`          | 主按钮边框颜色。                     |
+| `secondaryButtonBackgrounColor`       | 次要按钮背景色。               |
+| `secondaryButtonTitleBackgrounColor`  | 次要按钮标题颜色。                    |
+| `secondaryButtonBorderBackgrounColor` | 次要按钮边框颜色。                   |
+| `disableButtonBackgrounColor`         | 禁用按钮背景色。                |
+| `disableButtonTitleBackgrounColor`    | 禁用按钮标题颜色。                     |
+| `checkboxColor`                        | 复选框颜色。                                  |
+
+### `StartPayment`（Lite） {#startpayment-lite}
+
+| 参数           | 描述                                                                                                                                                                                      |
+| :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`   | 使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session) endpoint 在您的 backend 中创建的 `checkout_session` ID。初始化支付流程时需要此会话标识符。 |
+| `methodSelected`    | 所选的支付方式信息。有关如何指定支付方式类型和可选的存储令牌，请参阅下方的 `MethodSelected`。                                                |
+| `showPaymentStatus` | 控制 SDK 在支付完成后是否显示其内置的支付状态页面。如果您想在自己的 UI 中处理状态显示，请设置为 `false`。默认值：`true`。             |
+
+### `MethodSelected` {#methodselected}
+
+| 参数           | 描述                                                                                                                                                                                                               |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paymentMethodType` | 用户选择的支付方式类型。常见值包括：`CARD`、`PIX`、`PAYPAL`、`MERCADO_PAGO`、`GOOGLE_PAY`、`APPLE_PAY`。该值必须与您的结账会话中可用的某个支付方式相匹配。 |
+| `vaultedToken`      | 可选的存储令牌，用于复用之前保存的支付方式。提供该值时，SDK 将使用已保存的支付方式，而不是提示用户输入新的支付详情。对于新的支付方式，请留空。            |
+
+### `EnrollmentArguments` {#enrollmentarguments}
+
+| 参数           | 描述                                                                                                                                                                                                          |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`   | 使用[创建客户会话](/reference/customer-sessions-enrollment/create-customer-session) endpoint 在您的 backend 中创建的 `customer_session` ID。此会话用于将注册的支付方式与特定客户关联。 |
+| `showPaymentStatus` | 控制 SDK 在注册完成后是否显示其内置的注册状态页面。如果您想在自己的 UI 中处理状态显示，请设置为 `false`。默认值：`true`。                           |
+| `countryCode`       | 可选，用于为本次注册覆盖国家/地区代码。如果未提供，SDK 将使用 `Yuno.init()` 中的国家/地区代码。有关支持的国家/地区，请参阅[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。                               |
+
+## 自定义 {#customizations}
+
+您可以使用以下配置选项自定义 SDK 的行为和外观：
+
+* `YunoConfig`：用于语言、保存卡片和加载指示器处理
+* `IosConfig.appearance`：用于 iOS UI 样式
+* Android 样式：通过原生配置实现（见下文）
+
+### iOS 自定义 {#ios-customization}
+
+iOS 外观可以通过 `Yuno.init()` 中的 `IosConfig.appearance` 参数完全自定义。您可以修改视觉样式以匹配您的品牌形象，包括颜色、字体和按钮设计。
+
+#### 可用的 iOS 自定义选项 {#available-ios-customization-options}
+
+| 参数                              | 类型   | 描述                                                                                                 |
+| -------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
+| `fontFamily`                           | String | 所有 SDK 文本的自定义字体系列名称。请使用在您 iOS 项目的 Info.plist 中注册的字体名称。 |
+| `accentColor`                          | Color  | 在整个 SDK 中用于突出显示、活动状态和交互元素的主强调色。     |
+| `buttonBackgrounColor`                | Color  | 主操作按钮（例如“Pay”“Confirm”）的背景色。                                       |
+| `buttonTitleBackgrounColor`           | Color  | 主按钮标签的文本颜色。                                                                       |
+| `buttonBorderBackgrounColor`          | Color  | 主按钮的边框颜色。如需无边框按钮，请设置为与背景色相同。                         |
+| `secondaryButtonBackgrounColor`       | Color  | 次要按钮/取消按钮的背景色。                                                              |
+| `secondaryButtonTitleBackgrounColor`  | Color  | 次要按钮标签的文本颜色。                                                                     |
+| `secondaryButtonBorderBackgrounColor` | Color  | 次要按钮的边框颜色。                                                                         |
+| `disableButtonBackgrounColor`         | Color  | 禁用按钮（用户无法继续时）的背景色。                                          |
+| `disableButtonTitleBackgrounColor`    | Color  | 禁用按钮标签的文本颜色。                                                                      |
+| `checkboxColor`                        | Color  | 复选框（例如“Save card for future payments”）的颜色。                                                  |
+
+使用 `Color(0xFF...)` 进行 iOS 外观自定义时，请在文件顶部添加 `import 'dart:ui';`。
+
+有关更多 iOS 自定义选项，请参阅 [SDK 自定义（iOS）](/zh-hans/docs/sdks/customization/ios)。
+
+### Android 自定义 {#android-customization}
+
+在 Android 上，Flutter SDK 使用原生 Android SDK 的样式系统。自定义在原生 Android 层中进行，在通过 `YunoSdkAndroidPlugin.initSdk()` 初始化 SDK 时使用 Kotlin/Java 代码完成。
+
+#### YunoConfig（Android） {#yunoconfig-android}
+
+Android SDK 通过 `YunoConfig` 数据类支持全面的样式设置：
+
+<Warning>
+**cardFlow 已从 YunoConfig 中移除（Android 2.11.0+）**
+
+银行卡流程配置现在仅通过 Dashboard 中的 **CheckoutBuilder** 处理。请在 `YunoConfig` 中省略 `cardFlow`。
+</Warning>
+
+```dart
+class YunoConfig {
+  bool saveCardEnable;
+  YunoConfig({
+    this.saveCardEnable = false,
+  });
+}
+```
+
+#### YunoStyles {#yunostyles}
+
+控制 SDK 组件的视觉外观：
+
+```kotlin
+data class YunoStyles(
+    val buttonStyles: YunoButtonStyles? = null,
+    val fontFamily: FontFamily? = null
+)
+```
+
+| 参数      | 类型             | 描述                                                                                                                                                        |
+| -------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `buttonStyles` | YunoButtonStyles | 自定义 SDK 中显示的所有主操作按钮，包括背景、文本、边框和状态颜色。有关详细选项，请参阅下方的 YunoButtonStyles。 |
+| `fontFamily`   | FontFamily       | 为整个 SDK 中的所有文本元素设置自定义字体系列。请使用在您的 Android 应用中注册的 FontFamily。                                               |
+
+#### YunoButtonStyles {#yunobuttonstyles}
+
+使用以下选项微调按钮外观：
+
+```kotlin
+data class YunoButtonStyles(
+    val backgroundColor: Color? = null,
+    val contentColor: Color? = null,
+    val cornerRadius: Dp? = null,
+    val elevation: Dp? = null,
+    val padding: Dp? = null,
+    val fontFamily: FontFamily? = null,
+    val fontSize: TextUnit? = null,
+    val fontStyle: FontStyle? = null
+)
+```
+
+| 参数         | 类型       | 描述                                                              |
+| ----------------- | ---------- | ------------------------------------------------------------------------ |
+| `backgroundColor` | Color      | 按钮的背景色。                                            |
+| `contentColor`    | Color      | 按钮的文本和图标颜色。                                         |
+| `cornerRadius`    | Dp         | 用于圆角的按钮圆角半径。使用 `0.dp` 可得到方形按钮。 |
+| `elevation`       | Dp         | 用于 Material Design 阴影效果的阴影高度。                   |
+| `padding`         | Dp         | 按钮内部的内边距。                                        |
+| `fontFamily`      | FontFamily | 专用于按钮文本的字体系列（覆盖全局 fontFamily）。  |
+| `fontSize`        | TextUnit   | 按钮文本的字号。                                               |
+| `fontStyle`       | FontStyle  | 按钮文本的字体样式（normal、italic、bold）。                      |
+
+在 `MyApp.kt` 中初始化 SDK 时，在您的 `Application` 类中配置样式。有关更多 Android 自定义选项（包括 XML 主题和 drawable 自定义），请参阅 [SDK 自定义（Android）](/zh-hans/docs/sdks/customization/android)。
+
+## 环境变量（推荐） {#environment-variables-recommended}
+
+使用 `--dart-define` 避免将密钥硬编码：
+
+```bash
+flutter run --dart-define="YUNO_API_KEY=apiKey"
+```
+
+然后在 Dart 中读取：
+
+```dart
+const apiKey = String.fromEnvironment('YUNO_API_KEY', defaultValue: '');
+```
+
+如果您在 Android 原生端也需要该密钥，请将 `dart-defines` 映射到 `BuildConfig`。然后在 `MyApp` 中读取 `BuildConfig.YUNO_API_KEY`（完整代码片段请参阅 Flutter SDK README）。
+
+## 故障排除 {#troubleshooting}
+
+| 问题                                                            | 原因                                                                                                                                                 | 解决方法                                                                                                                                                                                                                                                  |
+| :--------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Country code has not been initialized. Call Yuno.init() first.` | 在调用支付/注册方法之前，`Yuno.init()` 未被调用或调用失败。                                                                     | 确保在任何 SDK 调用之前 `Yuno.init()` 已完成，并避免对 Android 配置更改使用热重载。初始化相关更改后，请执行完全重启。                                                                                     |
+| Android 原生初始化静默失败                     | Android 原生 SDK 未在 `Application` 类中初始化，或自定义 `Application` 类未在 `AndroidManifest.xml` 中注册。 | 请确认：1）在自定义 `Application` 类的 `onCreate()` 中调用了 `YunoSdkAndroidPlugin.initSdk()`；2）自定义 `Application` 类已在 `AndroidManifest.xml` 中通过 `android:name=".MyApp"` 注册；3）API 密钥正确。        |
+| 热重载导致 Android 初始化问题                 | Flutter 的热重载不会重新执行原生平台的初始化代码。                                                                        | 对 `Yuno.init()` 或 Android 原生配置进行更改时，请执行完整的应用重启（停止后重新启动），而不是热重载。                                                                                                            |
+| 支付状态监听器未触发                            | 监听器 widget 不在 widget 树中发起支付位置的上方，或者监听器在导航过程中被重新创建。                 | 确保 `YunoPaymentListener` 或 `YunoMultiListener` 包裹 widget 树的相关部分，并在导航过程中持续存在。将其放在 widget 树的较高位置（例如包裹 `MaterialApp` 或顶层页面）。                               |
+| Android 构建因 Maven 仓库错误而失败                  | 未添加 Yuno Maven 仓库，或在 `build.gradle` 中添加的位置不正确。                                                                         | 将 `maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }` 添加到项目级 `android/build.gradle` 的 `repositories` 块中（不是应用级的 `build.gradle`）。确保它位于 `allprojects` 部分内。 |
+| Android 上 `MainActivity` 崩溃                                | `MainActivity` 未按 Yuno SDK 的要求继承 `FlutterFragmentActivity`。                                                                  | 将您的 `MainActivity` 改为继承 `FlutterFragmentActivity`，而不是 `FlutterActivity`：`class MainActivity: FlutterFragmentActivity()`                                                                                                         |
+| 支付监听器中的令牌（Token）为空或为 null                       | 支付表单验证失败，或用户在填写完表单之前取消了操作。                                                                      | 检查支付表单中的验证错误。确保所有必填字段均已正确填写。在您的监听器中使用令牌之前，添加 null/空值检查。                                                                                     |
+| 自定义未生效                                        | 平台专属的自定义配置不正确，或存在缓存的构建产物。                                                                   | iOS：确认已在 `Yuno.init()` 中正确设置 `IosConfig.appearance`。Android：检查 XML 中的原生样式或代码中的配置。使用 `flutter clean` 清除构建缓存并重新构建。                                                 |
+
+## 备注 {#notes}
+
+* Lite 支付流程要求您渲染支付方式列表，并传递所选的 `paymentMethodType`。
+* 使用 `YunoPaymentListener`/`YunoEnrollmentListener` 接收 OTT/状态更新，并驱动 backend 调用。
+
+## 支持的语言 {#supported-languages}
+
+Flutter SDK 支持以下 `YunoLanguage` 值：
+
+`en`（英语）、`es`（西班牙语）、`pt`（葡萄牙语）、`ms`（马来语）、`id`（印度尼西亚语）、`th`（泰语）、`ar`（阿拉伯语）、`hi`（印地语）、`bn`（孟加拉语）、`ml`（马拉雅拉姆语）、`ur`（乌尔都语）。
