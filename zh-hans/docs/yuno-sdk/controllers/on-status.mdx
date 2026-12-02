@@ -1,0 +1,145 @@
+---
+title: "onStatus"
+sidebarTitle: "支付结果（onStatus）"
+description: "接收交易的最终状态。"
+---
+
+当交易到达其最终状态时，会调用 `onStatus`。这是了解交易如何结束的唯一方式。
+
+## 行为 {#behavior}
+
+此控制器没有默认行为。如果您不实现它，将不会收到最终状态。在 Web 上，当配置中没有 `onStatus` 函数时，`transaction()` 还会在控制台打印一条警告。
+
+实现后，SDK 会在令牌化、支付创建（或通过 `createPayment` 在商户端创建支付）、3DS 和状态解析完成之后，将状态交付给您的处理程序。
+
+有些交付并非最终结果：在 iOS 和 Android 上，异步支付可能先报告 `PENDING`，稍后再报告其最终状态；关闭支付页面时报告的是购物者的操作，而不是支付如何结束。请参阅[非最终交付](#deliveries-that-are-not-final)。
+
+## 签名 {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+将其作为配置上的一个字段进行连接。
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  onStatus: (result) => console.log(result.status),
+})
+```
+
+`result` 在支付和注册流程中具有相同的结构：
+
+| 字段 | 内容 |
+| --- | --- |
+| `status` | backend 状态。此 SDK 版本不认识的状态以 `INTERNAL_ERROR` 的形式到达（见下文）。 |
+| `substatus` | backend 子状态，当 backend 未发送子状态时为 `null`。 |
+| `message` | 当支付为 `DECLINED`、`REJECTED`、`EXPIRED`、`CANCELED` 或 `ERROR` 且 backend 发送了响应代码时，为 `{ source: 'backend', code: <response_code> }`。其他所有情况下为 `null`。 |
+
+此 SDK 版本不认识的状态不会被直接传递。它以 `INTERNAL_ERROR` 的形式到达，`message.code` 为 `UNSUPPORTED_STATUS`，`message.reason` 设置为 `unsupported status: <value>`。
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func onStatus(status: SdkPayments.TransactionStatus)
+```
+
+`SdkPayments.TransactionStatus` 携带 `status` 和 `substatus`（backend 的值，对于此 SDK 版本认识的状态原样传递），以及在错误结果时填充的可选 `message`。SDK 不认识的状态以 `INTERNAL_ERROR` 的形式到达，`message.code` 为 `UNSUPPORTED_STATUS`，与 Web 相同。SDK 自身发出的 `message.code` 值列在[状态](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)中。
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun onStatus(status: TransactionStatus)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+onStatus(status: TransactionStatus): void
+```
+
+`onStatus` 是控制器必须实现的唯一 callback。`status` 携带的 `status`、`substatus` 和 `message` 与该平台原生 SDK 交付的完全一致。
+
+  </Tab>
+</Tabs>
+
+有关 payload 的结构、`message` 字段以及 SDK 发出的值（`INTERNAL_ERROR`、`USER_CANCEL`），请参阅 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。
+
+## 在您的服务器上确认 {#confirm-on-your-server}
+
+<Warning>
+`onStatus` 是客户端信号。请用它来驱动您的 UI，切勿将其作为履约的可信来源。
+</Warning>
+
+`onStatus` 在用户的设备上运行，因此可能会丢失（应用被终止、网络中断、用户在流程中途关闭页面）或被篡改（在客户端运行的任何内容都可能被篡改）。交付给您的处理程序的 `SUCCEEDED` 并不能证明资金已经转移。
+
+在发货、授予访问权限或将订单标记为已支付之前，请在您的 backend 上确认结果：
+
+- **Webhooks（推荐）。**配置 [webhooks](/zh-hans/docs/webhooks)，以便 Yuno 将每次支付状态变更通知您的 backend，不受客户端情况的影响。在信任通知之前，请验证通知签名。
+- **查询 API。**让您的 backend 调用[按 ID 检索支付](/reference/payments/retrieve-payment-by-id)（或[按 `merchant_order_id`](/reference/payments/retrieve-payment-by-merchant-order-id)），并从响应中读取状态。
+
+将 `onStatus` 作为更新页面的触发条件，将服务器端确认作为履约的触发条件。
+
+## 非最终交付 {#deliveries-that-are-not-final}
+
+### 移动端的异步支付 {#asynchronous-payments-on-mobile}
+
+在 iOS 和 Android 上，`onStatus` 可能会针对一笔交易运行多次。异步支付方式（PIX、boleto、OXXO、银行转账及类似方式）在支付创建且购物者获得支付说明后，会立即报告 `status` `PENDING`，如有 backend `substatus` 则一并报告。最终状态会在之后的调用中到达，即 Yuno 确认支付之后。
+
+将 `PENDING` 视为非最终状态：让您的页面保持等待状态，并在您的服务器上确认结果。React Native 应用收到的交付与该平台原生 SDK 相同。
+
+### 当购物者在移动端关闭支付页面时 {#when-the-shopper-closes-a-payment-screen-on-mobile}
+
+在 iOS 和 Android 上，`onStatus` 收到的内容取决于购物者关闭的页面。在任何情况下，支付都不会在 backend 上被取消。
+
+| 购物者关闭的页面 | `onStatus` 收到 | 应对方式 |
+| --- | --- | --- |
+| 支付说明：PIX 二维码、boleto、OXXO 以及其他代码或凭证页面 | `PENDING` / `CLOSED_BY_USER` | 保持订单开放。代码在过期之前仍可支付，因此请等待 webhook。 |
+| Pix Parcelado 服务提供商页面 | `PENDING` / `CLOSED_BY_USER` | 保持订单开放。支付仍可能完成，因此请等待 webhook。 |
+| 任何其他重定向或 webview：银行、钱包、PSE 及类似页面 | `USER_CANCEL`，无 `substatus` | 购物者关闭了页面或按了返回，但服务提供商仍可能完成支付。在显示取消信息或作废订单之前，请在您的服务器上进行核实。 |
+
+### 保持表单挂载的 Web 交付 {#web-deliveries-that-keep-the-form-mounted}
+
+在 Web 上，这些交付并非最终结果。表单在其之后保持挂载，因此购物者可以重试：
+
+| `onStatus` 收到 | 时机 | 应对方式 |
+| --- | --- | --- |
+| `INTERNAL_ERROR`，`message.code` 为 `FORM_INVALID` | 您通过 [`transaction.submit()`](/zh-hans/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) 或在支付方式列表上通过 `transaction.start({ paymentMethod })` 提交了无效的表单。 | 让购物者修正字段后再次提交。 |
+| `DECLINED` 或 `ERROR` | 当您覆盖 `createPayment` 时，SDK 可以重试的银行卡支付。SDK 将表单转移到新的结账会话，显示字段错误并保留表单。 | 重新启用您的支付按钮。下一次 `submit()` 或 `start()` 将在新会话上支付，`token.checkout_session` 会将该会话带入 `createPayment`。 |
+| `INTERNAL_ERROR`，`message.code` 为 `COLLECT_FAILED` | 您覆盖了 `createPayment`，且 Mercado Pago 钱包在生成令牌之前失败。 | 无需操作。钱包按钮保持挂载，购物者可以重试。 |
+
+如果没有 `createPayment`，由 `start()` 挂载的表单无法原地重试：拒绝即为最终结果，并会到达 `onStatus`。在支付方式列表上以及使用 Secure Fields 时，SDK 会原地重试，并且不会针对已拒绝的尝试调用 `onStatus`。
+
+在 Web 上，当表单已挂载且交易尚未交付状态时，如果您调用 `transaction.unmount()`，也会收到 `USER_CANCEL`，除非有支付正在进行中。请在 `onStatus` 触发之后再卸载，或将该交付视为购物者离开支付。
+
+## Web 错误代码 {#web-error-codes}
+
+在 Web 上，`message.source` 为 `'sdk'` 的 `INTERNAL_ERROR` 可能在 `message.code` 中携带以下值：
+
+| `message.code` | 含义 |
+| --- | --- |
+| `FORM_INVALID` | 提交的表单无效。并非最终结果，请参阅[保持表单挂载的 Web 交付](#web-deliveries-that-keep-the-form-mounted)。 |
+| `COLLECT_FAILED` | 钱包在生成令牌之前失败。`message.reason` 说明原因。 |
+| `WALLET_DATA_MISSING` | 使用 `MERCADO_PAGO_SUPERTOKEN` 的 headless `start()` 缺少 `wallet.thirdPartyToken`、`wallet.providerMethodId` 或 `wallet.providerMethodType`。不会创建令牌。`message.reason` 列出缺少的字段。 |
+| `UNSUPPORTED_STATUS` | backend 返回了此 SDK 版本不认识的状态。`message.reason` 为 `unsupported status: <value>`。 |
+| `ELEMENT_NOT_FOUND` | 传给 `paymentMethodList.mount()` 的元素不在文档中，或表单的容器在表单加载期间被移除。如果配置的 `elementSelector` 未匹配任何元素，`start()` 则会以 `elementSelector "<selector>" was not found in the document.` 拒绝。 |
+| `UNEXPECTED_ERROR` | SDK 未分类的失败，包括 SDK 代码块下载失败。`message.reason` 携带错误消息。 |
+
+当 `message.source` 为 `'backend'` 时，`message.code` 是 backend 错误代码，当响应正文中没有错误代码时则为 HTTP 状态。针对您处理的情况根据 `message.code` 进行分支，其余情况视为通用失败。
+
+## 线程 {#threading}
+
+在 iOS 和 Android 上，`onStatus` 在主线程上调用。您可以直接在此处理程序中更新 UI。在 React Native 上，它在 JavaScript 线程上运行。
+
+## 相关内容 {#related}
+
+- [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。值和子状态信息。
+- [交易](/zh-hans/docs/basic-concepts/transactions)。支付如何在 Yuno 中流转。
+- [支付状态值](https://docs.y.uno/reference/payments/status-and-response-codes/payment)。状态和子状态参考。
+- [`showStatusScreen`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#showstatusscreen)。用于启用或禁用 SDK 内置结果页面的标志。

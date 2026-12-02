@@ -1,0 +1,119 @@
+---
+title: "Secure Fields"
+description: "将 Web Secure Fields（yuno.secureFields）集成迁移到统一 Transaction API。"
+---
+
+Secure Fields 在符合 PCI 标准的 iframe 中收集卡数据，因此您的代码从不接触原始 PAN。您创建每个字段（`pan`、`expiration`、`cvv`），将其放入您的布局，生成令牌，从您的 backend 通过 POST 发送它，并调用 `yuno.continuePayment()` 完成支付。
+
+在统一 API 中，**您的字段代码几乎不变**：字段名称相同、选项相同、`onChange` 相同。唯一的重命名：使用 `.mount('#sel')` 而不是 `.render('#sel')` 挂载字段。字段周围的变化更大：字段来自 `Transaction`（没有第二个参数包），三步完成流程（`generateTokenWithInformation` → backend POST → `continuePayment()`）合并为一个可重复调用的 `start()`。
+
+## 开始之前 {#before-you-start}
+
+- 加载统一 SDK 包而不是旧版包，并按照代码对照所示进行初始化：`window.Yuno.initialize(...)` 变为 `SdkPayments.initialize(...)`。您的公共 API 密钥以及您的 backend 创建的结账会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 决定由谁创建支付。结账会话的 `workflow` 必须与该决定一致：
+
+| 由谁创建支付 | 在 Secure Fields 中您使用的是 | 在统一 API 中 | 会话 `workflow` |
+|---|---|---|---|
+| 您的 backend | 始终如此：先调用 `generateTokenWithInformation`，再进行您自己的 backend 调用 | 覆盖 `createPayment` | 默认（`SDK_CHECKOUT`） |
+| SDK | 无对应项：Secure Fields 从不创建支付 | 不覆盖 | `SDK_SEAMLESS` |
+
+<Warning>
+使用默认 workflow 的会话如果没有覆盖 `createPayment`，最终会以 `INTERNAL_ERROR` 结束：backend 会拒绝 SDK 创建支付。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。
+</Warning>
+
+## 代码对照 {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Secure Fields
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+const secureFields = await yuno.secureFields({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    installmentEnable: true,
+})
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).render('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).render('#exp')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).render('#cvv')
+
+document.getElementById('pay').addEventListener('click', async () => {
+    const ott = await secureFields.generateTokenWithInformation({
+        cardHolderName: 'John Doe',
+    })
+    await myBackend.pay({ oneTimeToken: ott.token, checkoutSession: ott.checkout_session })
+    yuno.continuePayment()
+})
+```
+
+```typescript After. Unified Transaction
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    createPayment: async (token) => {
+        await myBackend.pay({ oneTimeToken: token.token, checkoutSession: token.checkout_session })
+    },
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields({ installmentEnable: true })
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#exp')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+document.getElementById('pay').addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: 'John Doe' } } },
+    })
+})
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**重命名**：作用相同，名称变化。**移动**：值相同，归属对象变化。**移除**：无需调用任何内容。最后一列是重命名之外您唯一需要做的事。
+
+### 初始化和配置 {#initialization-and-config}
+
+| Secure Fields | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | 重命名 | 全局对象是 `window.SdkPayments`。与之前一样，对它使用 `await`：它会解析为您用来创建交易的 `SdkPayments` 实例。 |
+| `yuno.secureFields()` 的 `checkoutSession` / `customerSession` 参数 | 交易配置中的相同字段 | 移动 | 支付还是注册仍由您传入的会话隐式决定。除 `installmentEnable` 外，`yuno.secureFields()` 的每个参数都移到交易配置中：字段继承交易的上下文，而不是重复设置。 |
+| `yuno.secureFields()` 的 `countryCode`、`language`、`deviceFingerprints` 参数 | 交易配置中的相同字段 | 移动 | `deviceFingerprints` 仅对支付交易移动。注册配置（`customerSession`）不接受它。 |
+| `yuno.secureFields()` 的 `installmentEnable` 参数 | `transaction.secureFields({ installmentEnable })` | 移动 | 这是交易无法自行推导的唯一设置项。 |
+| `yuno.secureFields()` 的 `enableV2`、`enableMultiplesCard` 参数 | *（已移除）* | 移除 | 在 v1 中已失效：有声明，但从未被读取。 |
+
+### Callback {#callbacks}
+
+| Secure Fields | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| 在 `generateTokenWithInformation` 之后您自己的 backend POST | 交易配置中的 `createPayment(token)` | 移动 | 可选。如果支付 POST 由您负责，请使用手动模式（`createPayment` + `start()`）：您保留 backend 调用，SDK 负责 3DS 和结果。省略它则由 SDK 为您创建支付（托管模式）。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment) 和 [`OneTimeToken`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#one-time-token)。 |
+| 用于获取结果的 `continuePayment({ paymentResult })` | 交易配置中的 `onStatus(result)` | 移动 | 在 v1 中，只有记得调用 `continuePayment({ paymentResult })` 才能获得状态，这很容易遗漏。在统一 API 中，`onStatus` 是交易配置的一部分。在手动模式下（您传入 `createPayment`），它还会收到可重试的 `DECLINED` 或 `ERROR` 结果，这样您就知道要在字段保持挂载的同时重新启用您的 Pay 按钮（请参阅“入口点”中的 `start()`）。在托管模式下，SDK 会就地重试，`onStatus` 仅针对最终结果触发。请参阅 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。 |
+
+### 视图 {#views}
+
+| Secure Fields | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `secureFields.create({ name, options }).render('#sel')` | `secureFields.create({ name, options }).mount('#sel')` | 重命名 | 这是您字段代码中唯一的变化。名称（`pan`、`expiration`、`cvv`、`cardLoadPreview`、`cardPin`）、选项和 `onChange` payload 均保持不变。 |
+
+### 入口点 {#entry-points}
+
+| Secure Fields | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `yuno.secureFields({ checkoutSession, countryCode, language, ... })` | `sdkPayments.transaction({ checkoutSession, countryCode, language, ... }).secureFields()` | 重命名 | 字段来自 `Transaction`，除 `installmentEnable` 外没有第二个参数包（请参阅“初始化和配置”）。类型化实例只暴露 `create`、`getElement` 和 `unmountSync`。 |
+| `secureFields.generateTokenWithInformation(...)` + backend POST + `yuno.continuePayment()` | `transaction.start({ paymentMethod: { type: 'CARD', data: { card: { holderName } } } })` | 重命名 | 一次调用完成令牌化、创建支付和 3DS。`holderName` 及其他非 PCI 信息通过 `paymentMethod.data` 传递，而不是作为 `generateTokenWithInformation` 的参数。被拒绝的支付可以就地重试：与 v1 一样，拒绝后 SDK 会轮换结账会话并显示字段错误。新增：`start()` 可**重复调用**，下一次调用会针对轮换后的会话进行令牌化。在 v1 中，此循环需要您手动重新执行令牌 → POST → `continuePayment` 序列。 |
+| `generateToken*` / `generateVaultedToken*` | *（已移除）* | 移除 | 原始令牌化不再公开：所有令牌化都在 `start()` 内运行。 |
+| `yuno.continuePayment()` | *（已移除）* | 移除 | 删除该调用。在 v1 中，忘记调用它会静默跳过 3DS 和结果；`start()` 会自动运行完整链路。在 `start()` 之外创建的支付永远无法运行 3DS 或报告状态。 |
+| `yuno.updateCheckoutSession(checkoutSession)` | `transaction.updateCheckoutSession(checkoutSession)` | 移动 | 调用相同，现在位于拥有这些字段的交易上。仅适用于支付交易。 |
+
+## 相关内容 {#related}
+
+- [Secure Fields](/zh-hans/docs/yuno-sdk/features/secure-fields)。完整的功能参考：字段、选项、方法、重试。
+- [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。接管支付创建（手动模式）。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。接收最终结果。
+- [`OneTimeToken`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#one-time-token)。发送到您 backend 的令牌 payload。
