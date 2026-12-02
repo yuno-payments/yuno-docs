@@ -1,0 +1,816 @@
+---
+title: "3DS Standalone"
+description: "通过路由配置，仅运行 3D Secure 身份验证，不涉及支付服务提供商或授权"
+---
+
+3DS Standalone 仅运行 3D Secure 身份验证步骤：不涉及任何支付服务提供商，也不进行授权。响应会返回身份验证结果（ECI + CAVV 密码及相关数据）。商户根据该结果决定下一步操作，例如将其转发给自己的收单机构。
+
+该流程使用标准的 `/payments` endpoint。实际运行的内容取决于路由的配置方式。对于 standalone，路由必须**仅**解析到 Yuno 3DS 连接，且不附加任何支付服务提供商，这样就只会运行身份验证。
+
+## Dashboard 配置 {#dashboard-configuration}
+
+### 第 1 步：创建 Yuno 3DS 连接 {#step-1-create-the-yuno-3ds-connection}
+
+前往 **Dashboard → Connections → Add Connection**，然后选择 **Yuno 3DS**。勾选 **"Yuno 3DS Standalone"** 复选框，填写收单机构数据，然后点击 **Next**。
+
+**收单机构数据**是您的收单机构提供的 3DS 注册数据。对于默认服务提供商（Netcetera），字段如下：
+
+- **Acquirer BIN**：用于清算和结算交易的银行识别码（Bank Identification Number），以及其获得许可的国家。
+- **Acquirer Merchant ID**：收单机构提供的商户签约编号。
+- **Merchant Category Code (MCC)**：代表您商户类别的代码，由收单机构提供。
+- **Merchant Name**：进行交易的正式企业名称。
+- **Merchant URL**：商户的网站或在线平台。
+- **Merchant Country Code**：处理支付的国家（[ISO 3166-1](https://en.wikipedia.org/wiki/ISO_3166-1)）。
+
+<Frame><img src="/images/reference/3ds-standalone/image1.gif" alt="编辑 Yuno 3DS 连接的表单，显示 Set up credentials 字段：Name、Integration type、Challenge Indicator、Experience for the challenge、Transactions expire time、Allow authentication attempt 和 3DS authentication preferred version" /></Frame>
+
+### 第 2 步：配置路由 {#step-2-configure-the-route}
+
+前往 **Dashboard → Routing**，创建一条 **CARD** 路由，将所有交易指向 Yuno 3DS 连接。处理 standalone 流量的分支必须**仅**解析到 Yuno 3DS 连接：不包含任何支付服务提供商。
+
+<Note>
+您可能已经有一条指向支付服务提供商的 CARD 路由，并希望 standalone 身份验证与其共存。您可以使用基于 metadata 的条件组（例如 `3ds_connection = standard`）隔离 standalone 流量，并将其仅指向 Yuno 3DS 连接。
+</Note>
+
+<Frame><img src="/images/reference/3ds-standalone/image3.png" /></Frame>
+
+#### 选择特定连接（多个 3DS Standalone 连接） {#selecting-a-specific-connection-more-than-one-3ds-standalone-connection}
+
+您可能配置了**多个 3DS Standalone 连接**，例如，一个设置为 **Data Only**，另一个设置为**无偏好**（标准）。在这种情况下，路由器无法自行决定使用哪一个，因此请通过 **metadata** 明确指定选择。
+
+该机制包含两个部分，二者必须始终配合使用：
+
+1. **在路由中**：为每个连接添加一个基于 metadata 键匹配的条件组。例如，一个连接使用 `3ds_connection = standard`，另一个连接使用不同的值。每个值都会将流量指向您想要的连接。
+2. **在请求中**：添加一个包含相同键值对的 `metadata` 条目。它必须在 3DS Setup 请求和 `/payments` 请求**两者**中发送，并且**两者必须完全相同**。
+
+<Warning>
+3DS Setup 和支付是分别独立路由的。如果在 3DS Setup 中发送的 `metadata` 与在 `/payments` 中发送的 `metadata` 不一致，每次调用可能会解析到不同的连接。这样 Setup 和支付就会针对不同的连接运行，身份验证将无法完成。请始终在两次调用中发送**相同的** `metadata`，以便它们从路由中选择**同一个**连接。
+</Warning>
+
+`metadata` 是由 `{ "key", "value" }` 条目组成的 JSON 数组。请在 Setup 和支付中发送相同的条目：
+
+```json
+"metadata": [
+  {
+    "key": "3ds_connection",
+    "value": "standard"
+  }
+]
+```
+
+<Note>
+此说明适用于您只有一个 3DS Standalone 连接的情况。如果**该路由除此之外没有其他条件组**（没有其他连接或条件），则不需要进行此 metadata 选择。路由会自动解析到该连接。
+
+路由也可能将 3DS Standalone 连接与其他条件组合在一起，例如第二个 standalone 连接。在这种情况下，请使用上述 metadata 机制来隔离并选择该连接。
+</Note>
+
+## Standalone 流程（使用 3DS Setup） {#standalone-flow-using-3ds-setup}
+
+Standalone 流程通过 **3DS Setup** 运行，该 Setup 会生成一个 `three_d_secure_setup_id`，随后在支付中引用该值。
+
+### 1. 生成 3DS Setup {#1-generate-a-3ds-setup}
+
+3DS Setup 的 `type` 字段有两个可能的值。区别在于**由谁收集用于身份验证的浏览器或设备数据**：
+
+<div className="code-nowrap-table dense-table">
+
+| `type` | 作用 | 适用场景 |
+| :--- | :--- | :--- |
+| `STANDARD`（默认） | Yuno（通过 3DS 服务提供商）负责设备数据收集。响应会返回 `collect_url` 和 `token`；商户必须使用该 `token` 加载 `collect_url` 来完成收集。 | 标准流程：由 Yuno 或 3DS 服务提供商主导设备数据收集。 |
+| `MERCHANT_PROVIDED` | 商户自行发送所有必需的数据（`browser_info` 和 `device_fingerprints`），因此不执行设备数据收集步骤。 | 当某个 3DS 服务提供商已自行收集这些数据并将其交给您时。 |
+
+</div>
+
+<Note>
+如果您有多个 3DS Standalone 连接，请在此请求中包含 `metadata`（如下所示）。这会将 Setup 路由到目标连接。请记得稍后在 `/payments` 请求中发送**相同的** `metadata`。
+</Note>
+
+#### 类型 STANDARD {#type-standard}
+
+Yuno 执行设备数据收集。商户必须访问响应中返回的 `collect_url`，并使用响应中同样提供的 `token` 来完成收集。
+
+`STANDARD` 是默认值，因此可以省略 `type` 字段。
+
+**请求**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/three-d-secure/setups' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account_id",
+    "type": "STANDARD",
+    "card": {
+        "holder_name": "TEST CUSTOMER",
+        "number": "4916994064252017",
+        "expiration_month": 12,
+        "expiration_year": 26,
+        "security_code": "123"
+    },
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ]
+}'
+```
+
+<CodeGroup>
+
+```json Netcetera 3DS
+{
+    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f",
+    "collect_url": "https://ndm-prev.3dss-non-prod.cloud.netcetera.com/acs/3ds-method",
+    "token": "eyJ0aHJlZURTTWV0aG9kTm90aWZpY2F0aW9uVVJMIjoiaHR0cHM6Ly9zYW5kYm94LnkudW5vL25ldGNldGVyYS0zZHMtd2ViaG9vay92MS9zdGFydCIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNTkxOTI0ODktMzcxMy00ZDFiLTg5NGItYWMxNWFjNWI2ZjZmIn0",
+    "provider_id": "NETCETERA_3DS",
+    "timeout_value": 3000,
+    "account_id": "account_id"
+}
+```
+
+```json Cybersource 3DS
+{
+    "three_d_secure_setup_id": "06bc1782-b00d-4ef7-9b56-78f066821d2e",
+    "collect_url": "https://cas.client.cardinaltrusted.com/centinelapi/V1/Cruise/Collect",
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "provider_id": "CYBERSOURCE_3DS",
+    "timeout_value": 3000,
+    "account_id": "05327270-54f8-4189-b2fc-492864ecfc47"
+}
+```
+
+```json Checkout.com 3DS
+{
+    "three_d_secure_setup_id": "eae7eca3-902b-475d-a2ea-a434aa57391b",
+    "collect_url": "",
+    "token": "",
+    "provider_id": "CHECKOUT_COM_3DS",
+    "timeout_value": 3000,
+    "account_id": "05327270-54f8-4189-b2fc-492864ecfc47"
+}
+```
+
+</CodeGroup>
+
+**完成设备数据收集**
+
+收到 `collect_url` 和 `token` 后，请在创建支付**之前**完成设备数据收集（3DS Method）。
+
+<Note>
+**建议的实现方式（仅供参考，并非固定约定）。** 确切的字段名称和机制可能因 3DS 服务提供商而异。请根据您使用的服务提供商进行验证。总体思路：渲染一个隐藏的 iframe，并自动提交一个表单，将令牌以 POST 方式发送到 `collect_url`。等待 `timeout_value` 指示的时长，然后继续创建支付。
+
+```html
+<!-- Hidden iframe that receives the collection POST -->
+<iframe name="ddc-iframe" style="display:none"></iframe>
+
+<!-- Auto-submitting form: POST the token to the collect_url -->
+<form id="ddc-form" target="ddc-iframe" method="POST" action="COLLECT_URL">
+  <input type="hidden" name="threeDSMethodData" value="TOKEN">
+</form>
+
+<script>
+  document.getElementById('ddc-form').submit();
+  // wait up to timeout_value (e.g. 3000) before continuing to create the payment
+</script>
+```
+</Note>
+
+<Note>
+如果服务提供商返回**空的** `collect_url` 和 `token`（例如上面的 `CHECKOUT_COM_3DS`），则没有收集步骤。请跳过该步骤，直接创建支付。
+</Note>
+
+#### 类型 MERCHANT_PROVIDED {#type-merchantprovided}
+
+商户自行发送所有必需的数据（`browser_info` 和 `device_fingerprints`），因此不执行设备数据收集步骤。
+
+<Note>
+仅当某个自行收集这些数据（即不使用 `collect_url`）的 3DS 服务提供商将 fingerprint `id` 交给您时，才使用 `device_fingerprints`。请在此处转发该 `id`。`provider_id` 必须与连接上配置的 3DS 服务提供商一致。
+</Note>
+
+**请求**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/three-d-secure/setups' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account_id",
+    "type": "MERCHANT_PROVIDED",
+    "card": {
+        "holder_name": "TEST CUSTOMER",
+        "number": "4556557955726624",
+        "expiration_month": 12,
+        "expiration_year": 26,
+        "security_code": "123"
+    },
+    "browser_info": {
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "accept_header": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "color_depth": "24",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "language": "es-CO",
+        "java_enabled": false,
+        "javascript_enabled": true,
+        "browser_time_difference": "300",
+        "platform": "WEB"
+    },
+    "device_fingerprints": [
+        {
+            "id": "3dae048e-b95e-47c6-8064-ea7f1aa16e90",
+            "provider_id": "NETCETERA_3DS"
+        }
+    ],
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ]
+}'
+```
+
+**响应**
+
+```json
+{
+    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f",
+    "account_id": "account_id",
+    "type": "MERCHANT_PROVIDED",
+    "browser_info": {
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "accept_header": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "color_depth": "24",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "language": "es-CO",
+        "javascript_enabled": true,
+        "java_enabled": false,
+        "browser_time_difference": "300",
+        "platform": "WEB"
+    },
+    "device_fingerprints": [
+        {
+            "provider_id": "NETCETERA_3DS",
+            "id": "3dae048e-b95e-47c6-8064-ea7f1aa16e90"
+        }
+    ]
+}
+```
+
+### 2. 创建支付 {#2-create-the-payment}
+
+使用上一步生成的 `three_d_secure_setup_id` 创建支付。由于路由仅解析到 Yuno 3DS 连接（没有支付服务提供商），因此只会运行身份验证并返回 3DS 结果。不会进行授权。
+
+<Warning>
+**支付方式**：由于这是一个 standalone 3DS 身份验证流程，该流程必须已经能够获取到卡。请在请求中发送 `card_data`，或引用一个**事先已注册（存入 vault）** 的支付方式。**不要**发送 `vault_on_success: true`：此流程不支持该参数。
+</Warning>
+
+<Warning>
+如果您在 3DS Setup 中使用了 `metadata` 来选择特定连接，则**必须**在此处发送**相同的** `metadata`。否则，支付可能会被路由到与 Setup 不同的 3DS Standalone 连接。
+</Warning>
+
+**请求**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/payments' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account-code",
+    "description": "3DS",
+    "country": "CO",
+    "merchant_order_id": "order_id",
+    "merchant_reference": "merchant_reference",
+    "workflow": "DIRECT",
+    "callback_url": "https://www.example.com",
+    "amount": {
+        "currency": "COP",
+        "value": "27500"
+    },
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "customer_payer": {
+        "id": "customer_id"
+    },
+    "payment_method": {
+        "type": "CARD",
+        "detail": {
+            "card": {
+                "three_d_secure": {
+                    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f"
+                },
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "number": "4916994064252017",
+                    "expiration_month": 12,
+                    "expiration_year": 26,
+                    "security_code": "123"
+                }
+            }
+        }
+    }
+}'
+```
+
+<Note>
+**Workflow**：**无摩擦**或 **data-only** 身份验证会在请求中直接完成（示例使用 `workflow: DIRECT` 运行），结果会在支付响应中返回。**挑战**需要持卡人进行操作，因此支付会返回 `PENDING`，并附带 `redirect_url` 和 `checkout.sdk_action_required: true`。请使用支持重定向的 workflow（`REDIRECT`）或 Yuno SDK 进行处理（请参阅[身份验证结果 → 挑战](#challenge)）。
+</Note>
+
+支付的顶层 `status` / `sub_status` 会告诉您结果，3DS 结果位于 `payment_method.payment_method_detail.card.three_d_secure` 中：
+
+- **无摩擦 / Data Only** → `status: SUCCEEDED`，`sub_status: THREE_D_SECURE_VERIFIED`。
+- **挑战** → `status: PENDING`，`sub_status: WAITING_ADDITIONAL_STEP`，并附带 `checkout.sdk_action_required: true` 和 `redirect_url`（稍后解析；请参阅 [Webhook 通知](#webhook-notification)）。
+- **身份验证失败或被拒绝** → `status: DECLINED`。
+
+Standalone 支付最终会解析为 `SUCCEEDED` / `THREE_D_SECURE_VERIFIED`（身份验证完成）或 `DECLINED`（身份验证失败或被拒绝）。交易级状态和 3DS 响应代码遵循 Yuno 的标准参考：[交易状态和响应代码](/reference/payments/status-and-response-codes/transaction)。示例代码包括 `SUCCEEDED_THREE_D_SECURE`、`CHALLENGE_REQUIRED`、`AUTHENTICATION_FAILED_THREE_D_SECURE` 和 `REJECTED_THREE_D_SECURE_REQUIRED`。
+
+## 身份验证结果 {#authentication-outcomes}
+
+### 无摩擦 {#frictionless}
+
+`three_d_secure` 对象（位于卡详情中）：
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "05",
+    "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+    "transaction_id": "7f5e8c1a-5c98-411e-b54b-dbff770ea045",
+    "directory_server_transaction_id": "fbaa20f0-09c4-48bd-b0fd-01fdbf9188cf",
+    "pares_status": "Y",
+    "acs_id": "ab4a9485-afdb-4003-a619-3aaeea0670d7"
+}
+```
+
+<Accordion title="查看完整的支付响应">
+```json
+{
+    "id": "7f524e10-534c-4a3f-aad8-14128156a958",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "SUCCEEDED",
+    "sub_status": "THREE_D_SECURE_VERIFIED",
+    "merchant_order_id": "order-833aaade-323d-40c2-9f2c-49f5964bd055",
+    "created_at": "2026-06-26T23:43:09.385435Z",
+    "updated_at": "2026-06-26T23:43:10.424600Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "",
+        "sdk_action_required": false
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "45565579",
+                    "lfd": "6624",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "BANCO BILBAO VIZCAYA ARGENTARIA BBVA",
+                    "country_code": "ES",
+                    "category": "GOLD",
+                    "type": "CREDIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "05",
+                        "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+                        "transaction_id": "7f5e8c1a-5c98-411e-b54b-dbff770ea045",
+                        "directory_server_transaction_id": "fbaa20f0-09c4-48bd-b0fd-01fdbf9188cf",
+                        "pares_status": "Y",
+                        "acs_id": "ab4a9485-afdb-4003-a619-3aaeea0670d7"
+                    },
+                    "fingerprint": "85749aa9-c233-4e72-99b9-cbc1065500b6",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "6036a7d1-c3f2-4817-a73a-4402c24ea070",
+        "type": "THREE_D_SECURE",
+        "status": "SUCCEEDED",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "SUCCEEDED_THREE_D_SECURE",
+        "response_message": "3DS validation successful",
+        "merchant_reference": "merchant-17912e48-74b9-4435-996a-2fc1f44e1468"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "DIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+**流程概要：**
+1. 向 ACS 发送身份验证请求。
+2. ACS 通过风险分析完成身份验证，无需用户交互。
+3. 返回完整数据（cryptogram、ECI、dsTransID、version），且 `pares_status = Y`；支付状态为 `SUCCEEDED` / `THREE_D_SECURE_VERIFIED`。
+4. 结果可在支付响应中获取。责任转移 = **是**。
+
+### Data Only {#data-only}
+
+`three_d_secure` 对象（位于卡详情中）：
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "04",
+    "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+    "transaction_id": "a6f1faa7-2690-4d57-a589-311a3a62dedf",
+    "directory_server_transaction_id": "fcf62fd5-4ff7-429c-9882-2dadf92f7ee3",
+    "pares_status": "I",
+    "acs_id": "9caec967-14e2-4eed-bc35-3fa231c60c14"
+}
+```
+
+<Accordion title="查看完整的支付响应">
+```json
+{
+    "id": "37372cdc-415d-46ad-95af-96b9de106ef1",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "SUCCEEDED",
+    "sub_status": "THREE_D_SECURE_VERIFIED",
+    "merchant_order_id": "order-b3cb9c62-4c9c-4e48-89fa-f6bb09725c9d",
+    "created_at": "2026-06-26T23:45:21.558465Z",
+    "updated_at": "2026-06-26T23:45:22.373691Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "",
+        "sdk_action_required": false
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "49169940",
+                    "lfd": "2017",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                    "country_code": "UZ",
+                    "category": "CLASSIC",
+                    "type": "DEBIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "04",
+                        "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+                        "transaction_id": "a6f1faa7-2690-4d57-a589-311a3a62dedf",
+                        "directory_server_transaction_id": "fcf62fd5-4ff7-429c-9882-2dadf92f7ee3",
+                        "pares_status": "I",
+                        "acs_id": "9caec967-14e2-4eed-bc35-3fa231c60c14"
+                    },
+                    "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "85d030b5-3d34-4fdb-bb4f-a6dfcad243bb",
+        "type": "THREE_D_SECURE",
+        "status": "SUCCEEDED",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "SUCCEEDED_THREE_D_SECURE",
+        "response_message": "3DS validation successful",
+        "merchant_reference": "merchant-d2d686aa-d441-49f1-9b66-2608473b848d"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "DIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+**流程概要：**
+1. 仅将浏览器或设备数据共享给发卡机构，以供其风险模型使用：不会进行真正的身份验证。
+2. 流程与无摩擦流程相同，并返回结果（`SUCCEEDED` / `THREE_D_SECURE_VERIFIED`，`pares_status = I`）。
+3. 责任转移 = **否**：商户仍承担欺诈责任。ECI 通常为 04。
+
+### 挑战 {#challenge}
+
+支付返回 `PENDING`，并附带 `redirect_url` 和 `checkout.sdk_action_required: true`。此时，`three_d_secure` 对象包含挑战数据（`pares_status: C`、空的 ECI，以及包含已编码挑战请求的 `cryptogram`）：
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "",
+    "cryptogram": "eyJhY3NUcmFuc0lEIjoiZTVmMDIzZDItMjlhNy00ODRlLWFhODgtMDlmYjdlOTRhODFmIiwiY2hhbGxlbmdlV2luZG93U2l6ZSI6IjA1IiwibWVzc2FnZVR5cGUiOiJDUmVxIiwibWVzc2FnZVZlcnNpb24iOiIyLjMuMSIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNDk5NGZmNGUtZWFkZC00MzFmLWJiMjEtY2MwMjY5YWZiMTJlIn0",
+    "transaction_id": "4994ff4e-eadd-431f-bb21-cc0269afb12e",
+    "directory_server_transaction_id": "d0a1890a-1e38-4c1c-9e05-e2019a04e772",
+    "pares_status": "C",
+    "acs_id": "e5f023d2-29a7-484e-aa88-09fb7e94a81f"
+}
+```
+
+<Accordion title="查看完整的支付响应">
+```json
+{
+    "id": "1b5de250-2e52-4622-9c21-a30c70804d9a",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "PENDING",
+    "sub_status": "WAITING_ADDITIONAL_STEP",
+    "merchant_order_id": "order-87af5f63-6679-4a3b-b436-3a1c9b72c823",
+    "created_at": "2026-06-26T23:47:51.448941Z",
+    "updated_at": "2026-06-26T23:47:52.397292Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "39d9a15c-0ef0-4b10-b0bb-b64090b82f53",
+        "sdk_action_required": true
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "redirect_url": "https://checkout.sandbox.y.uno/payment?session=2e42a863-54e7-4607-8391-e504a2166b3e&3ds=true",
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "49169940",
+                    "lfd": "2017",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                    "country_code": "UZ",
+                    "category": "CLASSIC",
+                    "type": "DEBIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "",
+                        "cryptogram": "eyJhY3NUcmFuc0lEIjoiZTVmMDIzZDItMjlhNy00ODRlLWFhODgtMDlmYjdlOTRhODFmIiwiY2hhbGxlbmdlV2luZG93U2l6ZSI6IjA1IiwibWVzc2FnZVR5cGUiOiJDUmVxIiwibWVzc2FnZVZlcnNpb24iOiIyLjMuMSIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNDk5NGZmNGUtZWFkZC00MzFmLWJiMjEtY2MwMjY5YWZiMTJlIn0",
+                        "transaction_id": "4994ff4e-eadd-431f-bb21-cc0269afb12e",
+                        "directory_server_transaction_id": "d0a1890a-1e38-4c1c-9e05-e2019a04e772",
+                        "pares_status": "C",
+                        "acs_id": "e5f023d2-29a7-484e-aa88-09fb7e94a81f"
+                    },
+                    "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "01aa5d77-1c91-4d95-9b5d-fbf1c7e863e2",
+        "type": "THREE_D_SECURE",
+        "status": "PENDING",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "CHALLENGE_REQUIRED",
+        "response_message": "Transaction waiting for the challenge completion",
+        "merchant_reference": "merchant-b2ceeae3-b3bb-4de5-b7d3-51ba87179781"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "REDIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+<Note>
+持卡人完成挑战后，**最终**结果会通过支付 webhook 传送（请参阅下方的 [Webhook 通知](#webhook-notification)）。成功时，支付显示 `status: SUCCEEDED` / `THREE_D_SECURE_VERIFIED`，并带有已填充的 `electronic_commerce_indicator` 和 `cryptogram` / CAVV、`pares_status: Y` 以及 `has_challenge: true`。如果挑战失败，支付显示 `status: DECLINED`。
+</Note>
+
+**流程概要：**
+1. 支付响应返回 `PENDING` / `WAITING_ADDITIONAL_STEP`（`response_code: CHALLENGE_REQUIRED`），并附带 `checkout.sdk_action_required: true` 和 `redirect_url`。
+2. 持卡人必须完成发卡机构的挑战：
+   - **使用 Yuno SDK**：SDK 会自动渲染挑战。
+   - **使用支持重定向的 workflow（`REDIRECT`）**：将持卡人重定向到支付响应中返回的 `redirect_url`，以便其完成挑战。
+3. 持卡人完成挑战（OTP、生物识别、Out-of-Band、Decoupled、Passkeys/FIDO-SPC）。此过程是异步的。
+4. 完成后，持卡人会被返回到您的 `callback_url`。最终的身份验证结果会通过支付 webhook（`payment.purchase`）传送，您也可以通过 `GET /v1/payments/{id}` 读取。
+5. 成功时（`pares_status = Y`），支付状态为 `SUCCEEDED` / `THREE_D_SECURE_VERIFIED`，且责任转移 = **是**。如果挑战失败，支付状态为 `DECLINED`。在结果到达之前，商户看到的支付状态为 `PENDING`。
+
+### 失败或被拒绝 {#failed--rejected}
+
+1. ACS 返回未通过身份验证的结果（`pares_status N` / `R`），或身份验证被拒绝。
+2. 支付解析为 `DECLINED`；交易带有失败响应代码，例如 `AUTHENTICATION_FAILED_THREE_D_SECURE` 或 `REJECTED_THREE_D_SECURE_REQUIRED`。
+3. 不发生责任转移：没有成功的身份验证。
+
+## 接收结果 {#receiving-the-result}
+
+对于**无摩擦**和 **data-only**，`three_d_secure` 结果会立即在支付响应中提供（`status: SUCCEEDED`）。对于**挑战**，结果会在持卡人完成后异步传送（请参阅 [Webhook 通知](#webhook-notification)）。您也可以轮询 `GET /v1/payments/{id}` 来读取最终的 `three_d_secure` 结果。
+
+## Webhook 通知 {#webhook-notification}
+
+身份验证结果通过 Yuno 的标准支付通知传送：即**您已用于接收支付状态更新的同一个 webhook**。没有单独的 3DS 专用 webhook。该事件是一个 `payment` 通知，其 `type_event: "payment.purchase"`。支付位于 `data.payment` 下，3DS 结果位于 `data.payment.transactions.payment_method.payment_method_detail.card.three_d_secure` 中。
+
+<Note>
+对于**已拒绝**的身份验证，系统会传送同一个 webhook（`payment.purchase`），只有状态发生变化。支付状态为 `DECLINED`，交易带有失败响应代码，例如 `AUTHENTICATION_FAILED_THREE_D_SECURE` 或 `REJECTED_THREE_D_SECURE_REQUIRED`。
+</Note>
+
+**示例：身份验证成功（完成挑战后）**
+
+<Accordion title="查看 webhook payload">
+```json
+{
+    "type": "payment",
+    "type_event": "payment.purchase",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "retry": 0,
+    "version": 2,
+    "data": {
+        "payment": {
+            "id": "b5f22a56-285f-4ea5-a26c-0651a53c0771",
+            "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+            "description": "3DS",
+            "country": "CO",
+            "status": "SUCCEEDED",
+            "sub_status": "THREE_D_SECURE_VERIFIED",
+            "merchant_order_id": "order-781223d2-4ade-436b-9ac1-a7f675ae0339",
+            "created_at": "2026-06-26T23:50:39.456437Z",
+            "updated_at": "2026-06-26T23:50:59.882628Z",
+            "amount": {
+                "currency": "COP",
+                "value": 27500,
+                "refunded": 0,
+                "captured": 0
+            },
+            "checkout": {
+                "session": "1ae63f1a-d587-4ee3-8fe1-7871e4dbd39f",
+                "sdk_action_required": true
+            },
+            "transactions": {
+                "id": "4aaad7e2-95c9-4499-af1d-7d8147c29a61",
+                "type": "THREE_D_SECURE",
+                "status": "SUCCEEDED",
+                "category": "CARD",
+                "amount": 27500,
+                "provider_id": "NETCETERA_3DS",
+                "response_code": "SUCCEEDED_THREE_D_SECURE",
+                "response_message": "3DS validation successful",
+                "merchant_reference": "merchant-14b2aa13-ee69-41d5-9d6c-48a2e0bde1ee",
+                "payment_method": {
+                    "type": "CARD",
+                    "payment_method_detail": {
+                        "card": {
+                            "verify": false,
+                            "capture": true,
+                            "installments": 1,
+                            "card_data": {
+                                "holder_name": "TEST CUSTOMER",
+                                "iin": "49169940",
+                                "lfd": "2017",
+                                "number_length": 16,
+                                "brand": "VISA",
+                                "scheme": "VISA",
+                                "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                                "country_code": "UZ",
+                                "category": "CLASSIC",
+                                "type": "DEBIT",
+                                "three_d_secure": {
+                                    "version": "2.3.1",
+                                    "electronic_commerce_indicator": "02",
+                                    "cryptogram": "JAmi21makAifmwqo2120cjq1AAA=",
+                                    "transaction_id": "6cf8f7dd-0d15-40f1-a520-55e89e048942",
+                                    "directory_server_transaction_id": "b24df687-0a2d-43be-b555-82aef699dfbc",
+                                    "liability_shift": null,
+                                    "authentication_created_at": null,
+                                    "has_challenge": true,
+                                    "authentication_id": null,
+                                    "pares_status": "Y",
+                                    "acs_id": "afa24c2f-fb84-4d33-8399-74e60a1e0380",
+                                    "strong_customer_authentication_exemptions": null,
+                                    "cavv_algorithm": null,
+                                    "ds_risk_score": null
+                                },
+                                "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                                "expiration_month": 12,
+                                "expiration_year": 26
+                            }
+                        }
+                    }
+                },
+                "connection_data": {
+                    "id": "636226c6-a02b-4ef1-8925-9ec4a499fd59",
+                    "name": "Yuno 3DS Standalone"
+                }
+            },
+            "callback_url": "https://www.example.com",
+            "workflow": "REDIRECT",
+            "metadata": [
+                {
+                    "key": "3ds_connection",
+                    "value": "standard"
+                }
+            ]
+        }
+    }
+}
+```
+</Accordion>
+
+## 响应字段 {#response-fields}
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `version` | 身份验证所使用的 3D Secure 协议版本（例如 2.1.0 / 2.2.0 / 2.3.1）。较新的版本支持更多挑战方式（OOB、Passkeys/FIDO 等）。 |
+| `electronic_commerce_indicator` (ECI) | 表示身份验证结果以及由谁承担欺诈责任。Visa：05 已验证 / 06 已尝试 / 07 未验证。Mastercard：02 已验证 / 01 已尝试 / 00 未验证。挑战仍在待处理时为空。 |
+| `cryptogram` | CAVV/AAV：由发卡机构生成的、证明身份验证已完成的加密凭证。每笔交易唯一；在授权中发送给收单机构，用于验证 3DS。挑战待处理期间，该字段改为包含已编码的挑战请求。 |
+| `transaction_id` | 3DS Server Transaction ID（`threeDSServerTransID`）：3DS2 中由 3DS Server 分配的 3DS 交易标识符。用于关联 AReq/ARes 消息。（这是 3DS2 的值；旧版 3DS1 的 "XID" 是另一个字段。） |
+| `directory_server_transaction_id` (dsTransID) | 3DS2 中由 Directory Server（Visa/Mastercard）分配的唯一交易标识符。这是一个必填值，必须与密码一起包含在授权中。 |
+| `pares_status` | 身份验证结果（EMVCo transStatus）：Y 已验证，N 失败，A 已尝试，U 不可用，R 已拒绝，C 需要挑战，I 仅数据。 |
+| `acs_id` | 处理该身份验证的发卡机构 ACS（Access Control Server）的标识符。用于参考和追溯响应的 ACS。 |
+| `has_challenge` | 身份验证是经过了挑战（`true`），还是无摩擦 / data-only（`false`）。包含在 webhook payload 中。 |
+| `liability_shift` | 上述责任结果的 Boolean 汇总：当欺诈责任转移给发卡机构时为 `true`，当商户仍承担责任时为 `false`。也可能为 `null`，包括某些身份验证成功的情况；如果您意外看到 `null`，并且依赖此字段处理拒付，请联系 Yuno 支持团队。 |
+
+## 测试（sandbox） {#testing-sandbox}
+
+3DS sandbox 使用特定的测试卡来强制触发每种结果，所用的卡取决于连接上配置的 3DS 服务提供商。
+
+### Netcetera（默认） {#netcetera-default}
+
+持卡人姓名 `TEST CUSTOMER`，有效期 `12/26`，CVV `123`：
+
+| 卡号 | 结果 |
+| :--- | :--- |
+| `4556557955726624` | 无摩擦 |
+| `4916994064252017` | 挑战 / Data Only |
+
+### Cybersource {#cybersource}
+
+持卡人姓名 `John Doe`，有效期 `01/26`，CVV `123`：
+
+| 卡号 | 结果 |
+| :--- | :--- |
+| `4000000000001000` | 无摩擦 |
+| `4000000000001091` | 挑战 |
+
+### Checkout.com {#checkoutcom}
+
+| 卡号 | 结果 |
+| :--- | :--- |
+| `4485040371536584` | 无摩擦 |
+| `4242424242424242` | 挑战 |
+
+要在 sandbox 中完成挑战，请使用密码 `Checkout1!`。有关有效期、CVV 和更多测试卡，请参阅 Checkout.com 3DS 测试卡文档。

@@ -1,0 +1,111 @@
+---
+title: "订阅"
+description: "让 Yuno 引擎按计划自动创建、暂停、恢复和取消订阅，实现定期计费自动化"
+---
+
+Yuno 的订阅服务可帮助您管理定期支付，并为您的客户自动执行订阅计费。
+
+<Note>
+**订阅与存储凭证**
+
+* **订阅**（本页）：Yuno 的周期引擎。您只需提供一次指令和频率，之后 Yuno 会代表您自动发送交易。
+* **存储凭证**：由您控制周期。您需要按照自己的计划发送每笔交易。请参阅[存储凭证](/zh-hans/docs/payment-features/stored-credentials)。
+</Note>
+
+## Yuno 订阅 {#yuno-subscriptions}
+
+在 Yuno 环境中，订阅会经历多个阶段，首先是创建状态。订阅创建后会自动获得 **CREATED** 状态。不过，这是一个过渡状态，仅在支付尚未处理时有效。之后，根据支付确认结果，订阅将变为 **ACTIVE** 或 **CANCELED**。
+
+与订阅相关的支付确认后，订阅状态会变为 **ACTIVE**；如果订阅在计划的试用阶段内开始，则变为 **TRIALING**，试用结束后会自动变为 **ACTIVE**。只要订阅处于可用日期范围内且客户按时支付账单，订阅就会保持有效。之后，它可以变为以下四种状态：
+
+* **COMPLETED**：已到达订阅结束日期。在这种情况下，当前订阅会终止，且无法重新激活。如果您的客户希望继续通过定期支付使用您的产品/服务，您需要创建新的订阅。
+* **PAUSED**：您可以随时暂停订阅。例如，当您的客户延迟支付时，可以使用此选项。已暂停的订阅随时可以重新激活。
+* **PAST_DUE**：某次定期扣款失败，订阅正在等待恢复。订阅会继续计费，下一次成功扣款会使其恢复到之前的状态。此状态按账户启用：未启用时，扣款失败后订阅在重试期间仍保持有效。
+* **CANCELED**：如果您的客户决定取消定期支付，您可以取消订阅。取消后，订阅会终止，且无法重新激活。
+
+<Frame>
+  <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="订阅生命周期：从 CREATED 到 TRIALING 或 ACTIVE，包括 PAUSED、PAST_DUE、COMPLETED 和 CANCELED，以及一个贯穿各阶段的 ERROR 状态" />
+</Frame>
+
+处于试用阶段的订阅与有效订阅的行为相同：可以暂停，扣款失败时进入 `PAST_DUE`，之后扣款成功时返回 `TRIALING`。任何非终止状态都可以取消；使用 `initial_payment_validation: true` 创建的订阅如果首次支付失败，会直接从 `CREATED` 变为 `CANCELED`。
+
+如需详细了解订阅状态，请参阅[订阅状态](/reference/subscriptions/status-subscriptions)页面。
+
+## 订阅集成 {#subscription-integration}
+
+要开始使用订阅功能，您需要一个 Yuno 账户并完成与 Yuno API 的集成。Yuno API 提供以下操作来管理您的订阅：
+
+* **创建**：使用[创建订阅 endpoint](/reference/subscriptions/create-subscription) 为客户创建订阅。
+* **随首次支付创建**：在[创建支付](/zh-hans/reference/payments/create-payment)请求中发送 `subscription` 块，即可在一次调用中向客户扣款并创建订阅。请参阅[随首次支付开始订阅](/docs/payment-features/subscriptions/start-with-payment)。
+* **暂停**：使用[暂停订阅 endpoint](/reference/subscriptions/pause-subscription) 暂停有效订阅。
+* **恢复**：使用[恢复订阅 endpoint](/reference/subscriptions/resume-subscription) 恢复之前暂停的订阅。
+* **取消**：使用[取消订阅 endpoint](/reference/subscriptions/cancel-subscription) 取消有效订阅。
+* **检索**：使用[检索订阅 endpoint](/reference/subscriptions/retrieve-subscription) 获取订阅详情。
+* **列出**：使用[列出订阅 endpoint](/reference/subscriptions/list-subscriptions) 分页浏览账户的订阅，可按客户、状态、计划、创建日期或支付方式类型筛选。
+* **保留外部计费引擎**：如果 Stripe Billing 已经管理您的计划、发票和催收，Yuno 可以处理每笔扣款，而 Stripe 仍作为订阅引擎。请参阅[使用 Yuno 处理 Stripe Billing 订阅](/docs/payment-features/subscriptions/stripe-billing)。
+
+## 新概念 {#new-concepts}
+
+* **订阅**：订阅涉及与客户和特定支付方式直接关联的定期扣款。停止或更新时，影响仅限于该订阅本身。
+* **可用的支付方式**
+  * **已注册**：客户可以使用之前注册的支付方式付款。创建订阅时只需提供存储令牌，即可将其与扣款关联。
+* **功能**：
+  * **频率**：定义订阅扣款的频率（每天、每周、每月或每年，各 endpoint 接受的值请参阅[创建订阅](/reference/subscriptions/create-subscription)），并指定下一个计费周期需要扣取的金额。
+  * **计费周期**：为完成订阅而需要执行的计费周期数（遵循频率规则）。如果既未发送也未定义 `end_date`，我们会持续尝试扣款，直到订阅被停止。
+  * **计费日期**：通过指定 `billing_date` 对象，商户可以定义订阅确切计费日期的逻辑。它与频率对象互斥。
+  * **可用期**：订阅的开始和结束日期。如果未定义这两个日期，也未定义计费周期，扣款将持续进行，直到订阅被停止。
+    * 字段 `billing_cycles` 和 `availability.finish_at` 会相互影响。如果在创建订阅时同时填写了这两个字段，订阅会在到达其中最先发生的事件（计费周期或对应的 `finish_at`）时转为 COMPLETED 状态。
+  * **试用期**：此功能允许您定义一个期间，让客户享受减免后的金额。减免可以是部分或全部（例如免费试用）。您需要确定每次订阅扣款要从总金额中减免的数值，以及减免适用的计费周期。
+  * **首次支付验证**：用于标识订阅是否需要等待首次支付后再继续的标志。默认为 false。如果该字段设置为 true，订阅在等待首次支付期间应保持 CREATED 状态。
+    * 如果首次支付成功（SUCCEEDED），订阅将转为 ACTIVE。
+    * 如果首次支付失败（DECLINED/REJECTED），订阅将转为 CANCELED。
+
+## 使用 Yuno 订阅解决方案 {#using-yuno-subscription-solution}
+
+Yuno 通过其 API 提供订阅管理功能。您可以使用此 API 创建、更新和管理订阅，以及检索订阅详情和使用情况。
+
+要使用订阅解决方案，通常需要按照以下步骤操作：
+
+1. 首先，[创建客户](/reference/customers/create-customer)。您需要提供客户的个人信息和 `merchant_customer_id`，即您系统中用于标识该客户的唯一标识符。完成客户创建后，您会收到一个 `id`，用于在 Yuno 系统中标识该用户。此 `id` 将用于创建订阅。
+2. 创建客户后，您需要[注册信用卡](/zh-hans/docs/payment-features/enrollment/enroll-payment-methods)，以生成用于创建订阅的 `vaulted_token`。
+3. 为您的客户和已注册的卡[创建订阅](/reference/subscriptions/create-subscription)。在此步骤中，您将配置订阅并定义支付方式。创建订阅时，您可以自定义：
+   * 订阅扣款的金额。
+   * 计费频率：每天、每周、每月或每年（各 endpoint 接受的值请参阅[创建订阅](/reference/subscriptions/create-subscription)）。
+   * 计费周期总数。
+   * 订阅可用期，用于定义开始和结束日期。
+
+<Note>
+**您也可以在一次调用中完成**
+
+上述步骤会将客户注册和订阅创建分开进行。如果客户正在开通订阅并立即付款，您可以改为直接在支付中发送周期指令：Yuno 会对卡扣款并基于同一笔扣款创建订阅；如果支付失败，则不会开始任何计费。该路由仅针对无摩擦卡支付提供了文档说明。请参阅[随首次支付开始订阅](/docs/payment-features/subscriptions/start-with-payment)。
+</Note>
+
+<Note>
+**可用的支付方式**
+
+订阅支持 `CARD`、`PAYPAL_ENROLLMENT` 和 `PIX_AUTOMATIC` 支付方式，三者均通过之前注册的（已存储的）支付工具进行。
+
+`PIX_AUTOMATIC` 用于对巴西 Pix Automático 委托协议计费。该支付网络仅允许每周、每月、每季度、每半年或每年计费，且频率值为 `1`；Yuno 会在扣款日期前四天将每条扣款指令提交给支付网络，因此其计费方式与卡不同。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico)。
+</Note>
+
+<Danger>
+**已拒绝的支付**
+
+如果通过[创建订阅](/reference/subscriptions/create-subscription)创建的订阅中某笔支付被拒绝（包括首次支付尝试），订阅将按计划继续后续的支付尝试，使商户可以通过其他流程向客户收取待处理金额，并继续当前订阅。如果您想取消订阅，可以使用[取消订阅 endpoint](/reference/subscriptions/cancel-subscription)。
+
+在一次调用的路由中，首笔扣款被拒绝时根本不会创建订阅，请参阅[随首次支付开始订阅](/docs/payment-features/subscriptions/start-with-payment)。
+</Danger>
+
+在[创建订阅](/reference/subscriptions/create-subscription) endpoint 的响应中，您会收到一个用于标识所创建订阅的 `id`。如果您决定暂停、恢复或取消订阅，将使用此 `id`。如果您是随首次支付创建的订阅，同一标识符会在支付响应中以 `subscription_code` 返回。
+
+## 续订事件 {#renewal-events}
+
+`subscription.active` 在订阅首次变为有效时发送（此时 `billing_cycles.current` = 2），后续续订时不会重复发送。请通过每个周期的 `payment.purchase` webhook 跟踪每次续订（结果见 `status`/`sub_status`）。`$0`/试用周期按设计不会生成支付 webhook；对于基于计划的订阅，这些周期会改为通过 `subscription.cycle_executed` 报告。
+
+续订扣款失败时，如果账户已启用该状态，还会发出 `subscription.past_due`；之后某次扣款使订阅恢复时，会再次发出 `subscription.active`（或 `subscription.trialing`）。完整事件列表请参阅 [Webhooks](/docs/webhooks#subscription-events)。
+
+<Note>
+**`code` 与 `id` 的映射**
+
+订阅 webhook 的 payload 使用 `code`，而 API 使用 `id`，两者的值相同：`subscription.code` 等于 `POST /v1/subscriptions` 返回的 `id`，`customer_payer.code` 等于客户 `id`。
+</Note>

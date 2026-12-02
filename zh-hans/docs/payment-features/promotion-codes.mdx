@@ -1,0 +1,346 @@
+---
+title: "促销码"
+description: "创建客户通过促销码兑换的促销，并在支付中发送该促销码"
+noindex: true
+---
+
+促销码是一种仅在支付携带其代码时才适用的促销，例如代表“夏季 10% 折扣”的 `SUMMER10`。您通过 API 创建促销，客户向您提供促销码，然后您的服务器在[创建支付](/zh-hans/reference/payments/create-payment)中发送该促销码。Yuno 使用该促销码为支付定价，并按折扣后的金额收费。
+
+<Warning>
+**Promotions 按组织启用**
+
+在 Yuno 为您的组织启用 Promotions 之前，促销 endpoint 会返回 `404 PROMOTION_NOT_FOUND`，携带促销码的支付会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `PROMOTIONS_NOT_ENABLED` 被拒绝，且不会创建支付。请联系您的技术客户经理或大客户经理启用该功能。请参阅[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。
+</Warning>
+
+## 工作原理 {#how-it-works}
+
+1. **创建促销。** 调用[创建促销](/reference/promotions/create-promotion)，并将 `redemption.mode` 设置为 `CODE`。您需要设置折扣、日期、条件，如需设置上限，还需设置最大使用次数（`limits.total`）。您还需要且只能发送以下两项之一：您自己的促销码（`redemption.code`），或者前缀（`redemption.prefix`）。如果使用前缀，Yuno 会根据前缀生成促销码。
+2. **收集促销码。** 客户在您自己的 checkout 中向您提供促销码。
+3. **在支付中发送促销码。** 在创建支付时，将 `{ "code": "SUMMER10" }` 添加到 `additional_data.order.discounts`，并使用原始 `amount`。
+4. **Yuno 按折扣价收费。** Yuno 将促销码换成报价，在促销码适用时计一次使用，并按报价金额收费。响应内容见[支付携带的内容](/zh-hans/docs/payment-features/promotions#what-the-payment-carries)。
+
+不携带促销码的支付会照常全额收费。
+
+## 创建基于促销码的促销 {#create-a-code-promotion}
+
+将促销发送到 `POST /v1/promotions`。促销属于 `X-Account-Code` 标头中的账户。携带 `account_id` 的请求体会以 `400 INVALID_PARAMETERS` 被拒绝。
+
+```bash Request
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/promotions \
+     --header 'public-api-key: <PUBLIC_API_KEY>' \
+     --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+     --header 'X-Account-Code: 00000000-0000-4000-8000-0000000000a1' \
+     --header 'X-Idempotency-Key: 00000000-0000-4000-8000-0000000000c1' \
+     --header 'content-type: application/json' \
+     --data '{
+       "name": "Summer 10",
+       "schedule": {
+         "starts_at": "2026-11-01T00:00:00Z",
+         "ends_at": "2026-12-01T00:00:00Z"
+       },
+       "redemption": { "mode": "CODE", "code": "SUMMER10" },
+       "discount": { "type": "PERCENTAGE", "value": 10 },
+       "conditions": {
+         "countries": { "values": ["US"] },
+         "amounts": { "values": [{ "currency": "USD", "min": 50.00, "max": 5000.00 }] }
+       },
+       "limits": { "total": 100 }
+     }'
+```
+
+```json Response (201)
+{
+    "id": "00000000-0000-4000-8000-0000000000b1",
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "name": "Summer 10",
+    "description": null,
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "code": "SUMMER10" },
+    "discount": { "type": "PERCENTAGE", "value": 10, "amounts": null },
+    "conditions": {
+        "bins": null,
+        "payment_methods": null,
+        "card_types": null,
+        "countries": { "values": ["US"] },
+        "amounts": { "values": [{ "currency": "USD", "min": 50.00, "max": 5000.00 }] }
+    },
+    "limits": { "total": 100, "used": 0 },
+    "status": "SCHEDULED",
+    "created_at": "2026-10-16T15:04:05Z",
+    "disabled_at": null
+}
+```
+
+创建之前需要了解以下内容：
+
+* **`X-Idempotency-Key` 为必填项。** 它可以是长度为 1 到 64 个字符的任意文本。同一账户使用相同的键会以 `201` 返回第一次创建的促销，Yuno 不会比较请求体。没有有效键的请求会在读取请求体之前以 `400` 被拒绝。
+* **模式为 `CODE`。** 任何其他 `redemption.mode` 都会以 `400 INVALID_PARAMETERS` 被拒绝。
+* **您发送的促销码长度为 3 到 32 个字符：** 字母、数字、`_` 和 `-`，大小写不限。Yuno 会去除其前后的空格，以大写形式存储，并在匹配支付中的促销码时不区分大小写。长度不符的促销码会以 `400 INVALID_REQUEST` 和消息 `redemption.code: CODE_LENGTH` 被拒绝，包含其他字符的促销码会以 `redemption.code: CODE_CHARACTERS` 被拒绝。
+* **促销码在账户内唯一。** 该账户中未停用且时间安排与本促销重叠的其他促销不能使用相同的促销码，该账户的任何批量促销码也不能使用它：请求会返回 `409 CODE_ALREADY_EXISTS`。当之前的促销被停用，或其时间安排在新促销开始之时或之前结束时，该促销码即可再次使用。
+* **条件仅限 `countries` 和 `amounts`。** 促销码适用于整笔支付，与支付方式无关。`bins`、`payment_methods` 或 `card_types` 条件会以 `400 INVALID_REQUEST` 和消息 `conditions.bins: FORBIDDEN`、`conditions.payment_methods: FORBIDDEN` 或 `conditions.card_types: FORBIDDEN` 被拒绝。
+* **`limits.total` 为可选项。** 它是促销码可接受的最大使用次数，为 1 到 2147483647 之间的整数。如果不设置，促销码没有上限，响应中显示 `limits: null`。请参阅[使用次数和限制](#uses-and-limits)。
+* **促销无法编辑，也无法删除。** 唯一的更改方式是[停用促销](/reference/promotions/disable-promotion)，且停用不可撤销。要更改折扣，请停用该促销并创建新的促销。
+
+要读取促销，请调用[检索促销](/reference/promotions/retrieve-promotion)。要按从新到旧的顺序列出账户的促销，请调用[列出促销](/reference/promotions/list-promotions)。该列表也会返回账户的 `AUTOMATIC` 促销。[促销对象](/reference/promotions/the-promotion-object)介绍了每个字段。
+
+### 让 Yuno 根据前缀生成促销码 {#let-yuno-build-the-code-from-a-prefix}
+
+在 `redemption.code` 和 `redemption.prefix` 中只能发送一项。前缀由 1 到 8 个字母或数字组成（`A-Z`、`a-z`、`0-9`），大小写不限，Yuno 会将其转换为大写。Yuno 根据前缀生成促销码：先是前缀，然后是由 `ABCDEFGHJKMNPQRSTUVWXYZ23456789`（去掉 `0`、`O`、`1`、`I` 和 `L` 后的字母和数字）中的 5 个字符组成的随机后缀，两者之间没有任何分隔。促销码与促销 `id` 无关。响应在 `redemption.code` 中包含该促销码，[检索促销](/reference/promotions/retrieve-promotion)也会返回相同的促销码。以下请求发送了一个前缀：
+
+```json Request body, with a prefix
+{
+    "name": "Summer 20",
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "prefix": "SUMMER" },
+    "discount": { "type": "PERCENTAGE", "value": 20 }
+}
+```
+
+```json Response (201), with the code Yuno built
+{
+    "id": "00000000-0000-4000-8000-0000000000b2",
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "name": "Summer 20",
+    "description": null,
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "code": "SUMMERK7P2X" },
+    "discount": { "type": "PERCENTAGE", "value": 20, "amounts": null },
+    "conditions": {
+        "bins": null,
+        "payment_methods": null,
+        "card_types": null,
+        "countries": null,
+        "amounts": null
+    },
+    "limits": null,
+    "status": "SCHEDULED",
+    "created_at": "2026-10-16T15:04:05Z",
+    "disabled_at": null
+}
+```
+
+* **发送促销码或前缀，不能同时发送，也不能都不发送。** 两者都没有的请求体会返回 `400 INVALID_REQUEST`，并附带消息 `redemption: CODE_OR_PREFIX_REQUIRED` 和 `Send exactly one of redemption.code or redemption.prefix.`。两者都有的请求体会返回 `redemption: CODE_AND_PREFIX_EXCLUSIVE`，并附带相同的第二条消息。`null`、空文本和仅包含空格的文本都视为未发送。与前缀一起发送的无效 `code` 视为两者都已发送。
+* **错误的前缀会被拒绝。** 包含 `A-Z`、`a-z` 和 `0-9` 以外字符的前缀会返回 `redemption.prefix: FORMAT`。超过 8 个字符会返回 `redemption.prefix: LENGTH`。
+* **使用前缀创建时永远不会返回 `409 CODE_ALREADY_EXISTS`。** 该响应仅适用于您发送的促销码。Yuno 永远不会生成您账户中其他促销已持有的促销码，无论该促销处于何种状态：有效、已排期、已结束或已停用，也不会生成您账户中批量促销码已使用的促销码。如果 Yuno 抽取的促销码已被占用，Yuno 会重新抽取，最多抽取六次。如果六次都没有可用的促销码，则创建失败（见下文）。
+* **重放会返回相同的促销码。** 同一账户使用相同的 `X-Idempotency-Key` 会以 `201` 返回第一次创建的促销以及 Yuno 为其生成的促销码。重放会保留该促销码且不存储任何内容，即使其前缀不同也是如此。
+* **您无法更改促销码。** 促销无法编辑，因此其促销码也无法更改，无论该促销码是由 Yuno 生成的还是由您发送的。要获得其他促销码，请停用该促销并创建新的促销。
+* **如果 Yuno 无法生成促销码，则创建失败。** 响应为 `500 INTERNAL_ERROR`，且 Yuno 不存储任何内容。该失败是 Yuno 方的问题：请重试该请求。
+
+## 批量创建促销码 {#create-a-batch-of-codes}
+
+批量操作可一次为一个基于促销码的促销生成多个促销码，例如为某个活动的每位客户各生成一个促销码。批次中的每个促销码都有自己的使用次数限制，而促销保留其总限制。[创建促销码](/reference/promotions/create-promotion-codes)用于创建批次，[列出促销码](/reference/promotions/list-promotion-codes)用于读回这些促销码。
+
+请求需要发送 `X-Account-Code` 和 `X-Idempotency-Key` 标头（两者均为必填项），以及包含 `quantity` 和 `prefix` 的请求体：
+
+```json Request body
+{
+    "quantity": 3,
+    "uses_per_code": 1,
+    "prefix": "SUMMER"
+}
+```
+
+* **`quantity` 为必填项。** 它是批次中促销码的数量，为 1 到 1000 之间的整数。缺少该值会返回 `quantity: REQUIRED`，超出该范围的值会返回 `quantity: RANGE`。两者均为 `400 INVALID_REQUEST`。
+* **`prefix` 为必填项。** 它由 1 到 8 个字母或数字组成（`A-Z` 和 `0-9`），大小写不限，Yuno 会将其转换为大写。缺少前缀或前缀为空会返回 `prefix: REQUIRED`。包含 `A-Z` 和 `0-9` 以外的字符会返回 `prefix: FORMAT`，超过 8 个字符会返回 `prefix: LENGTH`。
+* **`uses_per_code` 为可选项。** 它表示每个促销码可接受的支付笔数，为 1 到 1000000 之间的整数。如果不设置，每个促销码只能用于一笔支付。超出该范围的值会返回 `uses_per_code: RANGE`。
+* **完整的促销码会被拒绝。** Yuno 会根据前缀生成批次中的每个促销码，因此携带 `code` 的请求体会返回 `400 INVALID_REQUEST` 和 `code: NOT_ALLOWED`。
+
+每个促销码由前缀和随机后缀组成，两者之间没有任何分隔。后缀使用 `ABCDEFGHJKMNPQRSTUVWXYZ23456789`，即去掉 `0`、`O`、`1`、`I` 和 `L` 后的字母和数字。后缀长度取决于请求中的数量：Yuno 会选取能让每个促销码至少有一百万个可能值的最短后缀。即最多 28 个促销码时为 5 个字符，29 到 887 个促销码时为 6 个字符，888 到 1000 个促销码时为 7 个字符。
+
+```json Response, 201
+{
+    "batch_id": "3f6a9c1e-2b7d-8e4a-9f15-6c0d2b8e7a41",
+    "promotion_id": "660e8400-e29b-41d4-a716-446655440001",
+    "quantity": 3,
+    "codes": [
+        { "code": "SUMMERA7KQ9", "uses_per_code": 1 },
+        { "code": "SUMMERM2TX4", "uses_per_code": 1 },
+        { "code": "SUMMERP8W6R", "uses_per_code": 1 }
+    ]
+}
+```
+
+* **相同的键返回相同的批次。** 在同一促销上重复使用 `X-Idempotency-Key` 会以 `201` 返回第一次创建的批次及相同的促销码。Yuno 不会比较请求体。
+* **每个促销码在账户内唯一。** 批次中的促销码不会与您账户中任何促销持有的促销码相同（无论该促销处于何种状态），也不会与其他批次中的促销码相同。您发送的促销码以及 Yuno 根据前缀生成的促销码也不能是批量促销码。
+* **一个促销最多持有 10,000 个批量促销码。** 如果某个批次会使促销超过 10,000 个促销码，则会返回 `422 PROMOTION_NOT_APPLICABLE` 和原因 `BATCH_LIMIT_REACHED`，且不存储任何内容。
+* **只有基于促销码的促销才能持有批次。** `AUTOMATIC` 促销没有促销码，会返回 `422 PROMOTION_NOT_APPLICABLE` 和原因 `NOT_CODE_PROMOTION`。已停用的促销会返回 `DISABLED`，已结束的促销会返回 `EXPIRED`。
+* **请对促销码保密。** 每个促销码都相当于一个凭证。促销码只会在此响应和[列出促销码](/reference/promotions/list-promotion-codes)中返回，Yuno 不会将其写入日志。
+
+### 读取促销码 {#read-the-codes}
+
+[列出促销码](/reference/promotions/list-promotion-codes)会按从旧到新的顺序返回促销的促销码。`limit` 接受 1 到 500，默认值为 100，最后一页的 `next_cursor` 为 `null`。每个促销码都会显示其 `uses_per_code` 和 `used` 计数。已停用的促销也会列出其促销码。
+
+## 在支付中发送促销码 {#send-the-code-on-the-payment}
+
+将促销码放在[创建支付](/zh-hans/reference/payments/create-payment)（`POST /v1/payments`）的折扣行上。请发送原始 `amount`，切勿发送折扣后的金额。
+
+```json Request
+{
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "country": "US",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "code": "SUMMER10" }]
+        }
+    }
+}
+```
+
+这是请求中与此相关的部分；其余部分是您已在发送的[创建支付](/zh-hans/reference/payments/create-payment)请求体。与每笔支付一样，请在请求中发送 `X-Idempotency-Key`。
+
+折扣行遵循以下规则。违反任一规则的行会在执行任何其他操作之前以 `400 INVALID_PARAMETERS` 被拒绝，且不会创建支付。
+
+| 规则 | 违反时的消息 |
+| --- | --- |
+| `code` 长度为 3 到 32 个字符：字母、数字、`-` 和 `_`。Yuno 会去除其前后的空格。 | `The field 'additional_data.order.discounts[0].code' must have 3 to 32 characters, letters, digits, hyphens and underscores only.` |
+| `code` 不为空。 | `The field 'additional_data.order.discounts[0].code' must not be blank.` |
+| 该行没有 `quote_id`。一行只能携带促销码或报价 ID，不能同时携带两者。 | `The fields 'additional_data.order.discounts[0].code' and 'additional_data.order.discounts[0].quote_id' must not be sent together.` |
+| `type` 被省略或为 `YUNO_PROMOTION`。带有 `code`、没有 `type` 且没有 `id` 或 `name` 的行会被视为 `YUNO_PROMOTION`。 | `MERCHANT` 行上的促销码会被忽略，且不报错。请参阅此表后的说明。 |
+| 该行没有 `unit_amount`，且 `type: YUNO_PROMOTION` 的行没有 `id` 或 `name`。Yuno 会在应用促销后填充这些字段。 | `The field 'additional_data.order.discounts[0].id' must not be sent on a YUNO_PROMOTION discount line.`（`name` 和 `unit_amount` 同理） |
+| 该支付总共只有一条促销行：一个促销码，或一个报价 ID。 | `Only one YUNO_PROMOTION discount line is permitted per payment.` |
+
+**`MERCHANT` 行上的促销码会被忽略。** 当某行的 `type` 为 `MERCHANT`，或者该行没有 `type` 但携带 `id` 或 `name` 时，Yuno 会将其视为 `MERCHANT` 行。Yuno 会丢弃此类行的 `code` 且不报错：不会应用任何促销，支付会在没有该折扣的情况下继续处理。要兑换促销码，请在没有 `id`、`name` 或 `unit_amount` 的行上发送促销码，并省略 `type` 或将其设置为 `YUNO_PROMOTION`。
+
+任何响应都不会重复您的促销码。如果促销服务在消息中引用该促销码，Yuno 会将其替换为 `***`。
+
+### Yuno 如何处理促销码 {#what-yuno-does-with-the-code}
+
+Yuno 会在创建支付之前、在对卡进行令牌化之前处理该行：
+
+1. 检查上述规则。违反规则返回 `400`。
+2. 检查您的组织是否已启用 Promotions，以及该支付是否可以携带促销码。请参阅[不能携带促销码的支付](#payments-that-cant-carry-a-code)。
+3. 使用您的账户、支付 `amount`、`country` 和促销码向促销服务请求报价。它会发送您支付的 `X-Idempotency-Key`，以便该服务为该支付计一次使用。
+4. 当服务给出报价时，Yuno 会在折扣行上用报价替换促销码，支付将作为[使用报价的支付](/zh-hans/docs/payment-features/promotions#create-the-payment-with-the-quote)继续处理。Yuno 不会随支付继续发送促销码。
+5. 当服务未给出报价时，Yuno 会拒绝该支付，并在响应中说明原因（请参阅[响应](#answers)）。不会创建支付。对于 `YUNO_PROMOTION` 行携带促销码的支付，Yuno 永远不会按全价收费。`MERCHANT` 行上的促销码会被忽略（请参阅规则表后的说明）。
+
+关于该行的其他事项：
+
+* **使用促销码时，`payment_method.type` 不是必填项。** 促销码适用于整笔支付，与支付方式无关。只有当您的支付带有该类型时，Yuno 才会将其发送给促销服务。
+* **卡号或令牌会按支付携带的形式用于报价。** 对于以明文发送的卡号，Yuno 会发送 BIN（最多前 8 位），而不会发送卡号本身。令牌或已存储的令牌会按原样发送。
+* **`X-Idempotency-Key` 为必填项。** 创建支付要求每笔支付都带有该标头：如果没有该标头，响应为 `400 INVALID_PARAMETERS` 和 `The header 'x-idempotency-key' is required.`。Yuno 还会在计一次使用之前去除该键前后的空格，去除空格后为空的键会以 `400 INVALID_PARAMETERS` 被拒绝：`The header 'x-idempotency-key' is required to apply a promotion code.`
+
+### 试运行 {#dry-run}
+
+试运行不接受促销码。带有标头 `X-Dry-Run: true` 且在 `YUNO_PROMOTION` 行上携带 `code` 的支付会以 `400 INVALID_PARAMETERS` 被拒绝，且不会创建支付：
+
+```json Dry run with a code (400)
+{
+    "code": "INVALID_PARAMETERS",
+    "messages": ["Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment."]
+}
+```
+
+Yuno 会在请求报价、对卡进行令牌化或联系服务提供商之前拒绝该支付，因此不会计任何使用次数。消息永远不会重复您的促销码。只有值 `true`（大小写不限）才会触发试运行。不带促销码或带有 `quote_id` 行的试运行不受影响。要测试促销码，请使用 sandbox 环境。
+
+## 在支付前显示价格 {#show-the-price-before-the-payment}
+
+要在客户付款之前显示折扣后的价格，请使用 `code` 调用[创建促销报价](/reference/promotions/create-promotion-quote#price-a-promotion-code)。该 endpoint 不发送幂等性键，因此响应是一个**预览**：包含促销、`original_amount`、`discount_amount` 和 `charge_amount`，没有 `quote_id` 和 `expires_at`。Yuno 不会签名、存储或计数任何内容。
+
+预览无法用于支付：没有可放在折扣行上的 `quote_id`。支付需携带促销码本身，如[在支付中发送促销码](#send-the-code-on-the-payment)所述。
+
+## 使用次数和限制 {#uses-and-limits}
+
+* **当 Yuno 为某笔支付接受促销码时，计一次使用。** 计数发生在支付尝试时、支付到达服务提供商之前，并以支付的 `X-Idempotency-Key` 为键。
+* **再次使用相同的键不会计第二次使用。** 使用相同键和相同促销码重试的支付会按第一次使用定价。即使促销在第一次尝试后被停用、已结束或达到其限制，也是如此。
+* **一个键只属于一个促销码。** 将相同的键用于其他促销码会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `IDEMPOTENCY_KEY_REUSED` 被拒绝。
+* **导致收费为零的促销码不计使用次数。** 当促销码是适用的促销，且支付的收费金额将为零或更低（100% 折扣，或固定折扣大于等于金额）时，Yuno 会在计一次使用之前以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `ZERO_CHARGE` 拒绝该支付。这对有限制和无限制的促销码都适用。已达到限制且同时导致收费为零的促销码会返回 `ZERO_CHARGE`，而不是 `USAGE_LIMIT_REACHED`。
+* **已拒绝的支付保留其使用次数。** Yuno 不会退还使用次数。计数只增不减。被拒绝后的新尝试需要新的 `X-Idempotency-Key`，并会计一次新的使用。
+* **达到限制后将阻止下一次使用。** 当 `limits.used` 等于 `limits.total` 时，携带该促销码的支付会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `USAGE_LIMIT_REACHED` 被拒绝。不会创建支付。
+* **`limits.used` 统计有限制的促销码的使用次数。** 没有限制的促销码显示 `limits: null`。
+* **只有适用的促销才会计使用次数。** 当自动促销给客户的折扣大于促销码时，适用该自动促销，促销码不计使用次数。请参阅[促销码与自动促销同时适用时](#when-a-code-and-an-automatic-promotion-both-apply)。
+* **批量促销码会在一步中同时计入其自身限制和总限制。** 使用批量促销码的支付会使该促销码的 `used` 计数加一，并在促销设有 `limits.total` 时使 `limits.used` 加一。两项计数要么都发生，要么都不发生。已达到限制的促销码，或已达到总限制的促销，会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `USAGE_LIMIT_REACHED` 拒绝该支付。请参阅[批量创建促销码](#create-a-batch-of-codes)。
+* **报价请求不计使用次数。** [创建促销报价](/reference/promotions/create-promotion-quote)不发送键，因此使用 `code` 生成的报价是预览：Yuno 不会签名、存储或计数任何内容。携带促销码的支付才会计使用次数。
+* **报价请求也会返回 `ZERO_CHARGE`。** 如果对某个胜出且导致收费为零的促销码发起报价请求，会与支付一样得到 `422 PROMOTION_NOT_APPLICABLE` 和原因 `ZERO_CHARGE`。它不计任何次数，并且此处该原因同样优先于 `USAGE_LIMIT_REACHED`。
+* **`ZERO_CHARGE` 仅适用于胜出的促销码。** 当自动促销在选择中胜出且其报价将导致收费为零时，支付不会以 `ZERO_CHARGE` 被拒绝：Yuno 会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `ENGINE_UNAVAILABLE` 拒绝该支付。不会创建支付。这种情况下的报价请求会得到 `204`。
+
+## 促销码与自动促销同时适用时 {#when-a-code-and-an-automatic-promotion-both-apply}
+
+一笔支付只能获得**一个**促销。促销不会叠加。
+
+当支付携带促销码时，该促销码对应的促销与账户中匹配该支付的自动促销会在同一次选择中竞争。为客户节省最多的促销胜出。如果两个促销节省的金额相同，则最早创建的促销（`created_at` 最早）胜出；如果仍然相同，则 `id` 最小的促销胜出。促销码没有任何优先权。
+
+| USD 250 的支付 | 节省金额 | 结果 |
+| --- | --- | --- |
+| 促销码 `SUMMER10`：减 10% | USD 25 | |
+| 自动促销：减 12% | USD 30 | **适用** |
+
+在此示例中，支付的收费金额为 USD 220。促销码不计使用次数，支付也不会被拒绝。
+
+失败的促销码会以其自身的原因被拒绝，不会由自动促销取而代之。例如，已达到限制但本会胜出的促销码会返回 `USAGE_LIMIT_REACHED`；Yuno 不会改为应用自动促销。
+
+带有支付方式条件的自动促销只有在支付携带 `payment_method.type` 时才会参与竞争：没有该字段，支付就没有可满足该条件的支付方式。
+
+## 不能携带促销码的支付 {#payments-that-cant-carry-a-code}
+
+促销码适用于 `POST /v1/payments` 上的一次性支付。以下支付会被拒绝，且不会创建支付：
+
+| 支付 | 响应 |
+| --- | --- |
+| 携带 `subscription` 的支付 | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`：`YUNO_PROMOTION discount lines are not supported on subscriptions.` |
+| 携带 `external_subscription` 或 `external_invoice` 的支付 | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`：`Subscription payments cannot carry a promotion quote.` |
+| `amount` 携带 `currency_conversion` 或 `merchant_currency_conversion` 的支付 | `422 PROMOTION_CONTEXT_MISMATCH`：`The payment context does not match the promotion quote.` |
+
+Yuno 会在请求报价之前拒绝这三种支付，因此拒绝不计使用次数。这些响应体包含 `code` 和 `messages`，不包含 `reason`。
+
+其他所有接受 `additional_data.order.discounts` 的路由都会以拒绝 `YUNO_PROMOTION` 报价行的完全相同方式拒绝促销码行：相同的状态、相同的 `code` 和相同的消息。这包括结账会话、支付链接、订阅、捕获和 `POST /v2/payments`。请参阅[尚未包含的功能](/zh-hans/docs/payment-features/promotions#whats-not-included-yet)。
+
+## 响应 {#answers}
+
+当促销码未能转换为报价时，不会创建支付，响应会说明原因。
+
+| HTTP | 代码 | 原因 | 情形 |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | 账户中没有促销持有该促销码，或持有该促销码的促销尚未开始。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | 促销已结束。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | 您已停用该促销。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | 促销码没有剩余使用次数。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | 该支付键已为另一个促销码计过一次使用。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | 国家或金额不满足促销的条件。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | 促销没有为支付币种列出金额规则，或者它是在该币种下没有金额的固定折扣。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | 促销对此金额不提供折扣。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | 促销码适用，但支付的收费金额将为零或更低。Yuno 不计使用次数。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | 您的组织未启用 Promotions。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | 无法检查促销码，因此未创建支付。此原因涵盖两类起因：可稍后重试的暂时性起因，以及导致收费为零的自动促销（重试也不会改变结果）。请参阅此表后的说明。 |
+
+**`ENGINE_UNAVAILABLE` 涵盖两种起因，响应不会说明是哪一种。** 两者都会返回相同的 `reason` 和相同的消息。
+
+* **暂时性：稍后重试。** 促销服务未及时响应、返回了错误，或 Yuno 暂时停用了 Promotions。请稍后重试同一笔支付。
+* **非暂时性：重试会得到相同的响应。** 某个自动促销在此支付的选择中胜出，并将导致收费为零。请发送**不带促销码**的支付。不带促销码的支付会全额收费，促销检查不会拒绝它。
+
+对于这两种起因，消息都显示 `Try again.`，因此无法据此判断应重试哪一种。如果稍后重试后同一笔支付仍然得到 `ENGINE_UNAVAILABLE`，请在不带促销码的情况下发送该支付。客户随后将支付全价，并在该笔支付中失去该促销码的折扣。
+
+```json Code that reached its limit (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion reached its limit of uses."],
+    "reason": "USAGE_LIMIT_REACHED"
+}
+```
+
+```json Unknown code (404)
+{
+    "code": "PROMOTION_NOT_FOUND",
+    "messages": ["The promotion does not exist on the account."]
+}
+```
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+[促销错误代码](/reference/promotions/promotion-error-codes)列出了促销 endpoint 以及携带促销码的支付的所有响应，并附有每条消息的文本。
