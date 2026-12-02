@@ -1,0 +1,265 @@
+---
+title: "验证器：VTEX headless 钱包（Flutter）"
+sidebarTitle: "Headless 钱包（Flutter）"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "一份供 AI 编码代理使用的只读检查清单，用于审核在 VTEX headless 上通过延迟 preflight 流程集成 Google Pay、Apple Pay 和 Click to Pay 的 Flutter 应用。"
+---
+
+将此文件放到您的 Flutter 应用的根目录，然后向 Claude Code 提出：
+
+> Validate my Yuno VTEX headless wallet integration following CLAUDE.md.
+
+它会根据 VTEX headless 上钱包（Google Pay、Apple Pay、
+Click to Pay）的延迟 preflight 约定（见下方流程）审核应用，并报告问题所在的文件和行。它只读取代码，
+除非您要求，否则不会做任何更改。
+
+## 所验证的流程 {#the-flow-being-validated}
+
+```
+VTEX cart (Steps 1–5, total final)
+  → POST /session/preflight                     → { checkoutSession, publicApiKey }
+  → (optional) POST /installments/apm           → plans for the wallet
+  → Yuno.init(apiKey: publicApiKey)             → the key preflight returned, nothing else
+  → Yuno.startPaymentLite(APPLE_PAY | GOOGLE_PAY | CLICK_TO_PAY, checkoutSession)
+  → OTT arrives in YunoPaymentListener          ← the flow only continues here
+  → POST /session/preflight/payments            → body with the token, createPaymentInAuth: true → { deferred: true }
+  → VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+顺序很重要：VTEX 订单（步骤 6 至 8）**仅在** `/session/preflight/payments`
+存储了带令牌的请求体之后才会下达。在步骤 8 之前，支付在 Yuno 中并不存在，因此 SDK 监听器在此流程中
+从不报告支付状态（获得令牌后出现 `status=null` 是预期行为）。结果来自
+VTEX（检查 17）。
+
+Endpoints 位于 VTEX 店铺 host 上：`https://<store-host>/_v/<connector-app>/v4`。
+
+## 检查项 {#checks}
+
+将每一项报告为 PASS / FAIL / N/A，并附上证据（file:line）。不要因为代码
+“看起来正确”就认定检查通过，请引用证明它的那一行。
+
+### 1. 移交仅在获得 OTT 之后进行 {#1-the-hand-off-happens-only-after-the-ott}
+
+这是最常见的缺陷。`/session/preflight/payments` 必须**在监听器
+callback 内部**调用，并带有非空令牌，绝不在 `startPaymentLite` 之前调用，也绝不通过定时器调用。
+
+- 找到 `YunoPaymentListener`（或 `Yuno.startPaymentLite` 的调用方），追踪 `state.token` 的去向。
+- 如果在没有令牌的情况下可以发起 preflight-payments 调用、发送 `token: ''`/`null`，或该调用在
+  调用 `startPaymentLite` 的同一函数中、在任何事件之前运行，则为 FAIL。
+- 如果 VTEX 订单（步骤 6 至 8）可以在移交返回 `{ deferred: true }` 之前下达，或者
+  令牌被发送到 `/payments/yuno`（Payment App 路由）而不是 `/session/preflight/payments`，则为 FAIL。
+- 原因：连接器接受不含令牌的请求体并返回 `{ deferred: true }`；失败只会在
+  授权时显现，表现为一个带有 `Deferred preflight payment creation failed` 的被拒绝订单。如果应用先下达
+  订单，发送不含令牌的移交，然后再将令牌发送到 `/payments/yuno`，支付可以完成，
+  但前提是授权恰好在移交之前到达；一旦授权在移交之后到达，
+  连接器就会使用不含令牌的请求体，订单将被拒绝。
+
+### 2. `createPaymentInAuth: true` {#2-createpaymentinauth-true}
+
+必须包含在 `/session/preflight/payments` 请求体中。没有它，支付会被立即创建，而此时 VTEX
+订单尚不存在。
+
+### 3. SDK 使用 preflight 返回的密钥进行初始化，完全一致 {#3-the-sdk-is-initialized-with-exactly-the-key-preflight-returned}
+
+- `Yuno.init(apiKey: …)` 必须接收来自**同一次 preflight 响应**的 `publicApiKey`。
+- 以下情况为 FAIL：硬编码的密钥、来自 `.env`/远程配置/构建变体的密钥，或在 `Application` 类中
+  使用不同密钥调用 `YunoSdkAndroidPlugin.initSdk(...)`。
+- 搜索每个初始化位置：`grep -rn "Yuno.init\|initSdk\|YunoSDK.initialize" lib android ios`。
+  当 SDK 被初始化多次时，在 iOS 上通常是第一次生效，因此那里的过期密钥会使
+  会话的首批调用以 401 失败，钱包在没有任何提示的情况下关闭。
+
+### 4. 两次 preflight 调用都指定生产环境关联 {#4-both-preflight-calls-name-the-production-affiliation}
+
+适用于 VTEX 连接器 4.2.378 及更高版本。`affiliationName` 在以下两个请求体中都是可选的：
+`/session/preflight`（`orderFormId`、`amount`、`currency`、`country`、`affiliationName`）和
+`/session/preflight/payments`（`orderFormId`、`payment`、`affiliationName`、`createPaymentInAuth`），但
+应用必须在两者中都发送它。
+
+- 没有它，或为空字符串时，连接器会按 VTEX 列出的顺序，选取店铺中第一个
+  实现名称包含 "Yuno"（不区分大小写）的关联。VTEX 关联不带测试或生产环境标志，因此排在生产关联之前的测试
+  关联（在 VTEX 管理后台中状态为 "Teste"）就是被使用的那个。此时会话
+  会使用测试关联的凭证打开，并在这些凭证对生产环境无效时失败
+  （例如一个不存在的 Account ID），preflight 返回
+  `500 {"error":"Failed to create preflight session"}`。
+- 指定名称时，连接器会查找名称完全相同（拼写和大小写一致）的关联。店铺中
+  不存在的名称会在两个路由上都返回 `404 {"error":"Yuno affiliation not found"}`。
+- 名称按店铺区分。应用必须知道每个店铺的生产环境 Yuno 关联的名称，即
+  VTEX 管理后台中 Payments > Affiliations 下显示的名称。
+- 在两次调用中发送相同的名称。支付绑定到第一次调用打开的会话，以及第二次调用解析出的关联所属的 Yuno
+  账户，因此两个不同的名称会将一个账户的会话与
+  另一个账户配对。
+- 如果任一调用省略 `affiliationName` 或发送 `''` 或 `null`，则为 FAIL。
+- 如果名称被硬编码为一个值，而应用所服务的店铺中有生产环境关联使用
+  不同的名称，则为 FAIL。
+- 如果两次调用可能为同一订单发送不同的名称，则为 FAIL。
+- 报告每次调用中发送的值、应用从何处读取该值，以及店铺是否有不止一个
+  Yuno 服务提供商的关联。当无法从代码判断时，请说明这一点并索要店铺的关联列表。
+- 症状：使用同一个应用构建时，钱包按钮在部分店铺失败、在其他店铺正常，preflight
+  返回上述 500，而同一店铺中的卡支付正常。当 VTEX 端的店铺关联查询失败时，
+  无论发送什么名称，也会出现同样的 500，因此仅凭 500 不能证明名称错误。
+
+### 5. 支付方式类型与 VTEX 授权的一致 {#5-payment-method-type-matches-what-vtex-authorizes}
+
+`payment_method.type`（`APPLE_PAY` / `GOOGLE_PAY` / `CLICK_TO_PAY`）必须对应下达订单所用的
+VTEX 支付方式（`Apple Pay` / `Google Pay` / `C2P`）。将步骤 5 /
+步骤 7 中使用的 `paymentSystem` 与移交中发送的类型进行核对。不一致会使连接器忽略所存储的支付。
+
+### 6. 金额、币种和国家在 preflight 和移交中完全相同 {#6-amount-currency-and-country-are-identical-in-preflight-and-hand-off}
+
+- 金额是 JSON **十进制单位的数字**（`845.90`），不是分（`84590`），也不是字符串。
+- 同一组 `amount:currency:country` 发送给两次调用；它会被计算 fingerprint。不一致时返回 `409`。
+- 如果两次调用从不同来源读取金额（例如购物车总额与订单总额），或者
+  任一调用发生在购物车总额最终确定之前，则为 FAIL。
+
+### 7. 总额在 preflight 之前锁定，若发生变化则重新启动流程 {#7-the-total-is-locked-before-preflight-and-the-flow-restarts-if-it-changes}
+
+运费、优惠券和分期付款都必须在 `/session/preflight` 之前确定。如果之后总额发生变化，
+应用必须销毁 SDK，并使用新会话从 preflight 重新运行。如果代码可以在
+会话有效期间更改购物车而不重新创建会话，则为 FAIL。
+
+### 8. 每个订单只使用一个店铺 host {#8-one-store-host-per-order}
+
+Preflight、preflight/payments 和下单必须使用同一个 VTEX 账户 host。如果连接器
+基础 URL 和 checkout 基础 URL 指向不同的账户，则为 FAIL。
+
+### 9. `showPaymentStatus` 已关闭 {#9-showpaymentstatus-is-off}
+
+`startPaymentLite(..., showPaymentStatus: false)`。结果存在于 VTEX 订单中，而不是 SDK 的界面中
+（检查 17）。
+
+### 10. 监听器在钱包启动之前挂载，并保持挂载 {#10-the-listener-is-mounted-before-the-wallet-starts-and-stays-mounted}
+
+`YunoPaymentListener` 必须包裹一个在整个流程中都存活的 widget。如果它是在
+钱包界面可能销毁的对话框/底部弹窗内创建的，或者 `startPaymentLite` 可能在 widget
+构建之前运行，则为 FAIL。记录每个事件，而不仅仅是令牌：
+
+```dart
+YunoPaymentListener(
+  listener: (context, state) {
+    debugPrint('[yuno] token=${state.token.isEmpty ? "-" : "present"} '
+        'status=${state.paymentStatus} substatus=${state.substatus} message=${state.message?.toMap()}');
+    if (state.token.isNotEmpty) handOffToConnector(state.token);
+  },
+  child: ...,
+)
+```
+
+`state.substatus` 和 `state.message` 需要 `yuno >= 1.0.19`，它们是支持工单应当附带的信息。
+
+### 11. 拆分订单不提供钱包 {#11-split-orders-are-not-offered-with-wallets}
+
+由多个卖家履约的购物车会变成多个 VTEX 订单，而一个钱包令牌无法覆盖它们。
+如果在未检查购物车能否生成单一订单的情况下提供钱包，则为 FAIL。
+
+### 12. 分期付款（仅在提供时，Apple Pay / Google Pay） {#12-installments-only-if-offered-apple-pay--google-pay}
+
+- `/installments/apm` 在 preflight **之后**调用，使用该会话的 `checkoutSession` + `publicApiKey`，
+  每个钱包调用一次，并带有 `country` 和完整的 `locale`（`pt-BR`）。
+- 所选期数作为移交请求体中的 `payment_method.detail.card.installments` 传递，绝不与
+  `CLICK_TO_PAY` 一起使用，且金额保持为订单总额。
+- 空列表、错误或超时都必须不显示选择器，并让钱包继续进行。如果 checkout
+  被此调用阻塞，则为 FAIL。
+
+### 13. 原生设置 {#13-native-setup}
+
+- Android：`MainActivity` 继承 `FlutterFragmentActivity`；Yuno Maven 仓库位于 `allprojects` 中；
+  在 Kotlin 2.x 上应用了 Compose 编译器插件（设置了 `extra["kotlin_version"]` 以便插件检测到
+  它），且 `:yuno` 模块的 `compileSdk` 为 35 或以上。
+- iOS：部署目标为 14 或以上，`ios/Runner/Runner.entitlements` 中的 `com.apple.developer.in-app-payments`
+  列出了**在 Yuno 为此关联注册的商户 ID**，且 App ID 具有 Apple Pay
+  能力。报告找到的商户 ID，以便与 Yuno 端进行比对。
+
+### 14. 在真实构建上测试 {#14-testing-on-real-builds}
+
+钱包无法在模拟器或 debug 构建上验证：Google Pay 需要在 Google Pay & Wallet Console 中注册
+release keystore，Apple Pay 需要带有上述 entitlement 的签名构建。
+如果仓库中的测试说明与此不符，则为 FAIL。
+
+### 15. SDK 版本 {#15-sdk-version}
+
+`pubspec.yaml` 中的 `yuno`。报告解析出的版本及其锁定的原生版本
+（`~/.pub-cache/hosted/pub.dev/yuno-<v>/android/build.gradle` 和 `ios/yuno.podspec`），因为钱包行为
+由原生 SDK 决定，而不是由 Dart 层决定。
+
+### 16. 原生 SDK 能访问令牌服务（运行时，签名构建） {#16-the-native-sdk-reaches-the-token-service-runtime-signed-build}
+
+应用代码中没有任何内容可以证明这一点：一次性令牌由原生 SDK 请求，而不是由 Dart 请求。
+在签名构建上运行一次尝试，同时捕获设备流量（使用 Proxyman / Charles 代理 iPhone 或
+Android 设备，并为 `*.y.uno` 启用 SSL 代理），完成钱包界面，然后按顺序报告
+在 `startPaymentLite` 之后出现了以下哪些对 Yuno API 的调用：
+
+1. 钱包设置调用：Apple Pay 为 `.../payments/transactions/APPLE_PAY`（商户会话）；
+   Google Pay 为界面打开之前的 config/`sdk` 调用
+2. `.../wallet/decrypt`：钱包 payload 已从界面返回并交给 Yuno
+3. 令牌创建调用（`.../token` 或 `.../one-time-token`）：OTT 已存在
+
+报告看到的最后一个调用，以及界面关闭时显示的内容。解读结果：
+
+- 只有 1 → 界面从未返回支付：entitlement / 商户 ID 不一致（检查 13）或用户
+  取消了操作。不是 SDK 缺陷。
+- 有 1 和 2，没有 3 → 原生 SDK 在 decrypt 和令牌之间停止。报告版本组合（检查 15）。
+- 有 1、2 和 3，但监听器没有记录到令牌（检查 10）→ 插件的 MethodChannel 丢弃了它。
+- 三者都有且监听器记录到了令牌 → SDK 端没有问题；问题出在移交上（检查 1）。
+
+Yuno 账户上的 `enable_logs_ios` / `enable_logs_android` 也会从 SDK 输出这些调用，但它们
+默认关闭，因此代理捕获是可靠的选择。绝不要在公开频道中粘贴捕获内容：
+decrypt 和令牌的请求体包含卡数据。
+
+### 17. 结果从 VTEX 读取，而不是从监听器读取 {#17-the-outcome-is-read-from-vtex-not-from-the-listener}
+
+移交之后，应用不得等待 `state.paymentStatus`：在此流程中它始终为 null。结果
+来自步骤 8 和订单：
+
+| `gatewayCallback` 返回 | 含义 | 应用的处理 |
+|---|---|---|
+| **428** | 连接器没有使用所存储的请求体，而是返回了 Payment App payload（支付方式不一致，或此 order form id 没有已存储的会话） | 错误界面；记录响应 |
+| **其他非 2xx**（例如 500 `CHK0223`） | 支付被拒绝；错误响应体包含连接器的消息，例如在金额/币种/国家不一致或会话超过 5 小时时返回 `Preflight session expired or does not match the order. Please retry.` | 错误界面；记录响应 |
+| **2xx** | 未被拒绝：**已批准或仍待处理**；VTEX 对两者的返回相同 | 读取订单 |
+
+收到 2xx 后，调用 `GET /api/checkout/pub/orders/order-group/{orderGroup}`，并根据每个订单的 `status` 作出判断：
+`payment-approved`（或任何之后的状态）表示成功，`payment-pending` 表示支付仍在
+处理中。
+
+- 如果成功/失败界面依赖监听器状态，或在未读取订单的情况下将 2xx 视为已批准，
+  则为 FAIL。
+- 如果在结果已知后，应用可能让购物者停留在加载界面上，则为 FAIL：当 SDK 配置中
+  设置了 `keepLoader: true` 时，一旦结果确定，就必须调用 `Yuno.hideLoader()`。
+
+## 报告格式 {#report-format}
+
+```
+CHECK  1  Hand-off after OTT            FAIL  lib/checkout/payment_page.dart:212 — preflight/payments is called
+                                              right after startPaymentLite, token: '' at that point
+CHECK  2  createPaymentInAuth           PASS  lib/api/yuno_connector.dart:64
+...
+CHECK 16  Native token call         FAIL  capture 2026-09-22 13:07 UTC — merchant session only, no decrypt, no token;
+                                              sheet closed with "Payment Not Completed"
+SDK: yuno 1.0.19 (Android 2.22.0, iOS 2.23.1)
+```
+
+最后按影响程度列出失败项，每项附上一行修复说明。
+
+## 从失败的设备运行中收集的诊断信息 {#diagnostics-to-capture-from-a-failing-device-run}
+
+当检查都通过而钱包仍无法完成时，请收集并发送：
+
+1. Preflight 响应中的 `checkoutSession`、两次 preflight 调用中发送的 `affiliationName`，
+   以及该次尝试的 UTC 时间戳。
+2. 检查 10 中的每一行监听器日志：`paymentStatus`、`substatus` 和完整的 `message` 映射。
+3. 设备型号和操作系统版本、应用构建（release/debug）以及 `yuno` 版本。
+4. 原生钱包界面是否出现，以及关闭时显示的内容。
+5. VTEX `orderGroup`、`gatewayCallback` 的 HTTP 状态和响应体，以及之后读取的订单状态。
+
+这些信息足以将客户端事件与 Yuno 端该会话的服务器跟踪记录对应起来。
+
+## SDK 版本 {#sdk-versions}
+
+目前没有已知会破坏此流程的原生 SDK 版本。2026 年 9 月曾怀疑原生 iOS 2.18.0 至 2.23.1
+无法交付 Apple Pay 令牌，但这一怀疑已被排除：在应用的移交修复之后（检查 1），iOS 2.23.1 创建了令牌并完成了一笔已批准的
+支付。如果令牌始终没有到达监听器，请先运行检查 16，
+再怀疑 SDK。
