@@ -85,8 +85,37 @@ test("code sample de-duplicates on webhook-id with an event-key fallback", () =>
   assert.equal(deduplicationKey({ "webhook-id": "id-2" }, event), "webhook:id-2");
   assert.notEqual(deduplicationKey({ "webhook-id": "id-1" }, event), deduplicationKey({ "webhook-id": "id-2" }, event));
   assert.equal(deduplicationKey({}, { ...event, webhook_id: "id-3" }), "webhook:id-3");
-  assert.equal(deduplicationKey({}, event), "event:acc:payment.purchase:pay-key");
   const sub = { account_id: "acc", type_event: "subscription.active", data: { idempotency_key: "sub-key" } };
-  assert.equal(deduplicationKey({}, sub), "event:acc:subscription.active:sub-key");
+  assert.equal(deduplicationKey({}, sub), "acc:subscription.active:sub-key");
   assert.throws(() => deduplicationKey({}, { account_id: "acc", type_event: "enrollment.enroll", data: {} }));
+});
+
+test("code sample prefers the signed body webhook_id over the header", () => {
+  const { deduplicationKey } = loadSample();
+  const event = { account_id: "acc", type_event: "payment.purchase", webhook_id: "body-id", data: {} };
+  assert.equal(deduplicationKey({ "webhook-id": "header-id" }, event), "webhook:body-id");
+  assert.match(dedup, /only after the HMAC signature check passes/);
+  assert.match(hmac, /`webhook-id` header is not part of the signed content/);
+});
+
+test("fallback key keeps the account:type_event:key format documented before webhook-id", () => {
+  const { deduplicationKey } = loadSample();
+  const event = { account_id: "acc", type_event: "payment.purchase", data: { payment: { idempotency_key: "pay-key" } } };
+  assert.equal(deduplicationKey({}, event), "acc:payment.purchase:pay-key");
+});
+
+test("fallback for payment.split_update uses the split update operation key", () => {
+  const { deduplicationKey } = loadSample();
+  const event = {
+    account_id: "acc",
+    type_event: "payment.split_update",
+    data: { split_update: { idempotency_key: "split-key" }, payment: { idempotency_key: "pay-key" } },
+  };
+  assert.equal(deduplicationKey({}, event), "acc:payment.split_update:split-key");
+});
+
+test("a v1 payload without the header raises the missing-key error, not a TypeError", () => {
+  const { deduplicationKey } = loadSample();
+  const v1 = { id: "pay-1", status: "SUCCEEDED", split_update: { idempotency_key: "split-key" } };
+  assert.throws(() => deduplicationKey({}, v1), (err) => err.constructor === Error && /^Missing event key/.test(err.message));
 });

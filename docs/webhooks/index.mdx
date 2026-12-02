@@ -105,7 +105,9 @@ Each v2 payload also includes a top-level `retry` field with the number of deliv
 
 ### Recommended handling
 
-Store the `webhook-id` of each delivery you've successfully processed, and check incoming deliveries against that store before acting on them. HTTP header names are case-insensitive, so don't depend on the case of the header name. For a delivery without the header, fall back to the event-specific key scoped by account and `type_event`:
+Store the `webhook-id` of each delivery you've successfully processed, and check incoming deliveries against that store before acting on them. In version 2 payloads, read it from `webhook_id` in the body, which the HMAC signature covers; use the `webhook-id` header only when the body has none, as in legacy v1 payloads. HTTP header names are case-insensitive, so don't depend on the case of the header name. For a delivery with neither, fall back to the event-specific key scoped by account and `type_event`, in the same `account_id:type_event:key` format as before, so the keys you already stored keep matching.
+
+Store a key only after the HMAC signature check passes, when HMAC is enabled, and the notification was processed successfully. Otherwise a forged or failed delivery could block the genuine one.
 
 ```js
 function headerValue(headers, name) {
@@ -115,22 +117,26 @@ function headerValue(headers, name) {
 }
 
 function deduplicationKey(headers, event) {
-  const webhookId = headerValue(headers, "webhook-id") ?? event.webhook_id;
+  // Prefer the body: the HMAC signature covers the body, not the headers.
+  const webhookId = event.webhook_id ?? headerValue(headers, "webhook-id");
   if (webhookId) {
     return `webhook:${webhookId}`;
   }
   // Fallback for notifications created before webhook-id existed. Scope the
   // event-specific key by event type: a subscription's key is the same on
   // every one of its lifecycle events.
-  const operationKey = event.type_event === "payment.split_update"
-    ? event.data.split_update.idempotency_key
-    : event.type_event.startsWith("payment.")
-      ? event.data.payment?.idempotency_key
-      : event.data.idempotency_key;
+  const type = event.type_event ?? "";
+  const operationKey = type === "payment.split_update"
+    ? event.data?.split_update?.idempotency_key
+    : type.startsWith("payment.")
+      ? event.data?.payment?.idempotency_key
+      : type.startsWith("subscription.")
+        ? event.data?.idempotency_key
+        : undefined;
   if (!operationKey) {
     throw new Error("Missing event key: use an event-specific fallback");
   }
-  return `event:${event.account_id}:${event.type_event}:${operationKey}`;
+  return `${event.account_id}:${type}:${operationKey}`;
 }
 
 async function handleWebhookEvent(headers, event) {
