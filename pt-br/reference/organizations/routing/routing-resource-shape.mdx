@@ -114,7 +114,7 @@ Cada etapa é uma **etapa de provedor** (`provider_id` + `connection_id`: um pro
 | `three_d_secure_exemptions` | string[] | não | Só em etapas de provedor 3DS. As [isenções de SCA](/pt-br/docs/payment-features/sca-exemptions#allowed-values) que esta etapa pode aplicar. Veja [Configurações da etapa de provedor](#provider-step-settings). |
 | `timeout` | int | só na resposta | Etapas de provedor. O timeout do provedor em segundos, do catálogo de provedores da Yuno. Ignorado na escrita. |
 | `network_token_enable` | boolean | só na resposta | Etapas de provedor de pagamento. Indica se `network_token_on` pode ser `true` nesta etapa: a organização fez o onboarding de network tokens e o provedor os suporta. Ignorado na escrita. |
-| `smart_routing` | object | etapas de smart routing | `type`, `providers[]`, `no_retry_decline_types[]` e `no_retry_failure_causes[]`. Veja [Etapas de smart routing](#smart-routing-steps). |
+| `smart_routing` | object | etapas de smart routing | `type`, `providers[]`, `no_retry_decline_types[]`, `no_retry_decline_group_ids[]` e `no_retry_failure_causes[]`. Veja [Etapas de smart routing](#smart-routing-steps). |
 | `action` | enum | etapas de ação | `CANCEL`, `CAPTURE`, `HOLD_FOR_REVIEW` ou `REVERT`. Veja [Etapas de ação](#action-steps). Omita em etapas de provedor. |
 | `action_delay` | string | não | Duração ISO-8601, só com `action = CAPTURE`. Quanto tempo após a aprovação a Yuno faz a captura. Veja [Etapas de ação](#action-steps). |
 | `output[]` | object[] | não | Handlers por resultado de uma etapa de provedor. **Omita em etapas terminais sem encadeamento nem personalização por recusa**: a rota apenas executa a etapa e termina com o que o provedor retornou. Não é permitido em uma etapa de ação; as respostas o retornam ali como um array vazio. |
@@ -128,10 +128,10 @@ Cada etapa é uma **etapa de provedor** (`provider_id` + `connection_id`: um pro
 | Campo | Tipo | Obrigatório | Observações |
 |---|---|---|---|
 | `status` | enum | sim | O resultado ao qual esta entrada reage. Veja o enum abaixo. |
-| `decline_types[]` | string[] | veja [Grupos de resultados](#outcome-groups) | Substatus de recusa aos quais a entrada reage. Em `DECLINE_GROUP`, é obrigatório, a menos que `group_id` seja enviado. As respostas o retornam em entradas `DECLINE_GROUP` e `MAC_CODE_GROUP`. |
-| `group_id` | int | veja [Grupos de resultados](#outcome-groups) | Id de um grupo de recusa, grupo de Merchant Advice Code ou grupo de sucesso da conta. Obrigatório em `MAC_CODE_GROUP` e `SUCCEEDED_GROUP`; opcional em `DECLINE_GROUP`. Não é permitido em outros status. |
+| `decline_types[]` | string[] | veja [Grupos de resultados](#outcome-groups) | Substatus de recusa aos quais a entrada reage, ou códigos de resposta ISO 8583 em `ISO_CODE_GROUP`. Em `DECLINE_GROUP` e `ISO_CODE_GROUP`, é obrigatório, a menos que `group_id` seja enviado. As respostas o retornam em entradas `DECLINE_GROUP`, `MAC_CODE_GROUP` e `ISO_CODE_GROUP`. |
+| `group_id` | int | veja [Grupos de resultados](#outcome-groups) | Id de um grupo de recusa, grupo de Merchant Advice Code, grupo de códigos ISO ou grupo de sucesso da conta. Obrigatório em `MAC_CODE_GROUP` e `SUCCEEDED_GROUP`; opcional em `DECLINE_GROUP` e `ISO_CODE_GROUP`. Não é permitido em outros status. |
 | `group_name` | string | só na resposta | Nome do grupo por trás de `group_id`, como aparece no dashboard. Ignorado na escrita. |
-| `retry` | boolean | não | `true` executa o mesmo provedor mais uma vez antes de aplicar o destino desta entrada. Só em `DECLINED`, `INTERNAL_ERROR` e `DECLINE_GROUP`. As respostas sempre o retornam. Veja [Nova tentativa](#retry). |
+| `retry` | boolean | não | `true` executa o mesmo provedor mais uma vez antes de aplicar o destino desta entrada. Só em `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` e `ISO_CODE_GROUP`. As respostas sempre o retornam. Veja [Nova tentativa](#retry). |
 | `next` | int \| null | não | Índice da etapa para a qual saltar, ou `null` para encerrar. Quando `next_split` está definido, a Yuno retorna `next` como a primeira entrada dele e só o aceita com esse valor. |
 | `next_split[]` | object[] | não | Divide o salto entre várias etapas por porcentagem, em vez de um único `next`. Veja [Divisões por porcentagem](#percentage-splits). |
 
@@ -147,9 +147,13 @@ Cada etapa é uma **etapa de provedor** (`provider_id` + `connection_id`: um pro
 | `DECLINED` | Qualquer recusa (catch-all). Coloque por último no array. | - |
 | `DECLINE_GROUP` | Recusa cujo substatus normalizado, ou [Merchant Advice Code](/pt-br/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) normalizado, está no grupo. | `group_id` e/ou `decline_types[]` |
 | `MAC_CODE_GROUP` | Recusa cujo [Merchant Advice Code](/pt-br/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) normalizado está no grupo. O substatus não é comparado. | `group_id` |
+| `ISO_CODE_GROUP` | Recusa de cartão cujo código de resposta ISO 8583 do emissor está no grupo. Nem o substatus nem o Merchant Advice Code são comparados. Só em pagamentos com cartão. Veja [Grupos de códigos ISO](#iso-code-groups). | `group_id` e/ou `decline_types[]` |
 | `SUCCEEDED_GROUP` | Sucesso cujo substatus está no grupo; hoje, esse é `PENDING_IN_REVIEW`, uma autorização que o provedor retém para revisão manual. | `group_id` |
 | `PENDING` | Um provedor de fraude, 3DS ou autenticação deixou o pagamento pendente (uma revisão a resolver, um desafio a concluir). Só nessas etapas. Veja [Tipos de etapa de provedor](#provider-step-kinds). | - |
 | `INTERNAL_ERROR` | O provedor retornou um erro (5xx, falha de conexão, timeout) antes de chegar ao emissor. | - |
+| `LIABILITY_SHIFTED` | Uma etapa de provedor 3DS foi bem-sucedida e a autenticação informa `liability_shift: true`. Refina `APPROVED`. Só em etapas de provedor 3DS. Veja [Saídas de transferência de responsabilidade](#liability-shift-outputs). | - |
+| `LIABILITY_NOT_SHIFTED` | Uma etapa de provedor 3DS foi bem-sucedida e a autenticação informa `liability_shift: false`. Refina `APPROVED`. Só em etapas de provedor 3DS. Veja [Saídas de transferência de responsabilidade](#liability-shift-outputs). | - |
+| `LIABILITY_NOT_REPORTED` | Uma etapa de provedor 3DS foi bem-sucedida e a autenticação não informa nenhum valor de `liability_shift`. Refina `APPROVED`. Só em etapas de provedor 3DS. Veja [Saídas de transferência de responsabilidade](#liability-shift-outputs). | - |
 
 </div>
 
@@ -165,14 +169,61 @@ O tipo de uma etapa de provedor é derivado do seu `provider_id` e retornado com
 
 | `provider_type` | Provedores | Resultados | Observações |
 |---|---|---|---|
-| `PAYMENT` | Adquirentes e PSPs (`STRIPE`, `ADYEN`, `DLOCAL`, …) | `APPROVED`, `DECLINED`, `DECLINE_GROUP`, `MAC_CODE_GROUP`, `SUCCEEDED_GROUP`, `INTERNAL_ERROR` | A tentativa de pagamento. As aprovações podem continuar para uma etapa `CAPTURE` / `HOLD_FOR_REVIEW` ou para uma etapa de fraude executada após o pagamento. |
+| `PAYMENT` | Adquirentes e PSPs (`STRIPE`, `ADYEN`, `DLOCAL`, …) | `APPROVED`, `DECLINED`, `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP`, `SUCCEEDED_GROUP`, `INTERNAL_ERROR` | A tentativa de pagamento. As aprovações podem continuar para uma etapa `CAPTURE` / `HOLD_FOR_REVIEW` ou para uma etapa de fraude executada após o pagamento. |
 | `FRAUD` | Análise de fraude (`CYBERSOURCE`, `SIGNIFYD`, `FORTER`, `CLEAR_SALE`, `RISKIFIED`, `YUNO_FRAUD_SCREENING`, …) | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR` | **Antes do pagamento** (a rota entra nela, ou ela vem depois de outra etapa de fraude, 3DS ou autenticação): `PENDING` pode continuar para outra etapa. **Depois do pagamento** (alcançada a partir de uma saída de uma etapa de pagamento ou de smart routing): `PENDING` é terminal e a etapa pode continuar para uma ação `REVERT`. |
-| `THREE_D_SECURE` | Servidores 3DS (`NETCETERA_3DS`, `CHECKOUT_3DS`, `CYBERSOURCE_3DS`, …) | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR` | `PENDING` é o desafio aguardando o resultado e pode continuar para outra etapa. |
+| `THREE_D_SECURE` | Servidores 3DS (`NETCETERA_3DS`, `CHECKOUT_3DS`, `CYBERSOURCE_3DS`, …) | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR`, `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED`, `LIABILITY_NOT_REPORTED` | `PENDING` é o desafio aguardando o resultado e pode continuar para outra etapa. Os três status de transferência de responsabilidade refinam `APPROVED`, veja [Saídas de transferência de responsabilidade](#liability-shift-outputs). |
 | `AUTHENTICATION` | `NETWORK_TOKEN_AUTHENTICATION` | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR` | Mesmas regras do 3DS. |
 
 </div>
 
 `PENDING` em uma etapa `PAYMENT` ou de smart routing é rejeitado com `400 INVALID_ROUTE_CONFIGURATION` (`output PENDING is only supported on fraud, 3DS and authentication provider steps`), assim como um `PENDING` que continua para outra etapa em uma etapa de fraude executada após o pagamento.
+
+### Saídas de transferência de responsabilidade {#liability-shift-outputs}
+
+Uma etapa de provedor 3DS pode ramificar pela [transferência de responsabilidade](/pt-br/docs/security-and-compliance/3d-secure) da autenticação quando é bem-sucedida. Os três status refinam `APPROVED`:
+
+<div className="code-nowrap-table dense-table">
+
+| `status` | `liability_shift` da autenticação |
+|---|---|
+| `LIABILITY_SHIFTED` | `true` |
+| `LIABILITY_NOT_SHIFTED` | `false` |
+| `LIABILITY_NOT_REPORTED` | Sem valor |
+
+</div>
+
+Regras:
+
+- Eles só são permitidos em etapas de provedor 3DS (`provider_type: THREE_D_SECURE`). Em uma etapa de pagamento, fraude, autenticação ou smart routing, a requisição é rejeitada com `400 INVALID_ROUTE_CONFIGURATION`, e `messages` indica a etapa e o status.
+- `group_id`, `decline_types[]` e `retry: true` não são permitidos neles: cada um é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`. `retry: false` é aceito.
+- Qualquer subconjunto dos três é válido. Quando a saída que corresponde ao resultado não está na etapa, a rota segue `APPROVED`, como acontece hoje. Um valor ausente nunca é tratado como não transferido: com `LIABILITY_NOT_SHIFTED` e sem `LIABILITY_NOT_REPORTED`, uma autenticação que não informa valor segue `APPROVED`.
+- Uma saída sem `next` encerra a rota, e nenhum provedor de pagamento é chamado.
+- Quando a etapa de 3DS é pulada (uma isenção de SCA, um pagamento recorrente), nenhuma autenticação é executada, então as saídas de transferência de responsabilidade não se aplicam: a rota segue `APPROVED`, como acontece hoje. `LIABILITY_NOT_REPORTED` só se aplica a uma autenticação que foi executada e não informou valor.
+- Uma etapa de 3DS recusada, com falha ou pendente continua seguindo `DECLINED`, os seus grupos, `INTERNAL_ERROR` ou `PENDING`, qualquer que seja o valor da transferência de responsabilidade.
+
+Exemplo: autorizar só quando a responsabilidade passou para o emissor e encerrar a rota nos demais casos.
+
+```json
+{
+  "account_id": "acc-uuid",
+  "payment_method": "CARD",
+  "name": "Card routing - liability shift only",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "NETCETERA_3DS", "connection_id": "a9b8c7d6-…",
+        "output": [
+          { "status": "APPROVED",               "next": 2 },
+          { "status": "LIABILITY_SHIFTED",      "next": 2 },
+          { "status": "LIABILITY_NOT_SHIFTED",  "next": null },
+          { "status": "LIABILITY_NOT_REPORTED", "next": null }
+        ] },
+      { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ]
+  }
+}
+```
+
+Se `LIABILITY_NOT_REPORTED` ficasse fora desta etapa, uma autenticação sem valor seguiria `APPROVED` e continuaria para `STRIPE`.
 
 **Configuração de fraude.** Uma etapa `FRAUD` carrega a mesma configuração que o dashboard edita, no objeto `fraud`:
 
@@ -206,7 +257,7 @@ Omitir uma configuração não é o mesmo que limpá-la. Em [Atualizar um roteam
 
 1. A rota entra em `index: 1`, a menos que `start_split` esteja definido; nesse caso, a Yuno sorteia uma etapa de entrada por pagamento de acordo com as porcentagens. Se a etapa de entrada for uma etapa `CANCEL`, o pagamento é rejeitado e a rota termina.
 2. A chamada ao provedor é executada.
-3. A Yuno percorre `output[]` de cima para baixo; vence a primeira entrada cujo `status` (mais o predicado de grupo em `DECLINE_GROUP`, `MAC_CODE_GROUP` e `SUCCEEDED_GROUP`) corresponde ao resultado. Uma entrada com `retry: true` executa antes o mesmo provedor mais uma vez; o resultado dessa segunda tentativa é o que decide.
+3. A Yuno percorre `output[]` de cima para baixo; vence a primeira entrada cujo `status` (mais o predicado de grupo em `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP` e `SUCCEEDED_GROUP`) corresponde ao resultado. Uma entrada com `retry: true` executa antes o mesmo provedor mais uma vez; o resultado dessa segunda tentativa é o que decide.
 4. Se a entrada correspondente tiver `next`, a rota salta para essa etapa. Se tiver `next_split`, a Yuno sorteia uma das suas etapas por pagamento de acordo com as porcentagens e salta para ela. Se nenhum dos dois estiver definido ou nenhuma entrada corresponder, a rota termina com o resultado real do provedor.
 5. Um salto para uma etapa de ação executa a ação (`CANCEL`, `CAPTURE`, `HOLD_FOR_REVIEW`) e encerra a rota.
 
@@ -220,25 +271,90 @@ Um grupo é um conjunto nomeado de resultados que você mantém na conta, para q
 |---|---|---|---|
 | `DECLINE_GROUP` | Grupo de recusa | Substatus de recusa, como `DECLINED_BY_BANK` ou `INSUFFICIENT_FUNDS`. Lista completa em [Status recusado](/pt-br/reference/payments/status-and-response-codes/transaction#declined-status). | `group_id` de um grupo existente, ou apenas `decline_types[]` para que a Yuno crie um. |
 | `MAC_CODE_GROUP` | Grupo de Merchant Advice Code | Valores de MAC normalizados, como `NO_RETRY_POLICY` ou `RETRY_AFTER_24_H`. Lista completa em [Merchant Advice Codes](/pt-br/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac). | `group_id` de um grupo existente. |
+| `ISO_CODE_GROUP` | Grupo de códigos ISO | Códigos de resposta ISO 8583 do emissor, como `51`, `05` ou `9G`. Só em pagamentos com cartão. Veja [Grupos de códigos ISO](#iso-code-groups). | `group_id` de um grupo existente, ou apenas `decline_types[]` para que a Yuno crie um. |
 | `SUCCEEDED_GROUP` | Grupo de sucesso | Substatus de sucesso. Hoje, o único membro é `PENDING_IN_REVIEW`. | `group_id` de um grupo existente. |
 
 </div>
 
 Regras:
 
-- `group_id` deve ser um grupo da conta do roteamento. `MAC_CODE_GROUP` aceita um grupo de Merchant Advice Code; `DECLINE_GROUP` aceita um grupo de recusa ou um grupo de Merchant Advice Code. Um id desconhecido, um id de outra conta ou um grupo de recusa enviado como `MAC_CODE_GROUP` é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`; `messages` indica o `group_id` e o tipo que ele realmente é.
+- `group_id` deve ser um grupo da conta do roteamento. `MAC_CODE_GROUP` aceita um grupo de Merchant Advice Code; `DECLINE_GROUP` aceita um grupo de recusa ou um grupo de Merchant Advice Code; `ISO_CODE_GROUP` aceita apenas um grupo de códigos ISO, e um grupo de códigos ISO só é aceito em `ISO_CODE_GROUP`. Um id desconhecido, um id de outra conta, um grupo de recusa enviado como `MAC_CODE_GROUP` ou um grupo enviado em um status que não aceita o seu tipo é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`; `messages` indica o `group_id` e o tipo que ele realmente é.
 - Um grupo de Merchant Advice Code se comporta de forma diferente em cada status, e o status é mantido como você o envia. Como `MAC_CODE_GROUP`, a entrada corresponde a uma recusa só quando o Merchant Advice Code dela está no grupo. Como `DECLINE_GROUP`, ela também corresponde a uma recusa cujo substatus é um dos valores do grupo, incluindo recusas que não trazem Merchant Advice Code. O dashboard salva grupos de Merchant Advice Code como `DECLINE_GROUP`, e um roteamento consultado os retorna dessa forma, então envie-os de volta sem alterações para manter a forma como eles roteiam. Mudar o status muda quais recusas a entrada abrange.
 - `DECLINE_GROUP` com `decline_types[]` e sem `group_id` continua funcionando como antes: a Yuno cria um grupo de recusa chamado `auto_…` com esses substatus a cada salvamento. Prefira `group_id` quando o grupo já existir, para que a conta não acumule grupos automáticos.
 - `DECLINE_GROUP` com `group_id` e `decline_types[]` ao mesmo tempo só é aceito quando a lista é igual aos membros do grupo como conjunto (a ordem não importa). É isso que permite enviar de volta um roteamento consultado sem alterações, já que as respostas retornam os dois. Uma lista diferente é rejeitada: edite o grupo no dashboard.
 - `MAC_CODE_GROUP` e `SUCCEEDED_GROUP` exigem `group_id`; `SUCCEEDED_GROUP` não aceita `decline_types[]`. Crie esses grupos no dashboard antes.
 - O mesmo `group_id` não pode aparecer duas vezes no `output[]` de uma etapa.
-- As respostas retornam `group_id` e `group_name` em toda entrada de grupo, e `decline_types[]` em entradas `DECLINE_GROUP` e `MAC_CODE_GROUP`, no mesmo vocabulário de substatus que os endpoints de listagem usam.
+- As respostas retornam `group_id` e `group_name` em toda entrada de grupo, e `decline_types[]` em entradas `DECLINE_GROUP`, `MAC_CODE_GROUP` e `ISO_CODE_GROUP`, no mesmo vocabulário que os endpoints de listagem usam.
+
+### Grupos de códigos ISO {#iso-code-groups}
+
+Um grupo de códigos ISO contém códigos de resposta do emissor do padrão ISO 8583 (campo 39), como `51` (saldo insuficiente) ou `05` (não honrar). Uma saída `ISO_CODE_GROUP` permite que uma rota reaja ao código que o emissor retornou, qualquer que seja o substatus da Yuno para o qual a conexão o mapeou, para que uma mesma recusa do emissor se comporte da mesma forma em todos os adquirentes.
+
+`ISO_CODE_GROUP` se aplica apenas a pagamentos com cartão. Ele só é avaliado quando uma etapa de pagamento fica `DECLINED` e a conexão retornou o código ISO do emissor. Uma recusa sem código ISO, ou com um código que não está no grupo, pula a entrada e continua descendo por `output[]`, então a entrada `DECLINED` da etapa se aplica como antes.
+
+- **Com o que ele corresponde.** Apenas o código de resposta ISO 8583 da recusa. O substatus e o Merchant Advice Code não são comparados, e os grupos de recusa (referenciados como `DECLINE_GROUP`) e os grupos de Merchant Advice Code (referenciados como `MAC_CODE_GROUP`) nunca correspondem pelo código ISO.
+- **Formato do código.** Um código é uma string livre de 1 a 30 caracteres após a remoção dos espaços nas extremidades, sem restrição de caracteres: `51`, `100`, `9G` e `R1` são todos válidos. Os espaços ao redor são removidos. Um código vazio, um código só com espaços ou um código com mais de 30 caracteres é rejeitado com `400`.
+- **Maiúsculas e minúsculas.** Os códigos são comparados sem diferenciar maiúsculas de minúsculas: um grupo com `9G` corresponde a uma recusa com `9g`.
+- **Como ele é selecionado na saída de recusa de uma etapa.** Adicione uma entrada `ISO_CODE_GROUP` ao `output[]` da etapa de pagamento, antes da entrada `DECLINED` catch-all da etapa. Referencie um grupo salvo com `group_id`, ou envie os códigos em `decline_types[]` sem `group_id` para que a Yuno crie com eles um grupo de códigos ISO `auto_…`, da mesma forma que em `DECLINE_GROUP`.
+- **Nova tentativa.** `retry: true` é permitido em uma entrada `ISO_CODE_GROUP`, como em `DECLINE_GROUP`: o mesmo provedor é executado mais uma vez antes de aplicar o `next` da entrada. `MAC_CODE_GROUP` mantém a sua regra atual. Veja [Nova tentativa](#retry).
+- **Precedência.** Quando uma etapa tem várias entradas de grupo, os grupos de recusa (referenciados como `DECLINE_GROUP`), os grupos de Merchant Advice Code (referenciados como `MAC_CODE_GROUP`) e os grupos de códigos ISO (referenciados como `ISO_CODE_GROUP`) são comparados na ordem de `output[]`, e vence o primeiro que corresponder, qualquer que seja o tipo. Coloque a entrada `ISO_CODE_GROUP` acima de uma entrada `DECLINE_GROUP` ou `MAC_CODE_GROUP` para que o código ISO decida primeiro, ou abaixo dela para que o substatus ou o Merchant Advice Code decida primeiro.
+- **Grupos salvos.** Os grupos de códigos ISO salvos são criados no dashboard, não pela API pública; os únicos grupos de códigos ISO que uma requisição de roteamento cria são os grupos `auto_…` para `decline_types[]` enviados sem `group_id`. Liste-os com [Listar grupos de recusa](/pt-br/reference/organizations/routing/list-decline-groups), onde eles têm `type: "ISO_CODE_GROUP"`.
+- O `sub_status` da etapa continua informando o substatus de recusa da conexão após uma correspondência por código ISO; o código ISO não é armazenado como substatus.
+
+Uma saída que traz os seus códigos em `decline_types[]`, em [Criar um roteamento](/pt-br/reference/organizations/routing/create-routing) ou [Atualizar um roteamento](/pt-br/reference/organizations/routing/update-routing):
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "decline_types": ["51", "9G"], "retry": true, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+A mesma saída referenciando um grupo de códigos ISO salvo por `group_id`:
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "group_id": 5120, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+Um roteamento consultado retorna a entrada com o nome e os códigos do grupo, e pode ser enviado de volta sem alterações:
+
+```json
+{ "status": "ISO_CODE_GROUP", "group_id": 5120, "group_name": "Insufficient funds (ISO)",
+  "decline_types": ["51", "9G"], "retry": false, "next": 2 }
+```
 
 ### Nova tentativa {#retry}
 
-`retry: true` em uma entrada `DECLINED`, `INTERNAL_ERROR` ou `DECLINE_GROUP` diz à Yuno para tentar o **mesmo provedor mais uma vez** quando esse resultado ocorre, antes de seguir o `next` / `next_split` da entrada. A segunda tentativa usa as outras saídas da etapa normalmente: se for aprovada, vale o caminho `APPROVED`; se falhar de novo, vale o destino original da entrada. Há no máximo uma nova tentativa por entrada por pagamento.
+`retry: true` em uma entrada `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` ou `ISO_CODE_GROUP` diz à Yuno para tentar o **mesmo provedor mais uma vez** quando esse resultado ocorre, antes de seguir o `next` / `next_split` da entrada. A segunda tentativa usa as outras saídas da etapa normalmente: se for aprovada, vale o caminho `APPROVED`; se falhar de novo, vale o destino original da entrada. Há no máximo uma nova tentativa por entrada por pagamento.
 
-- `retry: true` em `APPROVED`, `MAC_CODE_GROUP` ou `SUCCEEDED_GROUP` é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`; `retry: false` é aceito em qualquer lugar, o que permite enviar de volta um roteamento consultado sem alterações.
+- `retry: true` em `APPROVED`, `MAC_CODE_GROUP` ou `SUCCEEDED_GROUP` é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`; `MAC_CODE_GROUP` mantém essa regra, enquanto `ISO_CODE_GROUP` aceita `retry: true` como `DECLINE_GROUP`; `retry: false` é aceito em qualquer lugar, o que permite enviar de volta um roteamento consultado sem alterações.
 - `retry: true` em uma entrada `DECLINE_GROUP` que referencia um grupo de Merchant Advice Code só é aceito quando o roteamento armazenado já faz nova tentativa nesse grupo na mesma etapa; assim, um roteamento consultado faz o ciclo completo, mas uma atualização não pode começar a fazer novas tentativas com base em Merchant Advice Codes. Caso contrário, é rejeitado com `400 INVALID_ROUTE_CONFIGURATION`. Isso também se aplica quando a nova tentativa seria mantida a partir da entrada armazenada porque a requisição omite `retry`: envie `retry: false`.
 - As respostas sempre retornam `retry` em toda entrada (`false` quando não definido), para que você veja quais ramificações fazem nova tentativa.
 - Em [Atualizar um roteamento](/pt-br/reference/organizations/routing/update-routing), uma entrada enviada **sem** `retry` mantém o valor já armazenado para aquela posição; envie `retry: false` explicitamente para desativar uma nova tentativa.
@@ -299,6 +415,7 @@ Uma etapa de smart routing permite que a Yuno escolha o provedor por pagamento e
 | `type` | enum | sim | `COSTS` (conexão mais barata primeiro) ou `LATENCY` (mais rápida primeiro). `COSTS` exige que toda conexão listada esteja ativa e com os custos configurados, incluindo o custo "All other payments". |
 | `providers[]` | object[] | sim | De dois a quatro provedores de pagamento, cada um `{ provider_id, connection_id, network_token_on }`, com conexões distintas. Provedores de fraude, 3DS e autenticação não são permitidos aqui. `network_token_on` exige que a organização tenha feito o onboarding de network tokens e que o provedor os suporte. |
 | `no_retry_decline_types[]` | string[] | não | Substatus de recusa após os quais a Yuno não tenta o próximo provedor do conjunto. Um grupo de recusa escolhido no dashboard é retornado expandido nos seus substatus, e uma atualização armazena a lista como foi enviada. |
+| `no_retry_decline_group_ids[]` | int[] | não | Ids de grupos de recusa da conta, obtidos em [Listar grupos de recusa](/pt-br/reference/organizations/routing/list-decline-groups), cujas recusas a Yuno não tenta no próximo provedor do conjunto. Grupos de códigos ISO são aceitos: uma recusa cujo código de resposta ISO 8583 está em um desses grupos não é tentada novamente no próximo provedor do Smart Routing. Em uma atualização, omitir o campo mantém os grupos armazenados e `[]` os remove. |
 | `no_retry_failure_causes[]` | string[] | não | Causas de falha (por exemplo, `PROVIDER_TIMEOUT`) após as quais a Yuno não tenta o próximo provedor do conjunto. |
 
 </div>
