@@ -158,7 +158,44 @@ Configura el checkout Lite con las siguientes opciones:
 | `onPaymentMethodSelected` | Callback que se invoca cuando se selecciona un método de pago, junto con el tipo y el nombre del método. |
 | `paymentResult` | Callback que se llama después de completar el pago. Recibe el [estado del pago](/es/reference/payments/status-and-response-codes/payment) (por ejemplo, `SUCCEEDED`, `DECLINED`, `PENDING`, `ERROR`) y un `subStatus` opcional que lo califica. Consulta [Pasos cancelados por el comprador](/es/docs/sdks/resources/references/web#shopper-cancelled-steps). |
 | `error` | Callback que se invoca cuando hay un error en el proceso de pago. Recibe el tipo de error y datos adicionales opcionales. |
-| `onChange` | Informa si el formulario de pago está completo. Recibe `{ form: { isValid } }`. Úsalo con `showPayButton: false` para controlar tu propio botón de pago. Disponible desde la v1.10.11. |
+| `onChange` | Informa el estado del formulario de pago. Recibe `{ form: { isValid, paymentMethodType, values, amount, taxQuoteStatus } }`. Úsalo con `showPayButton: false` para controlar tu propio botón de pago. `isValid` está disponible desde la v1.10.11. En una sesión de checkout con `tax_collection` (v1.11.56 y posteriores): `values.billingAddress` contiene los campos de facturación, `values.taxInformation` los datos de la empresa, `amount` el precio con impuestos de la última respuesta de `onBillingAddressChanged`, y `taxQuoteStatus` es `pending`, `ready` o `error`. Mantén tu botón de pago deshabilitado a menos que sea `ready`. |
+| `onBillingAddressChanged` | Obligatorio cuando la sesión de checkout tiene `tax_collection` (v1.11.56 y posteriores). El SDK lo llama cada vez que cambian el país de facturación, el código postal o los datos de la empresa del método de pago seleccionado, y espera hasta 10 segundos el precio con impuestos. Consulta [Checkouts con impuestos](#checkouts-with-taxes). |
+
+### Checkouts con impuestos {#checkouts-with-taxes}
+
+Cuando la sesión de checkout tiene `tax_collection` ([Precio local e impuestos](/es/docs/payment-features/subscriptions/local-price-and-taxes)), el formulario pide el país de facturación, el código postal en Estados Unidos y Canadá, y un bloque opcional de empresa (nombre de la empresa, tipo de identificación fiscal e identificación fiscal). Cada vez que uno de ellos cambia, el SDK llama a `onBillingAddressChanged`. Cotiza el impuesto desde tu backend con [Create tax quote](/es/reference/taxes/create-tax-quote) y responde con el total. Sin `onBillingAddressChanged`, el SDK no se monta y llama a `error` con el código `TAX_COLLECTION_CALLBACK_REQUIRED`.
+
+```javascript
+yuno.startCheckout({
+  checkoutSession: '<checkout_session>',
+  // ...
+  onBillingAddressChanged: async ({ paymentMethodType, billingAddress, taxInformation }) => {
+    // billingAddress: { country: 'US', zip_code: '10001' }
+    // taxInformation: { business: true, name: 'ACME Inc', type: 'us_ein', id: '12-3456789' } or undefined
+    const quote = await fetch('/my-backend/tax-quote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ billingAddress, taxInformation }),
+    }).then((response) => response.json())
+
+    if (quote.code) {
+      // Your backend maps the tax quote error to the field the buyer has to fix
+      const fields = { TAX_LOCATION_INVALID: 'zip_code', TAX_ID_INVALID: 'tax_id' }
+      const error = new Error(quote.messages?.[0] ?? 'Tax quote failed')
+      error.code = quote.code
+      error.field = fields[quote.code] // country, zip_code, business_name, tax_id_type or tax_id
+      error.messageId = 'invalid' // invalid, unsupported or country_mismatch
+      throw error
+    }
+    return { amount: { currency: quote.currency, value: quote.total } }
+  },
+})
+```
+
+- Devuelve una promesa que se resuelva con `{ amount: { currency, value } }` con un valor de cero o más. El SDK lo muestra como el total y mantiene el botón de pago deshabilitado hasta que llega: mientras tanto, el botón dice "Adding tax…".
+- Si la promesa se rechaza o tarda más de 10 segundos, el botón dice "Try again to continue" con una opción para reintentar, y se llama a `error` con el código `TAX_QUOTE_FAILED`. Un rechazo con `field` y `messageId` marca ese campo con su mensaje.
+- Guarda el `tax_quote_id` de la última cotización: el pago que creas en `createPayment` lo lleva en su línea de impuesto (`source: YUNO_TAX_QUOTE`) y cobra el total cotizado.
+- Con `tax_collection`, Apple Pay es el único botón express. Google Pay, PayPal, Revolut Pay y Samsung Pay se muestran como filas de la lista con su propio bloque de facturación, y su botón permanece deshabilitado hasta que la facturación sea válida y se haya respondido el precio.
 
 <Note>
 **Promociones**
