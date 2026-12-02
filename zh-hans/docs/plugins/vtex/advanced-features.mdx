@@ -1,0 +1,249 @@
+---
+title: "高级功能"
+description: "适用于您的 Yuno VTEX 集成的多关联、多账户、拆分订单、反欺诈会话、订单修改、网络令牌和企业采购。"
+---
+
+## 多关联 {#multi-affiliation}
+
+当您需要通过不同的 Yuno 账户处理不同的支付方式时，一个 VTEX 账户可以连接到**多个 Yuno 集成**。例如，您可以将一个 Yuno 账户分配给信用卡，将另一个账户分配给钱包。
+
+要进行此设置，请为每个集成重复一次步骤 1，并为每个集成设置不同的 **Affiliation Name**。然后，在激活支付方式时，使用 **Process with affiliation** 字段选择由哪个账户处理该支付方式。
+
+## 多账户 {#multi-account}
+
+如果您的业务运行**多个 VTEX 账户**（加盟模式、带有关联方的 marketplace，或共享同一 checkout 的独立店面），Yuno 插件需要知道哪个账户拥有订单。服务提供商配置中的 **Main Account** 字段会告诉插件去哪里查找。适用于下方每一行的规则是：*Main Account Name 是其 OMS 拥有该订单的账户。* 它不一定是运行 Payment App 的账户，也不一定是创建支付的账户。
+
+### 何时需要这些字段 {#when-you-need-the-fields}
+
+| 您的设置 | Main Account 字段 |
+| :--- | :--- |
+| **单账户**：一个店铺，一个管理后台 | 不需要。将三个字段全部留空。 |
+| **加盟汇聚**：多个店铺账户（加盟商）隶属于一个拥有商品目录和订单的上级账户 | 在**每个加盟关联**上都需要。将 Main Account Name 设置为上级账户。 |
+| **Marketplace 关联方**：一个店面，其订单通过另一个账户的 checkout 支付，由卖家处理支付 | 在**卖家账户**的关联上需要（即授权并处理支付的账户）。Main Account Name 是拥有订单的 marketplace 账户。这必须是**专用于 marketplace 交易策略的关联**，而不是卖家的常规店面关联：单个订单查询、按 payment id 查询和订单取消始终以主账户为目标。在常规关联上共用这些字段会破坏卖家自身店面的流量。 |
+| **一对一卫星账户**：两个账户，其中一个负责授权，另一个完成支付（例如，带有独立支付账户的 B2B 店面） | 在负责授权的账户的关联上需要。Main Account Name 是其 OMS 拥有该订单的账户。 |
+
+### 每个字段的作用 {#what-each-field-does}
+
+**Main Account Name：** 在 OMS 中拥有订单数据的 VTEX 账户。插件从该账户读取订单和订单组，并将 Yuno 凭证发送给该账户，以便从正确的 OMS 发出履约事件。交易策略解析使用当前账户的凭证。
+
+**Main Account App key** 和 **Main Account App token：** 该主账户的应用凭证。插件使用它们代表主账户调用 VTEX API。
+
+<Warning>
+  **三个字段必须同时设置。** 如果您设置了 Main Account Name，但将 App key 或 App token 留空，插件会将该关联视为未配置任何 Main Account 字段：它会从当前账户读取商品目录和订单数据，与单账户设置相同。值 `NA`（部分关联上的旧有约定）也会被视为空值。这三个字段要么全部生效，要么全部缺失；不存在中间状态。
+</Warning>
+
+### 如何获取主账户凭证 {#how-to-obtain-the-main-account-credentials}
+
+在主账户的 **VTEX License Manager** 中创建应用密钥。该密钥用于在主账户上进行以下 API 调用：
+
+*   **OMS**：读取订单和订单组（包括按 payment id 查询）；取消被拒绝的订单（`POST /api/oms/pvt/orders/{id}/cancel`）。
+*   **Catalog**：读取卖家记录（`GET /api/catalog_system/pvt/seller/{sellerId}`）。
+*   **Subscriptions**：读取订阅周期（`GET /api/rns/pub/cycles`），适用于使用 VTEX Subscriptions 的店铺。
+
+密钥必须在主账户中创建，而不是在加盟账户或卫星账户中创建。在错误账户中创建的密钥无法读取插件所需的数据。有关创建密钥和分配权限的详细信息，请参阅 [VTEX License Manager](https://help.vtex.com/en/tutorial/license-manager-resources--3q6ztrC8YynQf6rdc6euk3)。
+
+### 多账户配置错误的症状 {#symptoms-of-a-misconfigured-multi-account}
+
+当 Main Account 字段**缺失或指向错误的账户**时，故障可能是静默的：VTEX Dashboard 或 checkout 中不会出现任何错误。不过，错误的凭证或错误的账户名称会在插件日志中产生可见的 API 错误（OMS 调用返回 401、403 或 404 响应）。
+
+| 症状 | 发生了什么 |
+| :--- | :--- |
+| 订单始终未被标记为已履约 | Yuno 凭证存储在了与发出订单状态事件的账户不同的账户中，因此事件处理程序找不到任何内容并停止运行。 |
+| 履约正常，但支付后授权重试或订单取消失败 | 主账户凭证无效或账户名称不匹配。请在插件日志中检查 OMS 调用的 VTEX API 错误。 |
+| 发送给 Yuno 的交易策略或销售渠道名称错误 | 交易策略使用当前账户的凭证解析，但订单数据从主账户读取。两者不匹配会导致 Yuno 端的路由和报告数据错误。 |
+| 未检测到拆分订单 | 插件在错误的 OMS 中查询相关子订单。反欺诈会话不会被共享；每个子订单都有自己的会话。 |
+| 支付被拒绝，或创建时缺少店铺数据（销售渠道或卖家网站为空） | 在授权时，插件查询的账户中不存在该订单。请在 Yuno Dashboard 中检查该支付的附加数据。 |
+
+### 如何验证设置 {#how-to-verify-the-setup}
+
+**对于商户：**
+
+在店铺下一笔测试订单，然后检查 Yuno Dashboard：
+
+*   支付的附加数据中带有预期的**销售渠道**。
+*   订单在 VTEX 中发货后，会出现一条**履约更新**（这确认凭证已存入其 OMS 发出状态事件的账户）。
+
+<Accordion title="验证设置（面向 Yuno TAM）">
+  获取测试订单的 VTEX order id（即插件审计日志中的 `application_session` 属性），然后在 Datadog 中查找（`service:sdk-event-log-audit-ms`）：
+
+  1.  确认授权步骤中的 `organization_name` 与**来源账户**（加盟账户或卫星账户）一致，并且 `saveYunoKeys` 跳转以主账户为目标。
+  2.  如果 `saveYunoKeys` 以来源账户本身为目标，或以不同于预期主账户的账户为目标，则 Main Account 字段配置有误：请检查三个字段是否都已填写，以及 Main Account Name 是否与您预期的账户一致。
+  3.  确认对于已发货的订单没有出现 `sendFulfillment` 日志：没有该日志意味着凭证存入了错误的账户，履约事件处理程序找不到任何内容。
+</Accordion>
+
+<Note>
+  依赖于各账户状态的功能（用于网络令牌的卡 vault、订单修改和企业买家数据）必须在**每个**加盟关联上单独启用。仅在上级账户上启用是不够的，因为插件从授权每笔订单的关联中读取这些设置。有关各功能的设置说明，请参阅[网络令牌](#network-tokens-repeat-card-purchases)、[订单修改](#order-modifications-changed-order-totals)和[企业采购](#corporate-purchases-brazil)。
+</Note>
+
+## 拆分订单（多个卖家） {#split-orders-multiple-sellers}
+
+当购物者的购物车包含来自**不同卖家或加盟店**的商品时，VTEX 会将该次购买拆分为多个子订单，并分别独立授权。Yuno 集成会检测到这一情况并处理**每个**子订单，从而为整个订单完成支付，而不只是第一部分。所有子订单共享同一个反欺诈会话。
+
+此功能自动运行，无需额外设置。如果您想控制哪些反欺诈服务提供商接收共享会话，请使用服务提供商配置中的 **Antifraud Providers for Split Orders** 字段（请参阅步骤 1 中的字段参考）。有效值为 `RISKIFIED`、`CYBERSOURCE`、`SIGNIFYD` 和 `CIELO_CYBERSOURCE_FRAUD`。在插件 **4.2.362 或更高版本**中，当该字段留空时，全部 4 个服务提供商都会接收共享会话；在更早的版本中，默认值为 `RISKIFIED` + `CYBERSOURCE`。如果您填写了该字段，则只有您列出的服务提供商会接收会话，因此请确保列表包含您店铺使用的每个反欺诈服务提供商。未列入列表的服务提供商在第二个及之后的子订单中不会收到会话，因此其对这些支付的筛查可能失败，导致支付一直处于待处理状态。例如，如果您使用 Cielo CyberSource，请包含 `CIELO_CYBERSOURCE_FRAUD`。
+
+## 反欺诈会话（设备 fingerprint） {#antifraud-session-device-fingerprints}
+
+反欺诈服务提供商（Riskified、Signifyd、CyberSource、Cielo CyberSource）通过将在购物者浏览器中收集的设备数据与 Yuno 在支付中发送的 session id 进行匹配，来为支付评分。为使匹配生效，浏览器和服务器必须使用**相同的** session id。
+
+Yuno Payment App 会为您处理这一点：在 checkout 页面上，它读取 VTEX 购物车 id（`window.vtexjs.checkout.orderFormId`），并将其作为 `RISKIFIED`、`SIGNIFYD`、`CYBERSOURCE` 和 `CIELO_CYBERSOURCE_FRAUD` 的反欺诈 session id 上报。Yuno Payment Connector 在服务器端发送相同的 `orderFormId`，因此会话在浏览器、拆分订单的每个子订单以及支付本身之间保持一致。无需任何配置；如果购物车 id 不可用，每个服务提供商会回退到其自行生成的 session id，支付不会被拦截。
+
+<Accordion title="Cielo CyberSource：商户 ID 前缀">
+  Cielo CyberSource 要求反欺诈 session id 以您的 Cielo 商户 ID（MID）前缀开头。在 Yuno Dashboard 支持配置此前缀之前，请在 checkout 加载**之前**，在您的 VTEX checkout 自定义 JavaScript 中进行设置：
+
+  ```javascript
+  window.yunoFingerprintPrefix = 'YOUR_MID_PREFIX_'
+  ```
+
+  Payment App 只会将其添加到 `CIELO_CYBERSOURCE_FRAUD` 的 session id 前面（`YOUR_MID_PREFIX_<orderFormId>`）；其他服务提供商不受影响。如果未定义该变量，则不会添加前缀。
+
+  <Note>
+    此全局变量是一种临时机制。一旦可以在 Yuno Dashboard 中配置 fingerprint 前缀，就不再需要它。
+  </Note>
+</Accordion>
+
+如果您直接集成 SDK 而不是使用 Payment App，请通过 `deviceFingerprints` 挂载选项自行传入 session id。请参阅[直接 SDK 集成](/docs/plugins/vtex/direct-sdk-integration)。
+
+## 订单修改（订单总额变更） {#order-modifications-changed-order-totals}
+
+当最终总额与已授权金额不同时，VTEX 允许您**在 checkout 之后修改订单**。例如，如果您**按重量**销售商品，只有在订单拣货和打包后才能知道准确的总额，这种情况就适用。
+
+*   如果最终总额**相同或更低**，VTEX 只捕获最终金额。无需额外设置。
+*   如果最终总额**更高**，VTEX 会将差额作为一笔**单独的自动扣款**收取。由于购物者已不在场，也不会重新输入卡信息，Yuno 会从其在原始订单中已使用的卡上扣取差额。
+
+要在订单总额**增加**时启用自动扣款，请在您预计会修改的订单下单**之前**，在服务提供商设置中配置以下内容：
+
+| 字段 | 值 |
+| :--- | :--- |
+| **Vault Card for Order Modification** | **Yes**：在原始订单上存储该卡，以便可以再次对差额扣款。 |
+| **Create Customer** | **Yes**：必填，使该卡存储在某个 Yuno 客户名下。两个字段必须同时启用。 |
+| **Automatic Settlement** | **Disabled**（推荐）。原始支付在 checkout 时授权，在开具发票时捕获。如果最终总额**低于**已授权金额，则只捕获该较低金额（部分捕获）。如果更高，差额将作为一笔单独的额外扣款收取。 |
+
+<Note>
+  订单总额**增加**仅支持**信用卡**（VTEX 的限制）。卡在原始支付时存储，因此必须在下单**之前**启用 **Vault Card for Order Modification** 和 **Create Customer**。之后再开启不会应用于已存在的订单。
+</Note>
+
+<Note>
+  **加盟/多账户：** 在您使用的**每个**关联（每个加盟店或子账户）上启用 **Vault Card for Order Modification** 和 **Create Customer**，并按照[多账户](#multi-account)中的说明设置 **Main Account** 字段。
+</Note>
+
+## 网络令牌（重复使用卡购买） {#network-tokens-repeat-card-purchases}
+
+[网络令牌](/docs/security-and-compliance/network-tokens)用卡组织（Visa、Mastercard、American Express）签发的令牌替代卡号。使用网络令牌而非卡号进行支付，可以提高回头购物者的批准率，并且在卡重新发行后仍可继续使用，因为卡组织会自动更新令牌。
+
+Yuno 只能将网络令牌附加到其已安全存储的卡上。当 **Enable Network Tokens** 开启时，插件会在客户首次使用某张卡支付时存储该卡，并在同一客户后续每次使用同一张卡购买时重复使用该存储引用。无需更改店面或 Payment App；一切都在集成的 Yuno 端完成。
+
+### 需要开启的内容 {#what-has-to-be-switched-on}
+
+| 要求 | 位置 |
+| :--- | :--- |
+| **Enable Network Tokens** | VTEX 中的服务提供商配置（步骤 1），设置为 **Yes**。单独设置不会生效。 |
+| **Create Customer** | 同一位置，设置为 **Yes**。存储的卡绑定到某个 Yuno 客户，因此两个字段都必须同时设置。 |
+| **Plugin 4.2.347+** | 运行插件的每个 VTEX 账户，包括负责授权而非支付的账户（请参阅[多账户和加盟](#multiple-accounts-and-franchises)）。 |
+| **路由激活** | 由 Yuno 在您店铺使用的路由上完成。您无法自行设置：请联系您的 Yuno KAM 或[支持团队](/docs/security-and-compliance/network-tokens#1-let-yuno-provision-and-collect-network-tokens)。激活按路由进行，且路由属于某个 Yuno Account ID，因此您用于处理支付的每个账户都需要单独激活。 |
+
+<Warning>
+  **两端都需要设置。** 在 Yuno 于您的路由上激活网络令牌之前，插件会存储卡，但每笔支付仍使用卡号处理，不会签发网络令牌。反之亦然：如果您的路由上已激活网络令牌，但 VTEX 中未设置 **Enable Network Tokens** 和 **Create Customer**，则不会存储任何卡，每笔支付仍是常规的卡号交易。在期待批准率发生任何变化之前，请先与您的 KAM 或支持团队确认激活情况。
+</Warning>
+
+### 启用 {#enable-it}
+
+在您的服务提供商配置（步骤 1）中，设置以下两个字段并保存：
+
+| 字段 | 值 |
+| :--- | :--- |
+| **Create Customer** | **Yes**：必填，因为存储的卡绑定到某个 Yuno 客户。两个字段必须同时启用；**Enable Network Tokens** 单独设置不会生效。 |
+| **Enable Network Tokens** | **Yes**。在 Yuno 于您的路由上激活网络令牌之前不会生效（见上文）。 |
+
+<Frame>
+  <img src="/images/plugins/vtex/network-tokens-fields.png" alt="在 Yuno 服务提供商配置中将 Create Customer 和 Enable Network Tokens 设置为 Yes" />
+</Frame>
+
+### 预期效果 {#what-to-expect}
+
+*   **首次使用某张卡购买**：与现在一样使用卡号处理。该卡会在此次购买结束时被存储。
+*   **同一客户之后使用同一张卡购买**：使用网络令牌处理。
+*   **逐步增长**：由于每张卡的首次购买仍使用卡号，第一天您几乎看不到网络令牌。随着客户使用已在您店铺用过的卡再次购买，收益会逐步积累。
+*   **重新发行的卡**（例如续卡后的新有效期）仍会被识别，因此会继续使用网络令牌。
+*   **回退**：如果存储的引用因任何原因不可用，支付会完全像现在一样使用卡号继续进行。启用此功能绝不会导致支付失败。
+*   **VTEX 订阅**不受影响。定期扣款有其自己的存储凭证流程，会按照[常见问题](/docs/plugins/vtex/faqs)中的说明继续运行。
+*   适用于通过插件处理的所有卡支付，包括欺诈防御支付和[拆分订单](#split-orders-multiple-sellers)。
+
+<Note>
+  **订单修改不受影响。** 为网络令牌存储卡本身并不允许插件再次对其扣款。[订单总额增加时的额外扣款](#order-modifications-changed-order-totals)仍仅由 **Vault Card for Order Modification** 控制：当该字段设置为 **No** 时，即使卡已存储，订单总额增加也会被拒绝。
+</Note>
+
+```mermaid
+flowchart LR
+  subgraph single["Single store"]
+    direction LR
+    A1["First purchase<br/>card number"] --> A2["Card stored<br/>store A"] --> A3["Buys again<br/>same store"] --> A4["Network token<br/>better approval"]
+  end
+  subgraph franchise["Franchise, many store accounts"]
+    direction LR
+    B1["First purchase<br/>at store A"] --> B2["Card stored<br/>store A only"] --> B3["Buys again<br/>at store B"] --> B4["Card number<br/>no token"]
+  end
+  style A4 fill:#e6f2ec,stroke:#2e7d5b,color:#1f5c42
+  style B4 fill:#f9ebe3,stroke:#b5541f,color:#8a3d12
+```
+
+店铺 B 没有该卡的记录，因此会将其视为首次购买。支付仍会成功；它会回退到使用卡号。
+
+### 多账户和加盟 {#multiple-accounts-and-franchises}
+
+卡存储在**授权**该支付的 VTEX 账户中，其范围限定于该账户的 Yuno **Account ID**。在以下设置中请注意这一点：
+
+*   **授权和支付位于不同的 VTEX 账户**（例如，在第二个账户中完成支付的 B2B 店面）：在**授权**订单的账户的关联上启用这两个字段，而不仅仅是在完成支付的账户上启用。两个账户都必须运行插件版本 **4.2.347 或更高版本**。
+*   **加盟/多个店铺账户**（多个店铺账户共享一个主账户）：在**每个**加盟关联上启用这两个字段。一个店铺账户存储的卡不会与另一个店铺账户共享，在一个 Yuno Account ID 下存储的卡对另一个 Account ID 不可见，因此每个店铺都会建立自己的卡历史。**因此，收益按店铺累积**：如果连锁店的客户在多个店铺购物，其令牌化支付会明显少于单店商户，因为每个店铺只能识别首次在该店铺使用的卡。路由激活同样按 Yuno Account ID 进行，因此 Yuno 必须在**每个**加盟账户的路由上激活网络令牌，而不仅仅是主账户。
+
+<Accordion title="验证设置（面向 Yuno TAM）">
+  在店铺中使用同一张卡和同一客户下两笔订单，然后在 Datadog 中查找每笔订单的插件日志，并按 `step_function` 属性进行筛选：
+
+  | 订单 | 预期的 step function |
+  | :--- | :--- |
+  | 首次购买 | `cardVaultLookup` 报告没有已存储的卡，随后在支付创建后出现 `cardVaultWrite`（卡已存储）。 |
+  | 重复购买 | `cardVaultLookup` 报告匹配，随后出现 `cardVaultTokenPassed`（存储的引用已随支付发送）。 |
+
+  如果重复购买显示 `cardVaultLookup` 但没有匹配，通常意味着两笔订单未共享同一个 Yuno 客户（请检查 **Create Customer**）、是从不同的店铺账户下单的，或使用了不同的卡。如果存储的引用已传递，但 Yuno 端的支付仍显示卡号，说明该路由上尚未启用网络令牌。
+</Accordion>
+
+## 企业采购（巴西） {#corporate-purchases-brazil}
+
+在巴西，代表公司进行的购买必须以公司的 **CNPJ** 支付和开具发票，而不是下单人个人的 CPF。当购物者以公司身份（*pessoa jurídica*）结账时，VTEX 会将两种身份都发送给插件：购物者的姓名和 CPF，以及公司的法定名称（*razão social*）、商号（*nome fantasia*）和 CNPJ。
+
+默认情况下，插件使用购物者的个人身份。将 **Use Corporate Buyer Data** 设置为 **Yes** 后，企业订单将改为以公司名义支付：boleto 开具给 CNPJ，其他所有支付方式（卡、PIX、钱包）在 Yuno 中都以该公司作为付款人。
+
+### 启用 {#enable-it-1}
+
+在您的服务提供商配置（步骤 1）中，将 **Use Corporate Buyer Data** 设置为 **Yes** 并保存。无需更改店面或 Payment App。
+
+| 字段 | 值 |
+| :--- | :--- |
+| **Use Corporate Buyer Data** | **Yes**。需要插件 **4.2.350 或更高版本**；只有在店铺运行该版本后，该字段才会出现在服务提供商配置中。 |
+
+### 预期效果 {#what-to-expect-1}
+
+| 订单 | 发送给 Yuno 的付款人 |
+| :--- | :--- |
+| 购物者以公司身份结账，账单地址在巴西 | 公司法定名称、商号和 CNPJ（证件类型 `CNPJ`）。 |
+| 购物者以个人身份结账 | 购物者的姓名和 CPF，与现在完全相同。 |
+| 企业结账，但账单地址在巴西境外 | 购物者的个人身份。企业映射仅限于巴西，因为在巴西可以确定证件类型为 CNPJ。 |
+
+*   **同一购物者，不同角色。** 购物者可以以公司身份下一笔订单，下一笔再以个人身份下单；每笔订单都带有结账时使用的身份，与之前的订单发送了什么无关。
+*   **故障保护。** 如果公司数据不完整（例如没有 CNPJ），订单会回退到购物者的个人身份，支付继续进行。
+*   **在订单之前创建的钱包支付。** 在页面加载期间、订单存在之前创建的 Apple Pay、Google Pay 和 Click to Pay 支付，会保留店面收集的身份。
+
+<Note>
+  **加盟/多账户：** 在其订单应使用公司身份的**每个**关联上启用该字段；在一个账户负责授权、另一个账户完成支付的设置中，在**授权**账户的关联上启用。
+</Note>
+
+<Accordion title="验证设置（面向 Yuno TAM）">
+  在店铺中下一笔企业订单，然后在 Yuno Dashboard 中打开创建的支付，或在 Datadog 中查找插件日志（`step_name:"After get payment"`），并检查支付请求：
+
+  | 字段 | 预期值 |
+  | :--- | :--- |
+  | `customer_payer.first_name` / `last_name` | 公司法定名称/商号（当商号与法定名称相同时省略商号）。 |
+  | `customer_payer.document` | `{ "document_number": "<CNPJ>", "document_type": "CNPJ" }` |
+  | `metadata.customer_document` | 该 CNPJ。 |
+
+  如果请求仍带有 CPF，请确认 **Use Corporate Buyer Data** 出现在该关联已保存的设置中（插件升级到 4.2.350 后必须重新保存该关联），并确认订单的账单地址位于巴西。
+</Accordion>
