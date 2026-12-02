@@ -37,7 +37,7 @@ import { ExplainerVideo } from "/snippets/ExplainerVideo.jsx";
 
 <CardGroup cols={2}>
   <Card title="Delivery and retries" href="#delivery-and-retries"><span className="yd-kind">Reference</span> The retry schedule Yuno follows when your endpoint does not return HTTP 200.</Card>
-  <Card title="De-duplication" href="#de-duplication"><span className="yd-kind">Guide</span> The idempotency key per event type and the code that skips duplicate deliveries.</Card>
+  <Card title="De-duplication" href="#de-duplication"><span className="yd-kind">Guide</span> The `webhook-id` that identifies each notification and the code that skips duplicate deliveries.</Card>
   <Card title="Split update notifications" href="#split-update-notifications"><span className="yd-kind">Reference</span> When a payment.split_update event fires and which fields to reconcile on.</Card>
 </CardGroup>
 
@@ -75,20 +75,24 @@ Because Yuno retries delivery when it doesn't receive a confirmation, your endpo
 
 ### The identifier
 
-For ordinary v2 payment events, the key is `data.payment.idempotency_key`; for subscription events, it is `data.idempotency_key`. It stays stable across every retry of the same event, so you can use it to tell a duplicate delivery apart from a genuinely new event.
+Every delivery carries the HTTP header `webhook-id`, a UUID that identifies the notification. Version 2 payloads also carry the same value in `webhook_id` at the root of the body. Legacy v1 payloads carry the header only.
 
-For `payment.split_update`, use `data.split_update.idempotency_key` instead: it identifies the split update operation. The payment's existing `data.payment.idempotency_key` can be shared by several different split updates. Scope your de-duplication record by account, event type, and operation key. In legacy v1 payloads, use the top-level `split_update.idempotency_key`.
+Yuno generates the `webhook-id` once per notification. It is identical on every retry of that notification, and every new notification has a different value, including a new notification about the same payment. Store each `webhook-id` you have processed and skip any delivery whose `webhook-id` is already in your store.
 
-### Coverage
+<Note>
+Notifications created before `webhook-id` was introduced are delivered without the header and without `webhook_id`, including on their retries. For those deliveries, fall back to the event-specific keys below.
+</Note>
 
-The key location depends on the event:
+### Event-specific keys
 
-- Ordinary payment events, including refund and chargeback: `data.payment.idempotency_key`
-- Split update events: `data.split_update.idempotency_key`
-- Subscription events: `data.idempotency_key`
+Payloads also carry an idempotency key that identifies the payment, the split update operation or the subscription the notification is about, not the notification itself. Several different notifications can share the same key, so a key you have already seen does not mean the delivery is a duplicate. The key location depends on the event:
+
+- Ordinary payment events, including refund and chargeback: `data.payment.idempotency_key`. It is the key sent when the payment was created, so every notification about that payment carries it.
+- Split update events: `data.split_update.idempotency_key`. It identifies the split update operation; the payment's `data.payment.idempotency_key` can be shared by several different split updates. In legacy v1 payloads, it is the top-level `split_update.idempotency_key`.
+- Subscription events: `data.idempotency_key`. It identifies the subscription.
 
 <Warning>
-For `subscription.*` events the key identifies the **subscription**, not the event: it is the `X-Idempotency-Key` sent when the subscription was created, and it is repeated identically on every lifecycle event for that subscription. De-duplicate `subscription.*` events on `type_event` **plus** `data.idempotency_key` — matching on the key alone collapses every event for a subscription into one and silently drops `subscription.active`, `subscription.cancel` and the rest.
+For `subscription.*` events the key identifies the **subscription**, not the event: it is the `X-Idempotency-Key` sent when the subscription was created, and it is repeated identically on every lifecycle event for that subscription. When a delivery has no `webhook-id`, de-duplicate `subscription.*` events on `type_event` **plus** `data.idempotency_key` — matching on the key alone collapses every event for a subscription into one and silently drops `subscription.active`, `subscription.cancel` and the rest.
 </Warning>
 
 <Note>
@@ -97,16 +101,27 @@ Support for `enrollment` events is planned but not yet available. Until then, en
 
 ### Why you might see the same event twice
 
-Each v2 payload also includes a top-level `retry` field with the number of delivery attempts made for that event (`0` on the first attempt). If your endpoint doesn't return an HTTP 200 OK in time, Yuno resends the same event (same event-specific idempotency key, incremented `retry`) following the schedule described in [Delivery and retries](#delivery-and-retries) above. Treat any event whose `type_event` and idempotency key you've already processed as a duplicate, regardless of its `retry` value.
+Each v2 payload also includes a top-level `retry` field with the number of delivery attempts made for that notification (`0` on the first attempt). If your endpoint doesn't return an HTTP 200 OK in time, Yuno resends the same notification, with the same `webhook-id` and an incremented `retry`, following the schedule described in [Delivery and retries](#delivery-and-retries) above. Treat any delivery whose `webhook-id` you've already processed as a duplicate, regardless of its `retry` value.
 
 ### Recommended handling
 
-For v2 payloads, store the event-specific key you've successfully processed together with the account and event's `type_event`, and check incoming events against that store before acting on them:
+Store the `webhook-id` of each delivery you've successfully processed, and check incoming deliveries against that store before acting on them. HTTP header names are case-insensitive, so don't depend on the case of the header name. For a delivery without the header, fall back to the event-specific key scoped by account and `type_event`:
 
 ```js
-async function handleWebhookEvent(event) {
-  // Scope the key by event type: a subscription's key is the same on every
-  // one of its lifecycle events.
+function headerValue(headers, name) {
+  // Header names are case-insensitive: Webhook-Id and webhook-id are the same header.
+  const match = Object.keys(headers).find((key) => key.toLowerCase() === name);
+  return match ? headers[match] : undefined;
+}
+
+function deduplicationKey(headers, event) {
+  const webhookId = headerValue(headers, "webhook-id") ?? event.webhook_id;
+  if (webhookId) {
+    return `webhook:${webhookId}`;
+  }
+  // Fallback for notifications created before webhook-id existed. Scope the
+  // event-specific key by event type: a subscription's key is the same on
+  // every one of its lifecycle events.
   const operationKey = event.type_event === "payment.split_update"
     ? event.data.split_update.idempotency_key
     : event.type_event.startsWith("payment.")
@@ -115,7 +130,11 @@ async function handleWebhookEvent(event) {
   if (!operationKey) {
     throw new Error("Missing event key: use an event-specific fallback");
   }
-  const key = `${event.account_id}:${event.type_event}:${operationKey}`;
+  return `event:${event.account_id}:${event.type_event}:${operationKey}`;
+}
+
+async function handleWebhookEvent(headers, event) {
+  const key = deduplicationKey(headers, event);
 
   if (await store.has(key)) {
     // Already processed, acknowledge and skip.
@@ -127,7 +146,7 @@ async function handleWebhookEvent(event) {
 }
 ```
 
-Keep in mind that not every event type carries an idempotency key yet (see Coverage above). For event types without it, fall back to your own de-duplication key, such as the combination of resource ID and event type.
+Keep in mind that not every event type carries an event-specific key yet (see [Event-specific keys](#event-specific-keys) above). For a delivery that has neither a `webhook-id` nor an event-specific key, fall back to your own de-duplication key, such as the combination of resource ID and event type.
 
 ## Configure a webhook
 
