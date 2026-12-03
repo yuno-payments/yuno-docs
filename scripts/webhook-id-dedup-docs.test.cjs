@@ -47,7 +47,7 @@ test("de-duplication guidance has a single method, with no fallback", () => {
 test("payloads page documents webhook_id in the v2 envelope, every v2 example and the webhook-id header", () => {
   assert.match(payloads, /<ParamField body="retry"[\s\S]*?<\/ParamField>\n\n<ParamField body="webhook_id" type="string">\n  The unique identifier of the notification \(UUID\)/);
   assert.match(payloads, /<ParamField header="webhook-id" type="string">[\s\S]*?<\/ParamField>\n\n<ParamField body="x-hmac-signature"/);
-  assert.match(payloads, /so use `webhook_id` to skip duplicate deliveries/);
+  assert.match(payloads, /so use `webhook_id` \(or the `webhook-id` header\) to skip duplicate deliveries/);
   const lines = payloads.split("\n");
   let examples = 0;
   lines.forEach((line, i) => {
@@ -89,6 +89,22 @@ test("code sample processes a notification once and skips its retries", async ()
   await handle({ "webhook-id": "id-1" }, { webhook_id: "id-1", retry: 1 });
   await handle({ "webhook-id": "id-2" }, { webhook_id: "id-2", retry: 0 });
   assert.deepEqual(processed.map((e) => e.webhook_id), ["id-1", "id-2"]);
+});
+
+test("code sample processes every delivery that has no webhook-id instead of skipping it", async () => {
+  const processed = [];
+  const handle = loadSample()(memoryStore(), processed);
+  await handle({}, { id: "pay-1" });
+  await handle({}, { id: "pay-2" });
+  assert.equal(processed.length, 2);
+});
+
+test("go-live, troubleshooting and the agent skill teach the same webhook-id method", () => {
+  for (const rel of ["docs/go-live.mdx", "docs/troubleshooting.mdx", "skill.md", ".mintlify/skills/yuno/SKILL.md"]) {
+    const text = read(rel);
+    assert.match(text, /`webhook-id`/, rel);
+    assert.doesNotMatch(text, /idempotency key together|alreadyProcessed\(event\.type_event|De-duplicate payment events on `type_event`/, rel);
+  }
 });
 
 test("code sample reads the header for v1 deliveries, which have no webhook_id in the body", async () => {
