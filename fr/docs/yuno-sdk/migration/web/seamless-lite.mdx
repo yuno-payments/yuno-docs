@@ -1,0 +1,110 @@
+---
+title: "Mode Seamless Lite"
+description: "Migrez les intégrations Web Seamless Lite (yuno.startSeamlessCheckout + yuno.mountSeamlessCheckoutLite) vers l'API Transaction unifiée."
+---
+
+Seamless Lite combinait deux caractéristiques de l'ancienne API : **Seamless** (le SDK créait le paiement en interne, sans callback `yunoCreatePayment` exposé) et **Lite** (le moyen de paiement était présélectionné par le commerçant ; le SDK n'affichait que le formulaire de ce moyen de paiement).
+
+Dans l'API unifiée, `transaction.start({ paymentMethod })` monte le formulaire du moyen de paiement présélectionné et `transaction.submit()` effectue le paiement depuis votre bouton. Pas de `createPayment` dans la configuration (Seamless était toujours géré).
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Seamless Lite, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Aucun équivalent : Seamless ne permettait jamais de le créer | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Toujours | Pas de surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine par `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Seamless Lite
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startSeamlessCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    yunoPaymentResult: (status) => console.log('done:', status),
+})
+
+await yuno.mountSeamlessCheckoutLite({
+    paymentMethodType: 'PIX',
+    vaultedToken: null,
+})
+
+// Merchant's pay button triggers. SDK does everything else
+document.getElementById('pay').addEventListener('click', () => {
+    yuno.startPayment()
+})
+```
+
+```typescript After. Unified Transaction (managed + pre-selected)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#root',
+    showPayButton: false,
+    // managed mode: no createPayment wired
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+// Mount the form for the pre-selected method
+await transaction.start({
+    paymentMethod: { type: 'PIX' },
+})
+
+// Merchant's pay button submits it. SDK does everything else
+document.getElementById('pay').addEventListener('click', () => {
+    transaction.submit()
+})
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne API. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Seamless Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| `checkoutSession`, `countryCode`, `language` dans la configuration de `startSeamlessCheckout` | Les mêmes champs dans la configuration de la transaction | Déplacé | Mêmes valeurs, une seule fabrique. |
+| `elementSelector` dans la configuration de `startSeamlessCheckout` | `elementSelector` dans la configuration de la transaction | Déplacé | Obligatoire. `start({ paymentMethod })` affiche le formulaire dans cet élément et lève une erreur s'il est absent. Les flux headless l'ignorent. |
+| `showPayButton` dans la configuration de `startSeamlessCheckout` | `showPayButton` dans la configuration de la transaction | Déplacé | Même signification. Flux de paiement uniquement. |
+
+### Callbacks {#callbacks}
+
+| Seamless Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Renommé | Toujours l'unique callback de résultat, désormais un champ de la configuration de la transaction. Il reçoit un seul objet `TransactionStatus` (`status`, `substatus`, `message`). Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `yunoError(message, data?)` | *(supprimé)* | Supprimé | Les erreurs passent par `onStatus`, ou par une Promise `start()` rejetée. |
+| `onLoading({ isLoading, type })` | `showLoading(isLoading)` | Renommé | Facultatif. Simple signal booléen. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+| *(aucun : la création du paiement était toujours gérée)* | `createPayment` | Nouveau | Ne le branchez pas. Son absence maintient le SDK en mode géré, le même modèle que Seamless. |
+
+### Points d'entrée {#entry-points}
+
+| Seamless Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.startSeamlessCheckout(config)` | `sdkPayments.transaction(config)` | Renommé | La fabrique `Seamless` n'existe plus : utilisez la fabrique habituelle, sans `createPayment` (voir Callbacks). |
+| `yuno.mountSeamlessCheckoutLite({ paymentMethodType, vaultedToken })` + `yuno.startPayment()` (déclencheur côté commerçant) | `transaction.start({ paymentMethod: { type, vaultedToken } })` + `transaction.submit()` | Renommé | Les mêmes deux étapes. `start()` monte le formulaire dans l'`elementSelector` défini dans la configuration de la transaction, et la présélection devient son argument `paymentMethod`. `submit()` est votre déclencheur de paiement. Définissez `showPayButton: false` pour masquer le bouton du SDK. `Lite` et `Full` ne sont plus une séparation entre méthodes : tout dépend désormais du fait que vous transmettiez `paymentMethod` directement à `start()` (présélectionné) ou que vous l'obteniez depuis `onPaymentSelected` dans `getPaymentMethodsViews` (l'utilisateur choisit dans la liste). |
+| `yuno.submitOneTimeTokenForm()` | `transaction.submit()` | Renommé | Envoie le formulaire monté par `start()`, depuis votre propre bouton. Utilisez-le avec `showPayButton: false`. Voir [Web : envoyer depuis votre propre bouton](/fr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button). |
+
+## Voir aussi {#related}
+
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [Mode Seamless](/fr/docs/yuno-sdk/migration/web/seamless). Pour Seamless Full et Seamless External Buttons.
+- [Mode Lite](/fr/docs/yuno-sdk/migration/web/lite). Pour Lite non Seamless (qui prend en charge `yunoCreatePayment` pour le mode manuel).

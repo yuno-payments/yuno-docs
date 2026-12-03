@@ -1,0 +1,50 @@
+---
+title: "登记试运行服务提供商事件"
+description: "登记服务提供商的请求、响应或 webhook payload，用于上线前验证。"
+openapi: "/openapi/dry-run/register-dry-run-provider-event.json POST /dry-run/provider-events"
+---
+
+试运行是一个上线前验证接口。它接收您的集成发送给支付服务提供商的 API 调用（请求、响应和 webhook payload），并将其与您在设置 `X-Dry-Run: true` 标头后**并行**发起的对应 Yuno 公共 API 调用相关联。
+
+随后，Yuno 会执行自动化验证流水线，对照服务提供商 payload 评估公共 API 请求的质量：缺失字段、结构不匹配、错误的枚举值、未映射的元数据，以及任何会在您正式上线后导致真实支付失败或行为不同的其他不一致之处。
+
+### 配对的工作方式 {#how-the-pair-works}
+
+1. 您的集成照常调用服务提供商（例如 Stripe、Adyen、dlocal）。
+2. 您的集成同时调用相应的 Yuno 公共 API endpoint（例如 `POST /v1/payments`），并带上标头 **`X-Dry-Run: true`**。Yuno 接受该请求，不会将其路由到任何服务提供商，而是存储下来用于比对。
+3. 您的集成调用 `POST /v1/dry-run/provider-events`，传入刚刚完成的原始服务提供商交互（请求、响应、webhook），并关联到同一个 `merchant_reference`。
+4. Yuno 通过 `merchant_reference` + `account_id` 将两条记录配对，并运行验证流水线。结果可通过 Dashboard 以及 `GET /v1/dry-run/provider-events/{id}`（读取 API，另有参考文档）获取。
+
+结果会告诉您：在 Yuno 开始路由该请求后，您当前构建的公共 API 请求是否会产生相同的服务提供商行为，整个过程不会动用生产环境资金，也不会通过 Yuno 向服务提供商发送真实交易。
+
+### 使用场景 {#when-to-use-it}
+
+- **上线前**：对照您已正常运行的服务提供商行为，认证您的公共 API 集成。
+- **服务提供商迁移**：在切换流量之前，验证新的服务提供商是否接受 Yuno 转发的字段。
+- **回归检查**：在 CI 中重新运行试运行，以便在您的集成或服务提供商的契约发生变化时发现偏差。
+
+<Note>
+一次调用最多可携带 **10** 个事件条目（REQUEST、RESPONSE 和/或 WEBHOOK），它们都通过 `merchant_reference` 关联到同一笔支付。请参阅[关联规则](#correlation)。
+</Note>
+
+<Note>
+此 endpoint 有一个配套接口：`POST /v1/payments` 接受 `X-Dry-Run: true` 请求标头，告知 Yuno 执行验证而不是路由。两端必须使用相同的 `merchant_reference`，验证才能将它们配对。
+</Note>
+
+<Note>
+使用 `X-Idempotency-Key` 安全地重试。相同的键 + 相同的 payload 会返回原始响应；相同的键 + 不同的 payload 会返回 `409`。
+</Note>
+
+<Warning>
+**PCI 边界**
+
+`headers` 和 `body` 以 **base64 编码**形式发送。Yuno 在接收时进行 base64 解码，执行确定性的 PAN/CVV/授权令牌脱敏，并且只持久化脱敏后的数据。请参阅 [PCI 合规](/zh-hans/docs/security-and-compliance/pci-compliance)。
+</Warning>
+
+---
+
+## 关联 {#correlation}
+
+- `merchant_reference` 始终必填，用于在您这一侧唯一标识订单。未提供 `payment_id` 时，Yuno 会使用它将事件异步解析到对应的支付。
+- 如果提供了 `payment_id`，则会立即解析。如果该 id 在您的账户中不存在，请求会返回 `404 PAYMENT_NOT_FOUND`。
+- `provider_id` + `payment_method_type` 可选，用于标识试运行所测试的集成接口（例如 `stripe` + `CREDIT_CARD`）。如果省略，Yuno 会使用关联支付中的信息。

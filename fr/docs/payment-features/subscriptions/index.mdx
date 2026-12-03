@@ -1,0 +1,111 @@
+---
+title: "Abonnements"
+description: "Automatisez la facturation récurrente en laissant le moteur de Yuno créer, suspendre, reprendre et annuler les abonnements selon le calendrier"
+---
+
+Le service d'abonnement de Yuno vous permet de gérer les paiements récurrents et d'automatiser la facturation des abonnements de vos clients.
+
+<Note>
+**Abonnements et Stored Credentials**
+
+* **Abonnements** (cette page) : le moteur de récurrence de Yuno. Vous fournissez une seule fois les instructions et la fréquence, puis Yuno envoie automatiquement les transactions en votre nom.
+* **Stored Credentials** : vous contrôlez la récurrence. Vous êtes responsable de l'envoi de chaque transaction selon votre propre calendrier. Voir [Stored Credentials](/fr/docs/payment-features/stored-credentials).
+</Note>
+
+## Abonnements Yuno {#yuno-subscriptions}
+
+Dans l'environnement de Yuno, un abonnement peut passer par plusieurs étapes, à commencer par son statut de création. Lorsqu'un abonnement est créé, il reçoit automatiquement le statut **CREATED**. Il s'agit toutefois d'un statut transitoire, actif tant que le paiement n'est pas traité. Ensuite, l'abonnement passera à **ACTIVE** ou **CANCELED**, selon la confirmation du paiement.
+
+Lorsque le paiement lié à l'abonnement est confirmé, le statut de l'abonnement passe à **ACTIVE**, ou à **TRIALING** s'il démarre pendant la phase d'essai d'un plan, auquel cas il passe automatiquement à **ACTIVE** à la fin de l'essai. Il reste actif tant que l'abonnement se situe dans sa plage de dates de disponibilité et que le client règle ses factures. À partir de là, il peut passer à quatre statuts différents :
+
+* **COMPLETED** : la date de fin de l'abonnement a été atteinte. Dans ce cas, l'abonnement en cours est terminé et il n'est pas possible de le réactiver. Si votre client souhaite continuer à utiliser votre produit ou service avec des paiements récurrents, vous devez créer un nouvel abonnement.
+* **PAUSED** : vous pouvez suspendre l'abonnement à tout moment. Utilisez cette option si votre client a retardé un paiement, par exemple. Vous pouvez toujours réactiver un abonnement suspendu.
+* **PAST_DUE** : un prélèvement récurrent a échoué et l'abonnement attend d'être régularisé. Il continue de facturer, et le prochain prélèvement réussi le ramène au statut d'où il venait. Ce statut est activé par compte : s'il n'est pas activé, un prélèvement échoué laisse l'abonnement actif pendant que les nouvelles tentatives s'exécutent.
+* **CANCELED** : si votre client décide d'annuler le paiement récurrent, vous pouvez annuler l'abonnement. Après l'annulation, l'abonnement est terminé et il n'est pas possible de le réactiver.
+
+<Frame>
+  <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Cycle de vie de l'abonnement : de CREATED à TRIALING ou ACTIVE, avec PAUSED, PAST_DUE, COMPLETED et CANCELED, plus un état ERROR transversal" />
+</Frame>
+
+Un abonnement en phase d'essai se comporte comme un abonnement actif : il peut être suspendu, il passe à `PAST_DUE` en cas de prélèvement échoué et revient à `TRIALING` lorsqu'un prélèvement ultérieur réussit. Tout statut non terminal peut être annulé, et un abonnement créé avec `initial_payment_validation: true` passe directement de `CREATED` à `CANCELED` si le premier paiement échoue.
+
+Pour en savoir plus sur les statuts de l'abonnement, consultez la page [Subscription Status](/fr/reference/subscriptions/status-subscriptions).
+
+## Intégration des abonnements {#subscription-integration}
+
+Pour commencer à utiliser la fonctionnalité d'abonnements, vous avez besoin d'un compte Yuno et d'une intégration avec l'API Yuno. L'API Yuno propose les opérations suivantes pour gérer vos abonnements :
+
+* **Créer** : utilisez l'[endpoint Create a Subscription](/fr/reference/subscriptions/create-subscription) pour abonner un client.
+* **Créer avec le premier paiement** : envoyez un bloc `subscription` sur [Create Payment](/fr/reference/payments/create-payment) pour débiter le client et créer l'abonnement en un seul appel. Voir [Start a subscription with the first payment](/fr/docs/payment-features/subscriptions/start-with-payment).
+* **Suspendre** : suspendez un abonnement actif avec l'[endpoint Pause Subscription](/fr/reference/subscriptions/pause-subscription).
+* **Reprendre** : reprenez un abonnement précédemment suspendu avec l'[endpoint Resume Subscription](/fr/reference/subscriptions/resume-subscription).
+* **Annuler** : annulez un abonnement actif avec l'[endpoint Cancel Subscription](/fr/reference/subscriptions/cancel-subscription).
+* **Récupérer** : utilisez l'[endpoint Retrieve Subscription](/fr/reference/subscriptions/retrieve-subscription) pour obtenir les détails d'un abonnement.
+* **Lister** : utilisez l'[endpoint List Subscriptions](/fr/reference/subscriptions/list-subscriptions) pour parcourir les abonnements d'un compte, filtrés par client, statut, plan, date de création ou type de moyen de paiement.
+* **Conserver un moteur de facturation externe** : si Stripe Billing gère déjà vos plans, factures et relances, Yuno peut traiter chaque prélèvement tandis que Stripe reste le moteur d'abonnement. Voir [Process Stripe Billing subscriptions with Yuno](/fr/docs/payment-features/subscriptions/stripe-billing).
+
+## Nouveaux concepts {#new-concepts}
+
+* **Abonnements** : un abonnement implique des prélèvements récurrents directement liés à un client et à un moyen de paiement particulier. Lorsqu'on l'arrête ou le met à jour, seul cet abonnement est concerné.
+* **Moyens de paiement disponibles**
+  * **Inscrit** : les clients peuvent payer avec un moyen de paiement précédemment inscrit. Seul le jeton du vault est nécessaire lors de la création de l'abonnement pour l'associer aux prélèvements.
+* **Capacités** :
+  * **Fréquence** : définissez la fréquence des prélèvements de l'abonnement, quotidienne, hebdomadaire, mensuelle ou annuelle (voir [Create Subscription](/fr/reference/subscriptions/create-subscription) pour les valeurs acceptées par chaque endpoint), en précisant le montant à prélever pour le prochain cycle de facturation.
+  * **Cycles de facturation** : le nombre de cycles de facturation (selon le critère de fréquence) à effectuer pour mener l'abonnement à son terme. Si aucun `end_date` n'est envoyé ni défini, nous continuerons à tenter les prélèvements jusqu'à ce qu'il soit arrêté.
+  * **Date de facturation** : en précisant l'objet `billing_date`, le commerçant peut définir la logique qui détermine la date exacte de facturation de l'abonnement. Cette option est mutuellement exclusive avec l'objet de fréquence.
+  * **Disponibilité** : les dates de début et de fin de l'abonnement. Si ni ces dates ni les cycles de facturation ne sont définis, les prélèvements continueront jusqu'à l'arrêt de l'abonnement.
+    * Les champs `billing_cycles` et `availability.finish_at` s'influencent mutuellement. Si les deux sont renseignés lors de la création de l'abonnement, celui-ci passera à l'état COMPLETED à l'échéance la plus proche définie dans ces champs, qu'il s'agisse du cycle de facturation ou du `finish_at` correspondant.
+  * **Périodes d'essai** : cette fonctionnalité vous permet de définir une période pendant laquelle vos clients bénéficient d'un montant réduit, partiel ou total (par exemple, un essai gratuit). Vous devez déterminer la valeur à déduire du montant total de chaque prélèvement de l'abonnement et les cycles de facturation auxquels elle s'applique.
+  * **Validation du paiement initial** : un indicateur pour déterminer si l'abonnement doit attendre le premier paiement pour continuer. False par défaut. Si le champ est défini sur true, l'abonnement doit rester au statut CREATED en attendant le premier paiement de l'abonnement.
+    * Si le premier paiement réussit (SUCCEEDED), l'abonnement passe à ACTIVE.
+    * Si le premier paiement échoue (DECLINED/REJECTED), l'abonnement passe à CANCELED.
+
+## Utiliser la solution d'abonnement de Yuno {#using-yuno-subscription-solution}
+
+Yuno fournit des fonctionnalités de gestion des abonnements via son API. Vous pouvez utiliser cette API pour créer, mettre à jour et gérer des abonnements, ainsi que pour récupérer les détails et l'usage d'un abonnement.
+
+Pour utiliser la solution d'abonnement, vous suivrez normalement les étapes décrites ci-dessous :
+
+1. Pour commencer, [créez un client](/fr/reference/customers/create-customer). Vous devrez fournir les informations personnelles du client et le `merchant_customer_id`, un identifiant unique du client utilisé dans votre système. Une fois la création du client terminée, vous recevrez un `id` qui identifie l'utilisateur dans le système Yuno. Cet `id` sera utilisé pour créer l'abonnement.
+2. Après avoir créé le client, vous devrez [inscrire une carte de crédit](/fr/docs/payment-features/enrollment/enroll-payment-methods) pour générer un `vaulted_token` à utiliser lors de la création de l'abonnement.
+3. [Créez un abonnement](/fr/reference/subscriptions/create-subscription) pour votre client et la carte inscrite. À cette étape, vous configurerez l'abonnement et définirez le moyen de paiement. Lors de la création de l'abonnement, vous pouvez personnaliser :
+   * Le montant prélevé par l'abonnement.
+   * La fréquence de facturation : quotidienne, hebdomadaire, mensuelle ou annuelle (voir [Create Subscription](/fr/reference/subscriptions/create-subscription) pour les valeurs acceptées par chaque endpoint).
+   * Le nombre total de cycles de facturation.
+   * La disponibilité de l'abonnement pour définir la date de début et de fin.
+
+<Note>
+**Vous pouvez aussi le faire en un seul appel**
+
+Les étapes ci-dessus font passer le client par l'inscription et la création de l'abonnement séparément. Si le client s'inscrit et paie immédiatement, vous pouvez à la place envoyer les instructions de récurrence avec le paiement lui-même : Yuno débite la carte et crée l'abonnement à partir de ce même prélèvement, et rien ne commence à être facturé si le paiement échoue. Cette méthode est documentée uniquement pour les paiements par carte sans friction. Voir [Start a subscription with the first payment](/fr/docs/payment-features/subscriptions/start-with-payment).
+</Note>
+
+<Note>
+**Moyens de paiement disponibles**
+
+Les abonnements prennent en charge `CARD`, `PAYPAL_ENROLLMENT` et `PIX_AUTOMATIC` comme moyens de paiement, tous les trois via des instruments précédemment inscrits (stockés dans le vault).
+
+`PIX_AUTOMATIC` facture un mandat Pix Automático brésilien. Le rail impose une facturation hebdomadaire, mensuelle, trimestrielle, semestrielle ou annuelle avec une valeur de fréquence de `1`, et Yuno transmet chaque instruction de débit au rail quatre jours avant la date de débit, sa facturation ne fonctionne donc pas comme celle d'une carte. Voir [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico).
+</Note>
+
+<Danger>
+**Paiements refusés**
+
+Si un paiement d'un abonnement créé avec [Create Subscription](/fr/reference/subscriptions/create-subscription) est refusé (y compris la première tentative de paiement), l'abonnement poursuit son calendrier pour les futures tentatives de paiement, ce qui donne au commerçant la possibilité de facturer le montant en attente au client par un autre moyen et de continuer l'abonnement en cours. Si vous souhaitez annuler un abonnement, utilisez sans hésiter l'[endpoint d'annulation d'abonnement](/fr/reference/subscriptions/cancel-subscription).
+
+Avec la méthode en un seul appel, un premier prélèvement refusé ne crée aucun abonnement, voir [Start a subscription with the first payment](/fr/docs/payment-features/subscriptions/start-with-payment).
+</Danger>
+
+Dans la réponse de l'endpoint [Create Subscription](/fr/reference/subscriptions/create-subscription), vous recevez un `id` qui identifie l'abonnement créé. Vous utiliserez cet `id` si vous décidez de suspendre, reprendre ou annuler l'abonnement. Si vous avez créé l'abonnement avec le premier paiement, le même identifiant revient sous le nom `subscription_code` dans la réponse du paiement.
+
+## Événements de renouvellement {#renewal-events}
+
+`subscription.active` est envoyé lorsque l'abonnement devient actif pour la première fois (à `billing_cycles.current` = 2) ; il n'est pas renvoyé lors des renouvellements suivants. Suivez chaque renouvellement via le webhook `payment.purchase` de chaque cycle (résultat dans `status`/`sub_status`). Les cycles à `$0` ou d'essai ne génèrent volontairement aucun webhook de paiement : pour les abonnements basés sur un plan, ils sont signalés par `subscription.cycle_executed`.
+
+Un prélèvement de renouvellement échoué émet aussi `subscription.past_due` lorsque ce statut est activé pour le compte, puis de nouveau `subscription.active`, ou `subscription.trialing`, dès qu'un prélèvement ultérieur rétablit l'abonnement. Voir [Webhooks](/fr/docs/webhooks#subscription-events) pour la liste complète des événements.
+
+<Note>
+**Correspondance `code` et `id`**
+
+Les payloads de webhook d'abonnement utilisent `code` alors que l'API utilise `id`, et il s'agit des mêmes valeurs : `subscription.code` est égal à l'`id` renvoyé par `POST /v1/subscriptions`, et `customer_payer.code` est égal à l'`id` du client.
+</Note>

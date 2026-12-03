@@ -1,0 +1,134 @@
+---
+title: "UPI Autopay"
+description: "配置 UPI 定期扣款，包括扣款前通知、扣款委托以及符合 NPCI 要求的重试计划"
+---
+
+本指南介绍 Yuno 对带有扣款前通知（PDN）的 UPI Autopay 定期支付的支持。
+
+UPI Autopay 使用客户已批准的扣款委托，即客户对定期扣款的长期授权。扣款委托生效后，Yuno 即可发起计划扣款，无需客户每次都进行操作。每次定期扣款前，Yuno 都会提前向客户发送扣款前通知（PDN）。该通知期让客户有时间查看即将发生的扣款，并在需要时取消；只有在客户未选择退出的情况下，才会执行扣款。
+
+有关客户发起的交易（**CIT**）、商户发起的交易（**MIT**）以及 usage 取值的背景信息，请参阅[已存储凭证](/zh-hans/docs/payment-features/stored-credentials)。
+
+Autopay 通过 `stored_credentials` 字段直接与 Yuno 现有的支付流程集成。
+
+## 工作原理 {#how-it-works}
+
+* **首次扣款**：首笔支付是客户发起的交易（CIT），直接与支付服务提供商一起处理，用于创建扣款委托并授权后续扣款。
+* **PDN**：对于定期扣款，Yuno 会发送扣款前通知（PDN），客户通过短信或 email 接收；Yuno 等待规定的通知期后，除非客户取消，否则自动执行扣款。
+* **消息与退出**：PDN 包含商户名称、金额、计划日期以及取消链接。消息支持本地化（例如英语、印地语、泰米尔语、泰卢固语、孟加拉语、马拉地语）。email 模板采用白标形式，使用商户品牌。
+* **Webhook 取消**：如果客户点击取消链接，Yuno 会验证该交易、取消计划扣款、更新支付状态并通知商户。
+* **计划与重试**：扣款计划在通知期结束后，于已批准的 IST 时间窗口内执行。如果扣款失败，Yuno 会根据配置的计划和重试次数上限安排重试。
+* **异步状态与 webhooks**：支付状态更新以异步方式运行，并针对 PDN 已发送、取消、成功、已安排重试和最终失败发出商户事件。
+* **服务提供商支持**：带 PDN 的 Autopay 最初通过 Adyen 和 Billdesk 上线。
+
+```mermaid
+flowchart TB
+  A[Merchant creates payment]
+  B[Yuno payments API]
+  C[Provider]
+
+  A --> B --> C
+
+  C --> D[usage:FIRST]
+  C --> E[usage:USED]
+  C --> F[Scheduler]
+
+  D --> R[Payment results]
+
+  E --> M[Messaging]
+  E --> S[Scheduler 36-48h]
+  F --> S
+
+  M --> CA[Customer action]
+  S --> CA
+
+  CA -->|Yes| CL[Cancel payment link]
+  CA -->|No| PD[Provider debit triggered]
+
+  CL --> R
+  PD --> R
+
+  R --> FS[Final status]
+```
+
+## 支付流程 {#payment-flows}
+
+Autopay 使用金额阈值来判断一笔扣款能否以 MIT 方式执行，还是必须作为客户发起的支付（CIT）处理。这可确保定期扣款合规，并明确客户需要采取的操作。
+
+* **低于阈值（≤ INR 50,000）**：Yuno 向客户发送 PDN，等待 36 至 48 小时的通知期，然后在 IST 时间窗口内执行 MIT 扣款。如果客户在通知期内取消，则不会执行扣款。
+* **高于阈值（> INR 50,000）**：Yuno 会提前 72 至 48 小时发送 CIT 通知，并为客户提供完成支付的方式。客户必须主动付款；如果客户未付款，则不会执行任何 MIT 扣款。
+
+## `stored_credentials` 字段 {#storedcredentials-fields}
+
+通过[创建支付](/zh-hans/reference/payments/create-payment)等 endpoint 中提供的 `stored_credentials` 字段实现 Autopay。创建支付的完整路径为 `payment_method.detail.bank_transfer.stored_credentials`。
+
+使用 `stored_credentials.usage` 声明意图：
+
+| 字段   | 取值   | 行为                                                                       |
+| ------- | ------- | ------------------------------------------------------------------------------ |
+| `usage` | `FIRST` | 执行直接扣款（CIT），并存储扣款委托引用，用于后续扣款。 |
+| `usage` | `USED`  | 发送 PDN，等待 24 小时的通知期，然后执行 MIT 扣款。          |
+
+## 通过 API 发起的扣款前通知 {#api-driven-pre-debit-notifications}
+
+如果您自行管理账单计划，请自行触发扣款前通知，并在扣款时引用该通知。以下是目前通过 API 提供的流程：
+
+1. **发送通知**：使用[创建扣款前通知](/zh-hans/reference/pre-debit-notifications/create-pre-debit-notification)，传入扣款委托的 `vaulted_token`、即将扣款的 `amount` 以及 `billing_date`。保存返回的 `id`，并确认状态为 `SENT`。
+
+```json
+{
+  "account_id": "<ACCOUNT_ID>",
+  "merchant_reference": "subscription-2026-08-INV-00187",
+  "description": "Your subscription renews soon",
+  "amount": { "currency": "INR", "value": "499.00" },
+  "billing_date": "2026-08-01",
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": { "type": "UPI_AUTOPAY", "vaulted_token": "<VAULTED_TOKEN>" },
+  "origin_payment_id": "<MANDATE_PAYMENT_ID>"
+}
+```
+
+2. **等待 NPCI 通知期**（扣款前至少 24 小时）。
+
+3. **创建定期扣款**：使用[创建支付](/zh-hans/reference/payments/create-payment)，并引用该通知：
+
+```json
+{
+  "amount": { "currency": "INR", "value": "499.00" },
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": {
+    "type": "UPI_AUTOPAY",
+    "vaulted_token": "<VAULTED_TOKEN>",
+    "detail": {
+      "bank_transfer": {
+        "pre_debit_notification_id": "<ID_FROM_STEP_1>"
+      }
+    }
+  }
+}
+```
+
+Yuno 会验证所引用的通知（该通知必须存在、属于您的账户，且处于 `SENT` 状态），并将服务提供商的通知引用随扣款一起转发。如果验证失败，支付将被拒绝，并返回 `PRE_DEBIT_NOTIFICATION_NOT_FOUND` 或 `PRE_DEBIT_NOTIFICATION_NOT_SENT`（HTTP 422），且不会尝试扣款。
+
+## 催收与重试 {#dunning-and-retries}
+
+如果 MIT 扣款失败，Yuno 会进行重试，而不是立即将支付标记为最终失败。重试计划可按账户配置。
+
+| 尝试    | 消息                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| 第 1 次失败   | “支付失败。我们将于明天重试。您无需进行任何操作。”                   |
+| 第 2 次失败   | “支付仍待处理。将在 2 天后重试（`link to update payment method`）。” |
+| 第 3 次失败   | “最终重试已安排在 `date`。请确保账户资金充足。”      |
+| 最终失败 | “无法处理支付。请联系 `merchant` 解决。”            |
+
+## 监管合规 {#regulatory-compliance}
+
+Yuno 遵循印度国家支付公司（NPCI）对 UPI Autopay 的要求。
+
+* **提前通知时间窗口**：PDN 必须在扣款前 36 至 48 小时发送。NPCI 允许的最短时间为 24 小时。
+* **客户退出**：PDN 包含一个通过短信或 email 发送的 webhook 链接。如果客户在计划扣款前取消，Yuno 将停止该扣款。
+* **执行时间窗口（IST）**：扣款仅在已批准的时间窗口内执行：上午 10:00 之前、下午 1:00 至 5:00，或晚上 9:30 之后。
+* **MIT 金额阈值**：MIT autopay 最高允许 INR 50,000。超过该金额的任何款项都需要客户发起的支付（CIT）。
+* **重试次数上限**：NPCI 允许 1 次执行尝试，外加最多 3 次重试。
+
+<br />

@@ -1,0 +1,27 @@
+---
+title: "Gérer le cycle de vie d'un checkout"
+openapi: "/openapi/fr/checkout-builder/manage-checkout-lifecycle.json PATCH /checkouts/{checkout_code}"
+description: "Renomme, publie, dépublie, archive, restaure ou promeut un checkout à partir de son code de checkout"
+---
+
+<Note>Cette API est en **Beta**. Les endpoints et les schémas peuvent changer sans préavis.</Note>
+
+Le corps de la requête peut contenir n'importe quelle combinaison de `name`, `description`, `status` et `is_default` ; au moins un champ est obligatoire. Les métadonnées (`name`/`description`) sont modifiables dans **tous** les statuts, y compris `ARCHIVED` ; la configuration et le style d'un checkout archivé restent figés (l'endpoint [Publish](/fr/reference/checkout-builder/publish-checkout-configuration) le rejette).
+
+## Machine à états du cycle de vie {#lifecycle-state-machine}
+
+```mermaid
+stateDiagram-v2
+    [*] --> PUBLISHED: Create Checkout
+    PUBLISHED --> NOT_PUBLISHED: unpublish
+    NOT_PUBLISHED --> PUBLISHED: publish
+    PUBLISHED --> ARCHIVED: archive
+    NOT_PUBLISHED --> ARCHIVED: archive
+    ARCHIVED --> NOT_PUBLISHED: restore (step 1 of 2)
+```
+
+- **Publier** (`status: PUBLISHED`) n'est valide que depuis `NOT_PUBLISHED`.
+- **La restauration se fait en deux étapes** : un checkout `ARCHIVED` repasse d'abord en brouillon (`status: NOT_PUBLISHED`), puis peut être publié (`status: PUBLISHED`). Un patch direct `ARCHIVED → PUBLISHED` est rejeté avec `400 INVALID_STATUS_TRANSITION`.
+- Appliquer un patch vers le statut **actuel** est également rejeté avec `400`.
+- **Promouvoir** (`is_default: true`) force la publication du checkout depuis n'importe quel état (y compris `ARCHIVED`) et rétrograde de manière atomique l'ancien checkout par défaut. Lorsqu'il est envoyé avec `status`, la promotion l'emporte et `status` est ignoré. `is_default: false` est rejeté avec `400` ; pour rétrograder un checkout par défaut, promouvez-en un autre.
+- Le **checkout par défaut est protégé** : l'archiver ou le dépublier est rejeté avec `409`, afin que la vitrine du compte ne se retrouve jamais sans checkout actif.

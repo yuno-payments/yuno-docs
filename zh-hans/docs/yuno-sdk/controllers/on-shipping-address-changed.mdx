@@ -1,0 +1,122 @@
+---
+title: "onShippingAddressChanged"
+sidebarTitle: "收货地址（onShippingAddressChanged）"
+description: "当购物者在钱包支付表单中选择或更改收货地址时调用。"
+---
+
+每当购物者在钱包的支付表单中选择或更改收货地址时，都会调用 `onShippingAddressChanged`，包括支付表单打开时钱包的默认地址。SDK 会传递经过遮盖的地址，并将您返回的内容实时应用到支付表单上：新的总额、配送选项，或在购物者选择其他地址之前阻止支付的错误。覆盖它是可选的。如果不覆盖，钱包流程的行为与没有 callback 时完全相同。
+
+## 支持的钱包 {#supported-wallets}
+
+| 平台 | 钱包 | `paymentMethodType` |
+|---|---|---|
+| Web | Apple Pay、Google Pay | `APPLE_PAY`、`GOOGLE_PAY` |
+| iOS | Apple Pay | `APPLE_PAY` |
+| Android | Google Pay | `GOOGLE_PAY` |
+| React Native | iOS 上的 Apple Pay，Android 上的 Google Pay | `APPLE_PAY`、`GOOGLE_PAY` |
+
+仅适用于支付流程。对于卡或任何其他支付方式，不会触发此 callback。
+
+## 您会收到的内容 {#what-you-receive}
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `paymentMethodType` | String | 触发 callback 的钱包，如 [支持的钱包](#supported-wallets) 中所列。 |
+| `shippingInfo.shippingAddress.city` | String? | 所选地址的城市。 |
+| `shippingInfo.shippingAddress.state` | String? | 州或地区。 |
+| `shippingInfo.shippingAddress.postalCode` | String? | 邮政编码。 |
+| `shippingInfo.shippingAddress.countryCode` | String? | 国家代码。 |
+
+在支付获得授权之前，钱包会遮盖地址，因此任何地址字段都可能缺失。
+
+## 您需要返回的内容 {#what-you-return}
+
+一个 `ShippingUpdate`，或返回 `null`（iOS 上为 `nil`）以保留支付表单当前显示的内容。更新中的每个字段都是可选的：省略某个字段即可保留其当前值。
+
+| 字段 | 类型 | 描述 |
+|---|---|---|
+| `errors` | [ShippingError]? | 无法满足所选地址的原因，每个原因都包含一个 `code` 和一个 `message`。返回其中任何一个都会使支付表单保持打开，并在购物者选择其他地址之前阻止支付。 |
+| `summaryItems` | [SummaryItem]? | 支付表单的明细：每一行包含 `id`、`label` 和 `amount`。最后一行显示为总计，其标签显示为收款方行。标签会原样显示在支付表单上。 |
+| `shippingMethods` | [ShippingMethod]? | 配送选项：`id`、`label`、可选的 `detail`、`amount`、可选的 `deliveryEstimate`，以及选中该选项时适用的 `summaryItems`。发送这些选项会预先选中第一个。当购物者切换选项时，SDK 会根据每个选项自身的明细作出响应，而不会再次调用您，因此没有明细的选项无法重新计算支付表单上的价格。 |
+
+金额为 `ShippingAmount` 值（在 Android 和 React Native 上为 `SummaryAmount`）：`value` 以 `currency` 的主单位表示（`12.34` 表示 USD 12.34）。`currency` 必须与结账会话的币种一致；不一致会使整个更新无效。`deliveryEstimate` 是由 `from` 和 `to` 组成的一对 `YYYY-MM-DD` 日期，在 iOS 15 及更高版本中显示在选项旁边。
+
+## 时间限制 {#timing}
+
+在 iOS 上，SDK 本身不设置截止时间，因此唯一的时间限制来自钱包：在您作出响应期间，支付表单会保持打开。如果您始终未作出响应，则适用钱包自身的截止时间，支付表单会被关闭，交易以已取消状态结束。
+
+## 签名 {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+在 Web 上，它在交易配置的 `externalButtons` 中接入。SDK 会从其渲染的每个 Apple Pay 和 Google Pay 按钮调用它，包括您通过 [`getPaymentMethodsViews()`](/zh-hans/docs/yuno-sdk/features/payment-methods-list) 挂载的按钮。返回更新，或返回 `null` 以保留支付表单当前显示的内容。抛出异常的处理程序同样会保留当前值。
+
+```typescript
+const transaction = sdkPayments.transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  onStatus: (result) => console.log(result.status),
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      const quote = await backend.quoteShipping(shippingInfo.shippingAddress)
+      return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods }
+    },
+  },
+})
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+让您作为 `controller` 传入的对象遵循 `ShippingAddressHandling`，这是一个继承自 `TransactionController` 的协议。SDK 会检查控制器是否采用了该协议；未采用该协议的控制器不会收到任何配送 callback。
+
+```swift
+final class Checkout: ShippingAddressHandling {
+
+    func onStatus(status: TransactionStatus) { /* ... */ }
+
+    func onShippingAddressChanged(
+        _ paymentMethodType: String,
+        shippingInfo: ShippingInfo
+    ) async -> ShippingUpdate? {
+        let quote = await backend.quoteShipping(to: shippingInfo.shippingAddress)
+        return ShippingUpdate(
+            summaryItems: quote.summaryItems,
+            shippingMethods: quote.shippingMethods
+        )
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+在 Android 上，它作为 [`TransactionConfig`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-config) 支付构造函数中的一个字段接入，类型为 `(suspend (String, ShippingInfo) -> ShippingUpdate?)?`，默认值为 `null`。注册构造函数不接受该字段。
+
+```kotlin
+onShippingAddressChanged = { paymentMethodType, shippingInfo ->
+    backend.quoteShipping(shippingInfo.shippingAddress)
+}
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+在控制器中实现它。返回更新，或返回 `null` 以保留支付表单当前显示的内容。被拒绝的 Promise 同样会保留当前值。
+
+```tsx
+onShippingAddressChanged: async (paymentMethodType, shippingInfo) => {
+  const quote = await backend.quoteShipping(shippingInfo.shippingAddress);
+  return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods };
+},
+```
+
+  </Tab>
+</Tabs>
+
+## 相关内容 {#related}
+
+- [监听事件](/docs/yuno-sdk/controllers/listen-to-events)。其他信息类控制器。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。交易的最终结果。
+- [控制器概览](/zh-hans/docs/yuno-sdk/controllers/overview)。各平台如何接入控制器。

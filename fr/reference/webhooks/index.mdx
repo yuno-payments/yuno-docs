@@ -1,0 +1,74 @@
+---
+title: "Présentation des webhooks"
+description: "Explique comment un webhook s'abonne aux événements et comment Yuno s'authentifie auprès de votre endpoint lorsqu'il les livre"
+keywords: ["webhooks", "notifications", "events", "hmac", "oauth2"]
+---
+
+Un webhook indique à Yuno où envoyer les notifications d'événements (`url`), quels événements envoyer (déclencheurs) et comment Yuno doit s'authentifier auprès de votre endpoint lors de leur livraison. La même configuration est disponible depuis le [Dashboard Yuno](/fr/docs/webhooks/configure-webhooks).
+
+`account_id` est obligatoire dans chaque requête, dans le corps pour `POST` et `PATCH` et comme paramètre de requête pour `GET` et `DELETE`. Vous ne pouvez gérer que les webhooks des comptes de votre propre organisation.
+
+## Secrets {#secrets}
+
+Les secrets sont en écriture seule. `api_key`, `secret`, `hmac_client_secret` et `oauth2_client_secret` sont renvoyés sous la forme `***` une fois configurés, et sous la forme `null` dans le cas contraire.
+
+Pour conserver un secret tel quel, omettez-le dans la mise à jour. Renvoyer la valeur masquée enregistre `***` comme secret lui-même, et envoyer une chaîne vide supprime le secret.
+
+## Déclencheurs {#triggers}
+
+Un webhook s'abonne aux événements via cinq champs de déclencheurs, un par domaine, et nécessite au moins un déclencheur. Un webhook avec `payment_triggers: ["AUTHORIZE"]` est notifié lorsqu'un paiement est autorisé. Placez chaque déclencheur dans le champ de son propre domaine, car c'est le champ qui abonne le webhook à cette famille d'événements. Consultez [Événements et déclencheurs](/fr/docs/webhooks/events) pour chaque valeur acceptée par chaque champ et l'événement correspondant, et [Payloads et exemples](/fr/docs/webhooks/object-and-examples) pour le payload que chacun transporte.
+
+| Champ | S'abonne à |
+| :---- | :------------- |
+| `enrollment_triggers` | Inscription et désinscription d'un moyen de paiement |
+| `payment_triggers` | Événements du cycle de vie du paiement (autorisation, capture, remboursement, etc.) |
+| `subscription_triggers` | Événements du cycle de vie de l'abonnement |
+| `onboarding_triggers` | Événements du cycle de vie de l'onboarding |
+| `report_triggers` | Événements du cycle de vie des rapports |
+
+`renewal_days` définit combien de jours avant un renouvellement Yuno envoie la notification `CLOSE_TO_RENEWAL`, et n'est valide que lorsque `subscription_triggers` contient `CLOSE_TO_RENEWAL`.
+
+## Authentification de la livraison {#delivery-authentication}
+
+C'est ainsi que Yuno s'authentifie auprès de votre endpoint lorsqu'il envoie un événement, afin que votre récepteur puisse distinguer une notification authentique d'une notification falsifiée. Toutes les méthodes sont facultatives et vous pouvez les combiner.
+
+### Clé d'API et secret {#api-key-and-secret}
+
+Configurez `api_key` et `secret`. Yuno les envoie dans les en-têtes de chaque livraison, et votre endpoint vérifie qu'ils correspondent à ce que vous avez configuré.
+
+```http
+x-api-key: <api_key>
+x-secret:  <secret>
+```
+
+### Signature HMAC {#hmac-signature}
+
+Configurez `hmac_client_secret`. Yuno signe le payload avec ce secret et envoie la signature dans un en-tête, afin que vous puissiez vérifier que la notification est authentique et n'a pas été altérée.
+
+L'authentification d'un webhook (y compris `hmac_client_secret`) est rattachée à l'objet webhook lui-même, et non à une connexion à un prestataire de paiement spécifique. Si votre compte achemine les paiements via plusieurs connexions PSP, un seul webhook livre et signe quand même les événements de toutes ces connexions de la même manière : il n'y a pas de secret distinct par connexion. Configurez plusieurs webhooks uniquement si vous avez besoin de répartir les événements entre différents endpoints, et non pour segmenter par prestataire.
+
+```http
+x-hmac-signature: Base64(
+  HMAC-SHA256(key = hmac_client_secret, msg = <raw request body>)
+)
+```
+
+Consultez [Vérifier les signatures de webhook (HMAC)](/fr/docs/webhooks/verify-webhook-signatures-hmac) pour savoir comment calculer et vérifier cette signature.
+
+### OAuth2 {#oauth2}
+
+Configurez votre endpoint de jeton et vos identifiants client. Avant la livraison, Yuno demande un jeton à votre endpoint et l'envoie sous la forme `Authorization: Bearer <token>`.
+
+Votre endpoint de jeton doit utiliser HTTPS. Yuno réutilise un jeton pour les livraisons d'un compte jusqu'à ce qu'il soit proche de l'expiration, donc un jeton de courte durée implique une requête de jeton à presque chaque livraison.
+
+| Champ | Description |
+| :---- | :---- |
+| `oauth2_authentication_url` | Votre endpoint de jeton, via HTTPS. |
+| `oauth2_client_id` | L'identifiant client avec lequel Yuno s'authentifie. |
+| `oauth2_client_secret` | Le secret client avec lequel Yuno s'authentifie. |
+| `oauth2_grant_type` | Le type d'autorisation (grant type) avec lequel Yuno demande le jeton, généralement `client_credentials`. |
+| `oauth2_scope` | Le scope avec lequel Yuno demande le jeton. Définissez-le avec [Mettre à jour un webhook](/fr/reference/webhooks/update-webhook). |
+| `oauth2_authorization_name` | L'en-tête dans lequel Yuno envoie le jeton. Par défaut, `Authorization`. |
+| `oauth2_include_client_id` | Envoyer également l'identifiant client dans un en-tête de la requête de jeton. |
+
+Envoyez ensemble `oauth2_authentication_url`, `oauth2_client_id`, `oauth2_client_secret` et `oauth2_grant_type`, car ils sont configurés comme un ensemble.

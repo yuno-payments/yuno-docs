@@ -1,0 +1,448 @@
+{
+  "openapi": "3.1.0",
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your public-api-key>",
+        "name": "public-api-key"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your private-secret-key>",
+        "name": "private-secret-key"
+      },
+      "sec2": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your X-Idempotency-Key>",
+        "name": "X-Idempotency-Key"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": [],
+      "sec2": []
+    }
+  ],
+  "info": {
+    "title": "payment-api-settle-pre-chargeback",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/payments/{payment_id}/transactions/{transaction_id}/settle": {
+      "post": {
+        "summary": "Régler une alerte de pré-rétrofacturation",
+        "description": "Enregistre votre résultat pour une alerte de pré-rétrofacturation Ethoca ou Verifi et le transmet au réseau d'alertes. La transaction doit être de type PRE_CHARGEBACK et avoir le statut PENDING_REVIEW. Avec le motif REFUNDED, Yuno rembourse d'abord la part du montant alerté qui n'est pas encore remboursée, vous n'avez donc pas besoin d'un appel de remboursement distinct.",
+        "operationId": "settlePreChargeback",
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "description": "L'identifiant unique du paiement (UUID, 36 caractères).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "transaction_id",
+            "in": "path",
+            "required": true,
+            "description": "L'identifiant de la transaction PRE_CHARGEBACK créée par l'alerte (UUID, 36 caractères). L'API appelle ce paramètre de chemin transaction_code.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "Identifiant unique utilisé dans les en-têtes HTTP pour garantir qu'une requête n'est traitée qu'une seule fois, même si elle est renvoyée à cause de problèmes réseau ou de délais d'attente dépassés.",
+            "schema": {
+              "type": "string",
+              "example": "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "description",
+                  "status",
+                  "reason",
+                  "merchant_reference"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "Votre résultat pour l'alerte. REFUNDED : remboursement total (Yuno émet le remboursement manquant). RESOLVED : traitée sans remboursement. CANCELLED : autorisation ou commande annulée. ORDER_STOPPED et SERVICE_SUSPENDED : prévus pour les alertes de fraude, ils mettent en pause l'abonnement lié au paiement. DISMISS : vous refusez l'alerte.",
+                    "enum": [
+                      "REFUNDED",
+                      "RESOLVED",
+                      "CANCELLED",
+                      "ORDER_STOPPED",
+                      "SERVICE_SUSPENDED",
+                      "DISMISS"
+                    ]
+                  },
+                  "resolution": {
+                    "type": "string",
+                    "description": "Facultatif. Mêmes valeurs que reason. Si vous l'envoyez, Yuno l'utilise comme résultat à la place de reason.",
+                    "enum": [
+                      "REFUNDED",
+                      "RESOLVED",
+                      "CANCELLED",
+                      "ORDER_STOPPED",
+                      "SERVICE_SUSPENDED",
+                      "DISMISS"
+                    ]
+                  },
+                  "status": {
+                    "type": "string",
+                    "description": "Indique si vous avez réglé l'alerte.",
+                    "enum": [
+                      "SETTLED",
+                      "NOT_SETTLED"
+                    ]
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Texte libre décrivant ce que vous avez fait."
+                  },
+                  "merchant_reference": {
+                    "type": "string",
+                    "description": "Votre propre référence pour cette réponse, par exemple l'identifiant de votre dossier."
+                  }
+                }
+              },
+              "examples": {
+                "Refund and settle": {
+                  "value": {
+                    "reason": "REFUNDED",
+                    "status": "SETTLED",
+                    "description": "Refunded after Ethoca alert",
+                    "merchant_reference": "case-48211"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Le résultat a été enregistré et envoyé au réseau d'alertes. La réponse décrit la transaction PRE_CHARGEBACK et son paiement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "La transaction PRE_CHARGEBACK après votre réponse. Les champs nullable sont toujours présents et renvoient null.",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "description": "L'identifiant de la transaction PRE_CHARGEBACK."
+                    },
+                    "type": {
+                      "type": "string",
+                      "description": "Toujours PRE_CHARGEBACK."
+                    },
+                    "status": {
+                      "type": "string",
+                      "description": "Statut de la transaction. Avec REFUNDED, PENDING_REVIEW jusqu'à la confirmation du remboursement, lorsque le règlement émet le remboursement ou qu'un remboursement est encore en cours. Sinon, le statut que vous avez envoyé (SETTLED)."
+                    },
+                    "reason": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Le motif que vous avez envoyé."
+                    },
+                    "merchant_reference": {
+                      "type": "string",
+                      "description": "Le merchant_reference que vous avez envoyé."
+                    },
+                    "response_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Code de réponse."
+                    },
+                    "response_message": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Message de réponse."
+                    },
+                    "resolution": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Le résultat enregistré sur l'alerte. null lorsqu'un règlement REFUNDED émet le remboursement ou attend un remboursement en cours ; le résultat se trouve alors dans reason."
+                    },
+                    "category": {
+                      "type": "string",
+                      "description": "Catégorie du moyen de paiement, par exemple CARD."
+                    },
+                    "amount": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "number",
+                          "description": "Montant."
+                        },
+                        "captured": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "description": "Montant capturé."
+                        },
+                        "refunded": {
+                          "type": [
+                            "number",
+                            "null"
+                          ],
+                          "description": "Montant remboursé."
+                        },
+                        "currency": {
+                          "type": "string",
+                          "description": "Code de devise ISO 4217."
+                        }
+                      },
+                      "description": "Montant alerté."
+                    },
+                    "provider_data": {
+                      "type": "object",
+                      "description": "Les données du réseau d'alertes.",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "Réseau d'alertes, ETHOCA ou VERIFI."
+                        },
+                        "transaction_id": {
+                          "type": "string",
+                          "description": "L'identifiant de l'alerte côté réseau."
+                        },
+                        "account_id": {
+                          "type": "string",
+                          "description": "Identifiant du compte chez le prestataire."
+                        },
+                        "status": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Statut chez le prestataire."
+                        },
+                        "status_detail": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Détail du statut chez le prestataire."
+                        },
+                        "raw_response": {
+                          "type": [
+                            "object",
+                            "null"
+                          ],
+                          "properties": {
+                            "detail": {
+                              "type": "string",
+                              "description": "Détail."
+                            },
+                            "timestamp": {
+                              "type": "string",
+                              "description": "Horodatage."
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "payment": {
+                      "type": "object",
+                      "description": "Le paiement correspondant à l'alerte.",
+                      "properties": {
+                        "code": {
+                          "type": "string",
+                          "description": "Identifiant du paiement."
+                        },
+                        "account_id": {
+                          "type": "string",
+                          "description": "Identifiant du compte."
+                        },
+                        "account_code": {
+                          "type": "string",
+                          "description": "Même valeur que account_id."
+                        },
+                        "description": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "Description du paiement."
+                        },
+                        "country": {
+                          "type": "string",
+                          "description": "Code du pays."
+                        },
+                        "status": {
+                          "type": "string",
+                          "description": "Statut du paiement."
+                        },
+                        "merchant_order_id": {
+                          "type": "string",
+                          "description": "Votre identifiant de commande."
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "description": "Heure de création.",
+                          "format": "date-time"
+                        },
+                        "updated_at": {
+                          "type": "string",
+                          "description": "Heure de dernière mise à jour.",
+                          "format": "date-time"
+                        },
+                        "amount": {
+                          "type": "object",
+                          "properties": {
+                            "value": {
+                              "type": "number",
+                              "description": "Montant."
+                            },
+                            "captured": {
+                              "type": [
+                                "number",
+                                "null"
+                              ],
+                              "description": "Montant capturé."
+                            },
+                            "refunded": {
+                              "type": [
+                                "number",
+                                "null"
+                              ],
+                              "description": "Montant remboursé."
+                            },
+                            "currency": {
+                              "type": "string",
+                              "description": "Code de devise ISO 4217."
+                            }
+                          },
+                          "description": "Montant du paiement."
+                        }
+                      }
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "description": "Heure de création.",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "description": "Heure de dernière mise à jour.",
+                      "format": "date-time"
+                    }
+                  }
+                },
+                "examples": {
+                  "Success": {
+                    "value": {
+                      "code": "9a3c1f62-2b7e-4d41-8f0e-4c6d2a91b7e5",
+                      "type": "PRE_CHARGEBACK",
+                      "status": "PENDING_REVIEW",
+                      "reason": "REFUNDED",
+                      "merchant_reference": "case-48211",
+                      "response_code": "PENDING",
+                      "response_message": "Notification pre chargeback",
+                      "resolution": null,
+                      "category": "CARD",
+                      "amount": {
+                        "value": 29.9,
+                        "captured": null,
+                        "refunded": null,
+                        "currency": "EUR"
+                      },
+                      "provider_data": {
+                        "id": "ETHOCA",
+                        "transaction_id": "ALERT_ID",
+                        "account_id": "",
+                        "status": null,
+                        "status_detail": null,
+                        "raw_response": null
+                      },
+                      "payment": {
+                        "code": "4f1d2c7a-8b3e-4a5f-9c6d-2e1b0a9f8c7d",
+                        "account_id": "7c2e9d14-5a6b-4c3d-8e2f-1a0b9c8d7e6f",
+                        "account_code": "7c2e9d14-5a6b-4c3d-8e2f-1a0b9c8d7e6f",
+                        "description": "Annual plan",
+                        "country": "ES",
+                        "status": "SUCCEEDED",
+                        "merchant_order_id": "order-77310",
+                        "created_at": "2026-11-18T10:02:44Z",
+                        "updated_at": "2026-11-20T15:40:11Z",
+                        "amount": {
+                          "value": 29.9,
+                          "captured": 29.9,
+                          "refunded": 0,
+                          "currency": "EUR"
+                        }
+                      },
+                      "created_at": "2026-11-20T09:12:03Z",
+                      "updated_at": "2026-11-20T15:40:11Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "La requête a été refusée. Codes : INVALID_PARAMETERS (payment_id ou transaction_id n'est pas un UUID v4), INVALID_RESOLUTION (résultat absent de la liste ; le message indique les valeurs autorisées), INVALID_TRANSACTION_TYPE (ce n'est pas une PRE_CHARGEBACK), INVALID_STATUS (l'alerte n'attend pas de résultat), TRANSACTION_NOT_FOUND, SETTLE_FAILED (le réseau d'alertes n'a pas accepté la réponse), SETTLE_REFUND_INSUFFICIENT_BALANCE, SETTLE_REFUND_CURRENCY_MISMATCH (l'alerte est dans une autre devise que le paiement, aucun remboursement n'est donc émis), SETTLE_REFUND_FAILED.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Invalid outcome": {
+                    "value": {
+                      "code": "INVALID_RESOLUTION",
+                      "messages": [
+                        "Invalid resolution. Allowed values: RESOLVED, REFUNDED, CANCELLED, ORDER_STOPPED, SERVICE_SUSPENDED, DISMISS."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Identifiants manquants ou invalides."
+          },
+          "403": {
+            "description": "OPERATION_NOT_ALLOWED_FOR_REPORTED_PAYMENT : le paiement est un paiement signalé."
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,363 @@
+---
+title: "取消订阅"
+openapi: "/openapi/subscriptions/cancel-subscription.json POST /subscriptions/{subscription_id}/cancel"
+description: "立即取消订阅，或将取消安排在将来的某个日期或计费周期。"
+---
+
+使用空请求体（或完全不带请求体）调用此 endpoint 会立即取消订阅，
+将其 `status` 更改为 `CANCELED`。此行为保持不变，并且仍是最终操作：立即取消后，
+将无法撤销。
+
+您可以从 `CREATED`、`ACTIVE`、`TRIALING`、`PAST_DUE` 和 `PAUSED` 状态取消订阅。`COMPLETED` 和
+`CANCELED` 是终态，因此从这两种状态取消会返回 `400 INVALID_STATE`，包括对已取消的订阅
+再次执行取消。请参阅 [订阅状态](/zh-hans/reference/subscriptions/status-subscriptions)。
+
+## 立即取消时的退款 {#refund-on-immediate-cancel}
+
+<Note>
+**仅限已加入允许名单的组织**
+
+退款报价按组织启用，与预定取消相互独立。如果您的调用
+返回 `400` `"Refund quote is not enabled for this organization."`，请联系您的 Yuno 代表
+为您启用该功能。
+</Note>
+
+在立即取消（不带 `schedule`）时一并发送 `refund` 模式，即可让 Yuno 计算
+当前计费周期的退款报价。Yuno 只 **计算** 报价，从不转移资金。
+响应中的 `refund.execution` 始终为 `"MERCHANT"`：您需要以报价金额为输入，
+通过您自己的支付通道自行执行退款。
+
+```json Cancel with a prorated refund
+{
+  "refund": "PRORATED"
+}
+```
+
+| 值 | 行为 |
+|---|---|
+| `NONE`（默认值） | 不计算退款。与不带 `refund` 键相同。 |
+| `PRORATED` | 按日历天数退还当前周期中未使用的部分。 |
+| `FULL` | 退还当前周期收取的全部金额。 |
+| `CUSTOM` | 退还商户提供的金额，上限为该周期收取的金额。 |
+
+`refund` 不能与 `schedule` 组合使用：同时发送两者，或将 `refund` 与
+`"schedule": null` 一起发送，都会在写入任何内容之前被驳回并返回 `400`。`refund: NONE` 或完全省略
+`refund` 时，仍可与 `schedule` 正常配合使用。
+
+### 退款基准 {#the-refund-basis}
+
+所有退款模式都基于相同的基准计算：**订阅上最近一次已捕获的
+支付**，而不是订阅自身的标价，也不是估算值。对于
+应用了促销的周期，这些金额是扣除折扣后的实付净额，`basis.charged_amount`
+会显示该金额。如果当前周期没有任何已捕获的支付（支付已拒绝、支付仍待处理，
+或存在空缺），`PRORATED`、`FULL` 和 `CUSTOM` 都会返回 `400 REFUND_NOT_AVAILABLE`，但真正的
+`$0` 阶段（未收取任何费用的试用或促销阶段）或完全由
+促销覆盖的周期除外，这种情况会返回 `200` 及 `amount: 0.00`。此时没有可退款的金额，但这并不是
+错误。
+
+`PAST_DUE` 订阅在进行中的周期内没有已捕获的支付，因此适用相同规则：
+`refund: NONE`（或不带 `refund`）仍会正常取消，但任何其他模式都会返回
+`400 REFUND_NOT_AVAILABLE`，并带有 `current_status: "PAST_DUE"`。
+
+### PRORATED {#prorated}
+
+退还当前周期中未使用的天数，按日历日期计算，从不按小时或
+分钟计算：
+
+- `period_start`：最近一次已捕获的支付的收费日期。
+- `period_end`：当前周期自然结束的日期；如果订阅设有 `availability.finish_at` 且该日期更早，
+  则以该时间为上限。
+- `unused_days = period_days − used_days`，其中 `used_days` 将您取消的当天计为完整的
+  已使用天：在 30 天周期的第 10 天任何时间取消，仍计为已使用 10 天。
+- `amount = charged_amount × unused_days / period_days`，按该币种的最小
+  单位以 `HALF_UP` 方式舍入。
+
+例如，一个 30 天的周期收取了 `$30.00`，在第 10 天取消：已使用 10 天，未使用 20 天，
+`amount = 30.00 × 20/30 = 20.00`。
+
+```json Cancel with a prorated refund — response
+{
+  "refund": {
+    "mode": "PRORATED",
+    "amount": { "value": 20.00, "currency": "USD" },
+    "unused_days": 20,
+    "period_days": 30,
+    "basis": {
+      "billing_cycle": 4,
+      "charged_amount": { "value": 30.00, "currency": "USD" },
+      "payment_id": "<example>",
+      "charged_at": "<example>"
+    },
+    "execution": "MERCHANT",
+    "quoted_at": "<example>"
+  }
+}
+```
+
+按小时或分钟计费的订阅没有有意义的“天”的概念，因此 `PRORATED`
+在这种情况下会返回 `400` `"proration is not available for sub-daily cadences"`。`FULL` 和 `CUSTOM`
+不受影响：两者在小于一天的计费节奏上仍然有效。
+
+### FULL {#full}
+
+退还当前周期的全部 `basis.charged_amount`：`amount` 始终与
+`basis.charged_amount` 完全相等，并且 `unused_days` 等于 `period_days`（整个周期都被视为
+未使用）。
+
+### CUSTOM {#custom}
+
+`CUSTOM` 退款按以下顺序从两个来源之一获取金额：
+
+1. 取消请求中的 `refund_amount`（如果您发送了）。
+2. 否则使用订阅上配置的 `refund_rule`。
+
+如果两者都不存在，取消会被驳回并返回 `400` `BAD_REQUEST`：
+`"refund: CUSTOM requires refund_amount or a configured refund_rule."`。`CUSTOM` 从不回退到
+计算得出的金额。`refund_rule` 可在 [创建](/zh-hans/reference/subscriptions/create-subscription#setting-a-refund-rule)
+或 [更新](/zh-hans/reference/subscriptions/update-subscription#setting-a-refund-rule) 时设置，并在
+[订阅对象](/zh-hans/reference/subscriptions/the-subscription-object) 中说明。
+
+```json Cancel G — the request's refund_amount wins over the configured refund_rule
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5000, "currency": "COP" }
+}
+// refund.amount.value: 5000 — the configured refund_rule (a FIXED rule for 10000) is not used
+```
+
+```json Cancel H — no refund_amount sent, the configured refund_rule wins
+{
+  "refund": "CUSTOM"
+}
+// refund.amount.value: 10000 — the subscription's stored FIXED refund_rule
+```
+
+<Note>
+**可用性**
+
+已配置的 `refund_rule` 仅适用于已启用该功能的组织；请联系 Yuno。对于
+尚未启用的组织，`CUSTOM` 的行为与现在完全相同：请求中的 `refund_amount`
+为必填项，并且该组织从一开始就无法配置
+`refund_rule`。
+</Note>
+
+将 `refund_amount` 与 `"refund": "CUSTOM"` 一起发送，即可退还指定金额，而不是
+计算得出或基于规则的金额：
+
+```json Cancel with a custom refund amount
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5.00, "currency": "USD" }
+}
+```
+
+响应中的 `amount` 原样返回您的 `refund_amount`，不会重新计算或再次
+舍入。`refund_amount.value` 必须大于 `0`，且不得超过当前周期的
+收取金额，并且 `refund_amount.currency` 必须与订阅自身的币种一致。
+
+### 读取退款对象 {#reading-the-refund-object}
+
+当 `refund` 为 `NONE` 或被省略时，`refund` 为 `null`。否则：
+
+| 字段 | 描述 |
+|---|---|
+| `mode` | `PRORATED`、`FULL` 或 `CUSTOM`：返回所请求的模式。 |
+| `amount` | 计算得出（或 `CUSTOM` 原样返回）的退款金额。 |
+| `unused_days` / `period_days` | 计算金额所依据的天数输入。对于 `FULL`，`unused_days` 等于 `period_days`：整个周期都计为未使用。 |
+| `basis.billing_cycle` | 计算退款所依据的计费周期。 |
+| `basis.charged_amount` | 该周期实际收取的金额，即退款的上限。 |
+| `basis.payment_id` | 已捕获支付自身的 id。对于没有可引用支付的 `$0` 阶段报价，为 `null`。 |
+| `basis.charged_at` | 该支付被捕获的时间。对于没有可引用支付的 `$0` 阶段报价，为 `null`。 |
+| `execution` | 始终为 `"MERCHANT"`：Yuno 计算报价，由您执行退款。 |
+| `quoted_at` | 计算此报价的时间。 |
+
+### `refund` 出现的位置 {#where-refund-appears}
+
+- **取消操作的 `200` 响应** 始终携带 `refund` 键：未计算报价时为 `null`，
+  否则为该对象。
+- **`GET /v1/subscriptions/{id}`** 和 **`GET /v1/subscriptions?merchant_reference=...`** 在存在报价后
+  也会携带 *最近一次计算的* `refund`：带退款报价的取消会将其持久保存，因此
+  之后通过这两种方式读取该订阅时，都会持续显示该报价。
+- **`GET /v1/subscriptions`**（分页列表）的任何条目中 **都不** 携带 `refund`，无论
+  该订阅是否带报价取消：列表项是比完整订阅对象更小的摘要结构，
+  而 `refund` 不在其包含的字段中。
+- **`subscription.cancel` webhook** 仅在实际计算了报价时才携带 `refund`
+  （`PRORATED`/`FULL`/`CUSTOM`）；对于 `NONE`/不带 refund 的取消，该字段不存在，而不是 `null`。
+
+## 改为预定取消 {#scheduling-a-cancellation-instead}
+
+<Note>
+**仅限已加入允许名单的组织**
+
+预定取消按组织启用。如果您的调用返回 `400` `"Scheduled
+cancellation is not enabled for this organization."`，请联系您的 Yuno 代表为您启用该
+功能。
+</Note>
+
+发送 `schedule` 对象可推迟取消，而不是立即应用。订阅
+保持当前状态（计费照常进行），直到预定时间触发。
+
+```json Schedule after 3 more billing cycles
+{
+  "schedule": {
+    "after_cycles": 3
+  }
+}
+```
+
+```json Schedule for a specific date
+{
+  "schedule": {
+    "at": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+`schedule` 只能包含以下其中一项：
+
+| 字段 | 类型 | 规则 |
+|---|---|---|
+| `after_cycles` | integer | 1 到 60，并且不能超过订阅剩余的计费周期数（当计划设有总数时，为 `billing_cycles.total − billing_cycles.current`）。 |
+| `at` | Timestamp | 带 UTC 偏移量的 ISO-8601 格式，必须是将来的时间，并且如果订阅设有 `availability.finish_at`，则必须早于该时间。 |
+
+同时发送两者或两者都不发送会返回 `400`。
+
+以 `frequency.execution: MERCHANT` 计费的 `PIX_AUTOMATIC` 订阅无法预定
+取消：请在其他支付方式类型上以 `at` 或 `after_cycles` 进行预定，或者改为
+立即取消。
+
+### 重试进行期间的行为 {#behavior-while-retries-are-running}
+
+<Note>
+**`past_due_behavior` 会在 `cancel_scheduled` 中返回，尚待产品确认**
+
+引擎目前会将为该预定解析出的 `past_due_behavior`（显式值，
+或默认值 `EXHAUST_RETRIES`）写入每个响应的 `cancel_scheduled.past_due_behavior` 字段。
+在产品确认其为预期的对外契约之前，请将该返回值视为临时性的，
+它可能会发生变化。
+</Note>
+
+`past_due_behavior` 控制当预定取消本应触发时订阅处于 `PAST_DUE` 状态的情况下，
+预定取消如何处理：
+
+| 值 | 行为 |
+|---|---|
+| `EXHAUST_RETRIES`（默认值） | 预定取消会等待：进行中周期的重试继续执行，只有当订阅离开 `PAST_DUE` 状态（已恢复或重试已用尽）时，取消才会触发。 |
+| `SKIP_RETRIES` | 预定取消立即触发，不等待未完成的重试结束。 |
+
+```json Schedule and skip retries if PAST_DUE when it fires
+{
+  "schedule": {
+    "after_cycles": 1,
+    "past_due_behavior": "SKIP_RETRIES"
+  }
+}
+```
+
+无论 `past_due_behavior` 如何设置，取消 `PAST_DUE` 订阅（无论是立即取消，还是
+因预定到期而取消）都不会出错，并且始终会停止该周期的重试。请参阅
+[订阅状态](/zh-hans/reference/subscriptions/status-subscriptions) 和
+[重试](/zh-hans/docs/payment-features/subscriptions/retries)。
+
+<Note>
+退款处理仅适用于 **立即** 取消，请参阅
+[立即取消时的退款](#refund-on-immediate-cancel)。预定取消不支持退款处理：
+`schedule` 请求不能同时携带 `refund` 模式。
+</Note>
+
+## 撤销预定取消 {#undoing-a-scheduled-cancellation}
+
+发送 `"schedule": null` 可清除待处理的预定。除此之外订阅不受影响：不会
+变更状态，也不会收费。
+
+```json Undo a scheduled cancellation
+{
+  "schedule": null
+}
+```
+
+在没有任何预定时发送 `"schedule": null` 是空操作：返回 `200`，`cancel_scheduled` 保持
+`null`，并且不发送 webhook。清除预定时，会改为触发
+`subscription.cancel_schedule_canceled`。
+
+## 读取结果 {#reading-the-result}
+
+响应携带的 [订阅](/zh-hans/reference/subscriptions/the-subscription-object)
+结构与其他所有订阅 endpoint 相同。此处有四个相关字段：
+
+- `cancel_scheduled`：没有待处理的取消时为 `null`，否则包含预定的 `mode`、
+  `after_cycles`/`at`、`requested_at` 和 `past_due_behavior`。
+- `retries.stopped`、`retries.attempts_made`、`retries.outcome`、`retries.next_retry_at`：只要
+  订阅处于 `PAST_DUE` 状态或有待处理的 `cancel_scheduled`，就会填充这些字段；否则省略。
+- `unpaid_cycle`：当前计费周期处于 `PAST_DUE` 状态且尚未结清时出现。
+- `refund`：未计算退款报价时为 `null`（在非取消的读取中则不存在），否则包含
+  报价金额及其基准。请参阅 [立即取消时的退款](#refund-on-immediate-cancel)。
+
+<Note>
+**取消后 `retries` 和 `unpaid_cycle` 是否持久保留，尚待产品确认**
+
+这两个字段都是根据请求时订阅的实时状态计算的。对于 `GET
+/v1/subscriptions/{id}`，如果在订阅进入 `CANCELED` 之后发出，它是继续显示进行中周期的
+重试快照和未付周期，还是在进入终态后将其省略，目前
+尚未确认为稳定的契约；在依赖此行为之前，请通过实际响应进行验证。
+</Note>
+
+请参阅 [订阅对象](/zh-hans/reference/subscriptions/the-subscription-object)
+了解完整的字段参考。
+
+## 对已暂停的订阅预定取消 {#scheduling-a-cancellation-on-a-paused-subscription}
+
+已暂停的订阅仍然可以预定取消。订阅处于 `PAUSED` 状态时，`schedule.after_cycles` 会被驳回，
+因为暂停会冻结计费时钟，没有可供计数的周期
+边界：
+
+```json 400 — after_cycles on a paused subscription
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."
+  ]
+}
+```
+
+`schedule.at` 没有此限制：它不需要周期时钟，因此在
+`PAUSED` 订阅上会被正常接受。请参阅 [暂停订阅](/zh-hans/reference/subscriptions/pause-subscription)。
+
+## Webhooks {#webhooks}
+
+- `subscription.cancel_scheduled`：通过此 endpoint 预定取消时发送。
+- `subscription.cancel_schedule_canceled`：通过 `"schedule": null` 撤销待处理的预定取消时
+  发送。
+
+立即取消（空请求体，或预定到期）仍会像以前一样发出 `subscription.cancel`；
+预定功能仅针对预定和撤销操作本身发出其自身的事件。
+`subscription.cancel` 的 payload 也会携带 `refund`，遵循与取消响应
+相同的规则：仅在实际计算了报价时出现（`PRORATED`/`FULL`/`CUSTOM`），对于
+`NONE`/不带 refund 的取消则不存在。
+
+## 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `400` | `BAD_REQUEST` | 存在无法识别的顶层键，或 `schedule` 中存在无法识别的键。 |
+| `400` | `BAD_REQUEST` | `schedule` 同时携带 `at` 和 `after_cycles`，或两者都不携带。 |
+| `400` | `BAD_REQUEST` | `after_cycles` 不是 1 到 60 之间的整数，或超过剩余的计费周期数。 |
+| `400` | `BAD_REQUEST` | 订阅处于 `PAUSED` 状态时发送了 `after_cycles`：`"schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."` |
+| `400` | `BAD_REQUEST` | `at` 不是带 UTC 偏移量的 ISO-8601 日期时间，不是将来的时间，或等于或晚于 `availability.finish_at`。 |
+| `400` | `BAD_REQUEST` | `past_due_behavior` 不是 `EXHAUST_RETRIES` 或 `SKIP_RETRIES`。 |
+| `400` | `BAD_REQUEST` | 该组织未启用预定取消。 |
+| `400` | `BAD_REQUEST` | 以 `frequency.execution: MERCHANT` 计费的 `PIX_AUTOMATIC` 订阅无法预定取消。 |
+| `400` | `BAD_REQUEST` | `refund` 不是 `NONE`、`PRORATED`、`FULL`、`CUSTOM` 之一。 |
+| `400` | `BAD_REQUEST` | `refund`（`NONE` 以外的任何模式）与 `schedule` 组合使用，包括 `"schedule": null`。 |
+| `400` | `BAD_REQUEST` | 该组织未启用退款报价（`refund: NONE`/不带 refund 时从不受限制）。 |
+| `400` | `BAD_REQUEST` | 发送了 `refund_amount`，但未使用 `refund: CUSTOM`。 |
+| `400` | `BAD_REQUEST` | 发送了 `refund: CUSTOM`，但既没有 `refund_amount`，订阅上也没有配置 `refund_rule`：`"refund: CUSTOM requires refund_amount or a configured refund_rule."` |
+| `400` | `BAD_REQUEST` | `refund_amount.value` 缺失、不大于 `0`，或超过当前周期的收取金额（上限）。 |
+| `400` | `BAD_REQUEST` | `refund_amount.currency` 缺失或与订阅自身的币种不一致。 |
+| `400` | `BAD_REQUEST` | 在小于一天（`HOUR`/`MINUTE`）的计费节奏上使用 `refund: PRORATED`。 |
+| `400` | `REFUND_NOT_AVAILABLE` | `refund` 不是 `NONE`，且当前计费周期没有可供退款的已捕获支付（包括所有 `PAST_DUE` 情况）。携带 `current_status`。 |
+| `400` | `INVALID_STATE` | 订阅的状态不支持取消（`COMPLETED` 或已 `CANCELED`）。 |
+
+</div>

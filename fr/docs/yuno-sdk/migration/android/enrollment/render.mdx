@@ -1,0 +1,145 @@
+---
+title: "Inscription Render"
+description: "Migrez l'inscription Android Render (Activity.startEnrollmentRender) vers l'API Transaction unifiée."
+---
+
+L'inscription Render permet d'intégrer le formulaire d'inscription du SDK dans votre propre mise en page. Vous obteniez un `YunoEnrollmentFragmentController` et un callback `YunoEnrollmentRenderListener.showView(fragment, needSubmit)`. L'indicateur `needSubmit` indiquait si le formulaire nécessitait un bouton d'envoi.
+
+Dans l'API unifiée, le même schéma s'exprime en surchargeant [`showView`](/fr/docs/yuno-sdk/controllers/show-view) : le SDK fournit le fragment avec un `TransactionProcess` sur lequel vous appelez `onSubmit()`. Comme pour l'inscription Lite, vous transmettez un `PaymentMethodSelected` qui porte le type de moyen de paiement : `start(paymentSelected)` n'accepte jamais de valeur nulle.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions client que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas invoqué pendant l'inscription, donc le surcharger n'a aucun effet.
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Render enrollment
+import androidx.fragment.app.Fragment
+import com.yuno.sdk.enrollment.render.startEnrollmentRender
+import com.yuno.sdk.enrollment.render.YunoEnrollmentFragmentController
+import com.yuno.sdk.enrollment.render.YunoEnrollmentRenderListener
+
+class EnrollmentActivity : ComponentActivity(), YunoEnrollmentRenderListener {
+
+    private var controller: YunoEnrollmentFragmentController? = null
+    private var needSubmit: Boolean = false
+
+    fun enroll() {
+        controller = startEnrollmentRender(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            submitButton = false,
+            coroutineScope = lifecycleScope,
+            controller = this,
+        )
+    }
+
+    override fun showView(fragment: Fragment, needSubmit: Boolean) {
+        this.needSubmit = needSubmit
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, fragment)
+            .commit()
+    }
+
+    override fun loadingListener(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun returnStatus(resultCode: Int, paymentStatus: String) {
+        // resultCode + paymentStatus
+    }
+
+    fun onEnrollButton() {
+        controller?.submitForm()
+    }
+}
+```
+
+```kotlin After. showView override
+import androidx.fragment.app.Fragment
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.TransactionProcess
+import com.yuno.payments.sdk.api.models.TransactionViewStep
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    private var process: TransactionProcess? = null
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+
+    override fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep) {
+        this.process = process
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, view)
+            .commit()
+    }
+
+    override fun showLoading(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun onStatus(status: TransactionStatus) { /* ... */ }
+
+    fun onEnrollButton() {
+        process?.onSubmit()
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne API. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Renommé | |
+| Arguments `customerSession`, `countryCode` de `startEnrollmentRender` | Les mêmes champs sur `TransactionConfig` | Déplacé | Les arguments de l'appel deviennent des champs de la configuration. |
+| Argument `submitButton` de `startEnrollmentRender` | *(supprimé)* | Supprimé | Supprimez-le : vous affichez votre propre bouton d'envoi (voir la ligne `needSubmit` sous Vues). |
+| Argument `coroutineScope` de `startEnrollmentRender` | *(supprimé)* | Supprimé | Supprimez-le : le SDK gère son propre scope. |
+| *(aucun)* | `PaymentMethodSelected` | Nouveau | Construisez-le avec le `type` à inscrire et transmettez-le à `start` : `start(paymentSelected)` n'accepte jamais de valeur nulle. |
+
+### Contrôleur {#controller}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoEnrollmentRenderListener` | `TransactionController` | Renommé | Implémentez la même classe et transmettez-la comme `TransactionConfig.controller` (c'était l'argument `controller` de `startEnrollmentRender`). Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `returnStatus(resultCode, paymentStatus)` | `onStatus(status: TransactionStatus)` | Renommé | Il reste l'unique callback de résultat, appelé une fois par transaction. `resultCode` a disparu : basez votre logique sur `status.status`. `status` et `substatus` viennent du backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `YunoEnrollmentRenderListener.showView(fragment, needSubmit)` | `showView(view, process, step)` | Renommé | Même rôle : le SDK fournit toujours le fragment à votre gestionnaire lorsqu'il est prêt, désormais avec le `TransactionProcess` qui vous permet d'envoyer le formulaire et l'étape (`step`) à laquelle la vue appartient (voir Vues). Voir [`showView`](/fr/docs/yuno-sdk/controllers/show-view). |
+| `loadingListener(isLoading)` | `showLoading(isLoading)` | Renommé | Facultatif. Il n'est déclenché que s'il est surchargé : le SDK masque alors son propre indicateur de chargement et vous communique l'état. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Vues {#views}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoEnrollmentFragmentController.submitForm()` | `process.onSubmit()` | Renommé | Même rôle. Appelez-le depuis votre propre bouton sur le `TransactionProcess` que vous recevez dans `showView`. |
+| Argument `needSubmit` de `showView` | *(supprimé)* | Supprimé | Aucun équivalent dans l'API unifiée : vous affichez votre propre bouton d'envoi. Si vous devez le masquer pour les formulaires qui n'exigent pas d'envoi, pilotez cela depuis votre propre état (par exemple, en inspectant le `step` transmis à `showView`). |
+
+### Points d'entrée {#entry-points}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `startEnrollmentRender(…, controller)` renvoyant `YunoEnrollmentFragmentController` | `Transaction(config).start(activity, paymentSelected)` + surcharge de `showView` | Renommé | Construisez la configuration et le `PaymentMethodSelected`, puis appelez `start` : point d'entrée unique. Rien n'est renvoyé : le fragment arrive par `showView` lorsqu'il est prêt. |
+
+## Voir aussi {#related}
+
+- [Fonctionnalité d'inscription](/fr/docs/yuno-sdk/features/enrollment). Présentation pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Lite](/fr/docs/yuno-sdk/migration/android/enrollment/lite). Piloté par le SDK, sans intégration de vue.
+- [Inscription Headless](/fr/docs/yuno-sdk/migration/android/enrollment/headless). Collectez les données dans votre propre interface.
+- [`showView`](/fr/docs/yuno-sdk/controllers/show-view). Le contrôleur que vous surchargez ici.

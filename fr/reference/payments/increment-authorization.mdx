@@ -1,0 +1,35 @@
+---
+title: "Incrémenter une autorisation"
+openapi: "/openapi/fr/payments/increment-authorization.json POST /payments/{payment_id}/transactions/{transaction_id}/increment"
+description: "Augmente la retenue d'une autorisation existante d'un montant delta, sans créer de nouvelle autorisation."
+---
+
+Cette requête augmente le montant d'un paiement précédemment autorisé (une autorisation incrémentale). Elle est conçue pour les scénarios à montant ouvert (recharge de véhicules électriques, carburant, hôtellerie, location de voitures) où vous autorisez d'abord un petit montant et augmentez la retenue à mesure que le montant final est connu, puis capturez une seule fois avec l'[API de capture](/fr/reference/payments/capture-authorization).
+
+Le `amount` que vous envoyez est un **delta** : le montant à ajouter au montant autorisé actuel. Yuno le traduit selon la sémantique attendue par chaque prestataire.
+
+Chaque incrément crée sa propre transaction `AUTHORIZE_INCREMENT` avec un résultat par incrément, visible dans [Récupérer un paiement](/fr/reference/payments/retrieve-payment-by-id-v2). Les incréments sont notifiés avec l'[événement webhook](/fr/docs/webhooks/events) `payment.authorize`, donc abonnez-vous au déclencheur `AUTHORIZE` pour les recevoir ; il n'existe pas d'événement d'incrément distinct. Un incrément réussi augmente `payment.amount.authorized` ; `payment.amount.value` conserve le montant d'origine. Un incrément refusé laisse inchangé le montant précédemment autorisé. Plusieurs incréments peuvent être effectués sur la même autorisation, mais ils doivent être séquentiels : un nouvel incrément demandé alors qu'un précédent est encore en cours renvoie un `400`.
+
+Notez que cette requête nécessite un `X-Idempotency-Key`. Consultez la page [Authentification](/fr/reference/getting-started/authentication#idempotency) pour plus d'informations.
+
+## Capture après des incréments {#capturing-after-increments}
+
+Une [capture](/fr/reference/payments/capture-authorization) avec un `amount` explicite peut régler n'importe quel montant jusqu'au total autorisé actuel (autorisation d'origine plus tous les incréments réussis). Une capture **sans montant** règle la retenue actuelle complète de la transaction : le montant autorisé d'origine plus tous les incréments `SUCCEEDED` sur cette transaction. Les incréments encore `PENDING` au moment de la capture ne sont pas inclus.
+
+<Warning>
+**L'autorisation d'origine doit l'avoir activé**
+
+Certains prestataires n'autorisent les incréments que sur des autorisations créées comme retenues de préautorisation. Définissez `authorization_type: "PRE_AUTHORIZATION"` (avec `capture: false`) lors de la [création du paiement](/fr/reference/payments/create-payment) ; voir le guide [Flux d'annulation et de capture](/fr/docs/payment-features/Cancel-and-capture-flow#pre-authorization-holds-authorization_type). Lorsque le prestataire rejette l'incrément (parce que l'autorisation d'origine n'était pas une préautorisation, ou parce que les limites d'incrément du prestataire ont été dépassées, par exemple plus de 10 incréments, ou un total supérieur à 5 fois le montant initial), la transaction d'incrément est renvoyée avec le code de réponse `AUTHORIZATION_NOT_INCREMENTABLE`.
+</Warning>
+
+## Prise en charge par les prestataires {#provider-support}
+
+La prise en charge dépend du prestataire. Si le prestataire routé pour le paiement ne prend pas en charge les autorisations incrémentales, l'appel renvoie tout de même `201`, mais avec une transaction d'incrément dont le `status` est `ERROR` et dont le `response_code` est `OPERATION_NOT_SUPPORTED_BY_PROVIDER` ; ce n'est pas une erreur HTTP, donc basez-vous sur le `status` de la transaction, et non sur le code de statut HTTP. Le montant précédemment autorisé reste inchangé.
+
+**Revolut** est actuellement le seul prestataire avec une prise en charge de l'autorisation incrémentale.
+
+| Prestataire | Résultat | Notes |
+| --- | --- | --- |
+| Revolut | Asynchrone | La transaction est renvoyée comme `PENDING` ; le résultat final est livré via le webhook `payment.authorize`. Les incréments nécessitent que l'autorisation d'origine ait été créée avec `authorization_type: "PRE_AUTHORIZATION"`, sont disponibles uniquement pour les cartes, Apple Pay et Google Pay, ne peuvent être testés qu'en production (non disponibles en sandbox), et sont limités à 10 incréments séquentiels pour un total allant jusqu'à 5 fois le montant initial |
+
+Les autres prestataires (Stripe, Adyen, Checkout.com, CyberSource) sont sur la feuille de route et pas encore disponibles ; appeler l'endpoint sur eux aujourd'hui renvoie la transaction `OPERATION_NOT_SUPPORTED_BY_PROVIDER` décrite ci-dessus.

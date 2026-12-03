@@ -1,0 +1,174 @@
+---
+title: "智能重试"
+description: "按经过优化且可自定义的时间表重试被拒绝的定期卡收费，以挽回这些收费"
+---
+
+Yuno 的智能重试按优化的时间表重试被拒绝的定期信用卡支付，帮助挽回这些支付。通过在合适的时机进行重试，智能重试可提高支付成功的可能性，确保稳定的收入来源，并减少订阅者的非自愿流失。
+
+### 主要优势 {#key-advantages}
+
+Yuno 的智能重试提供多项优势，可改善支付流程和收入挽回：
+
+* **数据驱动的决策**：使用经过验证的重试时间表，或通过 `SMART` 策略使用基于机器学习的重试时机。
+* **增强收入挽回**：提高成功收款的几率。
+* **降低订阅者流失**：尽量减少中断和订阅者的非自愿流失。
+* **灵活的逻辑**：允许自定义重试时间表，以最大化成功机会。
+* **全面的方法**：可与其他收入挽回策略配合使用。
+
+### 重试时间表 {#retry-schedule}
+
+默认情况下，Yuno 采用下方的固定重试时间表。每个延迟都**从上一次尝试起**计算，而不是从第一次尝试起累计计算。您也可以将 `strategy` 设置为 `SMART`，切换为基于机器学习的重试时机，它会针对每笔交易调整每次重试的时机，请参阅[机器学习重试时机](#machine-learning-retry-timing)。
+
+| 尝试                    | 距上一次尝试的延迟 | 距第一次尝试的总时间 |
+| :------------------------- | :------------------------------- | :--------------------------------- |
+| 第一次尝试（初始收费） | -                                | -                                  |
+| 重试 1                    | 5 小时                          | 约 5 小时                           |
+| 重试 2                    | 12 小时                         | 约 17 小时                          |
+| 重试 3                    | 24 小时                         | 约 41 小时                          |
+| 重试 4                    | 36 小时                         | 约 77 小时（约 3.2 天）              |
+| 重试 5                    | 48 小时                         | 约 125 小时（约 5.2 天）             |
+| 重试 6                    | 96 小时                         | 约 221 小时（约 9.2 天）             |
+
+最后一次重试大约在初始收费失败后 9.2 天进行。
+
+### 自定义 {#customization}
+
+每种业务模式都是独特的，因此我们允许商户定义特定规则，以增强重试时间表的灵活性。您可以在创建订阅时设置 `retries` 结构，之后也可以通过[更新订阅](/zh-hans/reference/subscriptions/update-subscription)在现有订阅上更改它：除 `cancel_on_exhausted_retries` 外的所有字段都可更改，该字段只能在创建时设置：
+
+<div className="nowrap-col1-table dense-table">
+
+| 参数          | 类型   | 描述                                                                                                                              | 示例                            |
+| :----------------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------- |
+| `retry_on_decline` | bool   | 指示首次被拒绝后是否重试支付。默认为 false。此标志是启用重试的唯一开关；Dashboard 中没有对应的开关。 | TRUE |
+| `amount`           | number | 订阅将尝试的重试次数。最大值等于您所在环境配置的重试时间表长度：生产环境中为 6。超过上限的值会被拒绝并返回 `400`（`Max retries attempts exceeded`）。此上限按环境设置，无法通过 API 按账户配置。 | 4 |
+| `strategy`         | string | 重试策略。允许的值：DEFAULT、SMART 和 CUSTOM_SCHEDULE。DEFAULT 使用上方的固定时间表。SMART 使用基于机器学习的重试时机，请参阅[机器学习重试时机](#machine-learning-retry-timing)。CUSTOM_SCHEDULE 使用您提供的按次尝试时间表。 | `CUSTOM_SCHEDULE` |
+| `stop_on_hard_decline` | bool | 为 true 且检测到硬拒绝时，仅停止当前周期的重试。单独使用时，订阅保持 ACTIVE，计费推进到下一个周期，并且不会发出取消/暂停或订阅 webhook。如果 `cancel_on_exhausted_retries` 也为 true，则订阅会被取消，请参阅[重试用尽时取消订阅](#canceling-a-subscription-when-retries-run-out)。 | TRUE |
+| `cancel_on_exhausted_retries` | bool | 为 true 时，如果某个计费周期的重试结束且没有成功支付，订阅将被取消，而不是滚动到下一个周期。默认为 false。仅限创建时设置：之后无法更改，[更新订阅](/zh-hans/reference/subscriptions/update-subscription)会拒绝不同的值并返回 `400`。请参阅[重试用尽时取消订阅](#canceling-a-subscription-when-retries-run-out)。 | TRUE |
+| `schedule`         | object | 用于 `CUSTOM_SCHEDULE` 的按次尝试时间表，是包含 `attempt` 和 `delay_seconds` 字段的对象数组。最多 7 次尝试；尝试编号必须从 1 开始连续排列，每个 `delay_seconds` 必须在 1 到 604800（7 天）之间。发送时未带 `strategy` 即表示 `CUSTOM_SCHEDULE`，重试次数取决于时间表长度。 | Attempt: 2, `delay_seconds`: 86400 |
+
+</div>
+
+<Note>
+**更新现有订阅的重试**
+
+[更新订阅](/zh-hans/reference/subscriptions/update-subscription)接受相同的 `retries` 对象（发送的 `schedule` 会整体替换已存储的时间表）。该更改在下次安排重试时生效：已在执行重试的计费周期会按其开始时的配置完成，新配置从下一个周期开始生效。
+</Note>
+
+<Note>
+最大重试次数等于您所在环境配置的重试时间表长度：生产环境中为 6。sandbox 目前限制为 5，正在调整以与生产环境保持一致。
+</Note>
+
+<Note>
+`strategy`：`DEFAULT` 采用上方的固定时间表。使用 `SMART` 获得基于机器学习的重试时机，或将 `CUSTOM_SCHEDULE` 与 `schedule` 数组一起使用来定义您自己的延迟。
+</Note>
+
+### 机器学习重试时机 {#machine-learning-retry-timing}
+
+将 `strategy` 设置为 `SMART`，让 Yuno 的机器学习模型选择每次重试的**时机**，而不是使用固定时间表。该模型会权衡拒绝原因、国家、发卡机构和支付服务提供商等信号，选出最有可能成功的时机。
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 4,
+    "strategy": "SMART"
+  }
+}
+```
+
+`SMART` 只改变重试**时机**。它不会改变您获得的重试次数：次数仍由 `amount` 控制，并适用相同的按环境最大值。与 `strategy: SMART` 一起发送的任何 `schedule` 数组都会被忽略。
+
+<Note>
+机器学习时机**从第二次重试起**应用。第一次重试始终使用上方固定时间表中的标准延迟。
+</Note>
+
+<Note>
+如果未能及时获得时机决策，重试会回退到上方的固定时间表。重试绝不会因此被跳过或丢弃：只有其时机会改变。
+</Note>
+
+<Note>
+`SMART` 适用于所有账户。
+</Note>
+
+### 硬拒绝 {#hard-declines}
+
+对于 `stop_on_hard_decline`，订阅使用自己的硬拒绝列表，该列表可能与[已拒绝状态](/zh-hans/reference/payments/status-and-response-codes/transaction#declined-status)表中的软拒绝/硬拒绝列不同。满足以下任一条件时，已拒绝的支付即为硬拒绝：
+
+* 其最后一次尝试返回了以下交易响应代码之一：`BAD_FILLED_INFO`、`COUNTRY_NOT_SUPPORTED`、`CURRENCY_NOT_ALLOWED`、`DO_NOT_TRY_AGAIN`、`EXPIRED_CARD`、`INVALID_ACCOUNT`、`INVALID_API`、`INVALID_API_VERSION`、`INVALID_CARD_DATA`、`INVALID_CARD_NUMBER`、`INVALID_CREDENTIALS`、`INVALID_PARAMETERS`、`INVALID_SECURITY_CODE`、`INVALID_TRANSACTION`、`ISSUER_VIOLATION`、`MISSING_PARAMETERS`、`NO_RETRY_LIFE_CYCLE`、`NO_RETRY_POLICY`、`NO_RETRY_SECURITY`、`REPORTED_LOST`、`REPORTED_STOLEN`、`THREE_D_SECURE_REQUIRED`、`TRANSACTION_NOT_FOUND`、`UNAVAILABLE_PAYMENT_METHOD`、`UNSUPPORTED_OPERATION`、`USER_RESTRICTION`。
+* 它是 Mastercard 支付，且某次尝试的商户建议代码为 `DO_NOT_TRY_AGAIN`。
+* 它经过备用服务提供商路由，且较早的某次尝试返回了卡级代码：`DO_NOT_TRY_AGAIN`、`EXPIRED_CARD`、`INVALID_CARD_NUMBER`、`REPORTED_LOST`、`REPORTED_STOLEN`、`USER_RESTRICTION`。较早尝试中的其他代码不计入。
+
+如果 Mastercard 拒绝带有 `NO_RETRY_LIFE_CYCLE` 或 `NO_RETRY_POLICY`，但其商户建议代码表示稍后再试（`TRY_AGAIN_LATER` 或 `RETRY_AFTER_*`），则不属于硬拒绝；重试会继续。
+
+### 发卡机构重试窗口 {#issuer-retry-windows}
+
+当拒绝带有 `RETRY_AFTER_<N>_H` 或 `RETRY_AFTER_<N>_D` 形式的商户建议代码时，无论 `strategy` 为何（`DEFAULT`、`SMART` 或 `CUSTOM_SCHEDULE`），下一次自动重试都不会在该窗口结束前运行：时间表原本会更早运行的重试会被推迟到窗口结束时。如果窗口在下一个计费日期当天或之后结束，则该计费周期不再运行任何重试。手动调用[重试订阅](/zh-hans/reference/subscriptions/retry-subscription)不会被延迟，Pix Automático 订阅保留下文所述的 Pix 重试阶梯。
+
+### Pix Automático 订阅 {#pix-automático-subscriptions}
+
+本页的时间表和 `retries` 设置适用于由 Yuno 自行重试的订阅。`PIX_AUTOMATIC` 订阅则遵循 Pix 通道自身的固定阶梯：最多三次重试，每个扣款日期一次，在扣款日期后七天内进行，并且无法在其上更改上述设置。定义了自己重试的计划也不能用于此类订阅：在该计划上创建订阅，或将订阅更改为该计划，都会被拒绝并返回 `400 INVALID_PARAMETERS`。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder)。
+
+### 等待挽回的订阅 {#subscriptions-awaiting-recovery}
+
+如果账户启用了 `PAST_DUE` 状态，定期收费失败会将订阅从 `ACTIVE`（或从 `TRIALING`）转为 [`PAST_DUE`](/zh-hans/reference/subscriptions/status-subscriptions)，并发出 `subscription.past_due` webhook。订阅在该状态下会继续计费，并且仍然可以取消；下一次成功收费会将其恢复为原来的状态，并发出相应的 `subscription.active` 或 `subscription.trialing` 事件。
+
+如果未启用该状态，收费失败时订阅会在重试运行期间保持 `ACTIVE`，只有 `payment.purchase` webhook 会报告该拒绝。请联系您的 Yuno 代表以启用 `PAST_DUE`。
+
+取消 `PAST_DUE` 订阅（立即取消，或因已安排的取消到期）绝不会报错，并且总会停止该周期的重试。有关提前安排取消（包括控制待处理的安排是等待重试完成还是立即触发的 `past_due_behavior` 选项），请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription)。
+
+### 重试用尽时取消订阅 {#canceling-a-subscription-when-retries-run-out}
+
+默认情况下，当某个计费周期的所有重试都已尝试且均未成功时，订阅保持当前状态，计费滚动到下一个周期。因此，由永久失效的卡支持的订阅会无限期地持续产生失败的收费。
+
+在创建时将 `cancel_on_exhausted_retries` 设置为 `true` 即可改变这一行为：
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 3,
+    "cancel_on_exhausted_retries": true
+  }
+}
+```
+
+当某个周期的重试结束且没有成功支付时，Yuno 会：
+
+1. 将订阅状态设置为 `CANCELED`。
+2. 将 `cancellation_source` 设置为 `RETRIES_EXHAUSTED`。
+3. 停止该订阅所有未来已安排的计费。
+4. 发送一个 `SUBSCRIPTION.CANCEL` webhook。
+
+无论重试以何种方式结束，这都适用：时间表运行到最后一次尝试，或 `stop_on_hard_decline` 在硬拒绝后提前结束该周期。在这两种情况下，`cancellation_source` 都为 `RETRIES_EXHAUSTED`。
+
+<Note>
+`cancel_on_exhausted_retries` 默认为 `false`。如果您省略它，订阅的行为与目前完全相同。现有订阅的行为都不会改变。
+</Note>
+
+<Warning>
+**此取消是最终的。** 已取消的订阅不再可计费，因此对其调用[重试订阅](/zh-hans/reference/subscriptions/retry-subscription)会被拒绝。没有此标志时，您可以手动挽救重试已用尽的订阅；启用此标志后，一旦发生取消，该选项便不再可用。只有当重试时间表用尽确实应该终止客户的订阅时，才启用此标志。
+</Warning>
+
+<Note>
+`cancel_on_exhausted_retries` 只能在创建时设置。[更新订阅](/zh-hans/reference/subscriptions/update-subscription)会拒绝与已存储值不同的值并返回 `400`（`The field 'retries.cancel_on_exhausted_retries' can only be set when the subscription is created`）；`retries` 对象的其余部分仍可更新。
+</Note>
+
+<Note>
+此标志适用于续订周期。使用 `initial_payment_validation: true` 创建的订阅在首次支付失败时已经会自行取消，并且该路径报告的 `cancellation_source` 为 `SYSTEM`，而不是 `RETRIES_EXHAUSTED`。
+</Note>
+
+### 在 sandbox 中测试重试 {#testing-retries-in-sandbox}
+
+将 [Yuno Testing Gateway](/zh-hans/docs/direct-integration-use-cases/yuno-testing-gateway) 设置为您在 sandbox 中的卡服务提供商后，其每张[测试卡](/zh-hans/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway)都会返回固定的交易响应代码。请根据您要测试的内容选择卡：
+
+* **完整重试时间表**：使用返回软拒绝的卡，例如 `DECLINED_BY_BANK`、`DO_NOT_HONOR` 或 `INSUFFICIENT_FUNDS`。
+* **`stop_on_hard_decline`**：将 `stop_on_hard_decline` 设置为 `true`，并使用返回硬拒绝的卡，例如 `REPORTED_STOLEN` 或 `INVALID_CARD_DATA`。
+
+哪些响应代码属于硬拒绝，列在[硬拒绝](#hard-declines)中。
+
+请注意：
+
+* 创建测试订阅时，将 `retry_on_decline` 设置为 `true`。它默认为 `false`，没有它就不会运行任何重试。
+* sandbox 限制为 5 次重试，因此在其中超过 5 的 `amount` 会被拒绝。
+* 创建测试订阅时发送 `cancel_on_exhausted_retries`；之后无法添加。
+* 当启用了 `cancel_on_exhausted_retries` 且重试用尽时，请使用[检索订阅](/zh-hans/reference/subscriptions/retrieve-subscription)确认 `status` 为 `CANCELED`，`cancellation_source` 为 `RETRIES_EXHAUSTED`，并确认您的 webhook endpoint 收到了一个 `SUBSCRIPTION.CANCEL` 事件。

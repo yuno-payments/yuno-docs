@@ -1,0 +1,49 @@
+---
+title: "Authentification"
+description: "Explique les en-têtes de clé d'API et les clés d'idempotence utilisées pour authentifier et sécuriser les requêtes de l'API Yuno"
+---
+
+L'API Yuno utilise le schéma de sécurité ApiKey pour authentifier les requêtes HTTP. Les clés d'API sont des identifiants alphanumériques qui donnent accès à des fonctionnalités précises de l'API.
+
+Toutes les requêtes exigent les en-têtes `public-api-key` et `private-secret-key`. Vous les trouverez dans votre [Dashboard Yuno](https://dashboard.y.uno/developers).
+
+<Danger>
+  Ne partagez pas vos clés d'API secrètes sur des plateformes publiques comme GitHub ou Bitbucket, afin d'éviter des appels d'API malveillants.
+</Danger>
+
+Occasionnellement, un `X-Idempotency-Key` peut être exigé. Cet UUID doit être unique pour chaque requête. Voir [Idempotence](/fr/reference/getting-started/authentication#idempotency) pour plus de détails.
+
+**Exemple de requête** :
+
+```sh
+curl --request <Method> \
+     --url <URL> \
+     --header 'X-Idempotency-Key: 7bf41af5-70ae-4e79-9b28-a8fa75c3ac53' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>'
+```
+
+## Idempotence {#idempotency}
+
+L'idempotence vous permet de réessayer une requête en toute sécurité lorsque son résultat est incertain, par exemple après un timeout, une erreur de connexion ou une réponse `500`. Elle supprime le risque d'exécuter l'opération deux fois.
+
+Certaines requêtes incluent un identifiant unique envoyé dans l'en-tête `X-Idempotency-Key` (par exemple, `7bf41af5-70ae-4e79-9b28-a8fa75c3ac53`). Cette clé sert aussi à identifier une transaction précise.
+
+<Note>
+  Définissez la valeur de `X-Idempotency-Key` sur `{$randomUUID}` pour générer les clés automatiquement.
+</Note>
+
+La réutilisation d'un `X-Idempotency-Key` produit l'un des résultats suivants :
+
+- **La réponse d'origine.** Si la première requête avec cette clé a créé un paiement (quel que soit son statut : approuvé, autorisé ou refusé), toute requête ultérieure avec la même clé renvoie ce paiement d'origine au lieu d'en créer un nouveau. Le corps de la nouvelle tentative est ignoré.
+- **`400 REQUEST_IN_PROCESS`.** La première requête avec cette clé est encore en cours de traitement. Réessayez avec la même clé après quelques secondes.
+- **`400 IDEMPOTENCY_DUPLICATED`.** La première requête avec cette clé a échoué avant la création d'un paiement. Aucun paiement n'existe pour cette clé, et la clé ne peut pas être réutilisée : corrigez la requête et envoyez-la avec une nouvelle clé.
+- **Traitement normal.** Si la première requête a été rejetée avant le début du traitement (par exemple, un corps mal formé), la clé n'a pas été consommée et la nouvelle tentative est traitée comme une nouvelle requête.
+
+### Logique de nouvelle tentative recommandée {#recommended-retry-logic}
+
+1. Si une requête échoue avec un résultat incertain (un timeout, une erreur de connexion, une `500` ou une réponse que vous ne pouvez pas analyser), réessayez-la **avec la même clé**. La nouvelle tentative renvoie le résultat d'origine, se déroule normalement ou renvoie `IDEMPOTENCY_DUPLICATED`, ce qui signifie qu'aucun paiement n'a été créé.
+2. Utilisez une **nouvelle clé** uniquement pour démarrer une tentative réellement nouvelle : une nouvelle commande, ou une nouvelle tentative après un refus ou après `IDEMPOTENCY_DUPLICATED`.
+3. Ne réessayez jamais un échec incertain avec une nouvelle clé. Si la requête d'origine a en fait réussi, la réessayer avec une nouvelle clé crée une opération en double.

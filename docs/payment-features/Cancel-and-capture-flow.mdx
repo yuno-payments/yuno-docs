@@ -27,7 +27,7 @@ This guide outlines all available approaches for capture and cancel operations a
 
 ## Capture modes
 
-Yuno provides three options for capturing payments, determined by the `capture` field and optional `delayed_capture_settings` configuration found in the [create payment API](/reference/create-payment). The actual feature availability or specific implementation details may vary depending on which payment provider you're routing your payments through.
+Yuno provides three options for capturing payments, determined by the `capture` field and optional `delayed_capture_settings` configuration found in the [create payment API](/reference/payments/create-payment). The actual feature availability or specific implementation details may vary depending on which payment provider you're routing your payments through.
 
 ### Real-time capture
 
@@ -52,7 +52,7 @@ Depending on the payment provider's API, Yuno may execute this as one direct pur
 
 ### Manual capture
 
-With this configuration, Yuno won't capture the payment until you call the [capture API](/reference/capture-authorization) or manually capture it in your [Yuno dashboard](https://dashboard.y.uno/). Set `capture: false` to authorize the payment without capturing it.
+With this configuration, Yuno won't capture the payment until you call the [capture API](/reference/payments/capture-authorization) or manually capture it in your [Yuno dashboard](https://dashboard.y.uno/). Set `capture: false` to authorize the payment without capturing it.
 
 Manual captures provide maximum flexibility since they give you full control of when the capture is performed. However, it's important to capture as soon as possible since payment providers enforce time limits on how long authorizations can remain uncaptured, and these limits vary by provider and region.
 
@@ -77,6 +77,28 @@ Manual captures provide maximum flexibility since they give you full control of 
 If you need to capture a different amount than originally authorized, you must use manual capture. The real-time and delayed capture modes will always capture the initially authorized amount.
 </Warning>
 
+### Pre-authorization holds (`authorization_type`)
+
+When you authorize a payment with `capture: false`, you can set `payment_method.detail.card.authorization_type` to declare the kind of hold you want. `STANDARD` (the default, also used when the field is omitted) creates a regular authorization. `PRE_AUTHORIZATION` requests an extended pre-authorization hold, which some providers require before you can later raise the held amount with [incremental authorizations](/reference/payments/increment-authorization).
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "capture": false,
+        "authorization_type": "PRE_AUTHORIZATION"
+      }
+    }
+  }
+}
+```
+
+- `authorization_type` only applies when `capture` is `false`. Sending `PRE_AUTHORIZATION` with `capture: true` — or with `capture` omitted, since it defaults to `true` — returns a `400` error with code `INVALID_PARAMETERS`.
+- Providers without a pre-authorization equivalent process the payment as a standard authorization (best effort).
+- When you send the field, its value is echoed back in the payment retrieval responses under the transaction's `payment_method.detail.card.authorization_type`. If you omit it, the payment is processed as `STANDARD` but no value is stored, so the field doesn't appear in retrieval responses.
+
 ### Delayed capture
 
 Configure `capture: false` along with `delayed_capture_settings` to schedule the capture of the payment for a later time, specified in the `delay` field.
@@ -84,7 +106,7 @@ Configure `capture: false` along with `delayed_capture_settings` to schedule the
 <Warning>
 **Full Amount Captures Only**
 
-Delayed capture only applies when capturing the **full amount** of the authorization. If you need to capture a partial amount, you must use [manual capture](/docs/capture-payments) instead.
+Delayed capture only applies when capturing the **full amount** of the authorization. If you need to capture a partial amount, you must use [manual capture](/docs/direct-integration-use-cases/capture-payments) instead. For a card payment sent with `partial_approval: true` and approved for less than requested, the full amount of the authorization is `amount.authorized`.
 </Warning>
 
 <Note>
@@ -118,7 +140,7 @@ The `delay` field is required when using delayed capture operations and must fol
 * `"P7D"` for 7 days
 * `"P1M"` for 1 month
 
-If you call the [capture API](/reference/capture-authorization) before the scheduled time, your call will override the delay and execute the capture immediately. **This action automatically cancels the scheduled Yuno trigger**. Alternatively, you can capture the payment manually through your [Yuno dashboard](https://dashboard.y.uno/).
+If you call the [capture API](/reference/payments/capture-authorization) before the scheduled time, your call will override the delay and execute the capture immediately. **This action automatically cancels the scheduled Yuno trigger**. Alternatively, you can capture the payment manually through your [Yuno dashboard](https://dashboard.y.uno/).
 
 ### Apple Pay and Google Pay
 
@@ -150,7 +172,7 @@ When you authorize a payment without immediately capturing it, those funds are t
 
 ### Manual cancel
 
-With manual cancel mode, authorized payments stay active until you explicitly cancel them. Yuno will not automatically void these authorizations, giving you full control over when to release the funds. You can cancel authorizations using the [cancel API](/reference/cancel-or-refund-a-payment) or through your Yuno dashboard interface.
+With manual cancel mode, authorized payments stay active until you explicitly cancel them. Yuno will not automatically void these authorizations, giving you full control over when to release the funds. You can cancel authorizations using the [cancel API](/reference/payments/cancel-or-refund-a-payment) or through your Yuno dashboard interface.
 
 It's crucial to cancel authorizations you won't capture as soon as possible to release the held funds. Customer experience is significantly impacted when authorizations aren't canceled, as funds may remain reserved for varying periods depending on the customer's region and card network.
 
@@ -189,7 +211,7 @@ Setting `simplified_mode` to `true` will make Yuno retry the cancel operation in
 }
 ```
 
-If you call the [capture API](/reference/capture-authorization) or [cancel API](/reference/cancel-or-refund-a-payment) before the scheduled time, your call will override the delay and execute the action immediately. **This action automatically cancels the scheduled Yuno trigger**. Alternatively, you can capture or cancel the payment manually through your Yuno dashboard.
+If you call the [capture API](/reference/payments/capture-authorization) or [cancel API](/reference/payments/cancel-or-refund-a-payment) before the scheduled time, your call will override the delay and execute the action immediately. **This action automatically cancels the scheduled Yuno trigger**. Alternatively, you can capture or cancel the payment manually through your Yuno dashboard.
 
 <Info>
 **Delayed Capture and Cancel Settings**
@@ -463,6 +485,7 @@ The customer is never charged for a payment you reject, and no refund is needed.
 | Field                                      | Type      | Description                                                                                                                                                                                                                                          |
 | ------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `capture`                                  | `boolean` | Determines whether the card payment is captured immediately (`true`, purchase) or only authorized (`false`, requires capture or cancel).                                                                                                             |
+| `authorization_type`                       | `string`  | Optional, applies only when `capture` is `false`. `STANDARD` (default) creates a regular authorization; `PRE_AUTHORIZATION` requests an extended pre-authorization hold for later [incremental authorizations](/reference/payments/increment-authorization). `PRE_AUTHORIZATION` with `capture: true` (or `capture` omitted, which defaults to `true`) returns a `400` (`INVALID_PARAMETERS`). |
 | `delayed_capture_settings.delay`           | `string`  | Delay before Yuno captures the payment. Must follow <a label="ISO 8601 duration format" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 duration format</a> (e.g., "P7D" for 7 days, "PT3H" for 3 hours). |
 | `delayed_capture_settings.simplified_mode` | `boolean` | If `true`, Yuno retries the capture if it fails.                                                                                                                                                                                                     |
 | `delayed_cancel_settings.delay`            | `string`  | Delay before Yuno cancels the authorization. Must follow <a label="ISO 8601 duration format" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 duration format</a> (e.g., "P30D" for 30 days).              |

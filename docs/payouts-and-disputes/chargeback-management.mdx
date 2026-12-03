@@ -86,7 +86,7 @@ Additional details:
 * Dispute ID mapping: the Dispute ID equals the chargeback transaction ID
 * Optional fields: chargeback webhooks may include `provider_dispute_id` and `is_pre_dispute` to indicate predispute-origin cases
 
-`PREVENTED` is used only on transactions of type `CHARGEBACK`. It is not a final state: if the issuer later reverses the outcome and the provider reports the dispute as won, the transaction moves to `WON` and the payment returns to `status = SUCCEEDED`.
+On a `CHARGEBACK` transaction, `PREVENTED` is not a final state: if the issuer later reverses the outcome and the provider reports the dispute as won, the transaction moves to `WON` and the payment returns to `status = SUCCEEDED`.
 
 ### Example predispute
 
@@ -110,6 +110,37 @@ Additional details:
 }
 ```
 
+## Pre-chargeback alerts (Ethoca and Verifi)
+
+Ethoca (Mastercard) and Verifi (Visa) alert you when a cardholder disputes a payment with their bank, before it becomes a chargeback. If you answer in time, usually with a refund, the dispute stops there and does not count as a chargeback.
+
+How an alert reaches you:
+
+1. Yuno matches the alert to your payment and adds a transaction of type `PRE_CHARGEBACK` in status `PENDING_REVIEW`.
+2. You receive the `payment.pre_chargeback` webhook. On these transactions it carries `alert_source` (`ETHOCA` or `VERIFI`) and `deadline` (ISO 8601, when the network stops waiting for your answer).
+3. You answer before the deadline, in one of two ways:
+   * Refund through the [refund endpoint](/reference/payments/refund-payment). A refund that covers the alerted amount closes the alert as `REFUNDED` and Yuno answers the network for you. You can send the alert's transaction id in `pre_chargeback_id` on the refund to link the two explicitly.
+   * Call [Settle a pre-chargeback alert](/reference/payments/settle-pre-chargeback) with your outcome. With `REFUNDED`, Yuno issues the missing refund itself, so one call is enough.
+
+| Network | Answer window | Yuno answers for you at |
+| --- | --- | --- |
+| Ethoca | 24 hours | 23 hours after the alert reached Yuno |
+| Verifi | 72 hours | 66 hours after Verifi received the case |
+
+When the alert carries its own deadline, Yuno answers earlier if that deadline is closer: Ethoca at 23 hours or 1 hour before the deadline, Verifi at 66 hours or 6 hours before the deadline, whichever comes first. If nobody has answered by then:
+
+* When a confirmed refund covers the alert, Yuno answers `REFUNDED` and the transaction moves to `SUCCEEDED`.
+* When the refund is still pending, Yuno waits and tries again until the deadline. If it is still pending at the deadline, Yuno sends nothing and the alert stays in `PENDING_REVIEW`.
+* Otherwise, including a failed or partial refund, Yuno answers `MISSED` and the transaction moves to `EXPIRED`.
+
+A payment that was already fully refunded when the alert arrived is closed right away.
+
+### Verifi RDR alerts already resolved by the issuer
+
+Some Verifi alerts arrive already resolved: under a Rapid Dispute Resolution (RDR) rule, the issuer has credited the cardholder before you hear about it. For these, Yuno adds the `PRE_CHARGEBACK` transaction in status `PREVENTED` with `resolution` `ISSUER_CREDITED` and `is_pre_dispute` set to `true`. There is no deadline and nothing to answer: the settle endpoint refuses it with `INVALID_STATUS`. The payment's own status does not change.
+
+Pre-chargeback alerts exist only in production. There is no sandbox trigger for them today.
+
 ## Key benefits of managing chargebacks with Yuno
 
 Yuno simplifies and optimizes your chargeback management through several key advantages:
@@ -128,7 +159,7 @@ Every chargeback, every response, every update is logged and accessible. With bu
 
 ## Understand the reason code
 
-Understanding the reason code behind each chargeback is crucial, as it explains why the customer initiated the dispute. Familiarity with these codes allows you to tailor your response more effectively and gather the necessary information for each case. In the [Chargeback Response Codes section](/docs/reason-codes), you can find a comprehensive list of all possible codes provided by acquirers. In each chargeback transaction you'll be able to find the reason code in the `response_code` field.
+Understanding the reason code behind each chargeback is crucial, as it explains why the customer initiated the dispute. Familiarity with these codes allows you to tailor your response more effectively and gather the necessary information for each case. In the [Chargeback Response Codes section](/docs/payouts-and-disputes/reason-codes), you can find a comprehensive list of all possible codes provided by acquirers. In each chargeback transaction you'll be able to find the reason code in the `response_code` field.
 
 ## Evidence management
 
@@ -179,14 +210,14 @@ The endpoint returns a standard payment response structure containing the update
 
 ### Updating dispute evidence
 
-If you need to add additional evidence to an existing dispute, you can use the [Update Dispute](/reference/update-dispute) endpoint. This allows you to provide supplementary documentation after the initial dispute has been submitted.
+If you need to add additional evidence to an existing dispute, you can use the [Update Dispute](/reference/payments/update-dispute) endpoint. This allows you to provide supplementary documentation after the initial dispute has been submitted.
 
 <Info>
 **Important Notes**
 
 * **Status unchanged**: Adding additional evidence does not change the chargeback status. The status remains the same regardless of updates.
 * **Provider support**: Not all providers support updating disputes. If a provider doesn't support updates, you'll receive a controlled error response, and the chargeback status will remain unchanged.
-* **Retrieving dispute information**: Use the [Retrieve Payment by ID](/reference/retrieve-payment-by-id) endpoint to check the current status of a chargeback/dispute. The response includes transaction details with chargeback information.
+* **Retrieving dispute information**: Use the [Retrieve Payment by ID](/reference/payments/retrieve-payment-by-id) endpoint to check the current status of a chargeback/dispute. The response includes transaction details with chargeback information.
 </Info>
 
-Please refer to the [Disputes API](/reference/disputes) and [Update Dispute API](/reference/update-dispute) reference sections for more information.
+Please refer to the [Disputes API](/reference/payments/disputes) and [Update Dispute API](/reference/payments/update-dispute) reference sections for more information.

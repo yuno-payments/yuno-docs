@@ -13,10 +13,6 @@
     {
       "url": "https://api.y.uno/v1",
       "description": "Production (US)"
-    },
-    {
-      "url": "https://api.eu.y.uno/v1",
-      "description": "Production (EMEA)"
     }
   ],
   "components": {
@@ -631,7 +627,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "example": "INVALID_REQUEST"
+            "example": "INVALID_PARAMETERS"
           },
           "messages": {
             "type": "array",
@@ -696,7 +692,7 @@
                       "ONE_STEP_ONBOARDING",
                       "TWO_STEP_ONBOARDING"
                     ],
-                    "description": "Type of onboarding flow. PREVIOUSLY_ONBOARDED for pre-existing accounts, ONE_STEP_ONBOARDING for account creation + KYC in one step, TWO_STEP_ONBOARDING for account creation first then KYC later",
+                    "description": "Type of onboarding flow. PREVIOUSLY_ONBOARDED attaches an account that already exists at the provider, ONE_STEP_ONBOARDING for account creation + KYC in one step, TWO_STEP_ONBOARDING for account creation first then KYC later.\n\nTo re-register a PREVIOUSLY_ONBOARDED onboarding, send `provider.id`, `provider.connection_id` and the provider account ids. When the provider integration supports adopting existing accounts, Yuno repeats the registration and applies the answer: the onboarding becomes `SUCCEEDED` or `ERROR` with the provider's message in `response_message`. For any other provider the ids are stored and no call is made to the provider. An update without provider ids only re-sends the notification of the current status. Which providers adopt existing accounts is Yuno-side configuration per environment; ask your Key Account Manager.",
                     "example": "PREVIOUSLY_ONBOARDED"
                   },
                   "workflow": {
@@ -717,6 +713,7 @@
                   },
                   "provider": {
                     "type": "object",
+                    "description": "Provider of the onboarding. For PREVIOUSLY_ONBOARDED, the provider account ids are forwarded to the provider integration exactly as sent; which ids a provider needs is defined by the provider integration. Send `id` and `connection_id` together with the ids to re-register the account.",
                     "properties": {
                       "id": {
                         "type": "string",
@@ -732,6 +729,21 @@
                         "type": "string",
                         "description": "The unique identifier of the provider's recipient.",
                         "example": "AAAAA01"
+                      },
+                      "recipient_additional_id": {
+                        "type": "string",
+                        "description": "Additional identifier of the provider's recipient, for providers that identify an account with more than one id. Whether it is needed is defined by the provider integration.",
+                        "example": "AAAAA01-SUB"
+                      },
+                      "balance_account_id": {
+                        "type": "string",
+                        "description": "Identifier of the recipient's balance account at the provider. Whether it is needed is defined by the provider integration.",
+                        "example": "BA00000000000000000000001"
+                      },
+                      "legal_entity": {
+                        "type": "string",
+                        "description": "Identifier of the recipient's legal entity at the provider. Whether it is needed is defined by the provider integration.",
+                        "example": "LE00000000000000000000001"
                       },
                       "recipient_type": {
                         "type": "string",
@@ -1035,18 +1047,26 @@
             }
           },
           "400": {
-            "description": "Bad Request",
+            "description": "Invalid request, definite bank refusal for the selected onboarding, or an onboarding status that does not accept bank updates (INVALID_STATE). A 400 can also follow a confirmed bank change when a later non-bank step fails (REQUEST_CANNOT_BE_PROCESSED); read the outcome messages. Documentation that the provider rejects, or whose delivery cannot be confirmed, returns PROVIDER_OPERATION_FAILED; the documents are saved and the onboarding keeps its status.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
                 },
                 "examples": {
-                  "Invalid Request": {
+                  "Invalid Parameters": {
                     "value": {
-                      "code": "INVALID_REQUEST",
+                      "code": "INVALID_PARAMETERS",
                       "messages": [
-                        "Invalid request format"
+                        "Provider rejected or requires attention to field: withdrawal_methods.bank."
+                      ]
+                    }
+                  },
+                  "Documents not delivered": {
+                    "value": {
+                      "code": "PROVIDER_OPERATION_FAILED",
+                      "messages": [
+                        "Documents saved, but not delivered to the provider. Resend only documentation."
                       ]
                     }
                   }
@@ -1093,8 +1113,39 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "Bank outcome unconfirmed, or an onboarding operation prevents this request. Inspect code and messages; a confirmed provider change may already have occurred.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "Unconfirmed bank update": {
+                    "value": {
+                      "code": "PROVIDER_TIMEOUT_AMBIGUOUS",
+                      "messages": [
+                        "Provider ZOOP, onboarding 3f6c1a2e-8b4d-4c7e-9a1f-5d2e7b9c0a14: UNKNOWN.",
+                        "The provider did not confirm this bank update. Inspect the provider account before retrying; untrusted provider diagnostics were omitted.",
+                        "Unconfirmed outcomes require provider reconciliation before a different bank is submitted. Resend the same intended account after the approximately three-minute cooldown."
+                      ]
+                    }
+                  },
+                  "Operation in progress": {
+                    "value": {
+                      "code": "ONBOARDING_OPERATION_IN_PROGRESS",
+                      "messages": [
+                        "A bank or onboarding operation is in progress. After an unconfirmed result, reconcile the provider account before resending the same intended account after about three minutes."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
           }
-        }
+        },
+        "description": "For Zoop and Pagar.me provider-bound onboardings, explicit bank updates wait for provider confirmation. Unknown results return 409; confirmed changes are not rolled back. See the endpoint guide for targeting, partial outcomes and retry guidance."
       }
     }
   },

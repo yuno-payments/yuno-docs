@@ -1,0 +1,168 @@
+---
+hidden: true
+noindex: true
+title: "支付和事件"
+description: "门店支付在 Payments API 中的形式，它如何关联到客户和订阅，其状态和拒绝代码，以及您会收到哪些 webhooks。"
+---
+
+门店交易与线上交易使用相同的 `payment` 资源，`status` 和 `sub_status` 也相同。新增的是 `channel` 和一个 `in_person` 块，因此您可以按门店进行筛选、报告和对账，并在各渠道中看到同一位客户，无需单独集成。
+
+## 支付 {#the-payment}
+
+```json Payment (in-person)
+{
+  "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "channel": "IN_PERSON",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "merchant_order_id": "ORD-48213",
+  "amount": { "currency": "USD", "value": 125.00, "refunded": 0 },
+  "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "entry_mode": "CHIP",
+        "cardholder_verification": "ONLINE_PIN",
+        "installments": 6,
+        "authorization_code": "004312",
+        "retrieval_reference_number": "627412003812",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "450799",
+          "lfd": "4242",
+          "type": "CREDIT",
+          "payment_account_reference": "V0010013022298169667651235942"
+        },
+        "emv": { "aid": "A0000000031010", "application_label": "VISA CREDIT" }
+      }
+    }
+  },
+  "in_person": {
+    "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93",
+    "terminal_id": "9b2e4d6f-1a3c-4e5b-8d7f-0c2a4e6b8d13",
+    "lane": "3",
+    "business_date": "2026-10-14",
+    "batch_number": "000118",
+    "routing": { "selected_acquirer": "ACQUIRER_A", "rule_name": "Instalments to Acquirer A" }
+  },
+  "transactions": [
+    {
+      "type": "PURCHASE",
+      "status": "SUCCEEDED",
+      "provider_id": "ACQUIRER_A",
+      "response_code": "SUCCEEDED",
+      "provider_data": {
+        "iso8583_response_code": "00",
+        "stan": "003812",
+        "acquirer_merchant_id": "8012345",
+        "acquirer_terminal_id": "TA104512"
+      }
+    }
+  ],
+  "created_at": "2026-10-14T18:41:07Z"
+}
+```
+
+| 字段 | 包含的内容 |
+| --- | --- |
+| `id` | 由 POS 终端在交易开始时创建；与 checkout 系统收到的 ID 相同 |
+| `channel` | 在 POS 终端上完成的每笔交易均为 `IN_PERSON`；线上支付保持其当前渠道 |
+| `customer_payer` | 该卡所属的 Yuno 客户，与您在线上支付中看到的客户相同 |
+| `payment_method.detail.card` | 读卡方式（`CHIP`、`CONTACTLESS`）、持卡人验证方式、分期付款、授权码、掩码卡号、卡片的支付账户参考以及 EMV 应用 |
+| `in_person` | 交易地点和时间：门店、终端、收银通道、营业日、批次，以及选择收单机构的规则 |
+| `transactions[].provider_data` | 收单机构的标识符（STAN、RRN、商户 ID 和终端 ID）及其原始响应代码，用于对账 |
+| `merchant_order_id` | 您的 checkout 系统发送的参考号，便于您将支付与自己的订单关联 |
+
+PIN、完整卡号、有效期和卡片密文永远不会到达您的 checkout 系统或服务器。
+
+## 客户、存储的卡片和订阅 {#customers-stored-cards-and-subscriptions}
+
+门店交易通过卡片的支付账户参考，关联到该客户线上支付所使用的同一个 `customer_payer`，关联只在您自己的 Yuno 账户内进行，从不跨商户。经客户同意，卡片可以作为令牌保存，并在任一渠道中扣款；订阅也可以在柜台开通，然后在线上计费。
+
+所有这些内容以及需要您完成的事项，请参阅[跨渠道](/zh-hans/docs/in-person/across-channels)。
+
+## 状态 {#statuses}
+
+<Frame caption="门店支付如何在各状态之间流转。">
+  <img src="/images/in-person/status-lifecycle.svg" alt="支付状态：一笔交易的结果为已批准、已拒绝、已中止或已冲正；已批准的交易之后可以被撤销，或被部分或全额退款" />
+</Frame>
+
+| `status` / `sub_status` | 含义 |
+| --- | --- |
+| `SUCCEEDED` / `APPROVED` | 已获收单机构授权 |
+| `DECLINED` / `DECLINED` | 发卡机构或收单机构已拒绝；`response_code` 包含原因 |
+| `CANCELED` / `ABORTED` | 在读卡前取消；没有任何内容到达收单机构 |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | 未及时收到应答；终端已在同一收单机构处冲正；不保留任何扣款（确认冲正期间为 `PENDING_REVERSE`） |
+| `CANCELED` / `CANCELED` | 在批次关闭前撤销 |
+| `REFUNDED` / `REFUNDED` | 已全额退款 |
+| `SUCCEEDED` / `PARTIALLY_REFUNDED` | 已退还部分金额 |
+
+## 拒绝原因 {#decline-reasons}
+
+每个收单机构的响应代码（ISO 8583 第 39 域）都会映射到 Yuno 的 `response_code`，与线上使用同一目录。原始值保留在 `provider_data.iso8583_response_code` 中。收银员最常遇到的代码：
+
+| `response_code` | ISO 8583 | 收银员的处理方式 |
+| --- | --- | --- |
+| `DO_NOT_HONOR` | 05 | 请客户换一张卡 |
+| `INSUFFICIENT_FUNDS` | 51 | 请客户换一张卡或降低金额 |
+| `EXPIRED_CARD` | 54 | 请客户换一张卡 |
+| `INCORRECT_PIN` | 55 | 发起新交易，让客户重新输入 PIN |
+| `PIN_TRIES_EXCEEDED` | 75 | 请客户换一张卡；该卡的 PIN 功能已被锁定 |
+| `PIN_REQUIRED` | 65 | 非接触式交易被拒绝：插卡并输入 PIN |
+| `PROVIDER_TIMEOUT` | 68 或无应答 | 未产生扣款；请重试 |
+
+## 列出门店支付 {#list-in-person-payments}
+
+支付列表可按渠道、门店、终端和营业日筛选，因此一次调用即可获取一家门店一天的交易。
+
+```bash List a store's in-person payments
+curl "https://api.y.uno/v1/payments?account_id=<account_id>&channel=IN_PERSON&store_id=<store_id>&business_date=2026-10-14" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+## 事件 {#events}
+
+您现有的 webhook endpoint 无需任何更改即可接收门店支付：相同的信封结构、相同的签名（`x-hmac-signature`）、相同的重试机制。如果您想区别处理，请根据 `data.payment.channel` 进行筛选。
+
+| 事件（`type_event`） | 触发时机 | 说明 |
+| --- | --- | --- |
+| `payment.purchase` | 一笔交易完成，已批准或已拒绝 | 与线上相同；读取 `status` 和 `sub_status` |
+| `payment.cancel` | 一笔交易被撤销 | 与线上相同 |
+| `payment.refund` | 在终端上，或通过 Dashboard 或 API 完成了一笔退款 | 与线上相同 |
+| `payment.reverse` | 一笔超时的授权被冲正 | 门店专用。不保留任何扣款 |
+| `terminal.online` / `terminal.offline` | POS 终端与 Yuno 的连接状态发生变化 | 门店专用。也可在 Dashboard 中查看 |
+| `terminal.app_updated` | POS 终端安装了新版本的应用 | 门店专用 |
+| `host.degraded` / `host.recovered` | 收单机构的超时或错误超过阈值，或已恢复 | 门店专用。终端不再选择宕机的收单机构 |
+| `batch.closed` | 收单机构处的一个批次已关闭 | 门店专用。包含终端和收单机构的总额 |
+| `reconciliation.difference_detected` | 结算文件导致某家门店和某个收单机构出现差异 | 门店专用 |
+
+```json Webhook: payment.purchase (in-person)
+{
+  "type": "payment",
+  "type_event": "payment.purchase",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+      "channel": "IN_PERSON",
+      "status": "SUCCEEDED",
+      "sub_status": "APPROVED",
+      "merchant_order_id": "ORD-48213",
+      "amount": { "currency": "USD", "value": 125.00 },
+      "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+      "in_person": { "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93", "lane": "3" }
+    }
+  }
+}
+```
+
+## 投递和幂等性 {#delivery-and-idempotency}
+
+- 事件的签名和重试方式与您的线上 webhooks 相同；请根据支付的 `idempotency_key` 去重。
+- 当 POS 终端无法连接 Yuno 时，其交易会在重新连接后上报，并保留原始的 `created_at`。每笔交易都保留终端为其分配的 ID，因此重复上报永远不会创建第二笔支付。
+- 不保证不同终端之间的事件到达顺序；但保证同一笔支付的事件顺序。

@@ -1,0 +1,216 @@
+---
+title: "银行连接"
+description: "通过统一的 API 在多家银行服务提供商之间创建银行账户、执行转账并完成实体 onboarding"
+---
+
+Yuno 银行连接（Banking Connectivity）提供统一的 API，可在多家银行服务提供商之间创建银行账户、处理转账并管理实体 onboarding。只需一次集成，您即可使用覆盖美国、英国、澳大利亚和欧盟的服务提供商。
+
+## 集成流程 {#integration-flow}
+
+按照以下步骤完成从创建实体到资金转账的全过程：
+
+1. **创建实体**：使用 [创建实体](/zh-hans/reference/banking-connectivity/entities-banking-connectivity/create-entity) 注册个人或企业。
+2. **为实体完成 onboarding**：通过 [创建实体 onboarding](/zh-hans/reference/banking-connectivity/entity-onboarding-banking-connectivity/create-entity-onboarding) 提交 KYC/KYB 文件。
+3. **等待 onboarding 审批**：通过 [获取实体 onboarding 状态](/zh-hans/reference/banking-connectivity/entity-onboarding-banking-connectivity/get-entity-onboarding-status) 监控 onboarding 状态，或监听 webhook 事件。
+4. **创建银行账户**：onboarding 成功后，使用 [创建账户](/zh-hans/reference/banking-connectivity/accounts/create-account-banking) 开立账户。
+5. **发起转账**：使用 [发起实体转账](/zh-hans/reference/banking-connectivity/entity-transfers-banking-connectivity/initiate-entity-transfer) 发送资金。
+
+## 实体类型 {#entity-types}
+
+`entity_type` 字段决定实体的结构：
+
+<div className="code-nowrap-table dense-table">
+
+| 值        | 描述                | 必需的详细信息                                                                    |
+| ------------ | -------------------------- | ---------------------------------------------------------------------------------- |
+| `INDIVIDUAL` | 自然人           | `entity_detail.individual`，包含姓名、出生日期、税务信息和身份证件         |
+| `BUSINESS`   | 企业或组织 | `entity_detail.business`，包含企业名称、类型、税务信息和最终受益所有人 |
+
+</div>
+
+## Onboarding 类型 {#onboarding-types}
+
+<div className="code-nowrap-table dense-table">
+
+| 类型                   | 行为                                                                                                                             |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `ONE_STEP`             | 一次性提交所有信息、合规声明、风险评估和文件。服务提供商会立即处理。        |
+| `PREVIOUSLY_ONBOARDED` | 生成 Yuno 内部 onboarding ID，不联系服务提供商。适用于实体已在外部完成 onboarding 的情况。 |
+
+</div>
+
+## Onboarding 状态 {#onboarding-statuses}
+
+<div className="code-nowrap-table dense-table">
+
+| 状态                             | 描述                                   | 终态 |
+| ---------------------------------- | --------------------------------------------- | -------- |
+| `CREATED`                          | 已创建 onboarding 记录                     | 否       |
+| `PENDING`                          | 已提交给服务提供商，等待审核        | 否       |
+| `PENDING_ADDITIONAL_DOCUMENTATION` | 服务提供商要求提供更多文件              | 否       |
+| `UNDER_REVIEW`                     | 服务提供商正在审核提交的内容          | 否       |
+| `SUCCEEDED`                        | Onboarding 已批准：实体可以开立账户 | 是      |
+| `FAILED`                           | Onboarding 因错误而失败               | 是      |
+| `DECLINED`                         | 服务提供商已拒绝该实体                  | 是      |
+| `CANCELLED`                        | 商户已取消 onboarding（暂不可用） | 是      |
+| `EXPIRED`                          | Onboarding 在完成前已过期          | 是      |
+
+</div>
+
+## 转账状态 {#transfer-statuses}
+
+<div className="code-nowrap-table dense-table">
+
+| 状态       | 描述                                        | 终态 |
+| ------------ | -------------------------------------------------- | -------- |
+| `PENDING`    | 转账已创建，等待处理              | 否       |
+| `PROCESSING` | 转账已提交至支付网络          | 否       |
+| `COMPLETED`  | 资金已成功到账                       | 是      |
+| `FAILED`     | 转账失败                                    | 是      |
+| `CANCELLED`  | 转账在处理前已取消               | 是      |
+| `REVERSED`   | 已完成的转账被冲正（例如 ACH 退回） | 是      |
+
+</div>
+
+<Note>
+**注意：** 即时支付通道（RTP）会跳过 `PROCESSING` 状态，直接从 `PENDING` 变为 `COMPLETED` 或 `FAILED`。
+</Note>
+
+## 支付通道 {#payment-rails}
+
+可用的支付通道取决于服务提供商所在的区域。`payment_rail` 字段仅接受下列值，以及 `BOOK`（配合 `transfer_type: BOOK` 使用）和 `PUSH_TO_CARD`：
+
+<div className="code-nowrap-table dense-table">
+
+| 区域        | 通道           | 速度                 |
+| ------------- | -------------- | --------------------- |
+| **美国**        | `ACH_STANDARD` | 1 至 3 个工作日     |
+| **美国**        | `ACH_SAME_DAY` | 当天              |
+| **美国**        | `WIRE`         | 当天              |
+| **美国**        | `RTP`          | 即时               |
+
+</div>
+
+## 按区域划分的账户标识符 {#account-identifiers-by-region}
+
+[创建账户](/zh-hans/reference/banking-connectivity/accounts/create-account-banking) 的响应包含特定于区域的银行标识符：
+
+| 区域    | 返回的字段                       |
+| --------- | ------------------------------------- |
+| 美国        | `account_number`、`routing_number`    |
+| 英国        | `account_number`、`sort_code`、`iban` |
+| 澳大利亚 | `account_number`、`bsb`               |
+| 欧盟        | `iban`、`swift`                       |
+
+## 文件类型 {#documentation-types}
+
+创建或更新 onboarding 时，`documentation` 数组接受包含必填 `document_type` 字段的条目。请填写以该类型小写形式命名的子对象（例如 `BANK_STATEMENT` 对应 `bank_statement`）：
+
+<div className="code-nowrap-table dense-table">
+
+| `document_type`          | 子对象               | 描述                                                                                                         |
+| ------------------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| `IDENTITY_DOCUMENT`      | `identity_document`      | 护照、驾驶执照、国民身份证或州身份证，含正反面图片                                         |
+| `PROOF_OF_ADDRESS`       | `proof_of_address`       | 水电煤账单、银行对账单、租约、抵押贷款文件或税务文件                                                      |
+| `BANK_STATEMENT`         | `bank_statement`         | 包含期间和账户详细信息的银行对账单                                                                      |
+| `BUSINESS_DOCUMENT`      | `business_document`      | 公司章程、营业执照、EIN 确认函、运营协议或良好存续证明 |
+| `TAX_INFORMATION`        | `tax_information`        | W9、1099、纳税申报表、SSN 卡、ITIN 信函、EIN 确认函或 VAT 证书                                   |
+| `FINANCIAL_DOCUMENT`     | `financial_document`     | 资产负债表、损益表、现金流量表或财务审计报告                                              |
+| `BIOMETRIC_VERIFICATION` | `biometric_verification` | 带活体检测的面部识别、指纹、声纹或虹膜扫描                                            |
+| `EMPLOYMENT_INFORMATION` | `employment_information` | 就业状态、雇主详细信息、职业和收入                                                         |
+
+</div>
+
+每个子对象都在 `files` 数组中携带其文件（例如 `bank_statement.files`、`identity_document.files`），但 `tax_information` 除外，它使用 `tax_records`。每个文件采用 base64 编码，包含 `file_name`、`content_type` 和 `content` 字段。示例条目：
+
+```json
+{
+  "document_type": "BANK_STATEMENT",
+  "bank_statement": {
+    "files": [
+      {
+        "file_name": "bank_statement_dec_2025.pdf",
+        "content_type": "application/pdf",
+        "content": "<base64>"
+      }
+    ]
+  }
+}
+```
+
+## Webhook 事件 {#webhook-events}
+
+Yuno 会针对以下事件向您配置的 endpoint 发送 webhook 通知。有关 webhook 的通用设置、投递行为和重试逻辑，请参阅 [事件和触发器](/zh-hans/docs/webhooks/events#banking-connectivity)。
+
+### 实体事件 {#entity-events}
+
+* `banking.entity.created`：实体已创建
+* `banking.entity.updated`：实体已更新
+* `banking.entity.deleted`：实体已删除
+
+### Onboarding 事件 {#onboarding-events}
+
+* `banking.onboarding.created`：Onboarding 已创建
+* `banking.onboarding.pending`：已提交，等待审核
+* `banking.onboarding.pending_additional_documentation`：需要更多文件
+* `banking.onboarding.succeeded`：Onboarding 已批准
+* `banking.onboarding.failed`：Onboarding 失败
+* `banking.onboarding.declined`：服务提供商已拒绝
+* `banking.onboarding.cancelled`：商户已取消（暂不可用）
+* `banking.onboarding.expired`：Onboarding 已过期
+
+### 账户事件 {#account-events}
+
+* `banking.account.created`：账户已创建
+* `banking.account.updated`：账户已更新
+* `banking.account.activated`：账户已激活
+* `banking.account.closed`：账户已关闭
+
+### 转账事件（转出） {#transfer-events-outgoing}
+
+* `banking.transfer.pending`：转账待处理
+* `banking.transfer.processing`：转账处理中
+* `banking.transfer.completed`：转账已完成
+* `banking.transfer.failed`：转账失败
+* `banking.transfer.cancelled`：转账已取消
+* `banking.transfer.reversed`：转账已冲正
+
+### 转账事件（转入） {#transfer-events-incoming}
+
+* `banking.transfer.incoming.pending`：转入转账待结算
+* `banking.transfer.incoming.completed`：转入转账已结算
+
+转入转账通知会发送到您位于 `{merchant_base_URL}/v1/banking/transfers` 的 endpoint。有关 payload 结构，请参阅 [Webhook 通知](/zh-hans/reference/banking-connectivity/webhooks/webhook-notifications-banking)。
+
+## 错误代码 {#error-codes}
+
+<div className="code-nowrap-table dense-table">
+
+| 代码                   | HTTP 状态 | 描述                                          |
+| ---------------------- | ----------- | ---------------------------------------------------- |
+| `NOT_AUTHENTICATED`    | 401         | 缺少 API 密钥或 API 密钥无效                          |
+| `AuthenticationFail`   | 401         | 身份验证失败                                |
+| `BadRequest`           | 400         | 请求格式错误                                    |
+| `VALIDATION_ERROR`     | 400         | 请求验证失败                            |
+| `DUPLICATE_ENTITY`     | 409         | 具有此 `merchant_entity_id` 的实体已存在 |
+| `ENTITY_NOT_FOUND`     | 404         | 未找到实体                                     |
+| `ONBOARDING_NOT_FOUND` | 404         | 未找到 onboarding                                 |
+| `ACCOUNT_NOT_FOUND`    | 404         | 未找到账户                                    |
+| `INSUFFICIENT_BALANCE` | 422         | 余额不足，无法转账                      |
+| `CURRENCY_MISMATCH`    | 422         | 转账币种与账户币种不匹配    |
+| `PROVIDER_ERROR`       | 502         | 银行服务提供商返回错误                      |
+| `PROVIDER_TIMEOUT`     | 504         | 服务提供商未及时响应                     |
+| `InternalError`        | 500         | 服务器内部错误                                |
+| `TooManyRequests`      | 429         | 超出速率限制                                |
+
+</div>
+
+错误响应采用以下格式：
+
+```json
+{
+  "code": "ERROR_CODE",
+  "messages": ["Human-readable error message"],
+  "http_code": 400
+}
+```

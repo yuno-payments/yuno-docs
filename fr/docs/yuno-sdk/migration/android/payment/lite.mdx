@@ -1,0 +1,168 @@
+---
+title: "Mode Lite"
+description: "Migrez les intégrations Android Lite (Activity.startCheckout + Activity.startPaymentLite) vers l'API Transaction unifiée."
+---
+
+Le mode Lite présélectionnait le moyen de paiement côté commerçant, puis confiait au SDK l'affichage du formulaire, la tokenisation, la création du paiement, la gestion de 3DS et le retour du résultat. Dans l'API unifiée, c'est le **comportement par défaut** de `Transaction.start(paymentSelected:)`. Aucune surcharge du contrôleur au-delà de `onStatus` n'est nécessaire.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` et `com.yuno.presentation.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | En Lite vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `callbackOTT` implémenté (la variante headless) | Surchargez `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Pas de `callbackOTT` | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Lite mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.YunoConfig
+import com.yuno.sdk.payments.startCheckout
+import com.yuno.sdk.payments.startPaymentLite
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup (usually in Application.onCreate)
+        Yuno.initialize(
+            applicationContext,
+            apiKey = "your-public-api-key",
+            config = YunoConfig(
+                saveCardEnabled = true,
+                keepLoader = false,
+                styles = customStyles,
+            ),
+        )
+
+        // 2. Set up the checkout launcher and the result callbacks
+        startCheckout(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            callbackPaymentState = { state, subState ->
+                when (state) {
+                    "SUCCEEDED"         -> println("Success")
+                    "REJECT"            -> println("Rejected")
+                    "FAIL"              -> println("Failed")
+                    "PROCESSING"        -> println("Processing")
+                    "INTERNAL_ERROR"    -> println("Internal error")
+                    "CANCELED_BY_USER"  -> println("User cancelled")
+                }
+            },
+        )
+    }
+
+    // 3. Trigger the payment with a pre-selected method
+    fun pay(paymentSelected: PaymentSelected) {
+        startPaymentLite(
+            paymentSelected = paymentSelected,
+            showPaymentStatus = true,
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup (usually in Application.onCreate)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    // 2. Implement the controller
+    override fun onStatus(status: TransactionStatus) {
+        when (status.status) {
+            "SUCCEEDED"      -> println("Success")
+            "DECLINED"       -> println("Declined")
+            "REJECTED"       -> println("Rejected")
+            "ERROR"          -> println("Error")
+            "PENDING"        -> println("Pending")
+            "INTERNAL_ERROR" -> println("Internal error")
+            "USER_CANCEL"    -> println("User cancelled")
+        }
+    }
+
+    // 3. Trigger the payment with a pre-selected method
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            appearance = customAppearance,      // optional
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey, YunoConfig)` | `SdkPayments.initialize(context, apiKey)` | Renommé | `YunoConfig` n'existe plus : ses champs passent dans `TransactionConfig` ou disparaissent (lignes suivantes). |
+| `YunoConfig.styles` | `TransactionConfig.appearance` | Déplacé | Passez-le à chaque transaction au lieu d'une seule fois au démarrage. |
+| `YunoConfig.language` | `TransactionConfig.language` | Déplacé | Passez-le à chaque transaction au lieu d'une seule fois au démarrage. |
+| `YunoConfig.saveCardEnabled` | *(supprimé)* | Supprimé | Supprimez-le : l'option est désormais contrôlée côté serveur via le service de paramètres, le client ne la transmet plus. |
+| `YunoConfig.keepLoader` | *(supprimé)* | Supprimé | Le SDK conserve son indicateur de chargement. Surchargez `showLoading` uniquement si vous voulez le vôtre (voir Contrôleur). |
+| `YunoConfig.isDynamicViewEnabled` | *(supprimé)* | Supprimé | Supprimez-le : le flux de vue dynamique est le seul flux de l'API unifiée. |
+| Arguments `checkoutSession`, `countryCode` de `startCheckout` | Les mêmes champs sur `TransactionConfig` | Déplacé | Les arguments de l'appel de configuration deviennent des champs de configuration. |
+| Argument `merchantSessionId` | *(supprimé)* | Supprimé | Réservé : l'ID de session antifraude est désormais configuré côté serveur et n'est plus transmis depuis le client. |
+| Argument `showPaymentStatus` de `startPaymentLite` | `TransactionConfig.showStatusScreen` | Déplacé | Voir la note ci-dessous. |
+
+<Note>
+**L'écran de résultat du SDK est désormais désactivé par défaut.** Définissez `showStatusScreen = true` pour le conserver.
+</Note>
+
+### Contrôleur {#controller}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| Lambdas passées à `startCheckout` (`callbackPaymentState`, `callbackOTT`) | `TransactionController` | Renommé | Les lambdas deviennent une interface : implémentez `TransactionController` sur la classe que vous conservez pendant toute la transaction (votre `Activity`, `ViewModel` ou un conteneur d'état dédié) et passez-la dans `TransactionConfig.controller`. Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | Renommé | Toujours l'unique callback de résultat, appelé une fois par transaction, au statut final, y compris lorsque le SDK affiche son écran de résultat, ce qui vous permet de piloter votre propre interface par-dessus. La paire de chaînes brutes `(state, subState)` devient un objet `TransactionStatus` : `status` et `substatus` proviennent du backend, tels que le backend les renvoie. Les anciennes chaînes `REJECT`, `FAIL` et `PROCESSING` ne sont plus émises : gérez `DECLINED`, `REJECTED`, `ERROR` et `PENDING` à la place. `CANCELED_BY_USER` devient `USER_CANCEL` ; `subState` correspond un pour un à `substatus`. Le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `callbackOTT: (String?) -> Unit` | `createPayment(token: Map<String, Any>)` | Renommé | Facultatif. En Lite, cette lambda n'était appelée que dans la variante headless ; pour le flux Lite géré par le SDK, vous n'en avez pas besoin. Si votre backend crée le paiement, surchargez-la : `token` est le jeton à usage unique complet sous forme de map, pas seulement la chaîne du jeton. Créez le paiement, puis rendez la main ; le SDK interroge ensuite le statut, exécute 3DS si nécessaire et appelle `onStatus`. Si le handler lève une exception, le flux s'arrête et `onStatus` n'est pas appelé : affichez donc l'erreur vous-même. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment) et [Migration Headless](/fr/docs/yuno-sdk/migration/android/payment/headless). |
+| *(aucun)* | `showLoading(isLoading: Boolean)` | Nouveau | Facultatif. Lite n'avait pas de callback de chargement : le SDK affichait toujours son propre indicateur. C'est toujours le cas tant que vous ne surchargez pas `showLoading` ; une fois surchargé, le SDK masque son indicateur et vous signale l'état. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Points d'entrée {#entry-points}
+
+| Lite | Unifié | Changement | À faire |
+|---|---|---|---|
+| `startCheckout(…)` + `startPaymentLite(paymentSelected, …, showPaymentStatus)` | `Transaction(config).start(activity, paymentSelected)` | Renommé | Construisez la configuration, puis appelez `start`. Vous choisissez toujours le moyen de paiement et vous le transmettez. Les deux fonctions d'extension de `Activity` deviennent un seul appel sur une instance `Transaction` ordinaire : il ne faut pas d'`Activity` pour la construire (il faut une `Activity`/`Context` seulement si vous voulez lancer l'interface du SDK). `showPaymentStatus` est passé dans la configuration (voir Initialisation et configuration). |
+| `PaymentSelected` | `PaymentMethodSelected` | Renommé | Même rôle : la valeur que vous passez à `start`. |
+
+## Voir aussi {#related}
+
+- [Prise en main](/fr/docs/yuno-sdk/get-started). Guide complet de l'API unifiée.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et substatus.

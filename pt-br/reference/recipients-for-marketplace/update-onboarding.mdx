@@ -1,0 +1,57 @@
+---
+title: "Atualizar onboarding"
+openapi: "/openapi/pt-br/recipients-for-marketplace/update-onboarding.json PATCH /recipients/{recipient_id}/onboardings/{onboarding_id}"
+description: "Atualize os dados ou a documentação de um onboarding existente de um destinatário"
+---
+
+Atualiza um onboarding existente de um destinatário. Apenas os campos especificados serão atualizados.
+
+Este endpoint atualiza um onboarding existente de um destinatário, permitindo que você modifique os detalhes do onboarding após a criação inicial. Use-o quando precisar atualizar informações do provedor, documentação, dados bancários ou outros parâmetros de onboarding de destinatários existentes no [marketplace de split de pagamento](/pt-br/docs/payment-features/split-payments-marketplace#/).
+
+## Pré-requisitos {#prerequisites}
+
+Este endpoint exige um onboarding existente criado via [Criar onboarding](/pt-br/reference/recipients-for-marketplace/create-onboarding)
+
+## Contas previamente cadastradas {#previously-onboarded-accounts}
+
+Para registrar novamente um onboarding `PREVIOUSLY_ONBOARDED` existente, por exemplo depois que ele terminou em `ERROR` porque um id de conta estava errado, chame `PATCH /v1/recipients/{recipient_id}/onboardings/{onboarding_id}` com o objeto `provider`: `provider.id`, `provider.connection_id` e os ids de conta.
+
+```json
+{
+  "provider": {
+    "id": "PROVIDER_ID",
+    "connection_id": "8fee3cc6-f3cb-455d-b139-973866111a03",
+    "recipient_id": "ACCOUNT_ID_AT_PROVIDER",
+    "balance_account_id": "BALANCE_ACCOUNT_ID_AT_PROVIDER"
+  }
+}
+```
+
+Os ids de conta são os mesmos da criação: `provider.recipient_id`, `provider.recipient_additional_id`, `provider.balance_account_id`, `provider.legal_entity` e `provider.recipient_type`. Quais deles um provedor precisa é definido pela integração dele. Eles são repassados exatamente como enviados.
+
+* **A integração suporta a adoção de contas existentes**: a Yuno repete o registro com o provedor e aplica a resposta dele. O onboarding passa a `SUCCEEDED` (webhook `onboarding.succeeded`), ou a `ERROR` com a mensagem do provedor em `response_message` (webhook `onboarding.error`). Um onboarding em `ERROR` passa a `SUCCEEDED` assim que o provedor aceita os ids corrigidos.
+* **Qualquer outro provedor**: os ids são armazenados e nenhuma chamada é feita ao provedor. Eles não são validados no provedor.
+
+Uma atualização sem ids do provedor apenas reenvia a notificação do status atual; ela não registra a conta novamente.
+
+Quais provedores adotam contas existentes é uma configuração do lado da Yuno por ambiente, não um campo da API. Para saber se isso está disponível para a sua conexão com o provedor, entre em contato com o seu Key Account Manager.
+
+## Atualizar uma conta bancária {#updating-a-bank-account}
+
+Para onboardings da Zoop e da Pagar.me com um ID de destinatário no provedor, uma atualização explícita de `withdrawal_methods.bank` aguarda o resultado do provedor. Ela atualiza apenas o onboarding selecionado; o padrão do destinatário e os demais onboardings permanecem inalterados.
+
+Apenas uma conta confirmada é salva para o onboarding. Os resultados da atualização bancária não alteram o status do ciclo de vida dele. Envie uma conta completa quando o onboarding não mostrar nenhuma conta bancária. Consulte [erros bancários e novas tentativas](/pt-br/reference/recipients-for-marketplace/update-recipient-1#bank-errors-and-retries) para resultados parciais, respostas `400` e orientações de conciliação para `409`.
+
+Para esses onboardings suportados e vinculados a um provedor, os campos não bancários além de `documentation` são salvos na Yuno sem uma atualização separada do perfil no provedor. Enviar uma descrição ou metadados não reenvia a conta bancária salva. Em uma requisição mista, a conta bancária é processada primeiro; os demais campos são salvos somente depois que ela é bem-sucedida. Os destinatários previamente cadastrados mantêm a notificação de status existente para atualizações não bancárias sem `documentation`.
+
+Por exemplo, alterar apenas a descrição de uma loja mantém inalterados a conta de payout confirmada e o status do onboarding. Para alterar a conta de payout, inclua `withdrawal_methods.bank` explicitamente.
+
+## Atualizar a documentação {#updating-documentation}
+
+Para onboardings da Zoop com um ID de destinatário no provedor, uma requisição com `documentation` envia à Zoop os documentos dessa requisição e aguarda o resultado. Isso inclui os destinatários previamente cadastrados. Apenas as categorias de documentos da requisição são enviadas, e a conta bancária não é reenviada.
+
+- Se a Zoop aceitar os documentos, o onboarding assume o status e os requisitos informados pela Zoop, e o webhook de onboarding habitual é enviado.
+- Se a Zoop rejeitar os documentos, ou se a entrega ou o status resultante não puder ser confirmado, a resposta é `400` com o código `PROVIDER_OPERATION_FAILED`. Os documentos são salvos na Yuno, e o onboarding mantém o status e os requisitos anteriores. Reenvie apenas `documentation`.
+- Em uma requisição que também atualiza a conta bancária, a atualização bancária é processada primeiro. Se os documentos falharem em seguida, o `400` também informa o resultado bancário. Uma alteração bancária informada como `APPLIED` continua aplicada, então reenvie apenas `documentation`.
+
+Os onboardings com status `CANCELLED`, `BLOCKED`, `INACTIVE` ou `TRANSFERRED` rejeitam atualizações com `400 INVALID_STATE`, exceto os destinatários previamente cadastrados: a atualização deles salva `documentation` na Yuno sem enviá-la ao provedor. Um onboarding `TERMINATED` sempre retorna `400 INVALID_STATE`.

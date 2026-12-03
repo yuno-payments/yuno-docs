@@ -1,0 +1,35 @@
+---
+title: "增量授权"
+openapi: "/openapi/payments/increment-authorization.json POST /payments/{payment_id}/transactions/{transaction_id}/increment"
+description: "按差额提高现有授权的冻结金额，而无需创建新的授权。"
+---
+
+此请求用于提高先前已授权支付的金额（增量授权）。它专为金额不确定的场景设计（电动汽车充电、加油、酒店住宿、租车），在这些场景中，您先授权一笔小额金额，随着最终金额逐渐明确再提高冻结金额，然后通过[捕获 API](/zh-hans/reference/payments/capture-authorization) 一次性捕获。
+
+您发送的 `amount` 是一个**差额**：即要在当前已授权金额基础上增加的金额。Yuno 会将其转换为各服务提供商所需的语义。
+
+每次增量都会创建一笔独立的 `AUTHORIZE_INCREMENT` 交易，并带有该次增量的结果，可在[检索支付](/zh-hans/reference/payments/retrieve-payment-by-id-v2)中查看。增量通过 `payment.authorize` [webhook 事件](/zh-hans/docs/webhooks/events)通知，因此请订阅 `AUTHORIZE` 触发器来接收；没有单独的增量事件。成功的增量会提高 `payment.amount.authorized`；`payment.amount.value` 保留原始金额。已拒绝的增量不会改变先前已授权的金额。同一授权上可以执行多次增量，但必须按顺序进行：如果上一次增量仍在处理中时请求新的增量，将返回 `400`。
+
+请注意，此请求需要 `X-Idempotency-Key`。如需了解更多信息，请查看[身份验证](/zh-hans/reference/getting-started/authentication#idempotency)页面。
+
+## 增量后的捕获 {#capturing-after-increments}
+
+显式指定 `amount` 的[捕获](/zh-hans/reference/payments/capture-authorization)可以结算不超过当前授权总额（原始授权加上所有成功的增量）的任意金额。**不带金额**的捕获会结算该交易当前的全部冻结金额，即原始授权金额加上该交易上所有 `SUCCEEDED` 的增量。捕获时仍处于 `PENDING` 状态的增量不包括在内。
+
+<Warning>
+**原始授权必须选择启用**
+
+部分服务提供商只允许对以预授权冻结方式创建的授权进行增量。请在[创建支付](/zh-hans/reference/payments/create-payment)时设置 `authorization_type: "PRE_AUTHORIZATION"`（同时设置 `capture: false`）；请参阅[取消与捕获流程](/zh-hans/docs/payment-features/Cancel-and-capture-flow#pre-authorization-holds-authorization_type)指南。当服务提供商拒绝增量时（原因是原始授权不是预授权，或者超出了服务提供商的增量限制，例如超过 10 次增量，或总额超过初始金额的 5 倍），增量交易会返回 `AUTHORIZATION_NOT_INCREMENTABLE` 响应代码。
+</Warning>
+
+## 服务提供商支持 {#provider-support}
+
+支持情况取决于服务提供商。如果为该支付路由的服务提供商不支持增量授权，调用仍会返回 `201`，但增量交易的 `status` 为 `ERROR`，`response_code` 为 `OPERATION_NOT_SUPPORTED_BY_PROVIDER`。这不是 HTTP 错误，因此请根据交易的 `status` 而不是 HTTP 状态码进行分支处理。先前已授权的金额保持不变。
+
+**Revolut** 是目前唯一支持增量授权的服务提供商。
+
+| 服务提供商 | 结果 | 备注 |
+| --- | --- | --- |
+| Revolut | 异步 | 交易以 `PENDING` 返回；最终结果通过 `payment.authorize` webhook 传递。增量要求原始授权以 `authorization_type: "PRE_AUTHORIZATION"` 创建，仅适用于卡、Apple Pay 和 Google Pay，只能在生产环境中测试（sandbox 中不可用），并且最多可进行 10 次顺序增量，总额最高为初始金额的 5 倍 |
+
+其他服务提供商（Stripe、Adyen、Checkout.com、CyberSource）已列入路线图，但尚不可用；目前在这些服务提供商上调用该 endpoint 会返回上文所述的 `OPERATION_NOT_SUPPORTED_BY_PROVIDER` 交易。

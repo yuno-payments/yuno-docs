@@ -1,0 +1,509 @@
+---
+title: "通讯营销活动"
+description: "介绍 Campaigns API，用于通过 WhatsApp 或电话自动发送已拒绝支付的挽回通讯。"
+---
+
+了解如何集成 Yuno Campaigns API，自动发送个性化通讯，以挽回已拒绝的支付。
+
+## Endpoints {#endpoints}
+
+**基础 URL**：`https://api-sandbox.y.uno/v1`
+
+* [创建营销活动](/zh-hans/reference/communications-campaigns/create-campaign)
+* [获取营销活动](/zh-hans/reference/communications-campaigns/get-campaign)
+* [列出营销活动](/zh-hans/reference/communications-campaigns/list-campaigns)
+* [更新营销活动状态](/zh-hans/reference/communications-campaigns/update-campaign-status)
+* [创建规则](/zh-hans/reference/communications-campaigns/create-rules)
+* [获取规则](/zh-hans/reference/communications-campaigns/get-rule)
+* [更新规则](/zh-hans/reference/communications-campaigns/update-rule)
+* [更新规则状态](/zh-hans/reference/communications-campaigns/update-rule-status)
+
+## 概述 {#overview}
+
+Campaigns API 让您可以创建自动通讯营销活动，在客户的支付被拒绝时触发。当支付事件与您营销活动的定向规则匹配时，Yuno 会通过配置的渠道（WhatsApp 或电话）自动向客户发送个性化消息，帮助挽回失败的交易。
+
+### 关键概念 {#key-concepts}
+
+* **营销活动**：定义目标对象、使用的渠道以及发送通讯的时间。
+* **规则**：附加到营销活动的条件，用于确定哪些已拒绝的支付符合条件。支付必须通过所有活跃规则才能触发该营销活动（AND 逻辑）。
+* **时间安排**：控制每天发送通讯的时间窗口和时区。
+* **持续时间**：营销活动处于活跃状态的开始日期和结束日期。
+
+## 工作原理 {#how-it-works}
+
+```mermaid
+flowchart TD
+    1[Payment declined] --> 2[Evaluate against<br/>active campaigns]
+    2 --> 3[Check all rules<br/>using AND logic]
+    3 --> 4{Rules pass?}
+    4 -->|Yes| 5[Send communication<br/>via channel]
+    4 -->|No| 6[Skip]
+    5 --> 7[Customer receives<br/>message or call]
+```
+
+**示例**：您创建一个营销活动，定向哥伦比亚境内金额超过 50,000 COP 的已拒绝支付。当一位哥伦比亚客户的 80,000 COP 支付被拒绝时，Yuno 会自动向其发送一条附带个性化挽回建议的 WhatsApp 消息。
+
+## 身份验证 {#authentication}
+
+所有 API 请求都需要以下标头：
+
+| 标头 | 描述 | 必填 |
+| ---------------------- | -------------------------------------------------- | -------- |
+| `X-Public-Api-Key` | 您的商户公共 API 密钥 | 是 |
+| `X-Private-Secret-Key` | 您的商户私有密钥 | 是 |
+| `Content-Type` | 对于 POST/PATCH 请求，必须为 `application/json` | 是 |
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+## 数据模型 {#data-models}
+
+### 营销活动对象 {#campaign-object}
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 描述 |
+| ------------------- | ------ | ------------------------------------------------------ |
+| `id` | UUID | 营销活动的唯一标识符 |
+| `name` | string | 营销活动名称 |
+| `account_id` | UUID | Yuno 账户 ID |
+| `organization_code` | UUID | 组织标识符 |
+| `country` | string | ISO 3166-1 alpha-2 国家代码 |
+| `channel` | enum | `WHATSAPP_MESSAGE` 或 `PHONE_CALL` |
+| `focus` | string | 可选的营销活动重点描述 |
+| `schedule` | object | 时间安排配置 |
+| `duration` | object | 营销活动的活跃期 |
+| `status` | string | `ACTIVE`、`PAUSED`、`COMPLETED` 或 `CANCELLED` |
+| `rules` | array | 附加到营销活动的规则（包含在按 ID 的 GET 中） |
+| `created_at` | string | ISO 8601 格式的创建时间戳 |
+| `updated_at` | string | ISO 8601 格式的最后更新时间戳 |
+
+</div>
+
+### 规则对象 {#rule-object}
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 描述 |
+| -------------- | ------ | ----------------------------------------------- |
+| `id` | UUID | 规则的唯一标识符 |
+| `campaign_id` | UUID | 该规则所属营销活动的 ID |
+| `rule_type` | string | 规则类型（参见下方参考） |
+| `values` | array | 用于比较的字符串值数组 |
+| `conditional` | string | 比较运算符（参见下方参考） |
+| `metadata_key` | string | 元数据字段名称（仅适用于 `METADATA` 规则） |
+| `status` | string | `ACTIVE` 或 `INACTIVE` |
+| `created_at` | string | ISO 8601 格式的创建时间戳 |
+| `updated_at` | string | ISO 8601 格式的最后更新时间戳 |
+
+</div>
+
+### 规则类型参考 {#rule-types-reference}
+
+规则定义哪些已拒绝的支付符合营销活动的条件。营销活动上的所有活跃规则都必须通过（AND 逻辑），才会触发通讯。
+
+#### 支付数据规则 {#payment-data-rules}
+
+这些规则评估支付事件中直接可用的数据。
+
+<div className="code-nowrap-table dense-table">
+
+| 规则类型 | 值格式 | 示例 |
+| --------------------- | ------------------------ | ------------------ |
+| `AMOUNT`<br />按支付金额筛选 | `["number"]` | `["50000"]` |
+| `CURRENCY`<br />按币种代码筛选 | `["code"]` | `["COP"]` |
+| `AMOUNT_AND_CURRENCY`<br />金额与币种组合检查 | `["amount", "currency"]` | `["50000", "COP"]` |
+| `PAYMENT_STATUS`<br />按支付状态筛选 | `["status"]` | `["DECLINED"]` |
+
+</div>
+
+#### 补充数据规则 {#enriched-data-rules}
+
+这些规则评估补充后的交易数据（支付方式、服务提供商、卡片详情等）。
+
+<div className="code-nowrap-table dense-table">
+
+| 规则类型 | 值格式 | 示例 |
+| ------------------- | ----------------- | ---------------------- |
+| `PAYMENT_METHOD`<br />按支付方式类型筛选 | `["method"]` | `["CARD"]` |
+| `PROVIDER`<br />按支付服务提供商 ID 筛选 | `["provider_id"]` | `["stripe"]` |
+| `CARD_BIN`<br />按卡 BIN/IIN 前缀筛选 | `["bin_prefix"]` | `["411111", "552345"]` |
+| `RESPONSE_CODE`<br />按服务提供商响应代码筛选 | `["code"]` | `["05", "51"]` |
+| `ISO_RESPONSE_CODE`<br />按 ISO 8583 响应代码筛选 | `["code"]` | `["51", "05"]` |
+| `CATEGORY`<br />按交易类别筛选 | `["category"]` | `["ecommerce"]` |
+
+</div>
+
+#### 元数据规则 {#metadata-rules}
+
+评估附加到支付的自定义元数据字段。
+
+<div className="code-nowrap-table dense-table">
+
+| 规则类型 | 值格式 | 需要 `metadata_key` |
+| ---------- | ------------- | ----------------------- |
+| `METADATA`<br />按自定义元数据键值筛选 | `["value"]` | 是 |
+
+</div>
+
+**示例**：定向来自特定业务垂直领域的支付：
+
+```json
+{
+  "rule_type": "METADATA",
+  "metadata_key": "vertical",
+  "values": ["restaurant", "grocery"],
+  "conditional": "ONE_OF"
+}
+```
+
+#### 频率限制规则 {#rate-limiting-rules}
+
+控制通讯频率，避免向同一用户发送过多消息。
+
+<div className="code-nowrap-table dense-table">
+
+| 规则类型 | 值格式 | 示例 |
+| -------------------- | -------------- | ------- |
+| `USER_COMMS_PER_DAY`<br />每个用户每天的最大通讯次数 | `["limit"]` | `["3"]` |
+| `UNIQUE_BY_USER`<br />每个营销活动对每个用户只发送一次通讯 | 不适用 | - |
+
+</div>
+
+**关于频率限制规则的重要说明**：
+
+* `USER_COMMS_PER_DAY` 和 `UNIQUE_BY_USER` 都要求支付元数据中存在 `user_id` 字段。
+* `USER_COMMS_PER_DAY` **不**需要 `conditional` 字段。只需提供包含每日限额的 `values`。
+* `UNIQUE_BY_USER` **既不**需要 `values`，也不需要 `conditional`。只需包含 `rule_type`。
+
+### 条件运算符参考 {#conditional-operators-reference}
+
+<div className="code-nowrap-table dense-table">
+
+| 条件运算符 | 适用的规则类型 | 值的数量 |
+| ----------------------- | ------------------------------------------- | ---------------------------------- |
+| `EQUAL`<br />完全匹配 | 全部 | 1 |
+| `NOT_EQUAL`<br />不匹配 | 全部 | 1 |
+| `ONE_OF`<br />匹配列表中的任一值 | 全部 | 1+ |
+| `NOT_ONE_OF`<br />不匹配列表中的任何值 | 全部 | 1+ |
+| `IN`<br />与 `ONE_OF` 相同 | 全部 | 1+ |
+| `GREATER_THAN`<br />大于（数值） | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `GREATER_THAN_OR_EQUAL`<br />大于或等于（数值） | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN`<br />小于（数值） | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN_OR_EQUAL`<br />小于或等于（数值） | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `BETWEEN`<br />介于两个值之间，包含边界值（数值） | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 2（`AMOUNT_AND_CURRENCY` 为 3） |
+| `CONTAINS`<br />包含子字符串（不区分大小写） | `METADATA` | 1+ |
+| `STARTS_WITH`<br />以指定前缀开头 | `CARD_BIN`, `METADATA` | 1+ |
+
+</div>
+
+<Note>
+这些运算符属于 Communications Campaigns 自身的规则引擎，**不是**路由
+运算符：路由中搭配 `BETWEEN` 的 `AMOUNT` 接受**两个**值，外加一个单独的
+`currency` 字段，并会驳回第三个值。请参阅 [路由条件](/zh-hans/reference/organizations/routing/routing-conditions)。
+</Note>
+
+> **关于 `BETWEEN` 与 `AMOUNT_AND_CURRENCY` 的说明**：将 `BETWEEN` 与 `AMOUNT_AND_CURRENCY` 搭配使用时，请提供 3 个值：`["min", "max", "currency"]`。对于其他规则类型，请提供 2 个值：`["min", "max"]`。
+
+## 快速入门 {#getting-started}
+
+### 第 1 步：创建营销活动 {#step-1-create-a-campaign}
+
+定义目标对象、使用的渠道以及应发送通讯的时间。
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Declined Payment Recovery - Colombia",
+    "account_id": "YOUR_ACCOUNT_ID",
+    "organization_code": "YOUR_ORGANIZATION_CODE",
+    "country": "CO",
+    "channel": "WHATSAPP_MESSAGE",
+    "schedule": {
+      "daily_start_time": "08:00",
+      "daily_end_time": "21:00",
+      "time_zone": "America/Bogota"
+    },
+    "duration": {
+      "start_at": "2025-07-01T00:00:00Z",
+      "end_at": "2026-07-01T00:00:00Z"
+    }
+  }'
+```
+
+> **注意**：营销活动默认以 `ACTIVE` 状态创建。请保存返回的 `id`，供下一步使用。
+
+### 第 2 步：添加定向规则 {#step-2-add-targeting-rules}
+
+定义哪些已拒绝的支付应触发此营销活动。使用第 1 步中的营销活动 `id`。
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns/{campaign_id}/rules \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {
+      "rule_type": "PAYMENT_STATUS",
+      "values": ["DECLINED"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "CURRENCY",
+      "values": ["COP"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "AMOUNT",
+      "values": ["50000"],
+      "conditional": "GREATER_THAN"
+    },
+    {
+      "rule_type": "USER_COMMS_PER_DAY",
+      "values": ["2"]
+    }
+  ]'
+```
+
+现在，此营销活动将在以下情况下触发 WhatsApp 消息：
+
+* 支付状态为 `DECLINED` **且**
+* 币种为 `COP` **且**
+* 金额大于 50,000 **且**
+* 该用户今天收到的通讯少于 2 次
+
+### 第 3 步：验证您的营销活动 {#step-3-verify-your-campaign}
+
+确认营销活动及其规则已正确设置。
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns/{campaign_id} \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+### 第 4 步：监控和管理 {#step-4-monitor-and-manage}
+
+* **暂停**营销活动：发送 `PATCH`，附带 `{"status": "PAUSED"}`
+* **恢复**已暂停的营销活动：发送 `PATCH`，附带 `{"status": "ACTIVE"}`
+* **停用特定规则**而不删除它：发送 `PATCH /rules/{rule_id}/status`，附带 `{"status": "INACTIVE"}`
+* 永久**结束**营销活动：发送 `PATCH`，附带 `{"status": "COMPLETED"}`
+
+## 用例示例 {#use-case-examples}
+
+### 1. 基本的已拒绝支付挽回 {#1-basic-declined-payment-recovery}
+
+向墨西哥境内银行卡支付被拒绝的客户发送 WhatsApp 消息。
+
+**[营销活动](/zh-hans/reference/communications-campaigns/create-campaign)**：
+
+```json
+{
+  "name": "Mexico Card Recovery",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "MX",
+  "channel": "WHATSAPP_MESSAGE",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "20:00",
+    "time_zone": "America/Mexico_City"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[规则](/zh-hans/reference/communications-campaigns/create-rules)**：
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PAYMENT_METHOD",
+    "values": ["CARD"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 2. 通过电话挽回高额交易 {#2-high-value-transaction-recovery-via-phone-call}
+
+致电交易金额超过 500 USD 且被拒绝的客户。
+
+**[营销活动](/zh-hans/reference/communications-campaigns/create-campaign)**：
+
+```json
+{
+  "name": "High Value Recovery - Phone",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "CO",
+  "channel": "PHONE_CALL",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "18:00",
+    "time_zone": "America/Bogota"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[规则](/zh-hans/reference/communications-campaigns/create-rules)**：
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "AMOUNT_AND_CURRENCY",
+    "values": ["500", "USD"],
+    "conditional": "GREATER_THAN"
+  },
+  {
+    "rule_type": "USER_COMMS_PER_DAY",
+    "values": ["1"]
+  }
+]
+```
+
+### 3. 按服务提供商和金额范围挽回 {#3-provider-specific-recovery-with-amount-range}
+
+定向来自特定服务提供商且在某一金额范围内的已拒绝支付。
+
+**[规则](/zh-hans/reference/communications-campaigns/create-rules)**：
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PROVIDER",
+    "values": ["stripe", "adyen"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "AMOUNT",
+    "values": ["10000", "500000"],
+    "conditional": "BETWEEN"
+  },
+  {
+    "rule_type": "CURRENCY",
+    "values": ["COP"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 4. 基于元数据的细分 {#4-metadata-based-segmentation}
+
+使用支付元数据（例如业务垂直领域或客户等级）定向特定的客户细分群体。
+
+**[规则](/zh-hans/reference/communications-campaigns/create-rules)**：
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "vertical",
+    "values": ["restaurant", "grocery"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "customer_tier",
+    "values": ["premium", "gold"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "UNIQUE_BY_USER"
+  }
+]
+```
+
+### 5. 排除特定响应代码 {#5-exclude-specific-response-codes}
+
+为所有已拒绝的支付发送挽回消息，但表示欺诈或永久性问题的特定响应代码除外。
+
+**[规则](/zh-hans/reference/communications-campaigns/create-rules)**：
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "ISO_RESPONSE_CODE",
+    "values": ["14", "43", "59"],
+    "conditional": "NOT_ONE_OF"
+  }
+]
+```
+
+> **注意**：ISO 代码 `14`（无效卡号）、`43`（被盗卡）和 `59`（疑似欺诈）已被排除，因为这些情况不应收到挽回通讯。
+
+## 错误处理 {#error-handling}
+
+所有错误响应都采用统一的格式：
+
+```json
+{
+  "code": 400,
+  "message": "Descriptive error message",
+  "details": "Additional context (optional)"
+}
+```
+
+### HTTP 状态码 {#http-status-codes}
+
+| 代码 | 描述 | 常见原因 |
+| ----- | --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `400` | Bad Request | UUID 无效、缺少必填字段、查询参数无效 |
+| `404` | Not Found | 营销活动或规则不存在 |
+| `422` | Unprocessable Entity | 验证失败（例如规则类型无效、条件运算符不适用于该规则类型、`end_at` 早于 `start_at`） |
+| `500` | Internal Server Error | 意外的服务器错误 |
+
+### 常见验证错误 {#common-validation-errors}
+
+<div className="code-nowrap-table dense-table">
+
+| 错误 | 原因 | 解决方法 |
+| ------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 无效的 campaign\_id | 路径参数不是 UUID | 使用创建营销活动时返回的 UUID |
+| 无效的 rule\_type | 无法识别的规则类型值 | 参见 [规则类型参考](#rule-types-reference) |
+| 无效的 conditional | 条件运算符不适用于该规则类型 | 参见 [条件运算符参考](#conditional-operators-reference) |
+| BETWEEN 需要 2 个值 | `values` 数组中的元素数量不正确 | 正好提供 2 个值：`["min", "max"]`（`AMOUNT_AND_CURRENCY` 则提供 3 个：`["min", "max", "currency"]`） |
+| 需要 metadata\_key | `METADATA` 规则缺少 `metadata_key` | 添加 `metadata_key` 字段 |
+| 无效的状态转换 | 尝试从终态更改状态 | `COMPLETED` 和 `CANCELLED` 是最终状态 |
+
+</div>

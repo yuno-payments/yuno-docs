@@ -1,0 +1,680 @@
+---
+title: "拆分支付 Marketplace"
+description: "为收款方完成 onboarding，并将 marketplace 支付拆分给多个卖家、费用和佣金"
+---
+
+此功能允许**商户将支付拆分给多个收款方**，对于需要在不同卖家或利益相关方之间分配交易的 marketplace 模式尤其有用。商户可以指定支付的拆分方式，包括金额、收款方以及任何适用的费用。
+
+拆分支付功能取决于所选支付服务提供商是否支持。Yuno 仅作为支付的编排方，而非处理方。使用此功能前，请确保您的服务提供商支持拆分支付。
+
+## 主要功能 {#key-features}
+
+拆分支付 marketplace 的主要功能包括：
+
+* **拆分支付**：定义支付总额在不同收款方之间的分配方式。
+* **灵活配置**：同时支持基于绝对金额的拆分和自动计算的拆分。
+* **自动拆分配置**：在收款方层级定义规则（百分比、固定金额或混合），无需在每个支付请求中指定金额即可自动计算拆分。
+* **与服务提供商集成**：拆分可由支持此功能的支付服务提供商执行。
+* **精细的费用处理**：系统允许精细调整交易手续费和拒付的处理方式。在每个拆分条目中，`liability` 对象设置由谁支付交易手续费（`processing_fee`：`MERCHANT`、`RECIPIENT` 或 `SHARED`），以及收款方是否承担拒付责任（`chargebacks`）。请参阅[支付拆分集成](#3-payment-split-integration)。
+* **Onboarding 转移**：允许在不同收款方之间转移 onboarding。
+
+要使用此功能，您必须**先为收款方完成 onboarding**以进行支付拆分，**然后创建支付**并指定必要的信息。
+
+## 1. Onboarding {#1-onboarding}
+
+Yuno 的 onboarding 模型旨在帮助 marketplace 在**多个支付服务提供商**之间无缝连接和管理其**子商户**。该体系的核心是**收款方对象**，它代表 marketplace 生态系统中的每个子商户。
+
+* 每个 **marketplace 所有者**在 **Yuno 中表示为一个组织**。
+* 在一个组织中，可以创建一个或多个账户，每个账户都配置有自己的一组支付服务提供商**连接**（例如 Stripe、Adyen、dLocal）。
+* 对于每个账户，marketplace 可以注册一个或多个**收款方**：即需要完成 onboarding 的子商户。
+* 然后，每个**收款方**会根据其将使用的支付处理方，单独关联到一个或多个**连接**。
+
+这种**架构**可以实现：
+
+* 单一、统一的 onboarding 流程。
+* 按服务提供商独立跟踪状态。
+* 轻松在多个服务提供商之间扩展子商户业务。
+
+这种设计确保了整个 onboarding 生命周期的灵活性、透明度和完整可追溯性。[收款方 endpoint](/zh-hans/reference/recipients-for-marketplace/create-recipient-1) 用于创建和管理每个子商户档案，并触发相应的服务提供商专属 onboarding 工作流。
+
+<Note>
+  **收款方、卖家和 Payouts。** 收款方是子商户模型：您按服务提供商为其完成 onboarding，并在 `split_marketplace` 和[独立转账](#4-standalone-transfers)中引用它们。[卖家（特许经营）](/zh-hans/reference/sellers/manage-sellers)是另一项功能：特许经营商户按服务提供商注册卖家身份，以便 Yuno 在支付时解析连接的正确 `merchant_id`。[Payouts](/zh-hans/docs/payouts-and-disputes/payouts) 是一个独立的 API，通过银行、卡片或钱包提现方式向受益人发送资金。
+</Note>
+
+### Onboarding 流程 {#onboarding-flows}
+
+Yuno 为子商户提供两种 onboarding 流程，可根据子商户在支付服务提供商处的当前状态灵活选择。
+
+1. **已完成 onboarding 的账户**：如果子商户已经在特定服务提供商处完成了 onboarding 流程（例如通过外部 Dashboard 或平台），marketplace 可以在创建时提供相应的 `recipient_id`。在这种情况下，无需进一步 onboarding，状态会立即设置为 `SUCCEEDED`（`onboardings.type`=`PREVIOUSLY_ONBOARDED`）。
+
+2. **动态 onboarding**：如果未提供凭证，Yuno 将为所选服务提供商启动 onboarding 流程（`onboardings.type`=`ONE_STEP_ONBOARDING` 或 `TWO_STEP_ONBOARDING`）。该流程可能包括：
+   1. 提交表单或重定向到托管的 onboarding 页面。
+   2. 上传法律或财务文件。
+   3. 完成 KYC/KYB 验证步骤。
+
+在整个 onboarding 生命周期中，收款方可能会经历多种状态，用以反映流程的当前状态：
+
+<div className="code-nowrap-table dense-table">
+
+| 状态      | 描述                                                                  |
+| ----------- | ---------------------------------------------------------------------------- |
+| `CREATED`   | 创建后的初始状态；onboarding 流程尚未开始。            |
+| `PENDING`   | 提交数据后等待服务提供商审核。                              |
+| `SUCCEEDED` | 收款方已完成 onboarding 并处于活跃状态。                                 |
+| `DECLINED`  | onboarding 被服务提供商拒绝，且无法重试。           |
+| `BLOCKED`   | 服务提供商因合规问题明确阻止了该 onboarding。 |
+| `CANCELED`  | onboarding 流程在完成前被主动取消。           |
+| `REJECTED`  | onboarding 因数据错误或验证失败而失败。           |
+| `ERROR`     | onboarding 流程中发生了技术错误。                       |
+
+</div>
+
+这些状态可帮助 marketplace 了解 onboarding 生命周期，并在必要时实施适当的重试、告警或回退机制。
+
+这种灵活的方式让 marketplace 能够根据自身运营需求定制 onboarding 流程，同时保持控制力和可见性。
+
+### 工作流 {#workflow}
+
+onboarding 工作流遵循结构化流程，确保子商户正确集成到 marketplace 生态系统中。下图展示了从初始设置到支付处理的完整流程。
+
+<Frame><img src="/images/reference/split-payments-marketplace/image1.png" /></Frame>
+
+**工作流步骤：**
+
+1. **组织和账户设置**：marketplace 所有者在 Yuno 中创建组织，并为账户配置支付服务提供商连接。
+
+2. **创建收款方**：对于每个子商户，marketplace 使用[创建收款方 API](/zh-hans/reference/recipients-for-marketplace/create-recipient-1) endpoint 创建收款方，并指定以下任一项：
+
+   * 已完成 onboarding 的子商户使用 `provider_recipient_id`
+   * 新 onboarding 使用服务提供商连接详情
+
+3. **执行 onboarding**：
+
+   * **已完成 onboarding**：状态立即变为 `SUCCEEDED`
+   * **新 onboarding**：Yuno 启动服务提供商专属流程，状态从 `CREATED` → `PENDING` → `SUCCEEDED` 依次推进
+
+4. **创建支付**：收款方成功完成 onboarding（状态为 `SUCCEEDED`）后，marketplace 可以使用 `split_marketplace` 对象创建支付。
+
+5. **处理拆分**：支付服务提供商按照定义的分配方式执行拆分，将资金转入每个收款方指定的份额。
+
+## 2. 自动拆分配置 {#2-auto-split-configuration}
+
+Yuno 允许您在收款方层级定义**自动拆分规则**。当创建支付时，如果 `split_marketplace` 数组中未为某个收款方指定明确的 `amount`，Yuno 会使用这些规则自动计算拆分。
+
+### 计算类型 {#calculation-types}
+
+`split_configuration` 对象支持三种计算方法：
+
+<div className="nowrap-col1-table dense-table">
+
+| 类型 | 描述 | 公式 |
+| :--- | :--- | :--- |
+| `PERCENTAGE` | 支付总额的一个百分比。 | `Split = Total * (Percentage / 100)` |
+| `FIXED` | 以特定币种表示的固定金额。 | `Split = fixed_amount` |
+| `MIXED` | 组合百分比和固定金额。 | `Split = (Total * (Percentage / 100)) + fixed_amount` |
+
+</div>
+
+### 舍入模式 {#rounding-mode}
+
+为确保不同币种之间的精度，Yuno 支持三种用于自动计算的舍入策略：
+
+<div className="code-nowrap-table dense-table">
+
+| 模式 | 描述 | 策略 |
+| :--- | :--- | :--- |
+| `STANDARD` | 舍入到最接近的偶数（银行家舍入法）。 | `HALF_EVEN` |
+| `ROUND_UP` | 始终向远离零的方向舍入。 | `CEILING` |
+| `ROUND_DOWN` | 始终向零的方向舍入。 | `FLOOR` |
+
+</div>
+
+### 实施 {#implementation}
+ 
+ 您可以在[创建](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)或[更新](/zh-hans/reference/recipients-for-marketplace/update-recipient-1)收款方时定义 `split_configuration`。
+ 
+ <div className="nowrap-col1-table dense-table">
+
+ | 字段 | 类型 | 描述 | 是否必填 |
+ | :--- | :--- | :--- | :--- |
+ | `calculation_type` | `string` (enum) | 用于计算拆分的方法：`PERCENTAGE`、`FIXED`、`MIXED`。 | **是** |
+ | `currency` | `string` | ISO 4217 币种代码。必须与支付币种一致。 | **是** |
+ | `percentage` | `number` | 支付总额的百分比。 | 可选* |
+ | `fixed_amount` | `number` | 要拆分的固定金额。 | 可选* |
+ | `rounding_mode` | `string` (enum) | 舍入策略：`STANDARD`、`ROUND_UP`、`ROUND_DOWN`。 | 可选* |
+
+ </div>
+ 
+ <Note>
+   *是否必填取决于 `calculation_type`：
+   - **PERCENTAGE**：`percentage` 和 `rounding_mode` 为必填项。
+   - **FIXED**：`fixed_amount` 为必填项。
+   - **MIXED**：`percentage`、`fixed_amount` 和 `rounding_mode` 为必填项。
+ </Note>
+ 
+ ```json Example Recipient with Auto Split
+ {
+   "merchant_recipient_id": "seller-123",
+   "split_configuration": {
+     "calculation_type": "PERCENTAGE",
+     "percentage": 10.5,
+     "rounding_mode": "STANDARD",
+     "currency": "USD"
+   }
+ }
+ ```
+
+## 3. 支付拆分集成 {#3-payment-split-integration}
+
+本节介绍如何使用 `split_marketplace` 对象将一笔[支付](/zh-hans/reference/payments/create-payment)分配给多个收款方。该对象是一个数组，其中每个条目指定一个收款方及其对应的支付份额。
+
+<Note>
+  **使用 Yuno 促销的支付。** 拆分基于客户实际支付的金额计算，即 `amount.value` 减去 `discount_amount`，且各份额之和不能超过该金额：否则支付会被拒绝并返回 `400`。请参阅[促销](/zh-hans/docs/payment-features/promotions)。
+</Note>
+
+<Note>
+  在此步骤中，请引用在第 1 步（Onboarding）中创建的收款方。
+
+  对于 `type` = `PURCHASE` 或 `MARKETPLACE`，请包含该收款方的 `recipient_id`。
+
+  对于 `PAYMENTFEE`、`VAT` 和 `COMMISSION`，`recipient_id` 为可选。
+</Note>
+
+<table class="code-nowrap-table dense-table">
+  <thead>
+    <tr>
+      <th>
+        字段
+      </th>
+
+      <th>
+        类型
+      </th>
+
+      <th>
+        描述
+      </th>
+
+      <th>
+        是否必填
+      </th>
+
+      <th>
+        示例值
+      </th>
+    </tr>
+  </thead>
+
+  <tbody>
+    <tr>
+      <td>
+        `recipient_id`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        marketplace 内收款方的唯一标识符。
+
+        当 `type` 为 `PURCHASE` 或 `MARKETPLACE` 时，请使用在第 1 步（Onboarding）中创建的收款方 ID。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td>
+        `rec_test123`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `provider_recipient_id`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        支付服务提供商提供的收款方 ID（如适用）。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td>
+        `prov_rec_abc`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        **注意：**
+      </td>
+
+      <td />
+
+      <td>
+        您必须提供 `recipient_id` 或 `provider_recipient_id` 之一。
+
+        对于 marketplace 所有者（`type`=`COMMISSION`），如果服务提供商不要求，`provider_recipient_id` 为可选。
+      </td>
+
+      <td />
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+        `type`\*
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        交易明细项类型。可选值包括 `PURCHASE`、`PAYMENTFEE`、`VAT`、`COMMISSION`、`MARKETPLACE`。
+
+        对于 `PURCHASE` 和 `MARKETPLACE`，`recipient_id` 为必填。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td>
+        `PURCHASE`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        **注意：**
+      </td>
+
+      <td />
+
+      <td>
+        **传递注意事项**
+
+        * 仅当服务提供商支持传输明细时，才会将这些项发送给服务提供商
+
+        * 这些类型不影响资金拨付，在服务提供商允许时仅作为信息使用
+
+        <br />
+      </td>
+
+      <td />
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+        `merchant_reference`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        支付交易的标识符。此字段为可选。如果未指定，所有拆分交易都将使用主支付的商户参考号。（最多 255 个字符；最少 3 个字符）。
+      </td>
+
+      <td>
+        否
+      </td>
+
+      <td>
+        `AAB01-432245`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `amount`
+      </td>
+
+      <td>
+        `struct`
+      </td>
+
+      <td>
+        指定拆分的金额。如果收款方已定义 `split_configuration`，则为**可选**。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+            `value`
+      </td>
+
+      <td>
+        `number`
+      </td>
+
+      <td>
+        拆分的货币金额（例如 7500 表示 75.00）。如果提供了 `amount`，则为必填。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td>
+        `7500`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+            `currency`
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        支付所用的币种（ISO 4217，3 个字符）。如果提供了 `amount`，则为必填。
+      </td>
+
+      <td>
+        视情况而定
+      </td>
+
+      <td>
+        `COP`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `liability`
+      </td>
+
+      <td>
+        `struct`
+      </td>
+
+      <td>
+        有关收款方承担费用和拒付责任的信息（如适用）。
+      </td>
+
+      <td>
+        否
+      </td>
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+            `processing_fee`
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        指定由谁承担交易手续费：`MERCHANT`、`RECIPIENT`、`SHARED`。
+      </td>
+
+      <td>
+        否
+      </td>
+
+      <td>
+        `MERCHANT`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+            `chargebacks`
+      </td>
+
+      <td>
+        `boolean`
+      </td>
+
+      <td>
+        表示收款方是否承担拒付责任（如承担则为 `true`）。
+      </td>
+
+      <td>
+        否
+      </td>
+
+      <td>
+        `false`
+      </td>
+    </tr>
+    <tr>
+      <td>
+        **注意：**
+      </td>
+ 
+      <td />
+ 
+      <td>
+        **自动拆分计算**
+ 
+        如果省略 `amount`，Yuno 将使用收款方的 `split_configuration` 计算份额。如果两者同时存在，以请求中的 `amount` 为准。
+      </td>
+ 
+      <td />
+ 
+      <td />
+    </tr>
+  </tbody>
+</table>
+
+<br />
+
+```json Example using provider recipients directly
+{
+  "split_marketplace": [
+    {
+      "provider_recipient_id": "recipient_123",
+      "type": "PURCHASE",
+      "amount": {
+        "value": 750,
+        "currency": "EUR"
+      }
+    },
+    {
+      "type": "COMMISSION",
+      "amount": {
+        "value": 30,
+        "currency": "EUR"
+      }
+    }
+  ]
+}
+```
+
+```json Example using Yuno recipients
+{
+  "split_marketplace": [
+    {
+      "recipient_id": "4b31a9b8-4cd2-4e47-93cf-03729241bd68",
+      "type": "PURCHASE",
+      "amount": {
+        "value": 750,
+        "currency": "EUR"
+      }
+    },
+    {
+      "recipient_id": "9104911d-5df9-429e-8488-ad41abea1a4b",
+      "type": "COMMISSION",
+      "amount": {
+        "value": 30,
+        "currency": "EUR"
+      }
+    }
+  ]
+}
+```
+
+```json Example with Implicit Auto-calculation
+{
+  "split_marketplace": [
+    {
+      "recipient_id": "4b31a9b8-4cd2-4e47-93cf-03729241bd68",
+      "type": "PURCHASE"
+      // The amount is omitted, Yuno uses the recipient's split_configuration
+    },
+    {
+      "recipient_id": "9104911d-5df9-429e-8488-ad41abea1a4b",
+      "type": "COMMISSION",
+      "amount": {
+        "value": 50,
+        "currency": "USD"
+      }
+    }
+  ]
+}
+```
+
+### CARD 和 PIX 的收款方回退 {#recipient-fallback-for-card-and-pix}
+
+对于通过 `POST /v1/payments` 创建的 CARD 和 PIX 支付（包括这些支付的后续处理），被 Yuno 以 `RECIPIENT_NOT_FOUND` 拒绝的尝试可以通过符合条件的连接继续进行。当拆分中的某个收款方在路由到的服务提供商处没有可用的 onboarding 时（例如，唯一的 onboarding 状态为 `BLOCKED` 或 `CANCELLED`），Yuno 会以这种方式拒绝该尝试，且不会将其发送给服务提供商。对于服务提供商返回的拒绝，请勿依赖此回退。每个拆分条目都必须引用 Yuno `recipient_id`，包括 `PAYMENTFEE`、`VAT` 和 `COMMISSION` 条目（这些条目在其他情况下该字段为可选）。
+
+只有当**拆分中的每个收款方**在某个连接上都恰好有一个有效的 onboarding，且该 onboarding 的状态为 `SUCCEEDED` 并具有非空的服务提供商收款方 ID 时，该连接才符合回退条件。处于终态的 onboarding（例如 `BLOCKED`、`CANCELLED` 或 `DECLINED`）不计入。在连接到同一服务提供商的另一个连接上的 onboarding 不符合条件。如果您指定了 `recipient_type`，onboarding 必须与该类型匹配；否则，匹配的 onboarding 必须是唯一明确的。
+
+您配置的路由优先：
+
+- 在考虑另一个初始服务提供商之前，会先执行已配置的下一步。收款方回退开始后，如果某个支付步骤无法在其连接上解析所有收款方，该步骤会在本地被拒绝；其配置的路由可以继续进入下一步。
+- 匹配的拒绝分组停止规则或商户建议代码停止规则仍然会停止。
+- 对于配置了分配百分比的路由，当初始服务提供商的路由原本会结束时，Yuno 可以在同一条件集内，从该路由第一步的连接中选择一个符合条件且尚未尝试过的服务提供商。如果路由以欺诈或 3DS 步骤开始，Yuno 不会通过此回退寻找其他服务提供商。它不会搜索嵌套路由，也不会搜索仅通过错误到达的分支。已暂停的连接、被路由监控标记的连接以及分配比例为零的连接都会被排除。如果有多个连接符合条件，Yuno 会先尝试分配比例最高的连接。
+
+回退会保留拆分的顺序、Yuno 收款方 ID 和分配。Yuno 会为所选连接解析服务提供商收款方 ID。例如，一笔按 BRL 60/40 拆分的 BRL 100 支付，在转到另一个符合条件的服务提供商时仍保持 BRL 60/40。
+
+被拒绝的尝试会保留在该支付的交易中，状态为 `DECLINED`，响应代码为 `RECIPIENT_NOT_FOUND`，且没有服务提供商交易 ID；不会向该服务提供商发送任何请求。回退成功时，下一笔交易会使用所选连接和相同的拆分，退款则作用于已批准的交易。如果没有符合条件的替代方案，也没有配置的后续步骤，支付将结束，不会再向其他服务提供商发起扣款。已被接受且正在等待付款的 PIX 支付不会触发此回退。
+
+此行为不适用于包含没有 Yuno `recipient_id` 的条目的拆分（包括仅使用 `provider_recipient_id` 的条目），也不适用于验证、捕获、退款、取消或注册。它不会将已被接受的支付转移到另一个服务提供商。更改所选连接的服务提供商令牌也会阻止通过该选择进行回退。
+
+### 更新已支付交易的拆分 {#update-the-split-of-a-paid-transaction}
+
+当订单在支付后发生变化（例如由另一个卖家交付）时，您可以使用[更新已支付交易的拆分](/zh-hans/reference/recipients-for-marketplace/update-split-marketplace)替换已支付交易的拆分，而无需退款后重新扣款。您发送的拆分条目会替换之前的整个拆分。
+
+<Note>
+  更改拆分的时间窗口由服务提供商设定，而非 Yuno。使用 Zoop 时，可以在支付当日结束前更改拆分。时间窗口关闭后，更新会被拒绝并返回 `409` `SPLIT_UPDATE_WINDOW_CLOSED`，拆分不会被更改。此更新功能按服务提供商连接启用；请联系 Yuno 为您的连接启用。
+</Note>
+
+## 3. Onboarding 转移 {#3-onboarding-transfer}
+
+此流程旨在以可控且可撤销的方式在收款方之间转移 onboarding。
+
+该流程分为几个阶段。首先，创建初始收款方及其 onboarding（前置步骤）。之后，当需要转移时，按照步骤创建新的收款方，使用转移服务，并在需要时撤销该操作。
+
+1. **收款方和 onboarding（任何转移之前）**：[创建收款方](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)，然后[创建 onboarding](/zh-hans/reference/recipients-for-marketplace/create-onboarding)。
+
+<Note>
+  此步骤在创建新收款方并为其分配 onboarding 时提前进行，不属于转移本身。
+</Note>
+
+如果您决定将 onboarding 转移给另一个收款方，请继续以下流程：
+
+2. **创建新的收款方和 onboarding**：使用[创建收款方](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)和[创建 onboarding](/zh-hans/reference/recipients-for-marketplace/create-onboarding) endpoint 设置将接收转移的收款方和 onboarding。
+
+3. **转移 onboarding**：使用[转移 onboarding](/zh-hans/reference/recipients-for-marketplace/transfer-onboarding)，并包含：
+
+   * `recipient_id`：目标收款方 ID
+   * `onboarding_id`：要转移的 onboarding
+
+   onboarding 将被转移给新的收款方。
+
+4. **撤销转移（可选）**：使用[撤销 onboarding](/zh-hans/reference/recipients-for-marketplace/reverse-onboarding) 撤销之前的转移，并提供相同的 `recipient_id` 和 `onboarding_id`。
+
+`onboarding` 对象包含一个 `history` 元素，用于存储该 onboarding 的完整可追溯记录。该历史记录不仅包括对象的更新，还包括与收款方之间转移相关的事件，确保整个生命周期完全可见。
+
+## 4. 独立转账 {#4-standalone-transfers}
+
+商户经常需要独立于支付生命周期，直接从其组织余额向收款方（卖家、供应商、承包商）发送资金。这称为**独立转账**或**正向转账**。 
+
+此功能可帮助您：
+- 在 Marketplace 中向卖家分配销售收入。
+- 在工作完成后向承包商付款（零工经济）。
+- 管理订阅的收入分成或联盟成员的佣金支付。
+- 向多个收款方执行批量 payouts。
+
+### 转账状态 {#transfer-statuses}
+
+根据服务提供商的响应以及后续的任何冲正，独立转账流程会经历多种状态：
+
+<div className="code-nowrap-table dense-table">
+
+| 状态      | 描述                                               | 是否为终态？ |
+| ----------- | --------------------------------------------------------- | --------- |
+| `CREATED`   | 转账流程已创建，尚未发送给服务提供商。          | 否        |
+| `PENDING`   | 已发送给服务提供商，等待确认。                  | 否        |
+| `SUCCEEDED` | 正向转账已成功完成。                  | 否        |
+| `DECLINED`  | 服务提供商拒绝了该转账。                           | 是       |
+| `ERROR`     | 处理过程中服务提供商发生错误。                          | 是       |
+| `REVERSED`  | 冲正交易已成功完成。               | 是       |
+
+</div>
+
+### 交易和冲正 {#transactions-and-reversals}
+
+在独立转账流程中，正向操作和冲正操作被视为相同的独立交易，以保留明确的审计记录。这意味着：
+
+1. **正向转账（`SPLIT_TRANSFER`）：** 您创建一笔转账，将资金从您的余额转入收款方的连接。 
+2. **冲正转账（`SPLIT_TRANSFER_REVERSE`）：** 您可以全额或部分冲正 `SPLIT_TRANSFER`，将资金退回您的余额。原始正向转账*必须*处于 `SUCCEEDED` 状态才能进行冲正。
+
+### 幂等性 {#idempotency}
+
+创建和冲正独立转账都需要通过 `X-Idempotency-Key` 标头提供**幂等性键**。这样您可以安全地重试请求，而不会意外重复分配资金。这些键会保留 24 小时。使用相同 `account_id` 和幂等性键组合的重复请求将返回原始转账对象。
+
+ 
+ ## 验证规则
+ 
+ 为确保拆分支付成功，系统会执行以下验证：
+ 
+- **拆分总额匹配**：所有拆分之和必须与支付总额一致。
+- **收款方存在**：拆分中包含的每个 `recipient_id` 都必须对应一个已成功完成 onboarding 的收款方。
+- **自动拆分币种**：如果收款方具有 `split_configuration`，其 `currency` 必须与支付的 `amount.currency` 完全一致。
+- **金额一致性**：如果您为具有 `split_configuration` 的收款方提供了 `amount.value`，该值必须与自动计算的结果一致。
+- **单个拆分限制**：每个拆分最终确定的金额必须大于零，且小于或等于支付总额。
+- **最低精度**：对于 `PERCENTAGE` 拆分，计算出的值必须至少为 `0.0001`（平台最小值）。
+- **必填字段**：
+    - 对于手动拆分（无 `split_configuration`）：`amount.value` 和 `amount.currency` 为必填项。
+    - 如果在创建收款方时提供了 `split_configuration`：`calculation_type` 和 `currency` 始终为必填项。
+- **互斥规则**：每个拆分项都必须包含 `recipient_id` 或 `provider_recipient_id` 之一，但不能同时包含两者。
+- **多个服务提供商**：对于关联到多个支付服务提供商的收款方，请使用[收款方对象](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)管理跨连接的拆分逻辑。
+
+## 涉及的 API endpoint {#api-endpoints-involved}
+
+本节列出了管理拆分支付所涉及的 API endpoint。
+
+* **[创建收款方](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)**：**POST**：`https://api-sandbox.y.uno/v1/recipients`
+* **[创建 onboarding](/zh-hans/reference/recipients-for-marketplace/create-onboarding)**：**POST**：`https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings`
+* **[继续 onboarding](/zh-hans/reference/recipients-for-marketplace/continue-onboarding)**：**POST**：`https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/continue`
+* **[创建支付](/zh-hans/reference/payments/create-payment)**：**POST**：`https://api-sandbox.y.uno/v1/payments`
+* **[捕获授权](/zh-hans/reference/payments/capture-authorization)**：**POST**：`https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/capture`
+* **[更新已支付交易的拆分](/zh-hans/reference/recipients-for-marketplace/update-split-marketplace)**：**PUT**：`https://api-sandbox.y.uno/v1/payments/{payment_id}/transactions/{transaction_id}/split-marketplace`
+* **[退款支付](/zh-hans/reference/payments/refund-payment)**：**POST**：`https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/refund`
+* **[取消或退款支付](/zh-hans/reference/payments/cancel-or-refund-a-payment)**：**POST**：`https://api-sandbox.y.uno/v1/payments/{id}/cancel-or-refund`
+* **[按交易取消或退款支付](/zh-hans/reference/payments/cancel-or-refund-payment-with-transaction)**：**POST**：`https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/cancel-or-refund`
+* **[转移 onboarding](/zh-hans/reference/recipients-for-marketplace/transfer-onboarding)**：**POST**：`https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/transfer`
+* **[撤销 onboarding 转移](/zh-hans/reference/recipients-for-marketplace/reverse-onboarding)**：**POST**：`https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/reverse-transfer`
+* **[创建独立转账](/zh-hans/reference/transfers/create-standalone-transfer)**：**POST**：`https://api-sandbox.y.uno/v1/split-marketplace/transfers`
+* **[获取独立转账](/zh-hans/reference/transfers/get-standalone-transfer)**：**GET**：`https://api-sandbox.y.uno/v1/split-marketplace/transfers/{transfer_id}`
+* **[冲正独立转账](/zh-hans/reference/transfers/reverse-standalone-transfer)**：**POST**：`https://api-sandbox.y.uno/v1/split-marketplace/transfers/{transfer_id}/reverse`
