@@ -1,0 +1,100 @@
+---
+title: "Checkout Builder 概述"
+sidebarTitle: "概述"
+description: "通过 Yuno 的公共 B2B API，以编程方式配置商户的 Yuno checkout（支付方式、条件、必填字段和样式）。"
+badge: "Beta"
+---
+
+<Warning>
+**BETA：按账户授予访问权限。** 此 API 处于封闭 Beta 阶段，按账户启用。您的账户必须被明确加入允许列表；来自未加入允许列表账户的请求会被拒绝并返回 `401`。在 BETA 期间，Endpoints 的结构保持稳定，但可能会有增量变更。
+</Warning>
+
+以**服务器到服务器**的方式配置商户的 Yuno checkout，所使用的配置接口与 Yuno Dashboard 中 Checkout Builder 所用的相同。合作伙伴因此可以以编程方式管理其商户的 checkout，无需使用 Yuno UI：
+
+- **支付方式**：显示哪些支付方式，以及显示顺序
+- **条件**：按支付方式设置的规则（币种、国家/地区、金额、元数据），决定某个支付方式何时显示
+- **必填字段**：按支付方式设置的表单字段配置（CVV、分期付款、账单地址等），同时适用于已注册（已保存卡片）流程和未注册（首次）流程
+- **通用设置**：每个国家/地区接受的证件类型
+- **样式和 SDK 设置**：颜色、字体、按钮形状、logo 以及支付链接品牌
+
+## Base URL {#base-url}
+
+| 环境 | Base URL |
+| --- | --- |
+| 生产环境 | `https://api.y.uno` |
+| Sandbox | `https://api-sandbox.y.uno` |
+
+本参考中的所有示例都使用生产环境 Base URL。sandbox 主机接受相同的 endpoint 和 payload 结构。
+
+## 认证 {#authentication}
+
+每个请求都使用您的商户 API 凭证进行认证，且范围限定为单个账户。
+
+<div className="code-nowrap-table dense-table">
+
+| 标头 | 必填 | 描述 |
+| --- | --- | --- |
+| `PUBLIC-API-KEY` | 是 | 商户公共 API 密钥。可在 Yuno Dashboard 的 **Settings → API Keys** 下找到。 |
+| `PRIVATE-SECRET-KEY` | 是 | 商户私有密钥，与公共密钥配对使用。仅限服务器端使用。切勿将其嵌入客户端代码。 |
+| `X-Account-Code` | 是 | 商户账户的 UUID。账户**仅**通过此标头解析（绝不会通过请求体或路径解析），且必须在 Beta 允许列表中。 |
+| `X-Idempotency-Key` | 否 | 可选的客户端密钥，最多 64 个字符。尽力而为。请参阅[幂等性](#idempotency)。 |
+| `Content-Type` | 是（POST/PUT/PATCH） | `application/json` |
+
+</div>
+
+<Note>
+组织由 Yuno 根据您的凭证解析。**请勿发送**组织标头。凭证缺失或无效，或账户未加入允许列表时，返回 `401`。
+</Note>
+
+## Endpoints {#endpoints}
+
+**自定义 checkout** 由 `checkout_code`（一个 UUID）标识。它通过同一资源进行创建、列出、读取、写入和生命周期管理，共有五种操作：
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `POST` | `/v1/checkouts` | 以账户默认 checkout 的已发布克隆形式创建新的自定义 checkout。 |
+| `GET` | `/v1/checkouts` | 列出账户的自定义 checkout（仅摘要）：ID、名称、状态、默认标记。支持筛选条件和需主动启用的分页。 |
+| `GET` | `/v1/checkouts/{checkout_code}` | 获取完整的自定义 checkout：同时包含配置**和**样式。 |
+| `PUT` | `/v1/checkouts/{checkout_code}` | 发布配置和/或样式。 |
+| `PATCH` | `/v1/checkouts/{checkout_code}` | 管理生命周期：重命名、发布、取消发布、归档、恢复或提升为默认。 |
+
+`{checkout_code}` 必须是有效的 UUID；其他值会在任何处理之前被拒绝并返回 `400`。
+
+<Note>
+您可以通过调用[创建 Checkout](/zh-hans/reference/checkout-builder/create-checkout)（响应中顶层的 `id`）或调用[列出 Checkout](/zh-hans/reference/checkout-builder/list-checkouts)（每个条目的 `id` 即 `checkout_code`）获取 `checkout_code`。在 Yuno Dashboard 或嵌入式 Checkout Builder 中创建自定义 checkout 时，您也可以获得一个 checkout code。
+</Note>
+
+## 关键行为 {#key-behaviors}
+
+<Note>
+**对于配置，`PUT` 是稀疏 upsert，而不是完全替换。** `payment_methods` 数组中省略的支付方式会保留其之前的状态，不会被移除或关闭。要关闭某个支付方式，请在请求中包含该支付方式并设置 `is_active: false`。
+</Note>
+
+- **配置：稀疏更新。** 只有您包含的支付方式会被更新；省略的支付方式保留之前的状态。发布只会更新已有的支付方式。**无法通过 API 创建新的支付方式**（如需添加支付方式，请联系您的 Yuno TAM）。
+- **样式：部分合并。** 您省略（或以 `null` 发送）的字段会被保留；只有您包含的字段会变更。部分样式更新是安全的，您无需重新发送整个 `styles` 对象。要将样式重置为默认值，请使用 `flags.force_default_styles`。
+- **顺序由 `order_to_show` 决定**，而不是数组中的位置。值越小越靠前显示。
+- **每个必填字段最多一个条件集。** 在一个字段上发送多个条件集会被拒绝并返回 `400`（`conditions_to_override must contain at most one condition set`）。
+- **已注册流程和未注册流程相互独立。** 对于 CARD，通过 `fields` 配置未注册流程，通过 `enrollment_fields` 配置已注册（已保存卡片）流程。要保持某个流程不变，请为该流程传入空数组。
+- **生命周期转换遵循状态机。** 发布仅在 `NOT_PUBLISHED` 状态下有效。`ARCHIVED` 状态的 checkout 分两步恢复（先 `NOT_PUBLISHED`，再 `PUBLISHED`）。默认 checkout 不能被归档或取消发布。完整规则请参阅[管理 Checkout 生命周期](/zh-hans/reference/checkout-builder/manage-checkout-lifecycle)。
+- **变更立即生效。** 在应用到生产环境之前，请先使用 sandbox Base URL 验证 payload。
+- 每个请求体都会被独立验证；只要有任何规则验证失败，整个请求都会被拒绝，返回一个汇总的 `400`，且不会应用任何变更。完整的请求结构和允许值，请参阅[发布](/zh-hans/reference/checkout-builder/publish-checkout-configuration) endpoint。
+
+## 错误 {#errors}
+
+验证失败时返回 HTTP `400`，响应体会汇总列出发现的所有问题：
+
+```json
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "payment_methods[0].order_to_show must be >= 0",
+    "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+  ]
+}
+```
+
+其他状态包括 `401`（认证失败或账户未加入允许列表）和 `404`（该账户下未找到 checkout，或创建时没有可供克隆的默认 checkout）。`409` 适用于 checkout 名称重复，或归档、取消发布默认 checkout 的情况。完整的请求和响应 schema 以及验证消息示例，请参阅[发布](/zh-hans/reference/checkout-builder/publish-checkout-configuration)页面。
+
+## 幂等性 {#idempotency}
+
+`X-Idempotency-Key` 采用**尽力而为**机制：该标头会被接受和验证（最多 64 个字符），但不保证对同一密钥的重放请求进行去重。请按照至少一次投递的方式设计您的集成。

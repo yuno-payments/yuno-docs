@@ -1,0 +1,164 @@
+---
+title: "您接收的对象"
+sidebarTitle: "您接收的对象"
+description: "SDK 交回给您的应用的对象：Status 和 OneTimeToken。"
+---
+
+SDK 交回给您的应用的对象：交易的最终状态，以及您从 backend 创建支付时使用的一次性令牌。
+
+<Tabs>
+<Tab title="Status" id="status">
+
+状态对象报告交易的结束方式。SDK 通过 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status) 交付该对象。
+
+## 您接收的内容 {#what-you-receive}
+
+该 payload 包含三部分：
+
+- `status`：对于当前 SDK 版本已知的状态，按 backend 返回的原样传递。在 Web 上，这些状态为（支付：`CREATED`、`SUCCEEDED`、`PENDING`、`DECLINED`、`REJECTED`、`CANCELED`、`ERROR`、`EXPIRED`、`REFUNDED`、`VERIFIED`、`READY_TO_PAY`；注册：`ENROLLED`、`ENROLL_IN_PROCESS`、`UNENROLLED`、`UNENROLL_IN_PROCESS`、`READY_TO_ENROLL`、`CREATED`、`PENDING`、`DECLINED`、`REJECTED`、`CANCELED`、`ERROR`、`EXPIRED`）。在所有平台上，任何其他值都会以 `INTERNAL_ERROR` 送达，其 `message.code` 为 `UNSUPPORTED_STATUS`，`message.reason` 设为 `unsupported status: <value>`。
+- `substatus`：按 backend 返回的原样传递。在 Web 上，为空或缺失的 substatus 以 `null` 送达。
+- `message`：额外的上下文。其结构取决于来源：
+
+| 来源 | `message` 结构 |
+|---|---|
+| backend 返回了 `ERROR` / 失败的响应 | `{ "source": "backend", "code": <backend error code>, "reason": <backend reason>, "raw": <raw backend payload> }`。在 Web 和 iOS 上，当 backend 拒绝 SDK 调用（状态为 `INTERNAL_ERROR`）时适用此结构；当响应体中没有 `code` 时，`code` 为 HTTP 状态码。 |
+| 支付以 `DECLINED`、`REJECTED`、`EXPIRED`、`CANCELED` 或 `ERROR` 结束 | `{ "source": "backend", "code": <transaction response_code> }`，当 backend 未发送响应代码时为 `null`。在 iOS 上，`reason` 还会携带该交易的 `response_message`。Web 上的注册结果始终携带 `null`。 |
+| SDK 失败（渲染失败、SDK 内部错误、网络、意外异常） | `{ "source": "sdk", "code": <sdk code>, "reason": <human-readable reason>, "context": <render step / module / call site> }` |
+| 用户取消 | `null`（不是错误） |
+
+在 Web 上，其他所有支付状态以及所有注册状态都携带 `message: null`。
+
+在 React Native 上，`onStatus` 原样接收底层原生 SDK 的状态：在 iOS 上运行的应用获得本页中的 iOS 值，在 Android 上运行的应用获得 Android 的值。
+
+## SDK 自身发出的状态 {#statuses-emitted-by-the-sdk-itself}
+
+有两个状态不是从 backend 转发的，而是由 SDK 在本地发出：
+
+- `INTERNAL_ERROR`：当 backend 服务调用失败，或 SDK 内部出现故障（加载、视图渲染、网络、意外异常）时触发。
+- `USER_CANCEL`：当用户未完成流程就关闭表单或视图时触发。
+
+在 Web 上，`message.code` 为 `FORM_INVALID` 的 `INTERNAL_ERROR` 不是最终状态。当您使用 [`transaction.submit()`](/zh-hans/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) 或在支付方式列表上使用 `transaction.start({ paymentMethod })` 提交无效表单时，SDK 会触发它。表单保持挂载，用户可以进行更正。
+
+在 Web 上，从 2.9.0 起，checkout 不接受的卡组织（[卡组织](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder-new-payment-method-settings#card-brands)）的卡片也会在表单中处理：SDK 会在卡号下方显示错误，并保持 **Pay** 处于禁用状态。
+
+在 Web 上，`source: "sdk"` 的 `message.code` 值包括：
+
+- `UNSUPPORTED_STATUS`。backend 返回了 SDK 未知的状态。`message.reason` 为 `unsupported status: <value>`。
+- `FORM_INVALID`。提交的表单无效。不是最终状态。
+- `ELEMENT_NOT_FOUND`。传给 `paymentMethodList.mount()` 的元素不在 DOM 中，或表单的容器在表单加载期间被移除。如果配置中的 `elementSelector` 未匹配任何元素，`start()` 则会以 `elementSelector "<selector>" was not found in the document.` 拒绝。
+- `COLLECT_FAILED`。在手动模式下（您传入 `createPayment`），Mercado Pago 钱包未能收集支付数据。`message.reason` 以 `MERCADO_PAGO_` 开头。
+- `UNEXPECTED_ERROR`。SDK 未归类的故障。`message.reason` 携带错误消息。
+
+在 iOS 上，`source: "sdk"` 的 `message.code` 值如下。`message.context` 指明产生该错误的调用位置。
+
+| 代码 | 触发时机 | `context` |
+|---|---|---|
+| `UNSUPPORTED_STATUS` | backend 返回了 SDK 未知的状态。`reason` 为 `unsupported status: <value>`。 | `status mapping` |
+| `NETWORK_ERROR` | 请求超时（`reason` 为 `request timed out`）或在传输层失败（`reason` 为系统描述）。 | 失败的调用，例如 `Transaction.runPayment`、`Transaction.runEnrollment`、`SdkPayments.defaultCreatePayment` 或 `MethodsViewImplementation.getPaymentMethods` |
+| `THREEDS_ERROR` | 原生 3DS 设置或挑战失败。`reason` 描述原因，例如 `3DS provider unavailable` 或 `3DS challenge timed out`。 | `BaseThreeDSSetupSDKAction.execute` 或 `PaymentThreeDSChallengeAction.execute` |
+| `CLICK_TO_PAY_FAILED` | Click to Pay 失败，或其 passkey 设置不完整。 | `PaymentFlowClickToPay` 或 `PaymentFlowC2PPasskey` |
+| `LOADER_TIMEOUT` | SDK 加载器在屏幕上停留超过其时限。`reason` 为 `loader timeout after <seconds>s`。 | `LoaderViewController.timeout` |
+| `INVALID_BROWSER_URL` | 重定向 URL 无法在应用内浏览器中打开。 | `YunoViewRouter.showInAppBrowser` |
+| `WEBSOCKET_ERROR` | 异步支付的状态连接失败。 | `Websocket` |
+| `NO_PRESENTATION_ANCHOR` | `start` 未找到可用于呈现的视图控制器。参见 [`viewController`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#viewcontroller-ios-only)。 | `Transaction.start` |
+| `REVOLUT_PAY_FAILED` | Revolut Pay 无法启动或失败。参见 [Revolut Pay](/zh-hans/docs/yuno-sdk/features/native-modules#revolut-pay)。 | `PaymentFlowBase.executePaymentAction` |
+| `INVALID_SPLIT_PAYMENT` | 传给 `start(paymentsSelected:)` 的数组无效，或该交易无法执行拆分支付。`reason` 指明对应的卡片，例如 `paymentsSelected[2].transactionData.amount is required`。参见[拆分支付](/zh-hans/docs/yuno-sdk/features/split-payment#sdk-validations)。 | `SplitPaymentFlow` |
+| `UNEXPECTED_ERROR` | SDK 未归类的故障。`reason` 携带错误描述。 | 失败的调用 |
+
+在 Web 上，3DS 挑战期间的取消（例如关闭挑战或按下浏览器的返回按钮）以 `status: "PENDING"` 送达，并带有 `substatus: "USER_CANCEL"` 和 `message: null`，因为该支付已在 backend 上存在。对已启动但尚未交付状态的交易调用 `transaction.unmount()` 也会发出 `USER_CANCEL`，除非有支付正在进行中。
+
+### backend 失败还是 SDK 失败？请读取 `message.source` {#backend-failure-or-sdk-failure-read-messagesource}
+
+`INTERNAL_ERROR` 涵盖这两种情况，因此仅凭 `status` 无法判断失败来自何处。backend 拒绝（例如无效或已过期的结账会话）以如下形式送达：
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "backend",
+    "code": "INVALID_CHECKOUT_SESSION",
+    "reason": "checkout session expired or already used",
+    "raw": "<raw backend error payload>"
+  }
+}
+```
+
+SDK 端的失败（网络、渲染、意外异常）以如下形式送达：
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "sdk",
+    "code": "NETWORK_ERROR",
+    "reason": "request timed out",
+    "context": "Transaction.runPayment"
+  }
+}
+```
+
+在 Web 上，`reason` 为 backend 的 `messages[]`、`message` 或 `description`。对于 `INVALID_CHECKOUT_SESSION`，SDK 会附加一条提示：headless 交易需要使用 workflow `SDK_SEAMLESS` 创建的会话。
+
+当 `message.source` 为 `"backend"` 时，表示 Yuno 的 API 拒绝了某个调用：`code` 和 `raw` 携带 backend 自身的错误，因此请从这里开始调试（会话有效性、workflow、凭证）。当它为 `"sdk"` 时，表示故障源自 SDK 内部，`context` 指明产生该故障的模块或调用位置。
+
+## backend 状态值 {#backend-status-values}
+
+可能的 `status` 和 `substatus` 值集合由 backend 定义。请参阅各流程的 workflow 参考：
+
+- [支付状态和响应代码](https://docs.y.uno/zh-hans/reference/payments/status-and-response-codes/payment)
+- [注册 workflow 状态](https://docs.y.uno/zh-hans/reference/customer-sessions-enrollment/enrollment-workflow#enrollment-status)
+- [Payout workflow 状态](https://docs.y.uno/zh-hans/reference/payouts/payout-workflow#payout-status)
+
+</Tab>
+<Tab title="OneTimeToken" id="one-time-token">
+
+`OneTimeToken` 是当您接管支付创建时，SDK 交付给您的 `createPayment` 处理程序的内容。您从 backend 将它 POST 到 `/v1/payments`。
+
+在 iOS 和 Android 上，令牌以字典/映射（`[String: Any]` / `Map<String, Any>`）的形式交付，其字段与 backend 返回的完全一致；SDK 端不做任何重塑。在 React Native 上，它是一个普通对象（`Record<string, unknown>`），包含原生令牌的字段。iOS 上有一个例外：使用 passkey 完成的 Click to Pay 支付仅交付 `token`。在 Web 上，它是一个具有相同字段（`token`、`vaulted_token`、`vault_on_success`、`type`、`card_data`、`customer`、`bank_transfer`）的**类型化对象**，当不存在 vault 令牌时，`vaulted_token` 为 `null`；传给 `createPayment` 的值还额外携带 `recognitionToken` 和 `checkout_session`。各平台的容器类型见 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。
+
+有关每个字段的结构和含义，请参阅[一次性令牌](https://docs.y.uno/zh-hans/docs/basic-concepts/tokens#one-time-use-token)。
+
+</Tab>
+</Tabs>
+
+## 检查支付方式的可用性（Web） {#checking-payment-method-availability-web}
+
+当您构建自定义的支付方式选择 UI 而不使用 `paymentMethodList` 时，可以在渲染某个支付方式选项之前，查询该支付方式是否受购物者设备支持，以及是否已为当前结账会话启用。
+
+调用 `transaction.isPaymentMethodAvailable`：
+
+```javascript
+const isApplePayAvailable = await transaction.isPaymentMethodAvailable({
+  paymentMethodType: 'APPLE_PAY',
+})
+
+if (isApplePayAvailable) {
+  // Render Apple Pay option in your custom payment list
+}
+```
+
+### 参数 {#parameters}
+
+<ParamField body="paymentMethodType" type="string" required>
+  要验证的支付方式类型（例如 `APPLE_PAY`、`GOOGLE_PAY`、`PAYPAL`、`CARD`）。
+</ParamField>
+
+### 返回值 {#return-value}
+
+返回 `Promise<boolean>`：
+* 如果该支付方式已在结账会话中启用，且受设备/浏览器能力支持（例如验证 Apple Pay 或 Google Pay 的设备就绪状态），则解析为 `true`。
+* 如果该方式在会话中被禁用、不受购物者的设备/浏览器支持，或者该交易已被取代，则解析为 `false`。
+* 从不拒绝：错误和中止的网络调用都会安全地解析为 `false`。
+* 仅适用于支付交易。在注册交易上调用它会抛出错误。
+
+<Note>
+适用于 Yuno SDK Web 2.1.2 及更高版本。
+</Note>
+
+## 相关内容 {#related}
+
+- [您传入的对象](/zh-hans/docs/yuno-sdk/reference/objects-you-pass)。您的应用交给 SDK 的内容。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。交付 `Status` 的位置。
+- [接管 SDK](/zh-hans/docs/yuno-sdk/controllers/create-payment)。交付 `OneTimeToken` 的位置。

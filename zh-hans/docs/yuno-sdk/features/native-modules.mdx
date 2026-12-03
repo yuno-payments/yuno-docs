@@ -1,0 +1,205 @@
+---
+title: "原生模块"
+sidebarTitle: "添加原生模块"
+description: "将第三方原生 SDK（反欺诈或 3DS）作为可选模块添加到 Yuno SDK，无需更改您的交易代码。"
+---
+
+Yuno SDK 有意保持精简：每个第三方原生 SDK 都作为独立的可选模块提供。您只需添加您的账户使用的模块，SDK 会在应用启动时自动加载它们，而您的 `Transaction` 代码无需更改。
+
+<Note>
+原生模块仅适用于 iOS 和 Android。React Native 应用将它们添加到其原生 Android 项目（`android/`）中，方式与原生应用完全相同，其 JavaScript 代码无需更改。iOS 模块目前尚不支持 React Native。在 Web 上无需安装任何内容。SDK 会在运行时加载您的账户已启用的反欺诈服务提供商的脚本，并在交易期间收集 fingerprint。如需在交易之前收集，请调用 `sdkPayments.antifraud()`。
+</Note>
+
+<Note>
+安装模块并不会让 SDK 使用它。只有当该服务提供商已为您的 Yuno 账户启用，并且 backend 为当前交易请求它时，模块才会运行。
+</Note>
+
+## 工作原理 {#how-it-works}
+
+1. 您将模块作为 package product 或 Gradle 依赖项，与 SDK 一起添加到您的应用中。
+2. 应用启动时，模块会自行向 SDK 注册。
+3. 在交易期间，SDK 会向 Yuno 查询适用哪些服务提供商，并使用相应的模块：收集设备 fingerprint 并将其附加到支付中，或以原生方式（而不是在 WebView 中）运行 3DS 挑战。
+
+## 可用模块 {#available-modules}
+
+| 模块 | 新增功能 | iOS | Android |
+|---|---|---|---|
+| ClearSale 反欺诈 | 收集 ClearSale 设备 fingerprint 并将其附加到支付中 | `SdkAntifraudClearsale` | `yuno-sdk-antifraud-clearsale` |
+| Koin 反欺诈 | 收集 Koin 设备 fingerprint 并将其附加到支付中 | `SdkAntifraudKoin` | `yuno-sdk-antifraud-koin` |
+| Riskified 反欺诈 | 使用结账会话启动 Riskified beacon，并将该会话附加到支付中 | `SdkAntifraudRiskified` | `yuno-sdk-antifraud-riskified` |
+| Signifyd 反欺诈 | 运行 Signifyd 的设备画像分析，并将 Signifyd 会话附加到支付中 | `SdkAntifraudSignifyd`（独立 package） | `yuno-sdk-antifraud-signifyd` |
+| Netcetera 3DS | 在您的应用中以原生方式运行 3D Secure 挑战，适用于支付和注册 | `SdkPaymentsNetcetera` | `yuno-sdk-3ds-netcetera` |
+
+最低平台要求：iOS 14.0（Signifyd 需要 iOS 15.0），Android 6.0（API 23）。每个模块都要求与您从[快速入门](/zh-hans/docs/yuno-sdk/get-started#install)安装的 SDK 版本相同。在 iOS 上，模块从 SdkPayments 3.2.0 起受支持，仅可通过 Swift Package Manager 使用，可搭配 `SdkPayments` 或 `SdkPayments-Static`。
+
+## 安装 {#install}
+
+<Tabs>
+  <Tab title="iOS">
+
+将您需要的模块与 SDK 一起添加到您的应用中。在 Xcode 中，前往 **File > Add Package Dependencies**，选择您项目的 package，然后从 `https://github.com/yuno-payments/yuno-sdk-ios.git` 添加模块 product。或者直接在您的 `Package.swift` 中添加：
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "3.2.0"))
+],
+targets: [
+    .target(
+        name: "YourApp",
+        dependencies: [
+            .product(name: "SdkPayments", package: "yuno-sdk-ios"),
+            // Add only the modules your account uses
+            .product(name: "SdkAntifraudClearsale", package: "yuno-sdk-ios"),
+            .product(name: "SdkAntifraudKoin", package: "yuno-sdk-ios"),
+            .product(name: "SdkAntifraudRiskified", package: "yuno-sdk-ios"),
+            .product(name: "SdkPaymentsNetcetera", package: "yuno-sdk-ios"),
+        ]
+    )
+]
+```
+
+每个模块都会带入其服务提供商的 SDK，并在应用启动时自行注册。模块的二进制文件从服务提供商自己的发布 URL 下载。
+
+将 `SdkPayments`（动态）或 `SdkPayments-Static`（静态，即 CocoaPods 所提供的版本）添加到您的应用 target，切勿同时添加两者。模块可与其中任意一个配合使用。
+
+Signifyd 在独立的 package 中提供（`SdkAntifraudSignifyd`，从 `2.0.0` 起），并且需要您的 Signifyd 令牌：请按照 [Signifyd 反欺诈（iOS）](/zh-hans/docs/yuno-sdk/features/signifyd-ios)操作。
+
+[iOS 概览](/zh-hans/docs/sdks/external-native-modules/ios-overview)中记录的旧版 SDK（2.x）模块仅适用于旧版 SDK，不能与 Yuno SDK（3.x）一起使用。
+
+  </Tab>
+  <Tab title="Android">
+
+将您需要的模块添加到应用模块的构建文件中，与 SDK 放在一起。每个模块都会带入其供应商的 SDK 及其自身的依赖项。
+
+```kotlin
+repositories {
+    maven { url = uri("https://yunopayments.jfrog.io/artifactory/snapshots-libs-release") }
+}
+
+dependencies {
+    implementation("com.yuno.payments:android-sdk:3.0.0")
+    // Add only the modules your account uses
+    implementation("com.yuno.payments:yuno-sdk-antifraud-clearsale:1.0.0")
+    implementation("com.yuno.payments:yuno-sdk-antifraud-koin:1.0.0")
+    implementation("com.yuno.payments:yuno-sdk-antifraud-riskified:1.0.0")
+    implementation("com.yuno.payments:yuno-sdk-antifraud-signifyd:1.0.0")
+    implementation("com.yuno.payments:yuno-sdk-3ds-netcetera:1.0.1")
+}
+```
+
+<Note>
+Netcetera 模块还需要在您的项目中声明 Netcetera 的 Maven 仓库，因为其 3DS SDK 不在 Maven Central 上。请参阅 [Android 上的 Netcetera 3DS](/zh-hans/docs/sdks/external-native-modules/netcetera-3ds-android#step-1-declare-the-netcetera-maven-repository)。
+
+Signifyd 模块需要 Signifyd 的私有 registry 以及 Signifyd 提供的下载令牌。请参阅 [Signifyd 反欺诈（Android）](/zh-hans/docs/sdks/external-native-modules/signifyd-android)。
+</Note>
+
+  </Tab>
+  <Tab title="React Native">
+
+按照 Android 标签页所示，将 Android 模块添加到 `android/app/build.gradle` 中。
+
+iOS 模块目前尚不支持 React Native。
+
+  </Tab>
+</Tabs>
+
+## 激活 {#activate}
+
+<Tabs>
+  <Tab title="iOS">
+
+无论使用 `SdkPayments` 还是 `SdkPayments-Static`，每个模块都会在应用启动时自行注册。保持您通常的初始化方式即可：
+
+```swift
+import SdkPayments
+
+SdkPayments.initialize(apiKey: "your-public-api-key")
+```
+
+  </Tab>
+  <Tab title="Android">
+
+每个模块都会在您的应用进程启动时，通过 [Jetpack App Startup](https://developer.android.com/topic/libraries/app-startup) 自行注册。保持您通常的初始化方式即可：
+
+```kotlin
+import com.yuno.payments.sdk.api.SdkPayments
+
+class MyApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        SdkPayments.initialize(this, apiKey = "your-public-api-key")
+    }
+}
+```
+
+要确认模块已加载，请在应用启动后立即按其标签过滤 Logcat：`adb logcat -s ClearSaleAntifraud`、`adb logcat -s KoinAntifraud`、`adb logcat -s SignifydAntifraud`。
+
+<Accordion title="如果您的应用禁用了 App Startup">
+
+有些应用会从其 manifest 中移除 App Startup content provider，以便自行控制启动工作。在这种情况下，请在任何交易之前自行运行初始化程序：
+
+```kotlin
+import androidx.startup.AppInitializer
+import com.yuno.antifraud.clearsale.ClearSaleAntifraudInitializer
+import com.yuno.antifraud.koin.KoinAntifraudInitializer
+import com.yuno.antifraud.signifyd.SignifydAntifraudInitializer
+import com.yuno.threedsecure.netcetera.Netcetera3DSInitializer
+
+val initializer = AppInitializer.getInstance(applicationContext)
+initializer.initializeComponent(ClearSaleAntifraudInitializer::class.java)
+initializer.initializeComponent(KoinAntifraudInitializer::class.java)
+initializer.initializeComponent(SignifydAntifraudInitializer::class.java)
+initializer.initializeComponent(Netcetera3DSInitializer::class.java)
+```
+
+</Accordion>
+
+  </Tab>
+  <Tab title="React Native">
+
+在 Android 上，模块通过 App Startup 自行注册，与 Android 标签页中相同。iOS 模块目前尚不支持 React Native。
+
+  </Tab>
+</Tabs>
+
+<Tip>
+模块注册后，SDK 会自动使用它。您无需更改任何支付、注册或 3DS 代码。
+</Tip>
+
+## 每个模块需要您的应用提供什么 {#what-each-module-needs-from-your-app}
+
+### 反欺诈模块 {#antifraud-modules}
+
+- 您发送的数据无需任何更改。
+- 收集在购物者确认支付时运行，购物者需要等待其完成。在 Android 上，收集时间受您在 Yuno 账户中为该服务提供商配置的 `timeout` 限制（默认 5 秒）。请保持较短的时间。
+- 这些模块都不会请求位置信息。在 Android 上，不要在 ClearSale 模块旁添加 21 或更高版本的 `play-services-location`：这些版本与内置的 ClearSale SDK 不兼容。
+- iOS 上的 Signifyd：该模块使用 Yuno 为您的账户提供的 Signifyd SDK 密钥，因此您无需在应用中设置任何密钥。Signifyd 的 SDK 来自 Signifyd 的私有仓库，您的构建会使用您自己的令牌下载它。令牌设置请参阅 [Signifyd 反欺诈（iOS）](/zh-hans/docs/yuno-sdk/features/signifyd-ios)。
+- Android 上的 Signifyd：该模块使用 Yuno 为您的账户提供的 Signifyd SDK 密钥，因此您无需在应用中设置任何密钥。Signifyd 的 SDK 来自 Signifyd 的私有 registry，您的构建会使用您自己的令牌下载它。registry 代码片段、令牌设置和权限请参阅 [Signifyd 反欺诈（Android）](/zh-hans/docs/sdks/external-native-modules/signifyd-android)。
+
+### Netcetera 3DS {#netcetera-3ds}
+
+**iOS：**
+- 添加 `SdkPaymentsNetcetera` product。它会在您的应用内运行 3D Secure 挑战（适用于支付和注册），而不是使用 WebView 挑战。
+- 仅限 sandbox：与 Android 上一样，`SdkPaymentsNetcetera` 需要在您应用的主 bundle 中包含 Visa 测试根证书（`acq-root-certeq-prev-environment.crt`）。请向您的 Yuno TAM 索取。生产环境构建不使用它。
+
+**Android：**
+- 在您的应用内运行 3D Secure 挑战（适用于支付和注册），而不是使用 WebView 挑战。如果您自定义了 SDK 样式，这些样式会应用到挑战界面。
+- 挑战界面仍由 SDK 以全屏方式呈现：它不会通过 `showView` 传递。
+- 仅限 sandbox：Netcetera SDK 需要在您的应用 bundle 中包含 Visa 测试根证书（`acq-root-certeq-prev-environment.crt`）。请向您的 Yuno TAM 索取，该证书不公开分发。生产环境构建不使用它。
+
+## 故障排除 {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title="模块已安装，但没有任何变化（Android）">
+    请按以下顺序检查：该服务提供商已为您的 Yuno 账户启用（请询问您的 TAM）；启动时 Logcat 中显示该模块的日志行；以及您的应用没有从 manifest 中移除 App Startup provider。
+  </Accordion>
+  <Accordion title="Android：每次收集时都出现提及 LocationServices 的 NoClassDefFoundError">
+    使用 ClearSale 模块时这是预期行为：位置库是有意缺失的。该错误会在 SDK 内部被捕获，收集仍会完成。
+  </Accordion>
+</AccordionGroup>
+
+## 相关内容 {#related}
+
+- [快速入门](/zh-hans/docs/yuno-sdk/get-started)。安装并初始化 SDK。
+- [处理 deeplink](/zh-hans/docs/yuno-sdk/features/handle-deeplinks)。在完成外部步骤后返回您的应用。
+- [Android 上的 Netcetera 3DS](/zh-hans/docs/sdks/external-native-modules/netcetera-3ds-android)。Maven 仓库和权限。

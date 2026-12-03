@@ -1,0 +1,168 @@
+---
+title: "Lite 模式"
+description: "将 Android Lite 集成（Activity.startCheckout + Activity.startPaymentLite）迁移到统一的 Transaction API。"
+---
+
+Lite 模式在商户端预先选择支付方式，然后交由 SDK 渲染表单、进行令牌化、创建支付、处理 3DS 并回报结果。在统一 API 中，这就是 `Transaction.start(paymentSelected:)` 的**默认行为**。除 `onStatus` 外无需覆盖任何控制器方法。
+
+## 开始之前 {#before-you-start}
+
+- 将 `com.yuno.sdk.*` 和 `com.yuno.presentation.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*` 导入（对照部分列出了它们）。您的公共 API 密钥以及您的 backend 创建的结账会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 决定由谁创建支付。结账会话的 `workflow` 必须与该决定一致：
+
+| 由谁创建支付 | 在 Lite 中您使用的是 | 在统一 API 中 | 会话 `workflow` |
+|---|---|---|---|
+| 您的 backend | 已实现 `callbackOTT`（headless 变体） | 覆盖 `createPayment` | 默认（`SDK_CHECKOUT`） |
+| SDK | 没有 `callbackOTT` | 不覆盖 | `SDK_SEAMLESS` |
+
+<Warning>
+使用默认 workflow 的会话如果没有覆盖 `createPayment`，最终会以 `INTERNAL_ERROR` 结束：backend 会拒绝 SDK 创建支付。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。
+</Warning>
+
+## 对照 {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Lite mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.YunoConfig
+import com.yuno.sdk.payments.startCheckout
+import com.yuno.sdk.payments.startPaymentLite
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup (usually in Application.onCreate)
+        Yuno.initialize(
+            applicationContext,
+            apiKey = "your-public-api-key",
+            config = YunoConfig(
+                saveCardEnabled = true,
+                keepLoader = false,
+                styles = customStyles,
+            ),
+        )
+
+        // 2. Set up the checkout launcher and the result callbacks
+        startCheckout(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            callbackPaymentState = { state, subState ->
+                when (state) {
+                    "SUCCEEDED"         -> println("Success")
+                    "REJECT"            -> println("Rejected")
+                    "FAIL"              -> println("Failed")
+                    "PROCESSING"        -> println("Processing")
+                    "INTERNAL_ERROR"    -> println("Internal error")
+                    "CANCELED_BY_USER"  -> println("User cancelled")
+                }
+            },
+        )
+    }
+
+    // 3. Trigger the payment with a pre-selected method
+    fun pay(paymentSelected: PaymentSelected) {
+        startPaymentLite(
+            paymentSelected = paymentSelected,
+            showPaymentStatus = true,
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup (usually in Application.onCreate)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    // 2. Implement the controller
+    override fun onStatus(status: TransactionStatus) {
+        when (status.status) {
+            "SUCCEEDED"      -> println("Success")
+            "DECLINED"       -> println("Declined")
+            "REJECTED"       -> println("Rejected")
+            "ERROR"          -> println("Error")
+            "PENDING"        -> println("Pending")
+            "INTERNAL_ERROR" -> println("Internal error")
+            "USER_CANCEL"    -> println("User cancelled")
+        }
+    }
+
+    // 3. Trigger the payment with a pre-selected method
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            appearance = customAppearance,      // optional
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**已重命名**：作用相同，名称不同。**已移动**：值相同，归属不同。**已移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是除重命名之外您唯一需要做的事情。
+
+### 初始化与配置 {#initialization-and-config}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | 已重命名 | |
+| `Yuno.initialize(context, apiKey, YunoConfig)` | `SdkPayments.initialize(context, apiKey)` | 已重命名 | `YunoConfig` 已移除：其字段移至 `TransactionConfig` 或不再存在（见后续各行）。 |
+| `YunoConfig.styles` | `TransactionConfig.appearance` | 已移动 | 按每笔交易传入，而不是在启动时传入一次。 |
+| `YunoConfig.language` | `TransactionConfig.language` | 已移动 | 按每笔交易传入，而不是在启动时传入一次。 |
+| `YunoConfig.saveCardEnabled` | *（已移除）* | 已移除 | 删除它：该标志现在通过设置服务在服务端控制，客户端不再传入。 |
+| `YunoConfig.keepLoader` | *（已移除）* | 已移除 | SDK 会保留其加载指示器。仅当您想使用自己的加载指示器时才覆盖 `showLoading`（请参阅“控制器”）。 |
+| `YunoConfig.isDynamicViewEnabled` | *（已移除）* | 已移除 | 删除它：动态视图流程是统一 API 中唯一的流程。 |
+| `startCheckout` 的 `checkoutSession`、`countryCode` 参数 | `TransactionConfig` 上的相同字段 | 已移动 | 设置调用的参数变为配置字段。 |
+| `merchantSessionId` 参数 | *（已移除）* | 已移除 | 保留字段：反欺诈会话 ID 现在在服务端配置，不再从客户端传入。 |
+| `startPaymentLite` 的 `showPaymentStatus` 参数 | `TransactionConfig.showStatusScreen` | 已移动 | 请参阅下方说明。 |
+
+<Note>
+**SDK 结果页面现在默认关闭。** 设置 `showStatusScreen = true` 即可保留它。
+</Note>
+
+### 控制器 {#controller}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| 传给 `startCheckout` 的 Lambda（`callbackPaymentState`、`callbackOTT`） | `TransactionController` | 已重命名 | Lambda 变为接口：在交易期间您会一直保留的某个类上实现 `TransactionController`（您的 `Activity`、`ViewModel` 或专门的状态持有者），并将其作为 `TransactionConfig.controller` 传入。SDK 不会持有它：请在整个交易期间保持其存活。 |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | 已重命名 | 仍是唯一的结果 callback，每笔交易在终态时调用一次，SDK 显示其结果页面时也会调用，因此您可以在其上驱动自己的 UI。原始的 `(state, subState)` 字符串对变为 `TransactionStatus` 对象：`status` 和 `substatus` 来自 backend，与 backend 返回的值一致。不再发出旧版的 `REJECT`、`FAIL` 和 `PROCESSING` 字符串：请改为处理 `DECLINED`、`REJECTED`、`ERROR` 和 `PENDING`。`CANCELED_BY_USER` 现在为 `USER_CANCEL`；`subState` 与 `substatus` 一一对应。SDK 本身只会发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。请参阅 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+| `callbackOTT: (String?) -> Unit` | `createPayment(token: Map<String, Any>)` | 已重命名 | 可选。在 Lite 中，该 Lambda 仅在 headless 变体中触发；对于由 SDK 管理的 Lite 流程，您不需要它。如果由您的 backend 创建支付，请覆盖它：`token` 是以 map 形式提供的完整一次性令牌，而不仅仅是令牌字符串。创建支付后返回；随后 SDK 会轮询状态，在需要时运行 3DS，并调用 `onStatus`。如果处理程序抛出异常，流程会停止且不会调用 `onStatus`，因此请自行显示错误。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment) 和 [Headless 迁移](/zh-hans/docs/yuno-sdk/migration/android/payment/headless)。 |
+| *（无）* | `showLoading(isLoading: Boolean)` | 新增 | 可选。Lite 没有加载 callback：SDK 始终显示自己的加载指示器。除非您覆盖 `showLoading`，否则仍是如此；覆盖后，SDK 会隐藏自己的加载指示器，并将状态报告给您。请参阅 [`showLoading`](/zh-hans/docs/yuno-sdk/controllers/show-loading)。 |
+
+### 入口点 {#entry-points}
+
+| Lite | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `startCheckout(…)` + `startPaymentLite(paymentSelected, …, showPaymentStatus)` | `Transaction(config).start(activity, paymentSelected)` | 已重命名 | 构建配置，然后调用 `start`。您仍需选择支付方式并将其传入。两个 `Activity` 扩展函数合并为对普通 `Transaction` 实例的一次调用：构造它不需要 `Activity`（仅当您想启动 SDK 的 UI 时才需要 `Activity`/`Context`）。`showPaymentStatus` 已移至配置中（请参阅“初始化与配置”）。 |
+| `PaymentSelected` | `PaymentMethodSelected` | 已重命名 | 作用相同：传给 `start` 的值。 |
+
+## 相关内容 {#related}
+
+- [快速入门](/zh-hans/docs/yuno-sdk/get-started)。统一 API 的完整演练。
+- [`TransactionConfig`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-config)。完整的字段参考。
+- [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。取值与 substatus。

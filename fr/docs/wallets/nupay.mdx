@@ -1,0 +1,425 @@
+---
+title: "NuPay"
+description: "Acceptez des paiements avec NuPay, le moyen de paiement numérique de NuBank, avec le SDK de Yuno ou les workflows Direct API, pour les paiements uniques, l'inscription et le mode 2FA."
+---
+
+Ce guide explique comment intégrer NuPay, le moyen de paiement numérique de NuBank, à votre checkout. Yuno prend en charge le **Yuno SDK** (recommandé) et les workflows **Direct API**. Vous allez apprendre à :
+
+* Inscrire NuPay comme moyen de paiement d'un client
+* Effectuer des paiements sans inscription (mode 2FA)
+* Effectuer des paiements échelonnés (conditions de paiement)
+* Configurer des abonnements
+
+## Prérequis {#requirements}
+
+Avant de commencer, vous avez besoin de :
+
+* Un compte Yuno avec accès au Dashboard
+* Des clés d'API et un `account_id` (disponible dans le dashboard)
+* Un client créé dans Yuno (ou créez-en un à l'étape 1)
+
+## Créer et gérer des clients {#create-and-manage-customers}
+
+Créez le client une seule fois avec votre `merchant_customer_id` externe, puis récupérez-le par `id` Yuno ou par `merchant_customer_id` selon vos besoins.
+
+1. Utilisez l'endpoint [Create Customer](/fr/reference/customers/create-customer) et fournissez votre propre `merchant_customer_id` (l'identifiant unique du client dans votre système). La réponse renvoie `id`, qui est l'identifiant client Yuno.
+2. Utilisez [Retrieve Customer](/fr/reference/customers/retrieve-customer) avec l'`id` Yuno.
+3. Utilisez [Retrieve Customer by External Id](/fr/reference/customers/retrieve-customer-by-external-id) avec le paramètre de requête `merchant_customer_id`.
+
+## Inscrire le moyen de paiement NuPay {#enroll-nupay-payment-method}
+
+Suivez les étapes ci-dessous pour inscrire le moyen de paiement `NU_PAY_ENROLLMENT` pour un client.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    Avec l'intégration du SDK, Yuno se charge d'afficher le moyen de paiement NuPay, de rediriger le client vers NuBank pour l'authentification et de gérer le flux de retour.
+    
+    ### Étape 1 : créer un client
+    Créez un client et obtenez son `id` client Yuno avec l'endpoint [Create Customer](/fr/reference/customers/create-customer).
+    
+    ### Étape 2 : créer une session client
+    Utilisez l'`id` du client et l'endpoint [Create Customer Session](/fr/reference/customer-sessions-enrollment/create-customer-session) pour recevoir un `customer_session`.
+    
+    ### Étape 3 : initialiser le SDK et effectuer l'inscription
+    Initialisez le SDK de Yuno (Web, Android ou iOS) avec le `customer_session`. 
+    
+    Si vous utilisez le SDK checkout ou l'intégration headless, appelez [Enroll Payment Method (Checkout)](/fr/reference/payment-methods-checkout/enroll-payment-method-checkout) (`POST /customers/sessions/{customer_session}/payment-methods`) avec `payment_method_type` : `NU_PAY_ENROLLMENT`.
+    
+    Le SDK affiche automatiquement le moyen de paiement NuPay, gère la redirection du client vers NuBank et traite le flux d'authentification.
+    
+    ### Étape 4 : confirmer l'inscription
+    Écoutez les [webhooks](/fr/docs/webhooks) ou récupérez les moyens de paiement inscrits pour vérifier que le statut est `ENROLLED`.
+  </Tab>
+  
+  <Tab title="Direct API">
+    Suivez ces étapes pour inscrire `NU_PAY_ENROLLMENT` pour un client avec le workflow Direct.
+    
+    ### Étape 1 : créer un client
+    Si vous n'avez pas encore de client, créez-en un comme indiqué plus haut. Vous utiliserez l'`id` client renvoyé.
+    
+    ### Étape 2 : inscrire le moyen de paiement
+    Utilisez [Enroll Payment Method](/fr/reference/payment-methods-direct-workflow/enroll-payment-method-api) avec les paramètres de requête suivants :
+    
+    * **type** : `NU_PAY_ENROLLMENT`
+    * **account\_id** : UUID de votre compte (depuis le Dashboard Yuno)
+    * **workflow** : `DIRECT`
+    
+    Champs de réponse attendus :
+    
+    * **vaulted\_token** : UUID du moyen de paiement inscrit
+    * **status** : `READY_TO_ENROLL`
+    * **sub\_status** : `WAITING_ADDITIONAL_STEP`
+    * **action** : `REDIRECT_URL`
+    * **redirect\_url** : URL vers laquelle rediriger le client pour l'authentification auprès de Nu
+    
+    ### Étape 3 : rediriger le client
+    Redirigez le client vers le `redirect_url`. Le client termine le flux Nu. Nu notifie Yuno de l'état final.
+    
+    ### Étape 4 : confirmer l'inscription
+    Utilisez [Retrieve Enrolled Payment Method by id](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) avec le `vaulted_token`. Une inscription réussie renvoie :
+    
+    * **status** : `ENROLLED`
+    * **sub\_status** : `ENROLLED`
+    
+    <Warning>
+      L'inscription n'est terminée qu'une fois que Yuno a reçu la confirmation de Nu.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Paiements sans inscription (mode 2FA) {#payments-without-enrollment-2fa-mode}
+
+Vous pouvez accepter des paiements uniques avec NuPay sans exiger que le client inscrive son moyen de paiement. On parle souvent de **mode 2FA**, car le client authentifie chaque transaction individuellement.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    Acceptez des paiements sans inscription avec le SDK de Yuno. Le SDK se charge d'afficher NuPay et de rediriger le client pour qu'il termine l'authentification.
+    
+    ### Étape 1 : créer une session de paiement
+    Commencez par créer une session de paiement avec l'endpoint [Create Checkout Session](/fr/reference/checkout-sessions/create-checkout-session).
+    
+    ```json
+    {
+      "country": "BR",
+      "customer_id": "{{customer_id}}",
+      "merchant_order_id": "order-0000024",
+      "amount": {
+        "currency": "BRL",
+        "value": 15000
+      }
+    }
+    ```
+    
+    La réponse renvoie un ID `checkout_session`.
+    
+    ### Étape 2 : initialiser le SDK
+    Initialisez le SDK de Yuno (Web, Android ou iOS) avec l'ID `checkout_session`. NuPay s'affichera automatiquement comme option de paiement disponible dans l'interface du SDK.
+    
+    ### Étape 3 : le client termine le paiement
+    Lorsque le client sélectionne NuPay :
+    1. Le SDK demande au client de s'authentifier.
+    2. Le client est redirigé vers Nu pour l'authentification 2FA.
+    3. Le SDK reçoit le résultat et traite le paiement via Yuno.
+    
+    ### Étape 4 : gérer les paiements du workflow SDK (facultatif)
+    Si vous appelez directement l'API de paiements de Yuno tout en utilisant le SDK checkout, définissez `workflow` sur `SDK_CHECKOUT` et transmettez le jeton `checkout.session` :
+    
+    ```json
+    {
+      "description": "One-time NuPay Payment via SDK",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "NU_PAY"
+      }
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Direct API">
+    ### Étape 1 : créer un paiement
+    Utilisez [Create payment](/fr/reference/payments/create-payment) avec le workflow Direct et le type de moyen de paiement `NU_PAY`. Dans ce mode, vous n'avez pas besoin de `vaulted_token`.
+    
+    ```json
+    {
+      "description": "One-time NuPay Payment",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "DIRECT",
+      "callback_url": "https://your-callback.com",
+      "payment_method": {
+        "type": "NU_PAY"
+      }
+    }
+    ```
+    
+    ### Étape 2 : gérer la réponse
+    Comme ce mode exige l'authentification du client, la réponse renvoie une action de redirection de l'utilisateur.
+    
+    *   **status** : `READY_TO_PAY`
+    *   **sub_status** : `WAITING_ADDITIONAL_STEP`
+    *   **action** : `REDIRECT_URL`
+    *   **redirect_url** : URL vers laquelle rediriger le client pour l'authentification 2FA auprès de Nu.
+    
+    ### Étape 3 : confirmer le paiement
+    Une fois que le client a terminé l'authentification, utilisez [Retrieve payment by id](/fr/reference/payments/retrieve-payment-by-id) pour confirmer le statut final.
+  </Tab>
+</Tabs>
+
+## Paiements avec conditions de paiement (paiements échelonnés) {#payments-with-payment-conditions-installments}
+
+NuPay prend en charge les paiements échelonnés, aussi bien pour les moyens de paiement inscrits que pour les paiements uniques (mode 2FA).
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    NuPay prend en charge les paiements échelonnés pour les moyens de paiement inscrits et les paiements uniques (mode 2FA) dans le SDK.
+    
+    ### Étape 1 : obtenir les conditions de paiement
+    Demandez les options de paiement échelonné disponibles avec l'endpoint [APM installments](/fr/reference/installments/apm-installments), selon le flux :
+    
+    <Tabs>
+      <Tab title="Enrollment Flow">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "id": "{{customer_id}}"
+          },
+          "payment_method": "NU_PAY_ENROLLMENT",
+          "vaulted_token": "{{vaulted_token}}"
+        }'
+        ```
+      </Tab>
+      <Tab title="2FA Mode">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "payment_method": "NU_PAY",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "document": {
+              "document_type": "CPF",
+              "document_number": "52998224725"
+            },
+            "email": "customer@email.com"
+          }
+        }'
+        ```
+      </Tab>
+    </Tabs>
+    
+    Sélectionnez l'`id` du plan et le nombre de paiements échelonnés dans la réponse.
+    
+    ### Étape 2 : créer le paiement avec le workflow SDK
+    Créez le paiement avec le workflow SDK en définissant `workflow: "SDK_CHECKOUT"` et en transmettant le `checkout.session` avec les détails du plan :
+    
+    ```json
+    {
+      "description": "NuPay Installment Payment via SDK",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "NU_PAY_ENROLLMENT",
+        "vaulted_token": "{{vaulted_token}}",
+        "detail": {
+          "wallet": {
+            "card_data": {
+              "installments_plan_id": "{{plan_id}}",
+              "installments": 2
+            }
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Direct API">
+    ### Étape 1 : vérifier les prérequis
+    Selon le flux, vous aurez besoin de :
+    *   **Flux d'inscription** : un `id` client Yuno et un `vaulted_token` NuPay inscrit.
+    *   **Mode 2FA** : les informations du client, en particulier son numéro fiscal (CPF) et son e-mail.
+    
+    ### Étape 2 : obtenir les conditions de paiement
+    Demandez les options de paiement échelonné disponibles pour NuPay avec l'endpoint [APM installments](/fr/reference/installments/apm-installments). Les paramètres de requête varient selon le flux d'intégration.
+    
+    <Tabs>
+      <Tab title="Enrollment Flow">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "id": "{{customer_id}}"
+          },
+          "payment_method": "NU_PAY_ENROLLMENT",
+          "vaulted_token": "{{vaulted_token}}"
+        }'
+        ```
+      </Tab>
+      <Tab title="2FA Mode">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "payment_method": "NU_PAY",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "document": {
+              "document_type": "CPF",
+              "document_number": "52998224725"
+            },
+            "email": "customer@email.com"
+          }
+        }'
+        ```
+      </Tab>
+    </Tabs>
+    
+    La réponse renvoie un tableau de plans de paiement échelonné, avec l'`id`, les `installments` disponibles et les montants. Sélectionnez l'`id` d'un plan et un nombre de paiements échelonnés autorisé.
+    
+    ### Étape 3 : créer le paiement
+    Utilisez [Create payment](/fr/reference/payments/create-payment) avec le workflow Direct et le type NuPay. Incluez l'id du plan sélectionné et le nombre de paiements échelonnés dans le `card_data` du wallet.
+    
+    ```json
+    {
+      "description": "test",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "merchant_reference": "ref-merchant-AA01",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "DIRECT",
+      "callback_url": "https://your-callback.com",
+      "payment_method": {
+        "type": "NU_PAY_ENROLLMENT",
+        "vaulted_token": "{{vaulted_token}}",
+        "detail": {
+          "wallet": {
+            "card_data": {
+              "installments_plan_id": "{{plan_id}}",
+              "installments": 2
+            }
+          }
+        }
+      }
+    }
+    ```
+    
+    ### Étape 4 : récupérer le paiement
+    Utilisez [Retrieve payment by id](/fr/reference/payments/retrieve-payment-by-id) pour confirmer le statut final.
+  </Tab>
+</Tabs>
+
+## Flux d'abonnement {#subscription-flow}
+
+Vous pouvez utiliser NuPay pour des prélèvements récurrents.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    Les paiements récurrents et abonnements avec NuPay se configurent facilement avec le jeton d'inscription du SDK :
+    
+    1. Créez un client.
+    2. Inscrivez NuPay via le Yuno SDK (workflow Checkout) pour obtenir un `vaulted_token`.
+    3. Créez un abonnement avec le `vaulted_token` inscrit à l'aide de l'endpoint [Create subscription](/fr/reference/subscriptions/create-subscription).
+    4. Récupérez et gérez l'état de l'abonnement selon vos besoins.
+  </Tab>
+  
+  <Tab title="Direct API">
+    1. Créez un client
+    2. Inscrivez NuPay comme moyen de paiement (voir plus haut)
+    3. Créez un abonnement avec le `vaulted_token` inscrit à l'aide de [Create subscription](/fr/reference/subscriptions/create-subscription)
+    4. Récupérez l'abonnement avec [Retrieve subscription](/fr/reference/subscriptions/retrieve-subscription)
+  </Tab>
+</Tabs>
+
+<Info>
+**Limites**
+
+* Les abonnements avec NuPay ne prennent pas en charge les conditions de paiement (paiements échelonnés)
+* La création d'abonnements directement dans une requête de paiement n'est pas prise en charge
+</Info>
+
+## Endpoints {#endpoints}
+
+* [Créer un client](/fr/reference/customers/create-customer)
+* [Récupérer un client](/fr/reference/customers/retrieve-customer)
+* [Récupérer un client par id externe](/fr/reference/customers/retrieve-customer-by-external-id)
+* [Inscrire un moyen de paiement (Direct)](/fr/reference/payment-methods-direct-workflow/enroll-payment-method-api)
+* [Inscrire un moyen de paiement (Checkout)](/fr/reference/payment-methods-checkout/enroll-payment-method-checkout)
+* [Récupérer un moyen de paiement inscrit par id](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api)
+* [Créer un paiement](/fr/reference/payments/create-payment)
+* [Récupérer un paiement par id](/fr/reference/payments/retrieve-payment-by-id)
+* [APM installments](/fr/reference/installments/apm-installments)
+* [Créer un abonnement](/fr/reference/subscriptions/create-subscription)
+* [Récupérer un abonnement](/fr/reference/subscriptions/retrieve-subscription)

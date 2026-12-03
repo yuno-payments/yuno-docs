@@ -1,0 +1,346 @@
+---
+title: "路由条件"
+description: "条件会与传入支付的某个属性进行匹配。"
+---
+
+条件会与传入支付的某个属性进行匹配。
+
+```jsonc
+{
+  "condition_type": "<ENUM>",
+  "conditional":    "<OPERATOR>",
+  "values":         ["..."],
+
+  // Required only on specific condition_types — see "Special cases" below
+  "key":      "<string>",   // METADATA, ADDITIONAL_FIELD and ORDER_ITEMS_AMOUNT only
+  "currency": "<ISO 4217>", // AMOUNT, ORDER_ITEMS_AMOUNT, and VOLUME_PAYMENTS_LIMIT with limit_by = VOLUME; not sent on CURRENCY
+  "item_values": ["..."],   // ORDER_ITEMS_AMOUNT only
+
+  // TIME_PERIOD and VOLUME_PAYMENTS_LIMIT only — see "Schedules" and "Volume and count limits" below
+  "time_period_repeat_amount":    1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days":  ["MONDAY", "FRIDAY"],
+  "time_period_start_time":       "09:00:00",
+  "time_period_end_time":         "18:00:00",
+  "timezone":                     "-03:00",
+  "limit_by":                     "VOLUME",
+  "payments_count":               "ALL"
+}
+```
+
+同一个 `condition_sets[].conditions[]` 中的条件以**逻辑 AND** 组合。如需 OR 语义，请拆分为多个按 `sort_number` 排序的条件集。
+
+#### `condition_type` 目录 {#conditiontype-catalog}
+
+| `condition_type` | 匹配对象 | 值格式 | 适用的 `conditional` | 仅限卡片？ |
+|---|---|---|---|---|
+| `COUNTRY` | 交易国家：您在 `POST /v1/payments` 中提交的顶层 `country` 字段（从不取自卡片） | ISO 3166-1 alpha-2（例如 `"US"`、`"BR"`） | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF` | 否 |
+| `CARD_ISSUER_COUNTRY` | 发卡银行所在国家，由 Yuno 在处理时通过 BIN 查询解析 | ISO 3166-1 alpha-2 | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF` | 是 |
+| `AMOUNT` | 交易金额。以 `AMOUNT` 发送，并附带同级 `currency` 字段；Yuno 在内部将其存储为 `CURRENCY_AND_AMOUNT`。带有 `currency` 且 `values` **为空**时，匹配该币种的任意金额（请参阅[特殊情况](#special-cases)）；如需使用其他运算符匹配某个币种或匹配多个币种，请使用 `CURRENCY` | 以**字符串**表示的小数（例如 `"100.00"`）；需要同级 `currency` | `EQUAL`、`GREATER_THAN`、`LESS_THAN`、`BETWEEN`；`values` 为空时仅限 `EQUAL` | 否 |
+| `CURRENCY` | 交易币种，与金额无关（请参阅[特殊情况](#special-cases)） | 大写 ISO 4217 代码（例如 `"USD"`、`"EUR"`）；不带同级 `currency` | `EQUAL`、`NOT_EQUAL`（恰好 1 个值）、`ONE_OF`、`NOT_ONE_OF`（1 个或多个值） | 否 |
+| `CARD_TYPE` | 卡片资金来源 | `CREDIT`、`DEBIT`、`PREPAID` | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF` | 是 |
+| `CARD_BRAND` | 卡组织 | [卡品牌](#card-brands)中的某个值 | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF` | 是 |
+| `CARD_BIN` | PAN 的前 6 到 8 位数字 | 6 到 8 位数字字符串 | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF`、`BETWEEN`（请参阅[特殊情况](#special-cases)） | 是 |
+| `TRANSACTION_TYPE` | 支付意图类型 | `PURCHASE`、`AUTHORIZATION`、`RECURRING`、`MIT`、`CIT` | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF` | 否 |
+| `METADATA` | `payment.metadata[<key>]` | 商户设置的任意字符串；需要同级 `key` | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF`、`IS`、`IS_NOT`、`GREATER_THAN`、`LESS_THAN`、`BETWEEN`、`CONTAINS` | 否 |
+| `ADDITIONAL_FIELD` | 支付请求中由 `key` 指定的字段：客户、地址、订单、航空或卡片数据。请参阅[附加字段](#additional-fields-additional_field) | 任意字符串；需要来自支持列表的同级 `key` | `EQUAL`、`NOT_EQUAL`、`ONE_OF`、`NOT_ONE_OF`、`CONTAINS` | 否 |
+| `ORDER_ITEMS_AMOUNT` | `key` 字段在 `item_values` 中的订单商品的 `quantity × unit_amount` 之和。请参阅[订单商品金额](#order-items-amount-order_items_amount) | 以**字符串**表示的小数：一个阈值，`BETWEEN` 为两个；需要同级 `currency` 和 `item_values` | `GREATER_THAN`、`LESS_THAN`、`GREATER_OR_EQUAL_THAN`、`BETWEEN` | 否 |
+| `TIME_PERIOD` | 支付创建的时刻，与时间安排进行比较。请参阅[时间安排](#schedules-time_period) | 一个或两个**带偏移量**的 ISO-8601 日期时间：开始时间，以及可选的结束时间 | `EQUAL` | 否 |
+| `VOLUME_PAYMENTS_LIMIT` | 账户在当前周期内累计的金额或支付笔数，包括本笔支付。请参阅[金额与笔数限制](#volume-and-count-limits-volume_payments_limit) | 恰好一个以**字符串**表示的正数：即限额 | `LESS_OR_EQUAL_THAN` | 否 |
+| `SUBSCRIPTION_RETRY` | 该支付是否为 Yuno 管理的订阅的预定自动重试（`subscription_context.retry_count > 0`）；由 Yuno 在每次尝试时设置，您从不发送 | `"true"` 或 `"false"` | `EQUAL` | 否 |
+| `SUBSCRIPTION_RETRY_COUNT` | 本次尝试在订阅重试阶梯中的位置：计费周期的首次尝试为 `0`，每次预定重试为 `1..n` | 以**字符串**表示的非负整数（例如 `"3"`） | `EQUAL`、`GREATER_THAN`、`GREATER_OR_EQUAL_THAN`、`LESS_THAN`、`LESS_OR_EQUAL_THAN`、`BETWEEN`、`ONE_OF` | 否 |
+
+<Warning>
+`INSTALLMENTS` **不是**有效的独立 `condition_type` 值。发送该值会导致整个路由被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`。
+</Warning>
+
+#### `conditional` 运算符 {#conditional-operators}
+
+| 运算符 | `values[]` 的数量 | 语义 | 保存时拒绝 |
+|---|---|---|---|
+| `EQUAL` | 恰好 1 个 | `attribute == values[0]` | 否 |
+| `NOT_EQUAL` | 恰好 1 个 | `attribute != values[0]` | 否 |
+| `ONE_OF` | ≥ 1 个 | `attribute ∈ values` | 否 |
+| `NOT_ONE_OF` | ≥ 1 个 | `attribute ∉ values` | 否 |
+| `GREATER_THAN` | 恰好 1 个 | 数值 `attribute > values[0]` | 是 |
+| `LESS_THAN` | 恰好 1 个 | 数值 `attribute < values[0]` | 否 |
+| `LESS_OR_EQUAL_THAN` | 恰好 1 个 | `VOLUME_PAYMENTS_LIMIT`：包括本笔支付在内的周期总计 `<= values[0]`；`SUBSCRIPTION_RETRY_COUNT`：数值 `attribute <= values[0]` | 是 |
+| `GREATER_OR_EQUAL_THAN` | 恰好 1 个 | 数值 `attribute >= values[0]` | 是 |
+| `BETWEEN` | 恰好 2 个 | 两端均包含 | 是 |
+| `CONTAINS` | 恰好 1 个 | `attribute` 以子字符串形式包含 `values[0]` | 是 |
+
+<Warning>
+不存在 `NOT_BETWEEN` 运算符。它不是 `conditional` 枚举的成员，因此发送该值会
+在反序列化时导致整个路由被拒绝。请改为对互补的范围使用 `BETWEEN`。
+</Warning>
+
+`LESS_OR_EQUAL_THAN` 是 `VOLUME_PAYMENTS_LIMIT` 的运算符，在该类型中它表示限额自身的
+阈值语义（账户在一个周期内的总计，见下文），而不是对单个属性的通用比较；
+对于 `SUBSCRIPTION_RETRY_COUNT`，它是普通的数值 `<=`。它不适用于表中的其他
+类型。
+
+`SUBSCRIPTION_RETRY` 和 `SUBSCRIPTION_RETRY_COUNT` 读取 `subscription_context.retry_count`，Yuno
+会将该字段附加到其订阅引擎创建的支付上。当该字段不存在时（一次性支付，或者
+您自己通过 `POST /v1/payments` 触发的重试），`SUBSCRIPTION_RETRY EQUAL "false"` **匹配**
+（该支付按首次尝试计算），而所有正向的 `SUBSCRIPTION_RETRY_COUNT` 运算符都
+不匹配。请将重试分支（`SUBSCRIPTION_RETRY EQUAL "true"`）放在默认路由之上，让
+首次尝试落到默认路由；放在默认路由之上的 `EQUAL "false"` 条件集还会捕获该账户的每一笔一次性
+支付。您通过 `POST /v1/subscriptions/{code}/retry` 强制执行的重试会携带最后
+存储的计数，在预定重试运行之前该计数为 `0`。使用这些类型的规则仅在
+支付时评估：checkout 和分期付款列表会跳过仅包含这些类型的条件集，并且
+任何此类条件集都会为该账户和支付方式禁用多服务提供商分期付款解析；
+路由模拟器始终将它们作为首次尝试进行评估。
+
+`CONTAINS` 对 `METADATA` 是子字符串测试。对于 `ADDITIONAL_FIELD`，它与该字段解析出的值进行
+相等比较：在多值字段上（例如 `order_fee_item_sku_code`），只要**任一**商品等于 `values[0]` 即匹配，
+这就是测试“订单包含此 SKU”的方式。
+
+**保存时拒绝**列仅针对值的数量。`yes`（即“是”）表示
+当数量不符时，`POST`/`PUT` 返回 `400`，并指出条件类型和运算符。
+`no`（即“否”）表示保存时不检查数量，而数量错误在评估时会产生什么结果
+取决于运算符，不要以为它没有影响。`TIME_PERIOD`（一个或两个值）、
+`VOLUME_PAYMENTS_LIMIT`（恰好一个）和 `CURRENCY`（使用 `EQUAL` 或 `NOT_EQUAL` 时恰好一个，使用 `ONE_OF` 或 `NOT_ONE_OF` 时一个或
+多个）无论使用何种运算符，始终都会检查。
+
+在适用检查的情况下，数量要求是**精确的**，而不是最低要求：多出的值与
+缺少的值一样会被拒绝。`["0", "60", "EUR"]` 搭配 `BETWEEN` 会返回 `400`，而不是被静默截断的范围。
+
+<Note>
+已存储在某个路由版本上的值数量会被保留。如果某个版本中的条件的
+数量早于此检查，再次保存该版本不会因此失败，只有新引入的
+错误数量才会被拒绝。从此类版本复制出的版本也是如此。
+</Note>
+
+#### 卡品牌 {#card-brands}
+
+`CARD_BRAND` 接受以下值。列表之外的值会在保存时被拒绝，并返回
+`400 INVALID_CARD_BRAND`，同时指出出错的值。该列表在保存时会与两个内部
+来源进行校验，因此新支持的卡组织可能在出现在此处之前就已被接受。
+
+```
+ALELO                 AMERICAN_EXPRESS      ARGENCARD             ATM_CARD
+AURA                  BANKCARD_INACTIVE     BELKART               BP_FUEL_CARD
+CABAL                 CARNET                CARTES_BANCAIRES      CHINA_UNION_PAY
+CHJONES_FUEL_CARD     CIRRUS                CMI                   CODENSA
+DANKORT               DINACARD              DINERS                DISCOVER
+DUET                  EBT                   EDENRED               EFTPOS
+ELO                   EUROSHELL_FUEL_CARD   FUEL_CARD             GE_CAPITAL
+GLOBAL_BC             HIPERCARD             HRG_STORE_CARD        HUMOCARD
+JCB                   LOCAL_BRAND           LOYALTY_CARD          LUKOIL_FUEL_CARD
+MAESTRO               MASTERCARD            MEEZA                 NEWDAY
+NSPK_MIR              OUROCARD              PAGOBANCOMAT          PAYPAK
+PAYPAL                PHH_FUEL_CARD         PRIVADAS              PRIVATE_LABEL
+PROSTIR               RBS_GIFT_CARD         RED_FUEL_CARD         RED_LIQUID_FUEL_CARD
+RUPAY                 SBERCARD              SODEXO                STAR_REWARDS
+TARJETA_CENCOSUD      TARJETA_NARANJA       TROY                  UATP
+UK_FUEL_CARD          UZCARD                VERVE                 VISA
+VOYAGER               VPAY                  VR_VALE_REFEICAO      WEXCARD
+YUNO                  YUNO_TEST
+```
+
+<Warning>
+以下值不在上述列表中，因此带有这些值的规则永远不会匹配任何支付：
+
+| 无效值 | 请改用 |
+|---|---|
+| `AMEX` | `AMERICAN_EXPRESS` |
+| `AMERICAN EXPRESS`（带空格） | `AMERICAN_EXPRESS` |
+| `UNIONPAY` | `CHINA_UNION_PAY` |
+| `CB` | `CARTES_BANCAIRES` |
+| `DINERS_CLUB` | `DINERS` |
+| `DINERS CLUB INTERNATIONAL` | `DINERS` |
+
+`AMEX`、`UNIONPAY` 和 `CB` 曾出现在本页面的早期版本中。其他值则是在保存时校验出现之前
+曾发送到 API 并被接受的值。
+
+包含其中任一值的现有规则在之后保存时**不会**被拒绝（会按原样保留），
+但它们永远不会匹配任何支付，因此请更正它们。
+</Warning>
+
+#### 时间安排：`TIME_PERIOD` {#schedules-timeperiod}
+
+当支付在某个时间安排内创建时，`TIME_PERIOD` 匹配。`values[0]` 是时间安排的开始时间，可选的 `values[1]` 是结束时间，重复字段则进一步缩小范围：
+
+```json
+{
+  "condition_type": "TIME_PERIOD",
+  "conditional": "EQUAL",
+  "values": ["2026-10-01T00:00:00-03:00"],
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+  "time_period_start_time": "09:00:00",
+  "time_period_end_time": "18:00:00",
+  "timezone": "-03:00"
+}
+```
+
+此条件集匹配自 2026 年 10 月 1 日起，在工作日 09:00 到 18:00（UTC−3）之间创建的支付。
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 含义 |
+|---|---|---|---|
+| `values` | string[] | 是 | 一个或两个**带偏移量**的 ISO-8601 日期时间（`2026-10-01T00:00:00-03:00`、`2026-12-31T23:59:59Z`）：开始时间，以及可选的结束时间。早于开始时间或晚于结束时间的支付永远不会匹配。 |
+| `timezone` | string | 否 | UTC 偏移量，例如 `-03:00` 或 `+00:00`，用于解读支付时间和时间窗口。默认为 `values[0]` 的偏移量。命名时区（`America/Bogota`）会被拒绝。 |
+| `time_period_repeat_frequency` | enum | 与 `time_period_repeat_amount` 一起使用 | `DAILY`、`WEEKLY`、`MONTHLY`、`QUARTERLY`、`YEARLY`。重复单位。 |
+| `time_period_repeat_amount` | int | 与 `time_period_repeat_frequency` 一起使用 | 从开始日期起每隔多少个单位：`2` 搭配 `WEEKLY` 表示每隔一周匹配。必须大于零。 |
+| `time_period_repetition_days` | enum[] | 否 | 星期几（`MONDAY` … `SUNDAY`）。仅在设置了频率时使用。 |
+| `time_period_start_time`, `time_period_end_time` | `HH:mm:ss` | 须同时提供 | 每个匹配日期内的时间窗口，两端均包含，按 `timezone` 解读。仅在设置了频率时使用。 |
+
+</div>
+
+没有重复字段时，该条件是一个普通的日期范围：匹配开始时间与结束时间之间的每笔支付。设置了频率时，如果自开始时间起经过的完整单位数是 `time_period_repeat_amount` 的倍数、支付的星期几在 `time_period_repetition_days` 中（如已设置）且支付时间在时间窗口内（如已设置），则该支付匹配。`YEARLY` 还要求月份和日期与开始日期相同。
+
+保存时检查的规则（每条都会返回 `400` 并指出字段）：值不是带偏移量的 ISO-8601 日期时间、三个或更多值、有频率而无数量或反之、数量为零、开始时间晚于结束时间、开始日期晚于结束日期、时间窗口只设置了一端、设置了重复日期或时间窗口但没有频率、`timezone` 不是偏移量，以及在时间安排上使用 `limit_by` 或 `payments_count`。枚举范围之外的值或数量为零会在 API 入口处被捕获为 `INVALID_PARAMETERS`；其余情况为 `INVALID_ROUTE_CONFIGURATION`。
+
+#### 金额与笔数限制：`VOLUME_PAYMENTS_LIMIT` {#volume-and-count-limits-volumepaymentslimit}
+
+当账户在一个周期内保持**在限额之内**（计入正在路由的支付）时，`VOLUME_PAYMENTS_LIMIT` 匹配。您可以用它将一天或一个月中的前 N 笔支付或前 X 金额通过一个路由发送，其余的发往别处：
+
+```json
+{
+  "condition_type": "VOLUME_PAYMENTS_LIMIT",
+  "conditional": "LESS_OR_EQUAL_THAN",
+  "values": ["50000"],
+  "currency": "USD",
+  "limit_by": "VOLUME",
+  "payments_count": "ALL",
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "MONTHLY",
+  "timezone": "-03:00"
+}
+```
+
+当账户在当前自然月内以 USD 计价的支付（包括当前这笔）累计不超过 50,000 时，此条件集匹配。
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 含义 |
+|---|---|---|---|
+| `values` | string[] | 是 | 恰好一个正数：即限额，`VOLUME` 时以 `currency` 单位计，`PAYMENTS` 时以支付笔数计。 |
+| `conditional` | enum | 是 | `LESS_OR_EQUAL_THAN`：**包括当前支付在内**的周期总计必须小于或等于限额。 |
+| `limit_by` | enum | 否 | `PAYMENTS`（统计支付笔数，默认）或 `VOLUME`（累加金额）。 |
+| `payments_count` | enum | 否 | 计入哪些支付：`ALL`（默认）或仅 `SUCCEEDED`。 |
+| `currency` | ISO 4217 | `limit_by = VOLUME` 时 | 仅累加该币种的支付，其他币种的支付计为零。对于 `VOLUME` 为必填并会进行校验。 |
+| `time_period_repeat_frequency` | enum | 否 | `DAILY`（默认）、`MONTHLY` 或 `QUARTERLY`。 |
+| `time_period_repeat_amount` | int | 否 | 搭配 `DAILY` 时为窗口的天数，`1` 到 `90`；窗口覆盖截至今天的这么多天，从第一天的开始算起。搭配 `MONTHLY` 和 `QUARTERLY` 时必须为 `1`，此时覆盖当前自然月或季度。默认为 `1`。 |
+| `timezone` | string | 否 | 整小时的 UTC 偏移量（`-03:00`、`+00:00`），用于确定天、月和季度的起始时间。默认为 `+00:00`。 |
+
+</div>
+
+保存时检查的规则：恰好一个大于零的数值；不得使用 `time_period_repetition_days`、`time_period_start_time` 或 `time_period_end_time`；`limit_by` 为 `VOLUME` 时币种有效（`400 INVALID_VOLUME_LIMIT_CURRENCY`）；周期受支持（`400 INVALID_VOLUME_LIMIT_PERIOD`）；`timezone` 为整小时（`400 UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`）。
+
+<Note>
+请将限额条件集放在应接收超出部分的路由之前。达到限额后，该条件集不再匹配，因此后续的条件集和 `default_route` 会接收该周期内的剩余支付。
+</Note>
+
+#### 附加字段：`ADDITIONAL_FIELD` {#additional-fields-additionalfield}
+
+`ADDITIONAL_FIELD` 匹配支付请求中没有专属条件类型的字段。`key` 指定字段名称，并在保存时进行校验；未知的 key 会被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`。
+
+```json
+{ "condition_type": "ADDITIONAL_FIELD", "key": "installments", "conditional": "ONE_OF", "values": ["3", "6", "12"] }
+```
+
+<div className="code-nowrap-table dense-table">
+
+| 类别 | `key` 值 |
+|---|---|
+| 分期付款 | `installments`、`installments_source` |
+| 客户 | `customer_first_name`、`customer_last_name`、`email`、`gender`、`customer_date_of_birth`、`customer_nationality`、`customer_document_type`、`customer_document_number`、`phone_number`、`phone_country_code` |
+| 账单地址 | `billing_address_line_1`、`billing_address_line_2`、`billing_address_country`、`billing_address_state`、`billing_address_city`、`billing_address_zip_code` |
+| 收货地址 | `shipping_address_line_1`、`shipping_address_line_2`、`shipping_address_country`、`shipping_address_state`、`shipping_address_city`、`shipping_address_zip_code` |
+| 订单 | `order_shipping_amount`、`order_fee_amount`，以及每个商品的 `order_fee_item_id`、`order_fee_item_name`、`order_fee_item_quantity`、`order_fee_item_unit_amount`、`order_fee_item_category`、`order_fee_item_brand`、`order_fee_item_sku_code`、`order_fee_item_manufacture_part_number` |
+| 航空 | `airline_pnr`，以及每个航段的 `airline_departure_airport`、`airline_departure_datetime`、`airline_departure_airport_timezone`、`airline_arrival_airport`、`airline_carrier_code`、`airline_flight_number`、`airline_fare_basis_code`、`airline_fare_class_code`、`airline_base_fare`、`airline_base_fare_currency`、`airline_stopover_code` |
+| 航空乘客 | `passenger_first_name`、`passenger_last_name`、`passenger_middle_name`、`passenger_type`、`passenger_date_of_birth`、`passenger_nationality`、`passenger_loyalty_number`、`passenger_loyalty_tier`、`passenger_document_number`、`passenger_document_type`、`passenger_country` |
+| 机票 | `airline_ticket_number`、`airline_ticket_restricted`、`airline_ticket_total_fee_amount`、`airline_ticker_total_tax_amount`（拼写为 `ticker`，这是评估器所期望的 key）、`airline_ticket_total_fare_amount`、`airline_ticket_e_ticket` |
+| 卡片 | `card_scheme`、`card_issuer_name`、`card_type`、`card_category`、`card_points_mode` |
+
+</div>
+
+所有值都按字符串比较；`email` 比较时不区分大小写。在多值字段上（订单商品、航段、乘客），每一项都必须满足运算符，`CONTAINS` 除外，它在任一项等于 `values[0]` 时即匹配。支付中不存在的字段永远不会匹配，只有一个例外：数值类 key（`installments`、金额和数量）在不存在时会解析为字符串 `"null"`，因此对它们使用 `NOT_EQUAL` 或 `NOT_ONE_OF` 会匹配不带该字段的支付。
+
+#### 订单商品金额：`ORDER_ITEMS_AMOUNT` {#order-items-amount-orderitemsamount}
+
+`ORDER_ITEMS_AMOUNT` 累加 `additional_data.order.items[]` 中 `key` 字段在 `item_values` 中的商品的 `quantity × unit_amount`，并将总计与以 `currency` 计价的 `values` 比较。您可以用它根据购物车中属于某个商品列表的金额进行路由：
+
+```json
+{
+  "condition_type": "ORDER_ITEMS_AMOUNT",
+  "key": "sku_code",
+  "item_values": ["GC-50", "GC-100", "GC-200"],
+  "currency": "BRL",
+  "conditional": "GREATER_THAN",
+  "values": ["500"]
+}
+```
+
+此条件匹配一笔 BRL 支付，其中 SKU 为 `GC-50`、`GC-100` 或 `GC-200` 的商品合计超过 500。一个包含 `GC-50` ×1（50）、`GC-100` ×1（100）、`GC-200` ×2（单价 200）以及另一个 SKU 的 1,950 商品的购物车合计 550，因此匹配；一个包含该 1,950 商品和 `GC-50` 的购物车合计 50，因此不匹配。
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 含义 |
+|---|---|---|---|
+| `key` | string | 否 | 与 `item_values` 比较的商品字段：`sku_code`（默认）、`category` 或 `brand`。其他值会被拒绝。 |
+| `item_values` | string[] | 是 | 该字段的一个或多个值。匹配是精确的，并区分大小写。在任何其他 `condition_type` 上发送 `item_values` 都会被拒绝。 |
+| `currency` | ISO 4217 | 是 | 阈值的币种。其他币种或没有币种的支付永远不会匹配。 |
+| `conditional` | enum | 是 | `GREATER_THAN`、`LESS_THAN`、`GREATER_OR_EQUAL_THAN` 或 `BETWEEN`。 |
+| `values` | string[] | 是 | 数值阈值：恰好一个值，`BETWEEN` 为两个。 |
+
+</div>
+
+`unit_amount` 被解读为以支付币种计价的单价；总计四舍五入到 2 位小数。没有订单商品、没有任何商品在列表中，或商品不带 `key` 字段的支付，合计为 `0`，因此 `LESS_THAN` 和 `GREATER_OR_EQUAL_THAN 0` 会匹配此类支付。响应以相同的格式返回该条件，并始终设置 `key`，因此可以在更新时原样发回。
+
+保存时检查的规则（每条都会返回 `400 INVALID_ROUTE_CONFIGURATION`）：缺少 `currency` 或其不是 ISO 4217、缺少 `item_values` 或其为空、不支持的 `key`、其他运算符、值数量与上述不符、非数值的值，以及时间安排或限额字段。
+
+该条件仅在支付时评估：checkout 列出支付方式时订单商品尚不可知，因此该列表和分期付款列表会忽略它，由支付对其进行评估。
+
+#### 特殊情况 {#special-cases}
+
+- **`AMOUNT` 需要 `currency`。** 比较不考虑汇率换算；只评估币种与规则的 `currency` 相同的支付。
+- **`values` 列表为空的 `AMOUNT` 是仅限币种的条件**：`{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "BRL" }` 匹配所有以 BRL 计价的支付，与金额无关。这种格式只接受 `EQUAL`；其他运算符会被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`。响应以相同的格式返回它。如需排除某个币种或匹配多个币种，请使用 `CURRENCY`。
+- **`CURRENCY` 仅匹配支付币种**：`{ "condition_type": "CURRENCY", "conditional": "NOT_EQUAL", "values": ["USD"] }` 匹配所有非 USD 的支付，`{ "condition_type": "CURRENCY", "conditional": "ONE_OF", "values": ["EUR", "GBP"] }` 匹配所有以 EUR 或 GBP 计价的支付。币种放在 `values` 中：`EQUAL` 和 `NOT_EQUAL` 恰好接受 1 个，`ONE_OF` 和 `NOT_ONE_OF` 接受 1 个或多个。每个值都是除 `XXX` 以外的大写 ISO 4217 代码，且代码不得重复；不要在此类型上发送 `currency` 或 `key`。与 `AMOUNT` 一样，它对所有支付方式都有效。其他任何情况都会被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`。响应会按发送时的原样返回 `NOT_EQUAL`、`ONE_OF` 和 `NOT_ONE_OF`，因此检索到的条件可以在更新时原样发回。使用 `EQUAL` 的 `CURRENCY` 会存储为上述仅限币种的 `AMOUNT`，并以该格式返回，即 `{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "USD" }`；创建和更新时两种格式都接受。
+- **`METADATA` 需要 `key`。** 比较 `payment.metadata[key]`。如果支付上不存在该 key（或支付没有 `metadata`），无论使用何种运算符，该条件都**不**匹配。这也包括否定运算符：不带该 key 的支付同样**不**匹配 `NOT_EQUAL` 或 `NOT_ONE_OF`。关于如何路由不带该 key 的支付，请参阅下方说明。
+- **`ADDITIONAL_FIELD` 需要来自[支持列表](#additional-fields-additional_field)的 `key`**；`METADATA` 的 key 是自由格式的，`ADDITIONAL_FIELD` 的 key 则不是。
+- **`ORDER_ITEMS_AMOUNT` 需要 `currency` 和非空的 `item_values`**，且 `item_values` 不被任何其他 `condition_type` 接受。请参阅[订单商品金额](#order-items-amount-order_items_amount)。
+- **仅限卡片的条件类型**（`CARD_ISSUER_COUNTRY`、`CARD_TYPE`、`CARD_BRAND`、`CARD_BIN`）仅在 `payment_method = "CARD"` 时有效。
+- **`COUNTRY` 与 `CARD_ISSUER_COUNTRY` 的区别。** 两者的来源相互独立：`COUNTRY` 匹配您的 backend 在支付请求中提交的交易国家，而 `CARD_ISSUER_COUNTRY` 匹配 Yuno 自己的 BIN 查询根据卡号得出的发卡机构国家。同一笔支付可以同时是 `COUNTRY = US` 和 `CARD_ISSUER_COUNTRY = GB`。BIN 查询在选择服务提供商之前运行，在 sandbox 和生产环境中完全相同，并反映真实世界的 BIN 登记数据，从不采用处理商对该卡片的视角。
+- **不要与 Communications Campaigns 混淆。** 该产品有自己的规则引擎，其中搭配 `BETWEEN` 的 `AMOUNT_AND_CURRENCY` 接受三个值 `["min", "max", "currency"]`。路由的 `AMOUNT` 接受**两个**值外加同级 `currency`，第三个值会被拒绝。
+- **搭配 `BETWEEN` 的 `CARD_BIN`** 表示发卡机构范围，其校验比通用的双值规则更严格：恰好两个值，长度相同，长度为 6 或 8，全部为数字，且第一个值小于或等于第二个值。其他任何情况都会返回 `400 INVALID_ROUTE_CONFIGURATION`，因此 `["411111", "41111111"]`（长度不一致）和 `["500000", "400000"]`（降序）都会被拒绝。与其他所有条件类型不同，已存储的 `CARD_BIN BETWEEN` **不**享受旧规则豁免：包含格式错误值的版本在每次后续保存时都会被拒绝，直到更正为止。
+- **时间安排和限额字段仅属于 `TIME_PERIOD` 和 `VOLUME_PAYMENTS_LIMIT`。** 在其他 `condition_type` 上使用其中任何字段都会被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`。
+- **数值以字符串形式提交**，以符合 `values: string[]` schema。Yuno 会根据 `condition_type` 解析它们。
+
+<Note>
+**路由不带某个 metadata key 的支付**
+
+由于缺失的 key 永远不会匹配，诸如 `METADATA` `QA` `NOT_EQUAL` `"true"` 这样的规则会跳过所有没有 `QA` key 的支付。要按某个 key 是否存在来拆分流量，请匹配**确实**带有该 key 的支付，并让其他所有支付继续向下匹配：
+
+1. 将带有 `METADATA` `QA` `EQUAL` `"true"` 的条件集放在最前面（`sort_number` 较小）。
+2. 将适用于所有其他支付的条件集放在其后，且**不**在 `QA` 上设置 `METADATA` 条件。
+
+`QA = "true"` 的支付匹配第一个条件集；不带该 key 或带有其他任何值的支付会到达第二个条件集。
+</Note>
+
+#### 在 sandbox 中测试 `CARD_ISSUER_COUNTRY` 规则 {#testing-cardissuercountry-rules-in-sandbox}
+
+<Warning>
+**服务提供商测试卡的国家是模拟器元数据**
+
+支付服务提供商为其测试卡记录的“国家”仅存在于该服务提供商自己的测试环境中：它是附加在 PAN 上的模拟器元数据，而不是卡号本身的属性。Yuno 的 BIN 查询解析的则是真实世界的登记条目，因此测试卡记录的国家与它在 Yuno 中解析出的 `card_data.country_code` 通常不同。
+</Warning>
+
+以下是使用 Stripe 测试卡的两个示例：
+
+| 测试卡 | 服务提供商记录的国家 | 在 Yuno 中解析为 | 原因 |
+|---|---|---|---|
+| `4242 4242 4242 4242` | US | `GB`（发卡机构：Stripe Payments UK） | BIN `424242` 在实际的 Visa 登记中登记于 Stripe Payments UK Ltd 名下 |
+| `4000 0019 6000 0008` | 塞浦路斯 | `US` | 任何 `4000 00...` 开头的 Stripe 测试卡都会解析到同一条 `400000` 登记记录，这是一个在美国登记的范围，与最后几位数字编码的国家无关 |
+
+如需立即端到端验证 `CARD_ISSUER_COUNTRY` 规则，请使用解析出的值，而不是记录的值，因为查询结果是确定的：
+
+1. 使用候选测试卡运行一笔 sandbox 支付。
+2. 从该支付中读取 `card_data.country_code`（Dashboard 中的支付详情，或[检索支付](/reference/payments/retrieve-payment-by-id)响应）。
+3. 基于该值构建规则。例如，`4242 4242 4242 4242` 是一张可靠的端到端 `GB` 卡。
+
+同样的注意事项适用于所有由 BIN 推导的条件（`CARD_TYPE`、`CARD_BRAND`），不过国家是服务提供商测试卡文档最常出现偏差的地方。

@@ -1,0 +1,300 @@
+---
+title: "Headless SDK 集成"
+description: "使用 SDK Web for VTEX，直接在您自己的前端渲染 Yuno checkout 体验，包括 headless 和移动端 WebView 设置。"
+---
+
+大多数店铺通过[在 VTEX 上设置 Yuno](/zh-hans/docs/plugins/vtex/set-up-yuno-on-vtex)中所述的标准插件流程集成 Yuno。对于需要改为直接在自己的前端渲染 Yuno checkout 体验的店铺，Yuno 提供 **Yuno SDK Web for VTEX** npm 包。
+
+## 适用情况 {#when-this-applies}
+
+如果您的店铺只有标准需求，则无需阅读本页。标准插件流程已经处理了一切。仅当您的店铺有特定需求，要求由您的前端直接渲染 Yuno checkout 体验时，才使用 headless SDK 集成。例如，这适用于 headless 或高度定制的 checkout。
+
+VTEX 中的 **headless** 店铺是指商户在 VTEX 原生店面之外运行自己前端的店铺。它仍然通过 API 使用 VTEX 的商务能力（商品目录、购物车、checkout、订单）。由于前端完全由您控制，标准插件不再为您渲染 Yuno checkout 体验。取而代之的是，您的前端自行挂载 **Yuno SDK Web for VTEX**。有关此架构的背景信息，请参阅 VTEX 的 [Headless commerce 指南](https://developers.vtex.com/docs/guides/headless-commerce)。
+
+## 保持不变的内容 {#what-stays-the-same}
+
+您在 **VTEX Dashboard** 和 **Yuno Dashboard** 中的设置不会改变：
+
+*   您仍需在 VTEX 中将 Yuno 配置为支付服务提供商。
+*   您仍需在 Yuno Dashboard 中配置 webhook。
+*   **Yuno Payment Connector** 仍然是集成的核心。每笔支付都继续经由它流转。
+*   [面向回头购物者的网络令牌](/zh-hans/docs/plugins/vtex/advanced-features#network-tokens-repeat-card-purchases)在这里的工作方式相同：`Enable Network Tokens` 和 `Create Customer` 字段位于同一服务提供商配置中，并且无论由哪个流程渲染 checkout，经由 Connector 处理的每笔卡支付都符合条件。
+
+## 不同之处 {#whats-different}
+
+您的前端不再让标准流程为您渲染 Yuno checkout，而是直接挂载 **Yuno SDK Web for VTEX**，并向其提供为当前购物者渲染 checkout 体验所需的配置。
+
+## 挂载之前：先运行授权 {#before-you-mount-run-the-authorization-first}
+
+SDK 不会生成自己的支付上下文。它根据 **Yuno Payment Connector** 生成的 `payload` 渲染 checkout。只有在交易的**授权步骤**运行之后，该 `payload` 才会存在。
+
+授权是 VTEX [支付交易流程](https://help.vtex.com/docs/tutorials/transaction-flow-in-payments)的**步骤 1**。当购物者下单时，VTEX 会使用订单详情（商品、金额、购物者、配送）调用 Payment Connector。Connector 处理该请求，并返回包含 `payload` 的响应。SDK 需要此 payload 来针对该特定订单进行配置和挂载。
+
+<Warning>
+  务必在挂载 SDK **之前**触发授权步骤。如果您在没有 Connector 返回的 `payload` 的情况下挂载 SDK，SDK 将没有可渲染的支付上下文，checkout 将无法加载。
+</Warning>
+
+---
+
+## 集成步骤 {#integration-steps}
+
+<Steps>
+  <Step title="安装 SDK">
+    Yuno SDK Web for VTEX 以 `@yuno-payments/sdk-web-vtex` 的名称发布在 npm 上。使用您偏好的包管理器将其安装到您的项目中：
+
+    <CodeGroup>
+    ```bash npm
+    npm install @yuno-payments/sdk-web-vtex
+    ```
+
+    ```bash yarn
+    yarn add @yuno-payments/sdk-web-vtex
+    ```
+    </CodeGroup>
+  </Step>
+
+  <Step title="挂载 SDK">
+    在购物者完成支付的页面上挂载 SDK。通过使用配置对象调用 `mount` 方法来初始化它：
+
+    ```javascript
+    import { loadScript } from '@yuno-payments/sdk-web-vtex'
+    import type { YunoVTEXInterface, MountProps, OnPaymentDoneParams } from '@yuno-payments/sdk-web-vtex'
+
+    // Load the SDK
+    const yunoVTEX: YunoVTEXInterface = await loadScript()
+
+    // Example of payload received from the connector 
+    const payload = "{\"isVTEXCard\":true,\"checkoutSessions\":[\"bd0c0a6e\"],\"paymentIds\":[\"ABC\"],\"orderId\":\"123\"}"
+
+    // SDK Props
+    const mountProps: MountProps = {
+      // Required properties
+      elementRoot: 'yuno-sdk-root',
+      payload,
+      language: 'en',
+
+      // Optional VTEX configuration (Recommended)
+      domainVTEX: 'https://mystore.myvtex.com',
+      proxyUrlVTEX: 'https://proxy.mystore.com',
+      
+      // Event handlers
+      onPaymentDone: (paymentData: OnPaymentDoneParams) => {
+        // Continue to your order confirmation flow.
+        console.log('Payment completed:', paymentData)
+        if (paymentData.success) {
+          // Handle successful payment
+          paymentData.payments?.forEach(payment => {
+            console.log(`Order ${payment.orderId}: ${payment.status}`)
+          })
+        }
+      },
+      onError: (message: string, error?: any) => {
+        // Handle and surface the error to the shopper.
+        console.error('Payment error:', message, error)
+      },
+      onLoading: (loading: boolean) => {
+        // Show or hide a loading indicator.
+        console.log('Loading state:', loading)
+      },
+
+      // Device fingerprinting for fraud prevention
+      deviceFingerprints: [
+        {
+          provider_id: 'RISKIFIED',
+          session_id: 'riskified-session-123'
+        }
+      ]
+    }
+    
+    // Mount the payment interface
+    await yunoVTEX.mount(mountProps);
+    ```
+
+    <Note>
+      在购物者支付期间保持 SDK 处于挂载状态。**仅在您拆除 checkout 时**调用 `unmount`，例如组件被销毁或购物者离开页面时：
+
+      ```javascript
+      // Later, when the checkout is no longer needed:
+      await yunoVTEX.unmount()
+      ```
+    </Note>
+
+    <Accordion title="配置参考">
+      | 字段 | 描述 |
+      | :--- | :--- |
+      | `elementRoot` | **必填。** SDK 渲染 checkout UI 的 DOM 元素的 ID（例如 `yuno-sdk-root`）。 |
+      | `payload` | **必填。** 当前购物者的支付上下文，由 Yuno Payment Connector 在授权期间返回。它是一个序列化的 JSON 字符串。请按收到的原样传入，不要解析。 |
+      | `language` | **必填。** SDK 的显示语言（例如 `en`、`es`、`pt-BR`）。 |
+      | `domainVTEX` | 可选（推荐）。您的 VTEX 店铺域名（例如 `https://mystore.myvtex.com`）。 |
+      | `proxyUrlVTEX` | 可选。通往 VTEX 的代理 URL（如果您的设置通过代理路由 VTEX 调用）。 |
+      | `onPaymentDone` | 可选。支付完成时调用的 callback。接收一个包含 `success` 和 `payments` 数组的结果对象。 |
+      | `onError` | 可选。支付期间发生错误时调用的 callback。 |
+      | `onLoading` | 可选。SDK 加载状态变化时调用的 callback。 |
+      | `deviceFingerprints` | 可选。按服务提供商上报的反欺诈 session id，每项包含一个 `provider_id`（与您在 Yuno Dashboard 中的配置一致，例如 `RISKIFIED`、`SIGNIFYD`、`CYBERSOURCE`、`CIELO_CYBERSOURCE_FRAUD`）和一个 `session_id`。提供的 `session_id` 会替换服务提供商脚本生成的 session id；针对您未配置的服务提供商的条目将被忽略。要与 Yuno Payment Connector 共享同一个反欺诈会话（拆分订单必需），请将 VTEX `orderFormId` 用作 `session_id`。请参阅[反欺诈会话](/zh-hans/docs/plugins/vtex/advanced-features#antifraud-session-device-fingerprints)。 |
+    </Accordion>
+  </Step>
+</Steps>
+
+---
+
+## 在移动应用中使用 Headless SDK {#using-the-headless-sdk-inside-a-mobile-app}
+
+Yuno SDK Web for VTEX 是一个 **Web** 库。要在移动应用中使用它，您需要在 **WebView** 中加载您的前端页面（即挂载 SDK 的页面）。WebView 为 SDK 提供运行所需的浏览器环境。
+
+### 什么是 WebView 以及为什么需要它 {#what-a-webview-is-and-why-you-need-one}
+
+**WebView** 是一种可嵌入的浏览器组件，用于在原生应用中渲染 Web 内容（Android 上的 `WebView`、iOS 上的 `WKWebView`，以及 `react-native-webview` 等封装库）。由于 SDK 在浏览器中运行，WebView 为其提供了该浏览器环境。您的应用加载挂载 SDK 的 URL，SDK 在 WebView 内渲染 checkout。
+
+以下实现细节仅为**建议**。如何构建 WebView 和桥接完全由您决定。目的仅在于说明 SDK 正常运行需要具备哪些条件。
+
+### 您的应用与 WebView 之间的桥接 {#the-bridge-between-your-app-and-the-webview}
+
+您的应用与 WebView 内的页面需要双向通信：
+
+*   **Web → App：** 页面将结果回报给原生应用（例如支付完成、错误或加载状态）。每个 WebView 平台都为此提供了消息通道：`window.ReactNativeWebView.postMessage(...)`、Android 上的 JavaScript 接口，或 iOS 上的 `WKScriptMessageHandler`。
+*   **App → Web：** 应用在页面中注入/执行 JavaScript（例如，在页面加载后传递 `payload`）。
+
+我们建议定义一个小型**消息契约**，由页面发出、应用监听。例如：
+
+```json
+{ "type": "paymentDone", "paymentData": { "success": true, "payments": [] } }
+{ "type": "error", "message": "..." }
+{ "type": "loading", "loading": true }
+```
+
+当 SDK 调用 `onPaymentDone`、`onError` 或 `onLoading` 时，您的页面会通过桥接转发这种结构的消息。应用随后会做出响应：关闭 WebView、显示结果或切换加载指示器。确切的字段名称由您自行定义。
+
+### 技术注意事项 {#technical-considerations}
+
+为使 SDK 在 WebView 中正常运行，请确保 WebView 已具备：
+
+*   **已启用 JavaScript。**
+*   **已启用 DOM 存储**（SDK 使用浏览器存储）。
+*   **已启用第三方/共享 Cookie**，以便在 SDK 发出的各个请求之间保留支付会话。
+*   已接通桥接（见上文），以便结果可以回传给应用。
+
+### 钱包：Apple Pay 和 Google Pay {#wallets-apple-pay-and-google-pay}
+
+由于涉及设备的原生支付界面，钱包在通用设置之外还有额外要求。
+
+#### Google Pay（Android WebView） {#google-pay-android-webview}
+
+Android WebView 中的 Google Pay 依赖 Chromium **Payment Request API** 以及打开 Google Pay 面板。要使其正常运行：
+
+*   在 WebView 上**启用 Payment Request API**。在 Android 上，当该功能受支持时，可通过 `androidx.webkit`（`WebSettingsCompat.setPaymentRequestEnabled(...)`）完成。
+*   **允许打开钱包面板。** Google Pay 通过 `window.open()` 打开其面板。默认的 WebView 可能会拦截它（您可能会看到 `OR_BIBED_15`/“pop-ups turned off” 错误）。请配置 WebView，使新窗口在同一 WebView 中加载，而不是需要一个被拦截的弹出窗口。
+*   在 Android manifest 中**声明您的应用可以查询的 Google Pay intents**，以便 WebView 能够访问 Google Pay 服务：
+
+    ```xml
+    <queries>
+      <intent>
+        <action android:name="org.chromium.intent.action.PAY" />
+      </intent>
+      <intent>
+        <action android:name="org.chromium.intent.action.IS_READY_TO_PAY" />
+      </intent>
+      <intent>
+        <action android:name="org.chromium.intent.action.UPDATE_PAYMENT_DETAILS" />
+      </intent>
+    </queries>
+    ```
+
+有些条件与您的应用代码无关，而是与**进行支付的设备**有关。它们既适用于购物者的设备，也适用于您用于测试该流程的任何设备。设备需要安装最新的 **Android System WebView** 和 **Google Play services**，并添加一个**带有有效支付方式的 Google 账户**。有关完整详情，请参阅 Google 的 [Using Google Pay with an Android WebView](https://developers.google.com/pay/api/android/guides/recipes/using-android-webview) 指南。
+
+#### Apple Pay（iOS WebView） {#apple-pay-ios-webview}
+
+Apple Pay 对**页面的提供来源**有硬性要求：它无法从加载到 WebView 中的**静态本地 HTML 文件**运行。挂载 SDK 的页面必须从**域名已在您的 Apple Developer 账户中注册并验证的托管 URL** 提供。该域名还必须在您的 **Yuno Dashboard** 中配置，以使涉及的每个域名都一致。如果域名不一致，Apple Pay 将无法使用。
+
+### 示例 {#examples}
+
+以下代码片段**仅为参考示例**。它们展示了在每种技术栈中连接 WebView 和桥接的一种可能方式。它们并非必需或推荐的技术选择；请使用适合您应用的任何方案。
+
+<AccordionGroup>
+  <Accordion title="React Native（react-native-webview）">
+    在 `WebView` 中加载托管页面，启用对钱包友好的设置，并监听来自页面的消息。（在授权步骤之后）向页面传递 `payload` 以及消息契约由您自行决定。
+
+    ```jsx
+    import { WebView } from 'react-native-webview'
+
+    function CheckoutWebView({ uri, onResult }) {
+      return (
+        <WebView
+          source={{ uri }}
+          javaScriptEnabled
+          domStorageEnabled
+          // Google Pay opens its sheet with window.open(); letting the new window
+          // load in the same WebView avoids the pop-up being blocked.
+          javaScriptCanOpenWindowsAutomatically
+          setSupportMultipleWindows={false}
+          thirdPartyCookiesEnabled
+          sharedCookiesEnabled
+          onMessage={(event) => {
+            const data = JSON.parse(event.nativeEvent.data)
+            // { type: 'paymentDone' | 'error' | 'loading', ... }
+            onResult(data)
+          }}
+        />
+      )
+    }
+    ```
+
+    > 启用 Android Payment Request API（`setPaymentRequestEnabled`）并未由 `react-native-webview` 开箱即用地提供；需要对 WebView 设置进行少量原生调整。
+  </Accordion>
+
+  <Accordion title="Android（原生 WebView）">
+    启用 JavaScript，为 Web → App 通道注册一个 JavaScript 接口，并在页面加载完成后注入 `payload`。
+
+    ```kotlin
+    WebView(context).apply {
+        settings.javaScriptEnabled = true
+
+        // Web -> App: the page calls Android.receiveMessageFromJS("...")
+        addJavascriptInterface(object {
+            @JavascriptInterface
+            fun receiveMessageFromJS(message: String) {
+                // Parse the message contract and react (e.g. paymentDone / error).
+            }
+        }, "Android")
+
+        webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                // App -> Web: deliver the payload returned by the connector.
+                evaluateJavascript("window.postMessage('$payloadJson', '*');", null)
+            }
+        }
+
+        loadUrl(hostedUrl)
+    }
+    ```
+
+    > 对于 Google Pay，还需通过 `WebSettingsCompat.setPaymentRequestEnabled(...)` 在 `settings` 上启用 Payment Request API，并将上文所示的 `<queries>` intents 添加到您的 manifest 中。
+  </Accordion>
+
+  <Accordion title="iOS（WKWebView）">
+    为 Web → App 通道注册一个 `WKScriptMessageHandler`，并在页面加载完成时注入 `payload`。请记住，Apple Pay 需要经过验证的托管 URL（而不是本地文件）。
+
+    ```swift
+    let contentController = WKUserContentController()
+    contentController.add(coordinator, name: "iosListener") // Web -> App
+
+    let config = WKWebViewConfiguration()
+    config.userContentController = contentController
+
+    let webView = WKWebView(frame: .zero, configuration: config)
+    webView.navigationDelegate = coordinator
+    webView.load(URLRequest(url: hostedURL))
+
+    // In the navigation delegate, after the page loads:
+    // App -> Web: deliver the payload returned by the connector.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("window.postMessage(\(payloadJson), '*');")
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+**资源**
+
+*   [NPM 包：@yuno-payments/sdk-web-vtex](https://www.npmjs.com/package/@yuno-payments/sdk-web-vtex)

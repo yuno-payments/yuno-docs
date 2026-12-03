@@ -1,0 +1,99 @@
+---
+title: Marque blanche du lien de paiement
+description: Servez le checkout hébergé du lien de paiement de Yuno sous votre propre domaine, sans marque Yuno.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Par défaut, un [lien de paiement](/fr/docs/using-yuno/dashboard-overview/payment-links) Yuno redirige le client vers le checkout hébergé de Yuno sur un domaine Yuno :
+
+```text
+https://checkout.sandbox.y.uno/payment?session={session_id}
+```
+
+Le SDK du checkout y est chargé depuis une origine `*.y.uno` et appelle directement les services de Yuno. La marque blanche vous permet de servir ce même checkout hébergé **sous votre propre domaine** (par exemple, `pay.yourbrand.com`), sans la marque Yuno. Chaque requête suivante (bundle du SDK, ressources, API, WebSocket, 3DS) est acheminée via votre infrastructure.
+
+<Tip>
+  C'est l'équivalent, pour le checkout hébergé, de la page [Marque blanche](/fr/docs/sdks/customization/web/white-label) au niveau du SDK. Elle réutilise les mêmes remplacements `apiUrl` / `assetUrl`, appliqués à la redirection du lien de paiement plutôt qu'à une intégration directe par `<script>`.
+</Tip>
+
+## Fonctionnement {#how-it-works}
+
+Deux éléments permettent d'afficher le checkout hébergé sous votre domaine :
+
+1. **Un proxy sous votre domaine** qui transmet le trafic du checkout, des ressources, de l'API et des WebSocket aux amonts Yuno correspondants, de sorte que le navigateur ne communique qu'avec votre origine. Consultez [Serveur proxy en marque blanche](/fr/docs/sdks/customization/web/white-label-proxy-server) pour une implémentation de référence et un banc d'essai local.
+2. **Une URL de redirection réécrite.** L'API de Yuno renvoie l'URL `checkout.<env>.y.uno` par défaut, donc **votre backend l'intercepte et la réécrit** avant de la servir au client : remplacez le domaine par le vôtre et ajoutez les paramètres de requête `apiUrl` / `assetUrl` qui indiquent au SDK où acheminer les requêtes et d'où charger les ressources.
+
+```text
+Yuno API returns →  https://checkout.sandbox.y.uno/payment?session={session_id}
+
+Your backend rewrites to →
+  https://pay.yourbrand.com/payment?session={session_id}&apiUrl={your_api_url}&assetUrl={your_asset_url}
+```
+
+## Étapes de réécriture de l'URL {#url-rewrite-steps}
+
+Effectuez ces étapes sur votre **backend**, sur l'URL de redirection renvoyée par l'API Yuno :
+
+1. **Interceptez la réponse de l'API.** Récupérez le payload contenant l'URL de redirection `checkout.<env>.y.uno` par défaut générée par Yuno.
+2. **Remplacez le domaine de base.** Remplacez `checkout.<env>.y.uno` par votre domaine en marque blanche (par exemple, `pay.yourbrand.com`).
+3. **Ajoutez les paramètres de requête obligatoires.** Ajoutez `apiUrl` et `assetUrl`. Le SDK s'appuie sur ces remplacements pour acheminer toutes les requêtes de paiement suivantes et pour charger les ressources visuelles via votre infrastructure plutôt que celle de Yuno.
+4. **Enregistrez vos domaines auprès de Yuno.** Envoyez votre domaine de checkout, `apiUrl` et `assetUrl` à votre représentant de compte Yuno afin qu'ils soient ajoutés à la liste d'autorisation de sécurité du lien de paiement **avant** la mise en production (consultez [Sécurité](#security)).
+
+### Référence des paramètres {#parameter-reference}
+
+| Paramètre | Type | Description |
+| :--- | :--- | :--- |
+| `session` | String | L'identifiant de session généré par l'API du lien de paiement. Ne le modifiez pas. |
+| `apiUrl` | String | URL de base que le SDK utilise pour acheminer et transmettre les requêtes de paiement (REST + WebSocket) et le BFF du checkout. |
+| `assetUrl` | String | URL de base depuis laquelle le SDK récupère son bundle de scripts, ses images, ses feuilles de style et les autres ressources frontend. |
+
+`apiUrl` et `assetUrl` prennent tous deux en charge un sous-chemin (le SDK conserve le préfixe sur chaque requête en aval), ils peuvent donc pointer vers un proxy monté sous un chemin, par exemple `https://pay.yourbrand.com/checkout`.
+
+<Note>
+  En général, `apiUrl` et `assetUrl` ont la même origine : le proxy sous votre domaine. Le SDK utilise la valeur telle quelle, en ajoutant uniquement son propre segment de version (par exemple, `…/v1.9/main.js`) lorsque `assetUrl` ne se termine pas déjà par un tel segment.
+</Note>
+
+## Sécurité {#security}
+
+Les paramètres `apiUrl` / `assetUrl` font partie d'un lien qui parvient au navigateur du client ; ils peuvent donc être manipulés par un attaquant, et `assetUrl` détermine l'origine depuis laquelle le **script** du SDK est chargé. Une valeur non validée permettrait l'exécution de script à distance sur le checkout. Yuno les contrôle en conséquence :
+
+- **Liste d'autorisation des hôtes.** Un remplacement n'est pris en compte que lorsque son hôte correspond exactement à un domaine approuvé par Yuno pour vos liens de paiement. La fonctionnalité est **désactivée par défaut** : les hôtes inconnus sont ignorés et le checkout revient à l'origine Yuno.
+- **`https:` uniquement**, correspondance exacte de l'hôte (pas de caractères génériques de sous-domaine), avec l'analyse d'URL WHATWG (ainsi, des astuces comme `https://approved@evil.com` se résolvent en `evil.com` et sont rejetées).
+
+<Warning>
+  Communiquez votre domaine, `apiUrl` et `assetUrl` à votre représentant de compte Yuno et confirmez qu'ils figurent dans la liste d'autorisation **avant** de distribuer des liens en marque blanche. D'ici là, les remplacements sont ignorés (le checkout reste sur le domaine Yuno), et un navigateur peut bloquer la redirection non autorisée.
+</Warning>
+
+## Éléments sans la marque Yuno {#what-gets-de-branded}
+
+Lorsqu'un remplacement de marque blanche valide est actif, la marque Yuno est retirée de l'enveloppe du checkout hébergé :
+
+- Le `<title>` de l'onglet du navigateur et les balises meta sont neutres (sans « Yuno »).
+- L'élément de chargement et son événement DOM utilisent la surface neutre `sdk-payments-*` (conforme au renommage de la [marque blanche](/fr/docs/sdks/customization/web/white-label) du SDK).
+- Le badge **« Secure by Yuno »** est masqué.
+- Aucune requête `*.y.uno` ne provient de la page : le bundle du SDK, les ressources, le BFF du checkout, REST/WebSocket et 3DS passent tous par l'origine de votre `apiUrl` / `assetUrl`.
+
+## Prérequis {#requirements}
+
+- Une version du checkout hébergé avec prise en charge de la marque blanche (enveloppe du checkout sur `@yuno-payments/sdk-web` `^1.9.1` ou ultérieure, la même version qui a introduit le renommage de la [marque blanche](/fr/docs/sdks/customization/web/white-label) du SDK).
+- Votre domaine de checkout, `apiUrl` et `assetUrl` autorisés par Yuno.
+- Un proxy sous votre domaine qui transmet aux amonts Yuno. Consultez [Serveur proxy en marque blanche](/fr/docs/sdks/customization/web/white-label-proxy-server).
+
+## Vérification de la configuration {#verifying-the-setup}
+
+Chargez un lien de paiement en marque blanche et vérifiez dans les DevTools du navigateur :
+
+1. **Onglet Network** : aucune requête vers un hôte `*.y.uno` (bundle du SDK, BFF du checkout, REST, WebSocket, 3DS). Tout le trafic va vers votre domaine.
+2. Le titre de l'onglet du navigateur et l'élément de chargement ne portent plus la marque Yuno, et le badge « Secure by Yuno » est absent.
+3. Un paiement (y compris un défi 3DS, le cas échéant) se termine de bout en bout et revient au checkout sous votre domaine.
+
+## Voir aussi {#see-also}
+
+- [Marque blanche (SDK Web)](/fr/docs/sdks/customization/web/white-label) : les remplacements `apiUrl` / `assetUrl` et la surface du SDK sans la marque Yuno sur lesquels cette page s'appuie.
+- [Serveur proxy en marque blanche](/fr/docs/sdks/customization/web/white-label-proxy-server) : proxy de référence et banc d'essai local pour les deux surfaces en marque blanche.
+- [Liens de paiement](/fr/docs/using-yuno/dashboard-overview/payment-links) : création des liens concernés.

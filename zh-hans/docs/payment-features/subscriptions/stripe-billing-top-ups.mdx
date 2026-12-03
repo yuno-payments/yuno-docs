@@ -1,0 +1,216 @@
+---
+title: "支付 Stripe 发票（充值）"
+description: "使用 Yuno 收取某一张特定 Stripe 发票的付款（例如余额充值），并由 Yuno 将结果回报到该发票"
+---
+
+有些扣款不属于订阅：客户为余额充值，或支付您手动创建的发票。在 Stripe 中创建发票，并通过您自己的服务提供商和路由规则，使用 Yuno 收取支付。Yuno 将结果回报到该发票，因此 Stripe 会将其标记为已支付。
+
+您可以在[创建支付](/zh-hans/reference/payments/create-payment)时使用 `external_invoice` 对象将支付关联到发票。它适用于一次性发票，也适用于 Stripe Billing 订阅的发票。两者的[金额规则](#amount-rules)不同。
+
+<Warning>
+**支付 Stripe 发票按账户启用**
+
+支付 Stripe 发票默认处于关闭状态。Yuno 会为每个已完成 Stripe Billing onboarding 的 Yuno 账户开启此功能，并检查支付的 `account_id`：同一组织的其他账户在同样完成 onboarding 之前不会被启用。请联系您的技术客户经理或关键客户经理启用此功能，先在 sandbox 中启用，然后在生产环境中启用。
+
+只能从已启用的账户发送 `external_invoice`。Yuno 不会拒绝来自其他账户的该对象，但无法在扣款前检查发票，也无法将支付回报给 Stripe，因此客户可能被扣款，而发票仍处于未结状态。
+</Warning>
+
+## 工作原理 {#how-it-works}
+
+1. **在 Stripe 中创建发票**：创建发票并使其最终确定，使其处于未结状态。保留发票 id（`in_...`）和客户 id（`cus_...`）。
+2. **使用 Yuno 收取支付**：从您的 backend 使用 `external_invoice` 对象创建支付（请参阅[创建支付](#create-the-payment)）。在扣款之前，Yuno 会在 Stripe 中检查发票。然后 Yuno 通过您的服务提供商和路由进行扣款。
+3. **Yuno 回报结果**：支付成功后不久，Yuno 会将其回报到 Stripe 中的发票。当支付覆盖剩余金额时，Stripe 将发票标记为**已支付**。被拒绝的支付会被记录为一次失败的尝试，发票保持**未结**状态，因此您可以再次尝试。
+
+## 前提条件 {#prerequisites}
+
+* 一个已连接您的服务提供商并已发布路由的 Yuno 账户。
+* 与 [Stripe Billing 订阅](/zh-hans/docs/payment-features/subscriptions/stripe-billing#prerequisites)相同的 onboarding：Yuno 持有一个受限 Stripe 密钥，可读取发票、回报支付和退款、将支付关联到发票并创建贷项通知单，并且您的 Yuno 账户已启用此功能（请参阅上方的说明）。
+
+## 创建支付 {#create-the-payment}
+
+照常创建支付，并添加 `external_invoice` 对象：
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "merchant_order_id": "<your_order_id>",
+  "description": "Balance top-up",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 50.00 },
+  "checkout": { "session": "<checkout_session_id>" },
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "payment_method": {
+    "type": "CARD",
+    "token": "<one_time_token_from_sdk>"
+  },
+  "external_invoice": {
+    "id": "in_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `external_invoice.id` | 是，当发送该对象时 | 发票在 Stripe 中的 id（`in_...`）。去除空格后为 3 到 255 个字符。 |
+| `external_invoice.customer_id` | 否 | 拥有该发票的 Stripe 客户 id（`cus_...`）。去除空格后为 3 到 255 个字符。发送时，它必须是该发票的客户。发送此字段可让 Yuno 在扣款前拒绝为其他客户进行的支付。 |
+
+注意事项：
+
+* 以**主货币单位**发送金额（50.00，而不是 5000）。
+* 随请求发送 `X-Idempotency-Key`。如果您使用相同的键重试同一请求，Yuno 会返回同一笔支付，不会重复扣款。
+* 一笔支付最多只能携带 `external_subscription`、`external_invoice` 和 `subscription` 中的**一个**。将 `external_invoice` 与其他任一对象一起发送会返回 `400 INVALID_REQUEST`。
+* `account_id` 中的账户必须已启用此功能（请参阅页面顶部的说明）。
+
+支付创建后，响应会返回该对象：
+
+```json
+{
+  "id": "<yuno_payment_id>",
+  "account_id": "<your_account_id>",
+  "description": "Balance top-up",
+  "country": "US",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "merchant_order_id": "<your_order_id>",
+  "amount": { "currency": "USD", "value": 50 },
+  "...": "...",
+  "external_invoice": {
+    "id": "in_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+[检索支付](/reference/payments/retrieve-payment-by-id)会返回相同的对象，支付 [webhooks](/zh-hans/docs/webhooks/object-and-examples#payment-webhook-v2) 也会携带该对象。未使用 `external_invoice` 创建的支付没有此键。
+
+## 金额规则 {#amount-rules}
+
+Yuno 接受的内容取决于发票，以及您发送的金额与发票上**剩余金额**的比较结果。
+
+| 发票 | 较小金额 | 相等金额 | 较大金额 |
+| --- | --- | --- | --- |
+| 一次性发票，或通过发票收款（`send_invoice`）的订阅发票 | 接受。发票保持未结状态，等待支付剩余部分。 | 接受。发票已支付。 | `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` |
+| 由 Stripe 自动扣款（`charge_automatically`）的订阅发票：首张发票、后续发票或续订发票 | `400 EXTERNAL_INVOICE_REJECTED` | 接受。发票已支付。 | `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` |
+
+只要 Yuno 能够检查发票，大于剩余金额的**较大**金额就会在扣款前被拒绝（请参阅 [Yuno 在扣款前检查的内容](#what-yuno-checks-before-it-charges)）。
+
+### 一次性发票和通过发票收款的发票 {#one-off-invoices-and-invoices-collected-by-invoice}
+
+较小金额会被接受，发票保持未结状态，等待支付剩余部分，剩余金额减去已支付的部分。
+
+**剩余部分由您收取**。Yuno 绝不会自行收取剩余部分。如需收取，请使用相同的 `external_invoice` 按剩余金额再发送一笔支付。您可以根据需要多次重复此操作，直到发票付清。每笔成功的支付在 Stripe 中都有自己的支付记录，当没有剩余金额时，发票即变为已支付。
+
+如果剩余部分低于 Stripe 对该币种的最低扣款金额（美元为 USD 0.50），Stripe 会将发票标记为已支付，降低其应付金额，并将余数添加到客户的 Stripe 余额中，在客户的下一张发票中扣款。
+
+### 由 Stripe 自动扣款的订阅发票 {#invoices-of-subscriptions-that-stripe-charges-automatically}
+
+收款方式为 `charge_automatically` 的订阅，其首张发票、任何后续发票和每张续订发票都需要**完全等于**剩余金额，因为 Stripe 不接受对这些发票支付不同的金额。
+
+* 较小金额会返回 `400 EXTERNAL_INVOICE_REJECTED`。
+* 较大金额会返回 `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING`。
+* 准确金额会被接受，发票已支付。如果这是订阅的首张发票，订阅会变为有效状态。
+
+Stripe 以草稿形式创建的续订发票，在 Stripe 最终确定之前无法支付。在此之前，返回的结果是 `EXTERNAL_INVOICE_NOT_OPEN`。
+
+## Yuno 在扣款前检查的内容 {#what-yuno-checks-before-it-charges}
+
+在动用任何卡片之前，Yuno 会在 Stripe 中检查发票。当检查拒绝支付时，不会扣款，也不会创建支付。返回结果为 HTTP 400，正文如下：
+
+```json
+{
+  "code": "EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING",
+  "messages": [
+    "Invalid Request. The amount can not be greater than the amount remaining on the invoice (12.00 USD)."
+  ]
+}
+```
+
+| 状态和代码 | 何时 | 消息 |
+| --- | --- | --- |
+| `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` | 金额高于发票上的剩余金额 | Invalid Request. The amount can not be greater than the amount remaining on the invoice (12.00 USD). 已知时会包含剩余金额和币种。 |
+| `400 EXTERNAL_INVOICE_NOT_OPEN` | 发票已支付、已作废、为草稿或无法收款 | Invalid Request. The invoice is not open and can not be paid. |
+| `400 EXTERNAL_INVOICE_CUSTOMER_MISMATCH` | 您发送的 `customer_id` 不是该发票的客户 | Invalid Request. The customer of the external_invoice does not match the customer of the invoice. |
+| `400 EXTERNAL_INVOICE_CURRENCY_MISMATCH` | 支付币种不是发票币种 | Invalid Request. The payment currency does not match the invoice currency. |
+| `400 EXTERNAL_INVOICE_NOT_FOUND` | Stripe 中没有该发票 | Invalid Request. The invoice does not exist. |
+| `400 EXTERNAL_INVOICE_REJECTED` | 任何其他拒绝，包括对由 Stripe 自动扣款的订阅发票发送较小金额 | Invalid Request. The invoice can not be paid with this payment. |
+
+在检查发票之前，Yuno 还会验证对象本身：
+
+| 状态和代码 | 何时 | 消息 |
+| --- | --- | --- |
+| `400 INVALID_REQUEST` | `external_invoice` 与 `external_subscription` 一起发送 | Invalid Request. external_invoice and external_subscription can not be sent together. Please send only one of them. |
+| `400 INVALID_REQUEST` | `external_invoice` 与 `subscription` 一起发送 | Invalid Request. external_invoice and subscription can not be sent together. Please send only one of them. |
+| `400 INVALID_REQUEST` | 缺少 `id` 或其为空，或者 `id` 或 `customer_id` 短于 3 个字符或长于 255 个字符 | Invalid Request. 消息会指明该字段，例如 `external_invoice.id`。 |
+
+如果 Yuno 当时无法检查发票（例如 Stripe 没有及时响应），支付会在不检查的情况下继续进行，之后 Yuno 再将其回报到发票。如果发票此时无法接收该支付（例如金额高于剩余金额，或发票已支付），客户会被扣款，但支付不会应用到发票上，Yuno 也不会自动退款。遇到这种情况，请联系您的技术客户经理。
+
+## 重试和重复 {#retries-and-duplicates}
+
+* **重试同一请求**：使用相同 `X-Idempotency-Key` 的重试会返回同一笔支付，不会重复扣款。
+* **被拒绝后再次尝试**：被拒绝的支付会使发票保持未结状态。如需再次尝试，请使用新的 `X-Idempotency-Key` 为该发票创建新的支付。
+* **不要重复支付发票**：一旦 Stripe 显示发票已支付，针对该发票的新支付会以 `EXTERNAL_INVOICE_NOT_OPEN` 被拒绝。Yuno 在支付成功后不久将其回报给 Stripe，而不是在 API 响应的那一刻，因此在此之前发送的第二笔支付不会被拒绝。每张发票一次只发送一笔支付，并等到 Stripe 在发票上显示该支付后再发送下一笔。如果客户被重复扣款，请联系您的技术客户经理。
+
+## 退款 {#refunds}
+
+与任何支付一样，通过 Yuno API 或 dashboard 对使用 `external_invoice` 进行的支付退款。Yuno 会将退款回报到 Stripe 中该支付的记录上。其他操作取决于发票：
+
+* **发票已支付**：Yuno 将退款回报到该支付的记录上，并为发票添加一张退款金额的**贷项通知单**，使您的 Stripe 账目保持一致。支持部分退款，每笔退款都有自己的贷项通知单，且一笔支付的退款总额绝不会超过该支付金额。
+* **发票仍未结（部分已支付）**：Yuno 将退款回报到该支付的记录上，**不添加贷项通知单**。在 Stripe 中，发票仍将该支付计为已支付，您在 Stripe 中添加的任何贷项通知单也会减少客户仍需支付的金额，因此如何结清发票的剩余部分由您在 Stripe 中决定。
+
+## 使用支付链接支付 Stripe 发票 {#pay-a-stripe-invoice-with-a-payment-link}
+
+[`POST /v1/payment-links`](/zh-hans/reference/payment-links/create-payment-link) 接受可选的 `external_invoice` 对象。`id` 为必填，去除空格后必须为 3 到 255 个字符。`customer_id` 为可选，必须为 3 到 255 个字符。链接响应会原样返回该对象。
+
+* `external_invoice` 不能与 `subscription` 块或非空的 `taxes` 列表组合使用。任一组合都会返回 `400`。
+* 您的账户必须已启用外部发票功能（请参阅页面顶部的说明）。Yuno 不会拒绝来自未启用账户的链接，但无法在客户付款时检查发票，也无法将支付回报给 Stripe。
+* 如果您发送 `X-Account-Code` 标头，它必须是 `account_id` 中的账户。否则 API 会返回 `400 INVALID_REQUEST`：“Invalid Request. The account-code header does not match account_id. With external_invoice, send the same account in both or omit the header.”
+* 链接创建后，`external_invoice` 无法更改。携带该对象的更新会返回 `400`。
+
+当客户支付链接时，Yuno 会先检查 Stripe 发票：发票必须处于未结状态，链接金额必须等于发票上的剩余金额且币种相同，并且当您发送了 `customer_id` 时，它必须是该发票的客户。如果检查拒绝支付，不会扣款，Yuno 会取消该链接，支付尝试会以 `400` 和以下代码之一被拒绝。待发票可以支付后，请创建新的链接。创建链接时不会检查发票，如果 Yuno 在客户付款时无法检查发票（例如 Stripe 没有及时响应），支付会在不检查的情况下继续进行。
+
+| 状态和代码 | 何时 |
+| --- | --- |
+| `400 EXTERNAL_INVOICE_AMOUNT_NOT_EQUAL` | 链接金额不等于发票上的剩余金额，无论较小还是较大。 |
+| `400 EXTERNAL_INVOICE_NOT_OPEN` | 发票未处于未结状态，因此无法支付。 |
+| `400 EXTERNAL_INVOICE_CURRENCY_MISMATCH` | 支付币种不是发票币种。 |
+| `400 EXTERNAL_INVOICE_CUSTOMER_MISMATCH` | 您发送的 `customer_id` 不是该发票的客户。 |
+| `400 EXTERNAL_INVOICE_NOT_FOUND` | Stripe 中没有该发票。 |
+| `400 EXTERNAL_INVOICE_REJECTED` | 发票检查的任何其他拒绝。 |
+
+支付成功后，Yuno 会将其回报到 Stripe 中的发票并进行关联，Stripe 将发票标记为已支付。如果该发票之前的某次自动尝试失败，并留下了一条金额和币种相同的支付记录，该支付会被添加到该记录中。否则 Yuno 会创建一条新记录。
+
+对于由 Yuno 处理其支付的订阅发票，当您创建链接时使用了 `vault_on_success: true`（这需要 `customer_payer.id` 和 `one_time_use: true`），并且付款方是该订阅的客户时，所使用的卡片会成为订阅后续续订的默认支付方式。否则支付仍会被回报，订阅保留其原有的支付方式。
+
+对于属于某个订阅的发票，当链接上的支付正在进行时，Yuno 会暂缓 Stripe 对该发票的下一次自动重试，以免客户被重复扣款。当支付成功、被拒绝或失败，或者链接过期或被取消时，暂缓结束，无论如何都会在 24 小时后结束。
+
+## Stripe 支付记录上的支付 metadata {#your-payment-metadata-on-the-stripe-payment-record}
+
+Yuno 可以将您在支付上发送的 `metadata` 复制到 Stripe 支付记录上。此功能按组织启用，适用于该组织的所有账户：请联系您的技术客户经理或关键客户经理。它涵盖：
+
+* 订阅的首次支付，以及该订阅的每次续订、重试和结束，包括结果延迟到达的续订；
+* 支付的退款及其贷项通知单，它们携带被退款支付的 `metadata`（续订支付没有自己的 `metadata`，因此续订的退款不携带任何 metadata）；
+* 充值支付。
+
+续订携带开启该订阅的支付的 `metadata`。在您的组织启用此功能之前开始的订阅，以及以免费试用开始的订阅（没有首次支付），其续订不携带 `metadata`。
+
+`metadata` 是由 `{key, value}` 对象组成的列表。传入对象而不是列表会返回 `400`。metadata 会在支付的首次回报以及之后的每次尝试中发送，因此记录始终携带完整的条目集合。
+
+创建支付最多接受 120 个条目，键最长 48 个字符，值最长 512 个字符。Stripe 接受的上限更低，因此每条支付记录最多从您这里获取 47 个条目：
+
+* 键最长 40 个字符，值最长 500 个字符，按字符计数（Unicode 码位）；
+* 超过 500 个字符的值会被截断为 500 个字符；
+* 超过 40 个字符的键，以及包含 `[` 或 `]` 的键，会被跳过；
+* 如果某个键出现多次，只保留其中一个值；
+* 如果您发送了超过 47 个有效条目，会保留前 47 个，其余的会被丢弃。
+
+在充值支付记录上，Yuno 始终会添加 `yuno_payment_id` 和 `external_invoice_id`，当支付有 `merchant_order_id` 时也会添加。它们优先于您同名的条目，且不计入 47 个的限制。
+
+将 metadata 复制到 Stripe 绝不会导致支付或其 Stripe 记录失败：超出 Stripe 限制的条目会被截断或跳过。
+
+## 不支持的功能 {#not-supported}
+
+* **`external_invoice` 与 `external_subscription` 或 `subscription` 一起使用**：这些对象中的每一个都告诉 Yuno 要将支付回报到哪里：`external_invoice` 回报到一张 Stripe 发票，`external_subscription` 回报到一个 Stripe Billing 订阅，`subscription` 回报到一个 Yuno 订阅。一笔支付只能回报到一个地方，因此 Yuno 会以 `400 INVALID_REQUEST` 拒绝这种组合。如需支付 Stripe 订阅的发票，请只发送 `external_invoice`：Stripe 已经将该发票与其订阅关联。
+* **在 `POST /v2/payments`（多方式支付）上使用 `external_invoice`**：只有 `POST /v1/payments` 会读取 `external_invoice`。多方式路由没有此字段，并且会忽略它而不报错：支付会被扣款，但不会关联到发票，Stripe 也不会更新。请使用 `POST /v1/payments`。
+* **在使用 `external_invoice` 的支付上使用 Yuno 促销报价**：促销不适用于 Stripe 发票的支付。该支付的金额由 Stripe 中的发票确定，因此 Yuno 会以 `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED` 拒绝该报价，而不是收取发票预期之外的折扣金额。如需提供折扣，请在收取支付之前，在 Stripe 中将折扣应用到发票上。
+* **仅授权或部分捕获的支付**：Yuno 只有在支付被全额捕获后才会将其回报到发票，因为只有那时其金额才是最终的。授权仍可能被释放或以更低金额捕获，因此回报授权可能会使发票以永远不会收到的资金被标记为已支付。请捕获全额。

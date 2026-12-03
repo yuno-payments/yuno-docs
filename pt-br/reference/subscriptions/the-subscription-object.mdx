@@ -1,0 +1,825 @@
+---
+title: "O objeto Subscription"
+description: "Documenta os atributos do objeto de assinatura, incluindo ciclos de cobrança, frequência e meio de pagamento."
+---
+
+## Atributos {#attributes}
+
+Este objeto representa uma assinatura que pode ser associada a um cliente.
+
+<Note>
+**Campos que a Yuno calcula**
+
+`billing_cycles.scheduling_date`, `retries.stopped`, `retries.attempts_made`, `retries.outcome` e `retries.next_retry_at` são calculados pela Yuno a partir do próprio estado da assinatura. Eles são somente leitura: enviá-los é ignorado em [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) e em [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription), e os valores que você lê de volta são sempre os da Yuno.
+</Note>
+
+<ParamField body="id" type="string">
+  O identificador único da assinatura (MAX 64 ; MIN 36).
+
+  Exemplo: 7304911d-5df9-429e-8488-ad41abea1a4c
+</ParamField>
+
+<ParamField body="name" type="string">
+  O nome da assinatura (MAX 255; MIN 3).
+
+  Exemplo: sub_001
+</ParamField>
+
+<ParamField body="description" type="string">
+  A descrição da assinatura (MAX 255; MIN 3).
+
+  Exemplo: Servicio de streaming
+</ParamField>
+
+<ParamField body="account_id" type="string">
+  O identificador único da conta que terá o plano de assinatura disponível para uso (MAX 64 ; MIN 36).
+
+  Exemplo: 2404911d-5df9-429e-8488-ad41abea1a4b
+</ParamField>
+
+<ParamField body="merchant_reference" type="string">
+  Identificação do plano de assinatura (MAX 255; MIN 3).
+
+  Exemplo: 001_marzo_23
+</ParamField>
+
+<ParamField body="soft_descriptor" type="string">
+  Descrição exibida na fatura bancária do titular do cartão (MAX 255). Quando definida, é propagada para cada pagamento de recobrança gerado pelo mecanismo de assinaturas. Os limites de tamanho e formatação variam conforme o provedor; consulte [Descrição na fatura em pagamentos recorrentes](/pt-br/docs/payment-features/subscriptions/soft-descriptor).
+
+  Exemplo: ACME SUBSCRIPTION
+</ParamField>
+
+<ParamField body="country" type="string">
+  O país da assinatura.
+
+  Exemplo: CO
+</ParamField>
+
+<ParamField body="status" type="enum">
+  Status da assinatura.
+
+  Valores possíveis:
+  - `CREATED` = Status transitório enquanto o pagamento inicial ainda não foi processado. Só ocorre quando a assinatura é criada com `initial_payment_validation: true`; ela passa para `ACTIVE` assim que o primeiro pagamento é bem-sucedido (ou para `CANCELED` se ele falhar e as novas tentativas se esgotarem).
+  - `ACTIVE` = A assinatura foi criada com um cliente associado e já está ativa.
+  - `TRIALING` = A assinatura está dentro da fase de teste inicial de um plano (consulte `plan_id`/`current_phase`). Passa para `ACTIVE` automaticamente quando o teste termina, e essa mudança gera um webhook como qualquer outra mudança de status.
+  - `PAST_DUE` = Uma cobrança recorrente falhou e a assinatura está aguardando recuperação. Ela continua sendo cobrada e ainda pode ser cancelada; a próxima cobrança bem-sucedida a devolve para `ACTIVE` (ou para `TRIALING`, se a fase de teste ainda estiver em andamento), e cada transição gera um webhook. Se o status não estiver habilitado para a sua conta, uma cobrança com falha mantém a assinatura em `ACTIVE` enquanto as novas tentativas são executadas. Consulte [Novas tentativas](/pt-br/docs/payment-features/subscriptions/retries).
+  - `PAUSED` = A assinatura foi pausada e pode ser reativada.
+  - `COMPLETED` = A assinatura foi concluída porque chegou à data e hora de término.
+  - `CANCELED` = Assinatura cancelada. Consulte `cancellation_source` para saber o que causou o cancelamento.
+</ParamField>
+
+<ParamField body="cancellation_source" type="enum">
+  O que causou o cancelamento da assinatura. Só é definido quando a assinatura chega a `CANCELED`; caso contrário, `null`.
+
+  Valores possíveis:
+  - `MERCHANT` = Você cancelou a assinatura, por meio de [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription) ou do dashboard.
+  - `SYSTEM` = A Yuno cancelou a assinatura automaticamente. Isso inclui uma assinatura criada com `initial_payment_validation: true` cujo primeiro pagamento não foi bem-sucedido.
+  - `PLAN_CHANGE` = A assinatura foi substituída como parte de uma [mudança de plano](/pt-br/reference/subscriptions/change-subscription-plan). Uma nova assinatura dá continuidade à cobrança do cliente no novo plano.
+  - `RETRIES_EXHAUSTED` = As novas tentativas de um ciclo de cobrança terminaram sem um pagamento bem-sucedido enquanto a assinatura tinha `retries.cancel_on_exhausted_retries` definido como `true`. Consulte [Novas tentativas](/pt-br/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+  <Note>
+  Trate este campo como aberto. Novos valores podem ser introduzidos à medida que a Yuno adiciona comportamentos de cancelamento, então trate um valor desconhecido de forma adequada em vez de fazer um switch exaustivo sobre a lista acima. `RETRIES_EXHAUSTED` é a adição mais recente.
+  </Note>
+</ParamField>
+
+<ParamField body="plan_id" type="string">
+  O identificador único do [plano](/pt-br/reference/plans/the-plan-object) a partir do qual esta assinatura foi criada, se houver (MAX 64; MIN 36). Só está presente quando a assinatura está vinculada a um plano; ausente (não `null`) em assinaturas criadas com `amount`/`frequency` diretos em vez de um `plan_id`.
+
+  Exemplo: 00000000-0000-4000-8000-000000000001
+</ParamField>
+
+<ParamField body="plan_assigned_at" type="Timestamp">
+  Quando a assinatura está vinculada a um plano, o momento em que o plano foi associado: na criação a partir de um plano, na migração para um plano ou em uma mudança de plano. Só está presente em assinaturas vinculadas a um plano.
+</ParamField>
+
+<ParamField body="previous_subscription_id" type="string">
+  Quando esta assinatura foi criada por uma [mudança de plano](/pt-br/reference/subscriptions/change-subscription-plan) (troca de uma assinatura existente para outro plano), este é o `id` da assinatura que ela substituiu. Só está presente nesse caso.
+
+  Um `plan_change` agendado com [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription), seja ele executado depois, no próximo ciclo de cobrança, ou aplicado como `IMMEDIATE` na mesma chamada, é aplicado a esta mesma assinatura e nunca define este campo. Reativar uma assinatura `CANCELED` ou `COMPLETED` também nunca o define: a reativação devolve a mesma assinatura a um status ativo em vez de criar uma sucessora.
+</ParamField>
+
+<ParamField body="phases" type="array of objects">
+  As definições de fase do plano vinculado, exatamente como o plano as declara. Só está presente em assinaturas vinculadas a um plano cujo plano tem fases.
+
+  Esta é a escada de fases do plano, não a deste assinante. Diferente de `billing_phases`, inclui a fase terminal `REGULAR` e é lida do plano em vez de ser um retrato tirado na criação, então reflete o plano como ele está hoje. Na linha `REGULAR`, `duration`, `frequency` e `amount` são todos `null`: essa fase dura até o fim da assinatura e o preço dela é obtido do plano a cada cobrança.
+
+  Use `billing_phases` para saber o que esta assinatura será efetivamente cobrada, e `phases` para descrever o plano por trás dela.
+
+  <Expandable title="propriedades">
+    <ParamField body="order" type="int" />
+    <ParamField body="name" type="string" />
+    <ParamField body="type" type="enum">
+      `TRIAL` ou `REGULAR`.
+    </ParamField>
+    <ParamField body="duration" type="object">
+      Quanto tempo a fase dura, como `type` e `value`. `null` na fase `REGULAR`.
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      Com que frequência a fase cobra, como `type` e `value`. `null` na fase `REGULAR`.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      O preço da fase, como `currency` e `value`. `null` na fase `REGULAR`.
+    </ParamField>
+    <ParamField body="total_payments" type="int">
+      Quantas cobranças a fase abrange. `null` na fase `REGULAR`.
+    </ParamField>
+    <ParamField body="country_prices" type="array of objects">
+      Substituições do preço da fase por país, cada uma com um `country` e um `amount`. Vazio quando a fase não tem nenhuma.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_phase" type="enum">
+  Em qual fase da escada de teste do plano vinculado a assinatura está no momento. Só está presente em assinaturas vinculadas a um plano. Também fica ausente quando a assinatura foi criada por uma [mudança de plano](/pt-br/reference/subscriptions/change-subscription-plan) com `skip_trial: true`: essa assinatura está vinculada a um plano e o plano tem fases, mas ela nunca entra na escada.
+
+  Valores possíveis: `TRIAL`, `REGULAR`.
+</ParamField>
+
+<ParamField body="current_phase_end" type="Timestamp">
+  Quando a fase indicada por `current_phase` passa para a próxima: para uma assinatura em teste, o momento em que ela muda para o preço regular. É o fim do último período de cobrança que a fase abrange, então no período final de um teste é igual a `current_period_end`.
+
+  `null` em assinaturas que não estão dentro de uma fase: as que não têm plano e as vinculadas a um plano que já saíram da escada e estão no preço regular do plano.
+
+  Exemplo: 2023-03-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_phases" type="array of objects">
+  As fases TRIAL iniciais do plano, registradas para o país deste assinante no momento da criação. Só está presente em assinaturas vinculadas a um plano cujo plano tem fases. Também fica ausente quando a assinatura foi criada por uma [mudança de plano](/pt-br/reference/subscriptions/change-subscription-plan) com `skip_trial: true`: essa assinatura está vinculada a um plano e o plano tem fases, mas ela nunca entra na escada.
+
+  <Warning>**A fase terminal REGULAR nunca é incluída aqui.** O preço dela não é fixado na criação: ele é obtido do plano a cada cobrança, então as edições de preço do plano chegam às assinaturas em andamento. Quando `current_phase` é `REGULAR`, a escada se esgotou e a assinatura cobra o preço regular do plano; não há uma linha correspondente neste array para isso.</Warning>
+
+  <Expandable title="propriedades">
+    <ParamField body="order" type="int" />
+    <ParamField body="type" type="enum">
+      Sempre `TRIAL` (consulte a nota acima).
+    </ParamField>
+    <ParamField body="name" type="string">
+      Reflete o `name` obrigatório da própria fase.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      <Expandable title="propriedades">
+        <ParamField body="currency" type="string" />
+        <ParamField body="value" type="number" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      <Expandable title="propriedades">
+        <ParamField body="type" type="enum">
+          `DAY`, `WEEK`, `MONTH` ou `YEAR`.
+        </ParamField>
+        <ParamField body="value" type="int" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="start_cycle" type="int" />
+    <ParamField body="end_cycle" type="int" />
+  </Expandable>
+</ParamField>
+
+<ParamField body="amount" type="object">
+  Especifica o objeto de valor da assinatura, com o valor e a moeda.
+
+  <Expandable title="propriedades">
+    <ParamField body="currency" type="enum">
+      A moeda usada para fazer o pagamento (MAX 3; MIN 3; <a href="/pt-br/reference/country-reference">ISO 4217</a>).
+
+      Valores de enum possíveis: consulte a <a href="/pt-br/reference/country-reference">Referência de países</a>.
+    </ParamField>
+
+    <ParamField body="value" type="number">
+      O valor do pagamento (múltiplo de 0.0001).
+
+      Exemplo: 12100.00
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="frequency" type="object">
+  A frequência definida para a assinatura de pagamento. Se não for definida, os padrões são MONTH para o tipo e 1 para o valor.
+
+  <Expandable title="propriedades">
+    <ParamField body="type" type="enum">
+      O tipo de intervalo que a assinatura terá ao longo do tempo. Se não for definido, é sempre MONTH por padrão.
+
+      Valores de enum possíveis: `DAY`, `WEEK`, `MONTH` ou `YEAR`.
+
+      Em uma assinatura cujo `payment_method.type` é `PIX_AUTOMATIC`, só são aceitos `WEEK`, `MONTH` e `YEAR` com `value` `1`; qualquer outra combinação é rejeitada com `400 INVALID_PARAMETERS`. Consulte [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico#accepted-billing-cadences).
+    </ParamField>
+
+    <ParamField body="value" type="int">
+      O valor entre cada intervalo que a assinatura terá ao longo do tempo. Se não for definido, é sempre 1 por padrão.
+
+      Exemplo: 1
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="billing_cycles" type="object">
+  Especifica o objeto billing_cycles.
+
+  <Expandable title="propriedades">
+    <ParamField body="total" type="number">
+      Quantidade total de ciclos de cobrança.
+
+      Exemplo: 10
+    </ParamField>
+
+    <ParamField body="current" type="number">
+      O **próximo** ciclo de cobrança a ser cobrado, não o ciclo em andamento.
+
+      As assinaturas são cobradas antecipadamente: a cobrança de um ciclo é disparada no início do período que ela paga, e o contador avança assim que essa cobrança é enviada. Enquanto o assinante está dentro do período pago pelo ciclo N, este campo, portanto, já mostra `N + 1`. O ciclo em andamento é `current - 1`. Uma exceção: o contador para no último ciclo. Quando `current` chega a `billing_cycles.total` (ou `availability.finish_at` passa), a assinatura é marcada como `COMPLETED` e `current` fica fixo em `total` durante todo esse período final, então ali o ciclo em andamento é `current`, não `current - 1`.
+
+      Uma assinatura criada com um teste de dois ciclos mostra `current: 2` durante todo o primeiro período de teste e `current: 3` durante o segundo: o teste ainda está em andamento mesmo que `current` já tenha passado da quantidade de ciclos de teste. `current_period_start` e `current_period_end` informam *quando* o período atual ocorre; eles não informam se a assinatura ainda está no teste. Para localizar o teste, compare o ciclo em andamento (`current - 1`) com `trial_period.billing_cycles`: assinaturas legadas com `trial_period` ficam `ACTIVE` e não têm `current_phase` durante o teste.
+
+      Como o contador avança quando uma cobrança é enviada, e não quando ela é bem-sucedida, um ciclo com falha nunca o faz voltar: `current` já avançou antes da primeira nova tentativa, e permanece assim quer as novas tentativas acabem cobrando ou não.
+
+      O primeiro ciclo é a outra exceção: quando `initial_payment_validation` é `true`, o contador dele só avança quando essa primeira cobrança é bem-sucedida. Enquanto a cobrança está pendente ou em nova tentativa, `current` continua `1`; se ela nunca for cobrada, a assinatura é cancelada com `current` ainda em `1`. A partir do segundo ciclo, vale a regra do momento do envio.
+
+      Exemplo: 2
+    </ParamField>
+
+    <ParamField body="next_at" type="Timestamp">
+      A data do próximo pagamento da assinatura. Sempre presente. Quando `current_period_end` é retornado, ele é este mesmo instante.
+
+      Exemplo: 2023-02-16T20:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="scheduling_date" type="Timestamp">
+      Quando a instrução de débito é entregue ao Pix: exatamente `next_at` menos quatro dias. Presente apenas em assinaturas `PIX_AUTOMATIC` que a Yuno executa, e só para organizações que têm a antecedência de agendamento de quatro dias habilitada; ausente (não `null`) em todos os outros casos. Retornado por [Consultar assinatura](/pt-br/reference/subscriptions/retrieve-subscription), nos itens de [Listar assinaturas](/pt-br/reference/subscriptions/list-subscriptions) e nos payloads de webhooks de assinatura. Consulte [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico#the-scheduling-date).
+
+      Exemplo: 2026-11-27T00:00:00Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_period_start" type="Timestamp">
+  O início do período de cobrança em andamento: uma cadência de cobrança antes de `current_period_end`. Ele é derivado do cronograma, não dos pagamentos, então uma assinatura informa a sua janela desde o momento em que é criada, antes de qualquer tentativa de cobrança.
+
+  A cadência usada é a que agendou a janela. Dentro de uma fase de plano (um teste, um preço introdutório, qualquer fase de um [plano](/pt-br/reference/plans/the-plan-object)), é o próprio passo da fase, então um teste de 14 dias informa períodos de 14 dias mesmo quando o plano cobra mensalmente. No primeiro ciclo depois que uma fase termina, a janela ainda mede a cadência da fase que a agendou.
+
+  Ele nunca é anterior a `availability.start_at`: o primeiro período de uma assinatura começa quando a assinatura começa.
+
+  Retornado em [Consultar assinatura](/pt-br/reference/subscriptions/retrieve-subscription), em [Listar assinaturas](/pt-br/reference/subscriptions/list-subscriptions) e nos payloads de webhooks de assinatura.
+
+  Assinaturas em status terminal informam o seu último período de cobrança em vez de passar a `null`: uma assinatura `CANCELED` ou `COMPLETED` mantém a última janela que teve, da mesma forma que `PAUSED` congela a sua janela em vez de avançá-la. É `null`, junto com `current_period_end`, apenas quando a assinatura não tem nenhuma cadência recorrente. Em respostas REST, as chaves podem ser omitidas por completo em vez de enviadas como `null`; trate null e ausente como a mesma coisa.
+
+  Exemplo: 2023-01-16T20:00:00.912480Z
+</ParamField>
+
+<ParamField body="current_period_end" type="Timestamp">
+  O fim do período de cobrança em andamento, que também é quando a próxima cobrança está agendada. Sempre igual a `billing_cycles.next_at`.
+
+  Este par descreve o período em que a assinatura está **agendada**, não necessariamente um período pago: se a cobrança de um ciclo falhou e as novas tentativas ainda estão em andamento, a janela já avançou para o período que essa cobrança deveria abrir. Uma assinatura `PAUSED` mantém a janela em que foi pausada em vez de avançá-la, e uma assinatura `CANCELED` ou `COMPLETED` mantém a sua janela final em vez de limpá-la; nos dois casos, `current_period_end` pode estar bem no passado, então verifique `status` antes de interpretá-lo como uma data futura.
+
+  `null` nas mesmas condições que `current_period_start`; os dois são sempre retornados juntos.
+
+  Exemplo: 2023-02-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_date" type="object">
+  [Opcional] Especifica o objeto billing_date. Mutuamente exclusivo com o objeto frequency.
+
+  <Expandable title="propriedades">
+    <ParamField body="type" type="string">
+      O tipo de billing_date que a assinatura terá ao longo do tempo. PREPAID, POSTDATE, DAY. Se não for definido, a data de criação do plano será usada por padrão.
+
+      Exemplo: DAY
+    </ParamField>
+
+    <ParamField body="day" type="number">
+      O dia do mês para cobrar a assinatura se o tipo for definido como DAY. Sempre 1 por padrão.
+
+      Exemplo: 2
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="customer_payer" type="object">
+  Especifica o objeto customer_payer.
+
+  <Expandable title="propriedades">
+    <ParamField body="id*" type="string">
+      O identificador único do cliente (MAX 255; MIN 3).
+
+      Exemplo: 3t04911d-5df9-429e-8488-ad41abea1a2c
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="payment_method" type="object">
+  Especifica o objeto payment_method.
+
+  <Expandable title="propriedades">
+    <ParamField body="type" type="enum">
+      Tipo do meio de pagamento.
+
+      Valores de enum possíveis: `CARD`, `PAYPAL_ENROLLMENT`, `PIX_AUTOMATIC`
+
+      `PIX_AUTOMATIC` cobra um mandato brasileiro de Pix Automático, é comparado sem diferenciar maiúsculas e minúsculas e aceita apenas as cadências que o mandato consegue expressar; consulte [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico).
+    </ParamField>
+
+    <ParamField body="token" type="string">
+      O token de uso único do meio de pagamento fornecido pelo Yuno SDK (MAX 64; MIN 36).
+
+      Exemplo: 9104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="vaulted_token" type="string">
+      O vaulted token do meio de pagamento armazenado (MAX: 64; MIN: 36).
+
+      Exemplo: 6104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="card" type="object">
+      Especifica o objeto card.
+
+      <Expandable title="propriedades">
+        <ParamField body="verify" type="boolean">
+          Usando amount = 0 e verify = true, você pode verificar o cartão do usuário sem autorizar um valor real.
+
+          Valores possíveis: `true` ou `false`.
+        </ParamField>
+
+        <ParamField body="card_data" type="object">
+          Especifica o objeto card_data.
+
+          <Expandable title="propriedades">
+            <ParamField body="number" type="string">
+              Número do cartão sem separadores (MAX 19; MIN 8), disponível apenas para lojistas com certificação PCI.
+
+              Exemplo: 4507990000000010
+            </ParamField>
+
+            <ParamField body="expiration_month" type="number">
+              Mês de validade do cartão, MM (MAX 2; MIN 2), disponível apenas para lojistas com certificação PCI.
+
+              Exemplo: 10
+            </ParamField>
+
+            <ParamField body="expiration_year" type="number">
+              Ano de validade do cartão, YYYY (MAX 4; MIN 4), disponível apenas para lojistas com certificação PCI.
+
+              Exemplo: 2025
+            </ParamField>
+
+            <ParamField body="security_code" type="number">
+              Código de segurança do cartão (MAX 4; MIN 3), disponível apenas para lojistas com certificação PCI.
+
+              Exemplo: 123
+            </ParamField>
+
+            <ParamField body="holder_name" type="string">
+              Nome completo do titular do cartão como aparece no cartão (MAX 26; MIN 2), disponível apenas para lojistas com certificação PCI.
+
+              Exemplo: JOHN DOE
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="trial_period" type="object">
+  Especifica o objeto trial_period.
+
+  <Expandable title="propriedades">
+    <ParamField body="billing_cycles" type="number">
+      Quantidade total de ciclos de cobrança aos quais o free_trial deve ser aplicado.
+
+      Exemplo: 1
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Valor a ser descontado no período de teste.
+
+      <Expandable title="propriedades">
+        <ParamField body="currency" type="string">
+          A moeda usada no período de teste. (ISO 4217 MAX 3; MIN 3).
+
+          Exemplo: COP
+        </ParamField>
+
+        <ParamField body="value" type="number">
+          O valor do período de teste (múltiplo de 0.0001).
+
+          Exemplo: 10
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="availability" type="object">
+  Especifica o objeto availability. As datas em que a assinatura estará disponível. Se for null, a data de início será o dia da criação e ela não terá data de término.
+
+  <Expandable title="propriedades">
+    <ParamField body="start_at" type="Timestamp">
+      A data de início a partir da qual a assinatura estará disponível para uso.
+
+      Exemplo: 2024-01-16T00:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="finish_at" type="Timestamp">
+      A data de término até a qual a assinatura estará disponível para uso.
+
+      Exemplo: 2024-05-26T20:00:00.786342Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="retries" type="object">
+  Especifica o objeto retries. Indica se devemos fazer novas tentativas de transações recusadas na Yuno e a quantidade, se necessário.
+
+  <Expandable title="propriedades">
+    <ParamField body="retry_on_decline" type="bool">
+      Se devemos ou não fazer uma nova tentativa de um pagamento após uma primeira recusa. False por padrão.
+
+      Exemplo: true
+    </ParamField>
+
+    <ParamField body="amount" type="number">
+      O número de novas tentativas que o plano de assinatura terá até a conclusão. O máximo é igual ao tamanho do cronograma de novas tentativas configurado no seu ambiente (6 em produção). Um valor acima do limite é rejeitado com `400` (`Max retries attempts exceeded`). Máximo: 6
+
+      Exemplo: 4
+    </ParamField>
+
+    <ParamField body="strategy" type="string">
+      Como o momento de cada nova tentativa é decidido. Um destes:
+
+      - `DEFAULT`: o cronograma fixo de novas tentativas.
+      - `SMART`: momento das novas tentativas baseado em machine learning, aplicado a partir da segunda nova tentativa. Disponível para todas as contas.
+      - `CUSTOM_SCHEDULE`: o array `schedule` por tentativa que você fornece.
+
+      Trate este campo como aberto. Novos valores podem ser introduzidos à medida que a Yuno adiciona comportamentos de novas tentativas, então trate um valor desconhecido de forma adequada em vez de fazer um switch exaustivo sobre a lista acima. `SMART` é a adição mais recente.
+
+      Exemplo: `SMART`
+    </ParamField>
+
+    <ParamField body="stop_on_hard_decline" type="bool">
+      Quando true e uma recusa definitiva (hard decline) é detectada, as novas tentativas param apenas para o ciclo de cobrança atual. Por si só, a assinatura continua ACTIVE e a cobrança avança para o próximo ciclo. Se `cancel_on_exhausted_retries` também for true, a assinatura é cancelada.
+
+      Exemplo: true
+    </ParamField>
+
+    <ParamField body="cancel_on_exhausted_retries" type="bool">
+      Quando true, a assinatura é cancelada assim que as novas tentativas de um ciclo de cobrança terminam sem um pagamento bem-sucedido, em vez de avançar para o próximo ciclo. `cancellation_source` é definido como `RETRIES_EXHAUSTED` e um único webhook `SUBSCRIPTION.CANCEL` é emitido. Padrão: false. Somente na criação: não pode ser alterado depois; [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription) rejeita um valor diferente com `400`. O cancelamento em si é definitivo; consulte [Novas tentativas](/pt-br/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+      Exemplo: true
+    </ParamField>
+
+    <ParamField body="stopped" type="bool">
+      Se as novas tentativas do ciclo atual pararam. Presente apenas enquanto a assinatura está `PAST_DUE` ou tem `cancel_scheduled` pendente; omitido nos outros casos.
+
+      <Note>
+        Se este campo (e `attempts_made`, `outcome`, `next_retry_at` abaixo) continua informando o retrato das novas tentativas do último ciclo depois que a assinatura chega a `CANCELED`, ou se é omitido nesse ponto, ainda depende de confirmação do produto; verifique em uma resposta real antes de depender dele.
+      </Note>
+    </ParamField>
+
+    <ParamField body="attempts_made" type="int">
+      Novas tentativas feitas até agora no ciclo atual. Presente apenas enquanto a assinatura está `PAST_DUE` ou tem `cancel_scheduled` pendente; omitido nos outros casos.
+    </ParamField>
+
+    <ParamField body="outcome" type="enum">
+      Como as novas tentativas do ciclo atual foram resolvidas. Um destes: `RECOVERED`, `EXHAUSTED` ou `ABANDONED` (novas tentativas interrompidas por um cancelamento antes de se esgotarem por conta própria). Presente apenas enquanto a assinatura está `PAST_DUE` ou tem `cancel_scheduled` pendente; omitido nos outros casos.
+    </ParamField>
+
+    <ParamField body="next_retry_at" type="Timestamp">
+      Quando a próxima nova tentativa está agendada. Presente apenas enquanto a assinatura está `PAST_DUE` com novas tentativas ainda em andamento; omitido nos outros casos.
+    </ParamField>
+
+    <ParamField body="profile" type="enum">
+      A escada fixa de novas tentativas que a assinatura segue em vez do cronograma configurável. Sempre `PIX_AUTOMATIC`. Presente apenas em assinaturas `PIX_AUTOMATIC` que a Yuno executa; ausente (não `null`) em todos os outros meios de pagamento, junto com `max_attempts`, `min_gap_hours` e `until` abaixo. Consulte [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder).
+    </ParamField>
+
+    <ParamField body="max_attempts" type="int">
+      Quantas novas tentativas a escada do Pix executa. Sempre `3`, igual ao `amount` informado para essas assinaturas.
+    </ParamField>
+
+    <ParamField body="min_gap_hours" type="int">
+      Sempre `24`: o intervalo entre as **datas de débito** da escada, não entre as tentativas de envio. As datas de débito da escada são `D`, `D+1`, `D+2` e `D+3`; quando um débito é recusado de forma síncrona, a próxima instrução pode ser enviada instantes depois, então compare as datas de débito, e não os horários de envio.
+    </ParamField>
+
+    <ParamField body="until" type="Timestamp">
+      Quando a escada para: `billing_cycles.next_at` mais 7 dias. Acompanha o ciclo, então se move junto com `next_at` a cada renovação.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="cancel_scheduled" type="object">
+  O cancelamento agendado para esta assinatura, ou `null` quando não há nenhum pendente. Agende um com o bloco `schedule` em `POST /v1/subscriptions/{id}/cancel`; desfaça com `"schedule": null`. Consulte [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription).
+
+  <Expandable title="propriedades">
+    <ParamField body="mode" type="enum">
+      `AFTER_CYCLES` ou `AT_DATE`, conforme o que foi enviado entre `after_cycles`/`at` quando o agendamento foi criado.
+    </ParamField>
+
+    <ParamField body="after_cycles" type="int">
+      O número de ciclos de cobrança solicitado, quando `mode` é `AFTER_CYCLES`. `null` quando `mode` é `AT_DATE`.
+    </ParamField>
+
+    <ParamField body="at" type="Timestamp">
+      A data e hora calculadas em que o cancelamento será executado.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      Quando o cancelamento foi agendado.
+    </ParamField>
+
+    <ParamField body="past_due_behavior" type="enum">
+      `EXHAUST_RETRIES` (padrão) ou `SKIP_RETRIES`: o que o agendamento faz se a assinatura estiver `PAST_DUE` no momento em que ele seria executado. Consulte [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running).
+
+      <Note>
+        Este retorno ainda depende de confirmação do produto como contrato externo estável; consulte a nota em [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running).
+      </Note>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund_rule" type="object">
+  A regra permanente usada para definir o valor de um reembolso `CUSTOM` no cancelamento quando a requisição de cancelamento não traz `refund_amount`. Omitido (não `null`) quando nenhuma regra está configurada. Defina-a em [Criar assinatura](/pt-br/reference/subscriptions/create-subscription#setting-a-refund-rule) ou [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription#setting-a-refund-rule); envie `"refund_rule": null` na atualização para removê-la. Disponível para organizações habilitadas; entre em contato com a Yuno. Consulte [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#custom) para saber como ela é usada.
+
+  <Expandable title="propriedades">
+    <ParamField body="type" type="enum">
+      `PERCENT` ou `FIXED`. Os dois são exclusivos: uma regra `PERCENT` traz apenas `percent`, e uma regra `FIXED` apenas `amount`.
+    </ParamField>
+
+    <ParamField body="percent" type="decimal">
+      A parcela do valor cobrado a ser reembolsada, entre `0` e `100`, quando `type` é `PERCENT`. É aplicada sobre o que o ciclo efetivamente cobrou, então não precisa de uma moeda própria.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      O valor fixo a ser reembolsado quando `type` é `FIXED`, como `value` e `currency`. A moeda dele deve ser igual à moeda da própria assinatura; uma requisição que deixaria as duas diferentes é rejeitada com `REFUND_RULE_CURRENCY_MISMATCH`, incluindo uma atualização que muda a moeda da assinatura enquanto ainda há uma regra `FIXED` armazenada na moeda antiga.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="pause_until" type="Timestamp">
+  Quando uma assinatura pausada será retomada por conta própria. Presente apenas enquanto `status` é `PAUSED` e uma duração foi informada na pausa; omitido (não `null`) em uma pausa sem prazo definido e em todos os outros status. Definido com `pause_cycles` ou `pause_until` em [Pausar assinatura](/pt-br/reference/subscriptions/pause-subscription#pause-for-a-set-time): uma duração informada em ciclos é convertida em um instante uma única vez, no momento da pausa, e informada aqui em todas as leituras posteriores.
+</ParamField>
+
+<ParamField body="unpaid_cycle" type="object">
+  O ciclo de cobrança atual, quando está `PAST_DUE` e não foi liquidado. Omitido (não `null`) em todos os outros estados.
+
+  <Note>
+    Se este campo continua informando o ciclo não liquidado depois que a assinatura chega a `CANCELED`, ou se é omitido nesse ponto, ainda depende de confirmação do produto; verifique em uma resposta real antes de depender dele.
+  </Note>
+
+  <Expandable title="propriedades">
+    <ParamField body="cycle_number" type="int">
+      O ciclo de cobrança não pago, igual a `billing_cycles.current` no momento em que foi calculado.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      O valor devido pelo ciclo não pago. Mesmo formato do `amount` da assinatura.
+    </ParamField>
+
+    <ParamField body="attempts" type="int">
+      Total de tentativas de cobrança feitas até agora neste ciclo, incluindo a tentativa original.
+    </ParamField>
+
+    <ParamField body="last_failure_code" type="string">
+      O código de recusa/falha da tentativa mais recente. `null` se não estiver disponível.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund" type="object">
+  A cotação de reembolso do último cancelamento imediato, ou `null`/omitido quando nenhuma foi
+  calculada. Solicitada com o modo `refund` em `POST /v1/subscriptions/{id}/cancel`; consulte
+  [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#refund-on-immediate-cancel).
+  Depois de calculada, ela persiste e continua aparecendo em todas as leituras posteriores da assinatura.
+
+  <Expandable title="propriedades">
+    <ParamField body="mode" type="enum">
+      `PRORATED`, `FULL` ou `CUSTOM`: reflete o que foi solicitado.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      O valor de reembolso calculado (ou repetido do `CUSTOM`). Mesmo formato do
+      `amount` da assinatura.
+    </ParamField>
+
+    <ParamField body="unused_days" type="int">
+      Dias do ciclo de cobrança considerados não utilizados. Para `FULL`, é igual a `period_days`: o
+      ciclo inteiro conta como não utilizado.
+    </ParamField>
+
+    <ParamField body="period_days" type="int">
+      A duração total do ciclo de cobrança em dias.
+    </ParamField>
+
+    <ParamField body="basis" type="object">
+      A base sobre a qual o reembolso foi calculado.
+
+      <Expandable title="propriedades">
+        <ParamField body="billing_cycle" type="int">
+          O ciclo de cobrança sobre o qual o reembolso foi calculado.
+        </ParamField>
+
+        <ParamField body="charged_amount" type="object">
+          O valor efetivamente cobrado nesse ciclo: o teto do reembolso.
+        </ParamField>
+
+        <ParamField body="payment_id" type="string">
+          O id do próprio pagamento capturado. `null` para uma cotação de fase de `$0` sem pagamento para
+          referenciar.
+        </ParamField>
+
+        <ParamField body="charged_at" type="Timestamp">
+          Quando esse pagamento foi capturado. `null` para uma cotação de fase de `$0` sem pagamento para
+          referenciar.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+
+    <ParamField body="execution" type="string">
+      Sempre `"MERCHANT"`: a Yuno calcula a cotação e você executa o reembolso.
+    </ParamField>
+
+    <ParamField body="quoted_at" type="Timestamp">
+      Quando esta cotação foi calculada.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="initial_payment_validation" type="bool">
+  Flag que indica se a assinatura deve aguardar o primeiro pagamento para continuar. False por padrão.
+
+  Exemplo: false
+</ParamField>
+
+<ParamField body="pending_plan_change" type="object">
+  A mudança de plano agendada para o próximo ciclo de cobrança, ou `null` quando não há nenhuma pendente. Agende uma com o bloco `plan_change` em `PATCH /v1/subscriptions/{id}`; desfaça com `"plan_change": null`.
+
+  Uma mudança agendada é aplicada a esta mesma assinatura: nenhuma assinatura nova é criada, e nem `previous_subscription_id` nem `cancellation_source: PLAN_CHANGE` são definidos.
+
+  <Expandable title="propriedades">
+    <ParamField body="plan_id" type="string">
+      O identificador do plano de destino.
+    </ParamField>
+
+    <ParamField body="plan_name" type="string">
+      O nome do plano de destino.
+    </ParamField>
+
+    <ParamField body="direction" type="string">
+      `UPGRADE` ou `DOWNGRADE`. Uma frequência de cobrança mais longa é um upgrade; na mesma frequência, um preço calculado mais alto é um upgrade. Apenas informativo.
+    </ParamField>
+
+    <ParamField body="effective" type="string">
+      Quando a mudança é aplicada. Sempre `NEXT_BILLING_CYCLE`: só mudanças agendadas aparecem aqui. Uma mudança de plano `IMMEDIATE` (consulte [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription)) é aplicada na hora e nunca fica pendente.
+    </ParamField>
+
+    <ParamField body="phases_behavior" type="string">
+      O que acontece quando o plano de destino tem fases. `START_FROM_REGULAR` (padrão) entra diretamente na fase regular; `HONOR_PHASES` entra pelo cronograma de fases do plano de destino, o que define `status` como `TRIALING`, `current_phase` como `TRIAL` e preenche novamente `billing_phases`.
+    </ParamField>
+
+    <ParamField body="applies_at" type="Timestamp">
+      O evento de cobrança em que a mudança entrará em vigor: a próxima data de cobrança da assinatura.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      Quando a mudança foi agendada.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="metadata" type="array of objects">
+  Especifica o array de metadados.
+
+  <Expandable title="propriedades">
+    <ParamField body="key" type="string">
+      Este valor funciona como nome ou identificador dos metadados. Use um termo descritivo. (MAX 48; MIN 1).
+
+      Exemplo: sub_ext_id
+    </ParamField>
+
+    <ParamField body="value" type="string">
+      A informação que você deseja armazenar nos metadados. (MAX 512; MIN 1).
+
+      Exemplo: AA001
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="subscription_agreement_id" type="string">
+  Vincula esta assinatura ao pagamento inicial criado com o mesmo ID de acordo. Usado para rastreamento, conciliação e tratamento de chargebacks (MAX 255).
+
+  O valor deve ser exatamente igual ao `subscription_agreement_id` enviado em `payment_method.detail.card.stored_credentials.subscription_agreement_id` no pagamento de origem (`payment_method.detail.wallet.stored_credentials.subscription_agreement_id` quando o pagamento de origem é um CIT de carteira digital).
+
+  Exemplo: sa_6af2dfcd-44c0-4f16-a331-8bed3ed9c9fa
+</ParamField>
+
+<ParamField body="payments" type="Array of strings">
+  Especifica o array de pagamentos.
+
+  <Note>
+    No momento, este array está sempre vazio nos payloads de webhook. Assine os webhooks `payment.*` para acompanhar as cobranças. Para o histórico completo de cobranças da assinatura (valores, provedor, contexto da fase), use [Listar pagamentos da assinatura](/pt-br/reference/subscriptions/list-subscription-payments) em vez deste campo.
+  </Note>
+
+  Exemplo: ["5104911d-5df9-229e-8468-bd41abea1a4s"]
+</ParamField>
+
+<ParamField body="renewal_notification_days" type="int">
+  Número de dias antes da próxima data de cobrança em que o webhook `subscription.close_to_renewal` é enviado. `null` significa que nenhuma notificação de renovação é enviada para esta assinatura.
+
+  Exemplo: 3
+</ParamField>
+
+<ParamField body="reason" type="string">
+  Motivo em texto livre para o status atual da assinatura, quando um foi registrado. `null` em assinaturas cujo status mudou sem motivo, no máximo 255 caracteres.
+
+  Definido com o próprio campo `reason` da assinatura em [Criar assinatura](/pt-br/reference/subscriptions/create-subscription), [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription), [Pausar assinatura](/pt-br/reference/subscriptions/pause-subscription) e [Retomar assinatura](/pt-br/reference/subscriptions/resume-subscription); cada uma delas grava o seu próprio `reason`, então uma posterior sobrescreve uma anterior. Reativar uma assinatura `CANCELED` ou `COMPLETED` o redefine como `null`.
+
+  Exemplo: "merchant request"
+</ParamField>
+
+<ParamField body="cancellation_time" type="Timestamp">
+  Quando a assinatura foi cancelada (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Só é definido quando a assinatura chega a `CANCELED`; caso contrário, `null`. Consulte `cancellation_source` para saber o que causou o cancelamento.
+
+  Exemplo: 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="ending_time" type="Timestamp">
+  Quando a assinatura foi concluída ou expirou (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Só é definido quando a assinatura chega a `COMPLETED`; caso contrário, `null`.
+
+  Exemplo: 2024-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="created_at" type="Timestamp">
+  Data e hora de criação da assinatura (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27).
+
+  Exemplo: 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="updated_at" type="Timestamp">
+  Data e hora da última atualização da assinatura (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27).
+
+  Exemplo: 2023-12-16T21:00:54.786342Z
+</ParamField>
+
+<ParamField body="additional_data" type="object">
+  Especifica o objeto additional_data. Este objeto não é obrigatório. No entanto, se você enviar essas informações, a experiência de pagamento será aprimorada para o seu usuário.
+
+  <Expandable title="propriedades">
+    <ParamField body="order" type="object">
+      Especifica o objeto order.
+
+      <Expandable title="propriedades">
+        <ParamField body="items" type="array of object">
+          Especifica o objeto de itens.
+
+          <Expandable title="propriedades">
+            <ParamField body="id" type="string">
+              O identificador único do item (MAX 255; MIN 3).
+
+              Exemplo: 3214
+            </ParamField>
+
+            <ParamField body="name" type="string">
+              O nome do item (MAX 255; MIN 3).
+
+              Exemplo: iPhone 12 Pro Max
+            </ParamField>
+
+            <ParamField body="quantity" type="int">
+              A quantidade do item (MAX 999; MIN 1).
+
+              Exemplo: 1
+            </ParamField>
+
+            <ParamField body="unit_amount" type="float">
+              O valor unitário do item (múltiplo de 0.0001).
+
+              Exemplo: 550
+            </ParamField>
+
+            <ParamField body="category" type="string">
+              A categoria do item (MAX 255; MIN 3).
+
+              Valores possíveis: consulte a <a href="/pt-br/reference/items-category-list">Lista de categorias de itens</a>.
+            </ParamField>
+
+            <ParamField body="brand" type="string">
+              A marca do item (MAX 255; MIN 3).
+
+              Exemplo: Apple
+            </ParamField>
+
+            <ParamField body="sku_code" type="string">
+              A unidade de manutenção de estoque (SKU) do item (MAX 255; MIN 3).
+
+              Exemplo: A2342
+            </ParamField>
+
+            <ParamField body="manufacture_part_number" type="string">
+              O número de peça do fabricante do item (MAX 255; MIN 3).
+
+              Exemplo: 345621234
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>

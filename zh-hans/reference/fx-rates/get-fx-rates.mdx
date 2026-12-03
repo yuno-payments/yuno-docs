@@ -1,0 +1,89 @@
+---
+title: "获取 FX 汇率"
+openapi: "/openapi/fx-rates/get-fx-rates.json GET /fx-rates"
+description: "读取 Yuno 的官方每日 FX 汇率（与 Yuno 自身报告使用的参考汇率相同），使您的定价和对账与我们保持一致。"
+---
+
+跨境销售的商户需要一个统一的参考汇率，以便用一种货币定价，并用另一种货币对账。此 endpoint 返回 **Yuno 的官方每日 FX 汇率**，即 Yuno 自身报告所使用的同一参考汇率，表示为**每 1 USD 兑换的该货币单位数**。
+
+每天发布约 161 种货币的汇率。`USD` 本身以 `1` 的汇率发布。
+
+<Note>
+**按组织启用**
+
+此 API 需要为您的组织激活。请联系您的 Key Account Manager（KAM）启用。
+</Note>
+
+## 它是什么，不是什么 {#what-this-is-and-what-it-is-not}
+
+这是一个**参考汇率**，针对已结束的日期每天发布一次。Yuno 不承诺按该汇率进行处理或结算。
+
+- 它是只读的：不提供报价，不锁定汇率，也不对支付应用任何转换。
+- 它不是实时汇率或日内汇率。每日加载结束后，当天的值即为最终值。
+- 要在 checkout 时转换实际交易，请改用 [获取汇率](/zh-hans/reference/conversion-rate/get-conversion-rate)。那是另一种产品：针对单笔交易的服务提供商报价。
+
+## 选择请求内容 {#choosing-what-you-ask-for}
+
+所有参数都是可选的，返回结果的结构取决于您发送的内容：
+
+| 您发送 | 您获得 |
+| -------- | ------- |
+| 不发送任何参数 | 最新可用日期的所有货币。 |
+| `currency=COP` | 最新可用日期的该货币。 |
+| `start_date=2026-09-28` | 该日期的所有货币。 |
+| `start_date=2026-09-28&end_date=2026-09-30` | 该范围内的所有货币。 |
+| `start_date=…&currency=COP` | 该日期或范围内的该货币。 |
+
+`end_date` 是唯一需要搭配使用的参数：不能在没有 `start_date` 的情况下使用。其他参数都可以单独使用。
+
+**范围限制：** 省略 `currency` 时最多 31 天，请求单一货币时最多 366 天。
+
+### 最新可用日期 {#the-latest-available-day}
+
+不指定日期时，您将获得最近发布的日期，无需自行计算日期。系统从不提供当天的汇率（每日加载结束之前，其值不是最终值），因此您能收到的最新日期是昨天（UTC）。
+
+如果每日加载延迟，这也是安全的请求方式：您会收到实际存在的最新日期，而不是一个从未发布日期的空结果。
+
+## 读取响应 {#reading-the-response}
+
+```json
+{
+  "base_currency": "USD",
+  "rates": [
+    { "fx_date": "2026-09-28", "currency": "BRL", "rate": 5.3214 },
+    { "fx_date": "2026-09-28", "currency": "COP", "rate": 3306.859716727782946 },
+    { "fx_date": "2026-09-28", "currency": "USD", "rate": 1 }
+  ]
+}
+```
+
+每个响应都遵循以下三条规则：
+
+1. **排序**：先按 `fx_date`，再按 `currency` 排序。
+2. **每种货币每天一个值。** 当某一天存在多个来源时，取舍在 Yuno 内部进行，不属于此契约的一部分。
+3. **不存在的数据直接不返回。** 没有已发布汇率的日期或货币不会出现在 `rates` 中，而没有任何已发布数据的范围会返回 `200` 和一个空数组，这不是错误。请将空的 `rates` 视为“您请求的内容没有已发布数据”，切勿视为失败。
+
+<Warning>
+**使用十进制类型解析 `rate`。**
+
+汇率最多带有 15 位小数。`3306.859716727782946` 以 double 读取会变成 `3306.859716727783`，这一差异会在对账中体现出来。请使用您所用语言的十进制或大数类型，不要使用浮点数：Java 中的 `BigDecimal`、Python 中的 `decimal.Decimal`、Go 中的 `shopspring/decimal`，JavaScript 中请使用十进制库，而不是仅使用 `JSON.parse`。
+</Warning>
+
+### 货币代码 {#currency-codes}
+
+代码大多为 ISO 4217 代码，但发布的集合中也包含非法定货币的代码，例如 `BTC`、`XAU`（黄金）和 `XAG`（白银）。格式正确但 Yuno 未发布的代码不会报错：它会返回一个空的 `rates` 数组。
+
+## 缓存 {#caching}
+
+已发布的日期永远不会改变，因此过去日期的响应可以无限期缓存。只有不带日期的请求，其结果会变化，每天一次。
+
+## 错误 {#errors}
+
+错误会返回一个 `code` 和一个 `messages` 数组。消息会指出出错的参数。
+
+| HTTP | `code` | 发生情况 |
+| ---- | ------ | ---- |
+| 400 | `INVALID_PARAMETERS` | 发送了 `end_date` 但没有 `start_date`；日期格式不是 `YYYY-MM-DD` 或日期不存在；`end_date` 早于 `start_date`；`end_date` 晚于昨天（UTC）；范围超出限制；`currency` 不是三个字母。 |
+| 401 | `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` | `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` 标头缺失或无效。 |
+| 403 | `PRODUCT_NOT_ENABLED` | "The FX Rates API is enabled per organization. Contact your Key Account Manager (KAM) to activate it." |
+| 503 | `SERVICE_UNAVAILABLE` | 汇率来源暂时无法访问。请重试，数据不会改变。 |

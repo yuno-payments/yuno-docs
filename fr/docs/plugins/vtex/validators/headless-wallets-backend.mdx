@@ -1,0 +1,238 @@
+---
+title: "Validateur : portefeuilles headless VTEX (backend)"
+sidebarTitle: "Portefeuilles headless (backend)"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une liste de contrôle en lecture seule pour les agents de codage IA, qui audite un service backend appelant les routes preflight du connecteur VTEX pour Google Pay, Apple Pay, Samsung Pay et Click to Pay pour le compte d'une application ou d'un site web."
+---
+
+Déposez ce fichier à la racine de votre service backend et demandez à Claude Code :
+
+> Validate my Yuno VTEX headless wallet backend following CLAUDE.md.
+
+Il audite le code serveur par rapport au contrat preflight différé du connecteur VTEX, décrit dans le flux
+ci-dessous, et signale ce qui ne va pas, avec le fichier et la ligne. Il ne fait que lire le code : il ne modifie rien sauf si vous le demandez.
+
+## Quand utiliser ce validateur {#when-to-use-this-validator}
+
+Utilisez-le lorsqu'un de vos serveurs appelle les deux routes preflight pour le compte d'une application mobile ou d'un site web : un service
+backend, ou un client Node, Python ou Java qui appelle ces routes sur `https://<store-host>` :
+
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight`
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight/payments`
+
+Votre backend reçoit le jeton du portefeuille depuis l'application et le transmet au connecteur. L'application ou la vitrine
+n'appelle jamais le connecteur elle-même.
+
+Lorsque l'application appelle directement ces routes, utilisez plutôt le validateur [Flutter](/fr/docs/plugins/vtex/validators/headless-wallets-flutter)
+ou [React Native](/fr/docs/plugins/vtex/validators/headless-wallets-react-native). Exécutez aussi celui-ci
+sur l'application lorsque votre backend ne fait que relayer : l'initialisation du SDK et l'écouteur de jeton se trouvent dans l'application.
+
+## Le flux validé {#the-flow-being-validated}
+
+```
+App: VTEX cart (Steps 1–5, total final)
+Backend → POST /session/preflight          { orderFormId, amount, currency, country, affiliationName }
+                                           → { checkoutSession, publicApiKey }
+Backend → App: checkoutSession, publicApiKey
+App: SDK initialized with publicApiKey → wallet sheet → one-time token
+App → Backend: token
+Backend → POST /session/preflight/payments { orderFormId, payment (with the token), affiliationName,
+                                             createPaymentInAuth: true }
+                                           → { deferred: true }
+VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+La commande VTEX (étapes 6 à 8) est passée **uniquement après** que `/session/preflight/payments` a répondu
+`{ deferred: true }`. Le paiement n'existe pas dans Yuno avant l'étape 8. Le résultat provient de VTEX (contrôle 11).
+
+Les deux routes sont des routes publiques de la boutique : elles n'exigent ni clé d'application VTEX ni jeton. Le comportement décrit ci-dessous est celui
+du connecteur VTEX 4.2.378.
+
+## Contrôles {#checks}
+
+Indiquez chacun comme PASS / FAIL / N/A avec la preuve (file:line). Ne supposez pas qu'un contrôle réussit parce que le
+code « semble correct » : citez la ligne qui le prouve.
+
+### 1. Le preflight de session s'exécute avant le portefeuille, avec tous les champs {#1-session-preflight-runs-before-the-wallet-with-every-field}
+
+- Le corps contient `orderFormId`, `amount`, `currency`, `country` et `affiliationName` (contrôle 2).
+- `orderFormId` est le formulaire de commande VTEX à partir duquel la commande est passée. Lors de l'autorisation, le
+  connecteur retrouve la session stockée grâce au formulaire de commande de la commande VTEX ; un identifiant différent laisse donc le paiement stocké inutilisé.
+- `amount` est un **nombre** JSON **en unités décimales** (`845.90`), pas en centimes (`84590`) et pas une chaîne. Un champ
+  manquant, ou un montant de `0`, renvoie
+  `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}`. Un montant sous forme de chaîne passe
+  ce contrôle et échoue plus tard avec `500 {"error":"Failed to create preflight session"}`.
+- `country` est le code alpha-2 (`BR`) ou alpha-3 (`BRA`) ; le connecteur normalise les deux en alpha-2.
+- La réponse est `200 { checkoutSession, publicApiKey }`.
+- FAIL si un champ peut manquer, si le montant est une chaîne ou en centimes, ou si le preflight peut s'exécuter avant que
+  la livraison, les coupons et les paiements échelonnés soient définitifs.
+- Un second preflight pour le même `orderFormId` remplace la session stockée. Lorsque le total du panier change, le
+  backend relance le preflight et l'application redémarre le portefeuille avec le nouveau `checkoutSession`. FAIL si le
+  panier peut changer pendant qu'une session est active sans relancer le preflight.
+
+### 2. Les deux appels preflight indiquent l'affiliation de production {#2-both-preflight-calls-name-the-production-affiliation}
+
+`affiliationName` est facultatif dans les deux corps, mais le backend doit l'envoyer dans les deux.
+
+- Sans lui, ou avec une chaîne vide, le connecteur prend la première affiliation de la boutique dont le
+  nom d'implémentation contient « Yuno » (quelle que soit la casse), dans l'ordre où VTEX les liste. Une affiliation VTEX ne porte aucun indicateur de test ou de production, donc une
+  affiliation de test (statut « Teste » dans l'administration VTEX) listée avant celle de production est celle qui est utilisée. La session
+  est alors ouverte avec les identifiants de l'affiliation de test et échoue s'ils ne sont pas valides en production
+  (par exemple un Account ID qui n'existe pas), et le preflight répond
+  `500 {"error":"Failed to create preflight session"}`.
+- Avec un nom, le connecteur cherche une affiliation portant exactement ce nom, avec la même orthographe et la même casse. Un nom
+  que la boutique n'a pas renvoie `404 {"error":"Yuno affiliation not found"}` sur les deux routes.
+- Le nom est propre à chaque boutique. Le backend doit connaître le nom de l'affiliation Yuno de production de chaque boutique, tel qu'il apparaît
+  dans l'administration VTEX sous Payments > Affiliations.
+- Envoyez le même nom dans les deux appels. Le paiement est lié à la session ouverte par le premier appel et au compte Yuno
+  de l'affiliation que résout le second appel ; deux noms différents associent donc la session d'un compte à
+  un autre compte.
+- FAIL si l'un des appels omet `affiliationName` ou envoie `''`, `null` ou `None`.
+- FAIL si le nom est codé en dur avec une seule valeur alors que le backend dessert des boutiques dont l'affiliation de production
+  porte un nom différent.
+- FAIL si les deux appels peuvent envoyer des noms différents pour une même commande.
+- Indiquez la valeur envoyée dans chaque appel, l'endroit où le backend la lit, et si la boutique a plus d'une
+  affiliation du prestataire Yuno. Si le code ne permet pas de le savoir, dites-le et demandez la liste des affiliations de la boutique.
+- Symptôme : le bouton du portefeuille échoue dans certaines boutiques et fonctionne dans d'autres, le preflight répond par le 500 ci-dessus, et
+  les paiements par carte dans les mêmes boutiques fonctionnent. Le même 500 apparaît aussi lorsque la recherche d'affiliation de la boutique échoue
+  côté VTEX, quel que soit le nom envoyé ; un 500 seul ne prouve donc pas qu'un nom est erroné.
+
+### 3. Le paiement preflight ne s'exécute qu'après un jeton non vide {#3-the-preflight-payment-runs-only-after-a-non-empty-token}
+
+- Le corps est `{ orderFormId, payment, affiliationName, createPaymentInAuth: true }`, avec le même
+  `orderFormId` et le même `affiliationName` que le preflight de session. `payment` contient `payment_method.type`,
+  `payment_method.token`, `amount.value`, `amount.currency` et `country`.
+- L'appel n'est effectué que lorsque l'application a transmis un jeton non vide, jamais avant la fermeture de la fenêtre du portefeuille et
+  jamais sur un minuteur. FAIL si l'appel est atteignable avec un `token` vide, `null` ou absent.
+- `createPaymentInAuth: true` figure dans le corps. Sans lui, le connecteur crée le paiement dans Yuno
+  immédiatement, avant qu'une commande VTEX n'existe. FAIL s'il est absent ou peut valoir `false`.
+- La réponse est `200 {"deferred":true}`. FAIL si la commande VTEX peut être passée avant l'arrivée de cette réponse.
+- Pourquoi : le connecteur accepte un corps sans jeton et répond `{ deferred: true }`. L'échec n'apparaît qu'à
+  l'autorisation, sous la forme d'une commande refusée avec `Deferred preflight payment creation failed`.
+- La création différée ne fonctionne que pour `GOOGLE_PAY`, `APPLE_PAY`, `SAMSUNG_PAY` et `CLICK_TO_PAY`. Tout autre
+  `payment_method.type` renvoie
+  `400 {"error":"Deferred payment creation is only supported for GOOGLE_PAY, APPLE_PAY, SAMSUNG_PAY, CLICK_TO_PAY"}`.
+
+### 4. Le type de moyen de paiement correspond à ce que VTEX autorise {#4-payment-method-type-matches-what-vtex-authorizes}
+
+`payment_method.type` dans le paiement preflight doit correspondre au moyen de paiement VTEX avec lequel la commande est passée
+(`Apple Pay` / `Google Pay` / `Samsung Pay` / `C2P`). Vérifiez le `paymentSystem` utilisé aux étapes 5 et 7
+par rapport au type envoyé par le backend. Une différence conduit le connecteur à ignorer le paiement stocké.
+
+### 5. Le montant, la devise et le pays sont identiques dans les deux appels et dans la commande {#5-amount-currency-and-country-are-the-same-in-both-calls-and-in-the-order}
+
+- Les `payment.amount.value`, `payment.amount.currency` et `payment.country` du paiement preflight doivent correspondre aux
+  `amount`, `currency` et `country` du preflight de session. Le connecteur stocke avec la session une empreinte SHA-256 de
+  `amount:currency:country` et la recalcule à partir du paiement preflight.
+- Une différence renvoie
+  `409 {"error":"Preflight session does not match the current payment payload. Please re-run preflight."}`.
+  Un montant, une devise ou un pays manquant ou non numérique renvoie
+  `400 {"error":"Missing required fields for preflight validation: amount, currency, country"}`.
+- À l'autorisation, le connecteur recalcule l'empreinte à partir de la valeur, de la devise et du
+  pays de la commande VTEX (le pays de facturation de la commande ou le pays envoyé dans le paiement preflight), et vérifie que la session a moins de 5 heures. Si l'une des vérifications échoue, la commande est
+  refusée avec `Preflight session expired or does not match the order. Please retry.`
+- FAIL si les deux appels lisent le montant à partir de sources différentes (total du panier dans l'un, total de la
+  commande dans l'autre), ou si le montant envoyé peut différer du total de la commande VTEX.
+
+### 6. Un seul hôte de boutique par commande {#6-one-store-host-per-order}
+
+Le preflight de session, le paiement preflight et la passation de la commande utilisent le même hôte de boutique VTEX. Le connecteur
+lit les affiliations de la boutique sur laquelle il est appelé. FAIL si l'URL de base du connecteur et l'URL de base du checkout
+peuvent pointer vers des comptes VTEX différents, par exemple un hôte unique configuré pour plusieurs boutiques.
+
+### 7. Les commandes fractionnées ne sont pas proposées avec les portefeuilles {#7-split-orders-are-not-offered-with-wallets}
+
+Un panier livré par plus d'un vendeur devient plusieurs commandes VTEX, et un seul jeton de portefeuille ne peut pas les couvrir.
+FAIL si les portefeuilles sont proposés sans vérifier que le panier peut produire une seule commande.
+
+### 8. Le backend n'appelle jamais les routes de la Payment App {#8-the-backend-never-calls-the-payment-app-routes}
+
+- Le jeton va uniquement à `/session/preflight/payments`. FAIL si le backend l'envoie à `/payments/yuno`,
+  la route de la Payment App du checkout standard.
+- FAIL si le backend interroge périodiquement `/payments/yuno/status`. Cette route exige la session chiffrée du checkout
+  standard ; sans elle, le connecteur répond `200` avec un horodatage et sans statut de paiement. Le résultat provient
+  de VTEX (contrôle 11).
+
+### 9. Les erreurs sont gérées, journalisées et retentées au plus une fois {#9-errors-are-handled-logged-and-retried-at-most-once}
+
+| Route | Réponse | Signification | Ce que fait le backend |
+| --- | --- | --- | --- |
+| Preflight de session | `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}` | Un champ est manquant, ou le montant est `0` | Corriger la requête ; ne pas réessayer |
+| Les deux | `404 {"error":"Yuno affiliation not found"}` | L'`affiliationName` n'existe pas dans cette boutique. Sur le paiement preflight, il peut aussi faire suite à un échec de recherche d'affiliation côté VTEX | Vérifier le nom par rapport aux affiliations de la boutique (contrôle 2) ; sur le paiement preflight, réessayer d'abord une fois |
+| Preflight de session | `500 {"error":"Failed to create preflight session"}` | La session n'a pas pu être créée | Réessayer une fois après un court délai ; un second 500 met en cause le nom de l'affiliation (contrôle 2) ou un échec de recherche d'affiliation côté VTEX ; le corps est le même dans les deux cas |
+| Paiement preflight | `400 {"error":"Missing required fields: orderFormId, payment"}` | Un champ est manquant | Corriger la requête ; ne pas réessayer |
+| Paiement preflight | `404 {"error":"Preflight session not found for this orderFormId"}` | Aucun preflight de session pour ce formulaire de commande | Exécuter d'abord le preflight de session, avec le même `orderFormId` |
+| Paiement preflight | `409` différence d'empreinte (contrôle 5) | Le montant, la devise ou le pays a changé | Relancer le preflight et redémarrer le portefeuille avec la nouvelle session |
+| Paiement preflight | `500 {"error":"Failed to create preflight payment"}` | Le corps du paiement n'a pas pu être stocké | Réessayer une fois après un court délai |
+
+- Relancer le preflight de session pour le même `orderFormId` remplace la session stockée ; un seul nouvel essai est donc
+  sûr.
+- Journalisez l'hôte de la boutique, l'`orderFormId`, la route, le statut HTTP et le corps de la réponse de chaque appel
+  en échec. FAIL si un échec est ignoré ou transformé en erreur générique sans statut.
+- FAIL si le backend journalise le jeton du portefeuille, la clé d'API publique complète ou toute clé privée Yuno.
+- FAIL si le backend réessaie en boucle, ou maintient une commande en échec sans relancer le preflight.
+
+### 10. La clé d'API publique va à l'application sans modification et n'est pas conservée {#10-the-public-api-key-goes-to-the-app-unchanged-and-is-not-kept}
+
+- La `publicApiKey` de la réponse du preflight de session est la clé de l'affiliation que cet appel a résolue. Le
+  SDK de l'application doit être initialisé exactement avec cette valeur.
+- FAIL si le backend la remplace par une clé de sa propre configuration, la met en cache par boutique ou par installation
+  de l'application, ou la réutilise pour une autre commande. Lisez-la dans chaque réponse preflight.
+- Le backend n'a besoin d'aucune clé privée Yuno : le connecteur détient les identifiants de l'affiliation. FAIL si le
+  backend est configuré avec une clé secrète privée Yuno pour ce flux.
+
+### 11. Le résultat est lu depuis VTEX, pas depuis les réponses preflight {#11-the-outcome-is-read-from-vtex-not-from-the-preflight-answers}
+
+`{ deferred: true }` signifie seulement que le corps a été stocké. Le résultat provient de l'étape 8 et de la commande :
+
+| Réponse `gatewayCallback` | Signification | Ce que fait le backend |
+|---|---|---|
+| **428** | Le connecteur n'a pas utilisé le corps stocké et a répondu avec le payload de la Payment App, par exemple en cas de différence de moyen de paiement (contrôle 4) | Signaler une erreur à l'application ; journaliser la réponse |
+| **Autre non-2xx** (p. ex. 500 `CHK0223`) | Paiement refusé ; le corps de l'erreur contient le message du connecteur, par exemple la session expirée ou non concordante du contrôle 5 | Signaler une erreur à l'application ; journaliser la réponse |
+| **2xx** | Non refusé : **approuvé ou encore en attente** ; VTEX répond de la même façon dans les deux cas | Lire la commande |
+
+Après un 2xx, appelez `GET /api/checkout/pub/orders/order-group/{orderGroup}` et décidez à partir du `status` de chaque commande :
+`payment-approved` (ou tout état ultérieur) signifie un succès, `payment-pending` signifie que le paiement est encore
+en cours de traitement.
+
+- FAIL si le backend signale un succès à l'application sur `{ deferred: true }`, ou traite un 2xx comme approuvé sans
+  lire la commande.
+
+## Format du rapport {#report-format}
+
+```
+CHECK  1  Session preflight fields      PASS  src/vtex/preflight.ts:41
+CHECK  2  Affiliation name              FAIL  src/vtex/preflight.ts:44 — affiliationName not sent; the store has
+                                              two Yuno affiliations, the test one listed first
+CHECK  3  Preflight payment after token PASS  src/vtex/handoff.ts:88
+...
+CHECK 11  Outcome from VTEX             FAIL  src/vtex/order.ts:120 — 2xx from gatewayCallback reported as approved
+Connector routes on: https://<store-host>, affiliationName "<value>"
+```
+
+Terminez par les échecs classés par impact, chacun avec le correctif en une ligne.
+
+## Diagnostics à collecter sur une commande en échec {#diagnostics-to-capture-from-a-failing-order}
+
+Lorsque les contrôles réussissent et que le paiement par portefeuille n'aboutit toujours pas, collectez et envoyez :
+
+1. L'hôte de la boutique et l'`orderFormId`.
+2. L'`affiliationName` envoyé dans chaque appel.
+3. Pour chaque appel, l'horodatage UTC, le statut HTTP et le corps de la réponse. Omettez le jeton et les clés.
+4. Le `checkoutSession` de la réponse du preflight de session.
+5. L'`orderGroup` VTEX, le statut HTTP et le corps du `gatewayCallback`, et le statut de la commande lu ensuite.
+6. La version du connecteur VTEX installée dans la boutique, depuis l'administration VTEX. Le connecteur ne définit aucun en-tête
+   de version sur ces routes.
+
+Cela suffit pour faire correspondre les appels de votre backend à la trace serveur de la session côté Yuno.
+
+## Versions {#versions}
+
+Les contrôles décrivent le connecteur VTEX 4.2.378 et les versions ultérieures. Pour le côté application du flux (initialisation du SDK,
+écouteur de jeton, configuration native), exécutez le validateur [Flutter](/fr/docs/plugins/vtex/validators/headless-wallets-flutter) ou
+[React Native](/fr/docs/plugins/vtex/validators/headless-wallets-react-native) sur l'application.

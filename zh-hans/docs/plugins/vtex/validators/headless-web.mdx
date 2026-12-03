@@ -1,0 +1,245 @@
+---
+title: "验证器：VTEX headless Web"
+sidebarTitle: "Headless Web"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "一份供 AI 编码代理使用的只读检查清单，用于审核挂载 Yuno SDK Web for VTEX 的 VTEX headless 店面或 WebView 页面。"
+---
+
+将此文件放到托管挂载 Yuno SDK Web for VTEX 页面的仓库的根目录（您的
+headless 店面，或您的移动应用在 WebView 中加载的页面），然后向 Claude Code 提出：
+
+> Validate my Yuno VTEX headless Web integration following this file.
+
+它在任何编码代理（Cursor、Codex、Copilot）上的用法都相同：将此文件粘贴为提示词。它会根据公开指南
+*“Headless SDK 集成”*（docs.y.uno/docs/plugins/vtex/direct-sdk-integration）审核代码，
+并报告问题所在的文件和行。它只读取代码，除非您要求，否则不会做任何更改。
+
+## 所验证的流程 {#the-flow-being-validated}
+
+```
+VTEX headless checkout: orderForm -> POST .../transaction -> POST /api/payments/transactions/{id}/payments
+  -> VTEX calls the Yuno connector (authorize)        -> connector answers paymentAppData.payload
+  -> POST /api/checkout/pub/gatewayCallback/{orderGroup}
+       <- HTTP 428, body paymentAuthorizationAppCollection[].appPayload   (a JSON string: the payload)
+          (VTEX behaviour seen in support cases, not in the guide or in Yuno code)
+  -> await loadScript()                               -> injects https://sdk-web-vtex.y.uno/v1/main.js
+                                                         (script #yuno-vtex-script, event yuno-sdk-vtex-ready)
+  -> await yunoVTEX.mount({ elementRoot, payload, language, domainVTEX, callbacks })
+       the bundle loads sdk-web v1.6 (script #yuno-script), renders the form / wallet button / fraud step
+       -> POST {domainVTEX}{storeBasePath}/api/io/_v/yunopartnerbr.yuno/v4/payments/yuno  (the bundle, never you)
+  -> onPaymentDone({ success, payments[] }) or onError(message, error)   <- your code continues only here
+  -> Yuno webhook -> connector -> VTEX re-polls authorize -> order approved / denied
+```
+
+bundle 从不与 VTEX 交易 API 通信。`onPaymentDone` 之后的一切都由您的页面负责。
+标记为“支持案例”或“公开指南”的陈述只是背景信息：它们解释某个症状，但本身从不构成 FAIL
+条件。下面的每一项 FAIL 都是您能在代码中看到的内容。
+
+## 检查项 {#checks}
+
+将每一项报告为 PASS / FAIL / N/A，并附上证据（file:line）。不要因为代码
+“看起来正确”就让检查通过：请引用能证明它的那一行。首先找出 SDK 的每一处使用：
+`grep -rn "sdk-web-vtex\|YunoVTEX\|loadScript\|\.mount(\|unmount(\|domainVTEX\|proxyUrlVTEX" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .`
+
+### 1. 只有在连接器 payload 存在之后才运行挂载 {#1-mount-runs-only-after-the-connector-payload-exists}
+
+- 追踪 `payload` 的来源。根据公开指南，它是 Yuno 连接器在此订单的
+  授权步骤中返回的 payload，并且必须在 `mount` 之前存在。支持案例显示，VTEX 将其作为
+  对 `gatewayCallback` 的 428 应答中的 `appPayload` 交付（或由您的 backend 转发 `paymentAppData.payload`）。
+- 如果 `mount` 可以在代码收到该 payload 之前运行（页面加载、没有 payload 防护的 `useEffect`、定时器），或使用
+  硬编码或示例 payload（README/指南中的示例 `"{\"isVTEXCard\":true,...}"`），或使用从之前订单缓存的
+  payload 运行，则为 FAIL。
+- 原因：bundle 本身没有支付上下文。空 payload 会抛出 `payload = ... is not valid`；
+  过期的 payload 会渲染属于另一个订单的结账会话。
+
+### 2. payload 以未解析的字符串传入 {#2-the-payload-is-passed-as-the-unparsed-string}
+
+- `MountProps.payload` 的类型为 `string`；bundle 会自行调用 `JSON.parse(payload)`。
+- 如果代码传入对象，或重新序列化修改后的副本，则为 FAIL。传入对象会在 `onError` 能够运行之前，
+  从挂载验证中抛出 `value.trim is not a function`。
+
+### 3. `elementRoot` 是一个存在且保持不变的元素 id {#3-elementroot-is-an-element-id-that-exists-and-stays}
+
+- `elementRoot` 会传给 `document.getElementById`，因此它是一个不带前缀的 id：`'yuno-sdk-root'`，而不是
+  `'#yuno-sdk-root'`（npm README 中显示的是 `'#payment-container'`，这样无法工作）。
+- 在 await `mount` 时，该元素必须已在 DOM 中，并且在购物者支付期间不得被替换
+  （React `key` 变化、条件渲染、SPA 路由切换）。
+- 以下情况为 FAIL：`#` 或 `.` 前缀、在元素渲染之前挂载，或容器在支付过程中重新渲染。
+- 原因：缺少元素会调用 `onError('Element with id <x> not found')` 并抛出异常；被替换的元素会使
+  checkout 脱离页面，购物者只能看到一片空白区域。
+
+### 4. 每个订单只挂载一次，并在销毁时 `unmount` {#4-one-mount-per-order-and-unmount-on-teardown}
+
+- `window.YunoVTEX` 是只有一个 React root 的单一实例。第二次 `mount` 会静默卸载第一次，
+  无论它以哪个元素为目标。检查 `mount` 是否每个订单只调用一次：不在 render 函数体中，不在
+  没有只运行一次防护的 effect 中，也不在接受任何消息的 `window.addEventListener('message', ...)` 处理函数中
+  （Yuno WebView demo 就是这样做的；请按您自己 bridge 约定中的 `type` 过滤，并忽略其余消息）。
+- 当页面或组件被销毁时（路由变化、组件销毁、
+  WebView 关闭），必须运行 `await yunoVTEX.unmount()`。Payment App 在 effect 清理中执行此操作。
+- 如果同一个订单可能挂载两次，或者没有任何地方调用 `unmount`，则为 FAIL。`unmount` 只会丢弃 React root：
+  `window.YunoVTEX`、`window.Yuno` 和两个 script 标签都会保留，这是预期行为。
+
+### 5. `domainVTEX` 是确切的店铺 origin：scheme 和主机，没有末尾斜杠，没有路径 {#5-domainvtex-is-the-exact-store-origin-scheme-and-host-no-trailing-slash-no-path}
+
+- 引用该值（以及其来源：环境变量、配置、字符串）。它必须类似于
+  `https://<account>.myvtex.com` 或店铺自己的 `https://` 主机，小写没有问题（代码也接受
+  `http://`，但生产环境店铺不应使用）。
+- 以下情况为 FAIL：末尾有斜杠（`https://mystore.myvtex.com/`）、任何路径（`https://store.com/br`）、缺少
+  scheme（`store.myvtex.com`），或通过拼接构建、可能以 `/` 结尾的值。
+- 原因：bundle 会将该值转为小写并按原样作为前缀（`yuno-api.ts`），因此末尾斜杠会生成
+  `https://<host>//api/io/_v/yunopartnerbr.yuno/v4/payments/yuno`。在一次已报告的事件中（一个 WhatsApp
+  checkout 流程），VTEX 对该 URL 的 CORS 预检请求返回 405 且不带 CORS 标头，
+  浏览器阻止了该调用（`Network Error`，无状态），没有创建支付，订单在
+  24 h 后被取消。截至撰写本文时，生产环境 bundle 不会去除该斜杠。
+  不带 `http(s)://` 的值会触发 `onError('Domain must be https.  It is <value>')`。
+- 在子路径下提供服务的店铺使用连接器的 `Store Base Path` 关联字段，绝不在
+  `domainVTEX` 中加路径。如果页面就是从店铺 origin 本身提供的，可以省略 `domainVTEX`。
+
+### 6. `proxyUrlVTEX`（仅在使用时）能到达创建支付的路由 {#6-proxyurlvtex-only-if-used-reaches-the-create-payment-route}
+
+- 设置后，bundle 会将创建支付的 POST 原样发送到该值：不会添加 `domainVTEX`、店铺基础路径或
+  `/api/io/...` 后缀（`yuno-api.ts`）。该值不会被验证。
+- 可以看到两种形式。一种是裸主机，如公开指南自己的示例（`https://proxy.mystore.com`）：POST
+  会发送到代理的根路径，因此代理必须将其根路径转发到店铺账户的
+  `/api/io/_v/yunopartnerbr.yuno/v4/payments/yuno`。另一种是完整路径：POST 会发送到该路径，
+  代理必须以同样的方式转发。只要代理对它们进行路由，两种形式都可行；报告使用的是哪种形式。
+- 只有当代理配置位于此仓库中，且显示该值无法到达
+  创建支付的路由时，才判为 FAIL。否则报告“需要确认”，并附上该值。
+- 在报告中注明：`proxyUrlVTEX` 不适用于钱包分期付款（`/installments/apm` 只使用
+  `domainVTEX`），因此只能通过代理访问 VTEX 的店铺不会显示钱包分期付款选择器。
+
+### 7. 每个订单只使用一个 VTEX 账户主机，且不直接调用连接器 {#7-one-vtex-account-host-per-order-and-no-direct-connector-calls}
+
+- 用于 checkout 调用的主机（`orderForm`、`transaction`、`gatewayCallback`）与
+  `domainVTEX` 中的主机必须属于同一个 VTEX 账户，并且该账户必须配置了 Yuno 连接器
+  关联。关联本身无法在代码中检查。只有当两个主机明显指向不同的
+  账户时才判为 FAIL；如果它们来自可能不一致的不同配置键，则报告“需要确认”。
+- 如果您的代码自行调用 `/payments/yuno`、`/payments/yuno/status`，或构建任何 `_v/yunopartnerbr.yuno` URL，
+  则为 FAIL。bundle 会使用一次性令牌创建支付；第二次调用会创建第二笔支付或失败。
+- Payment App 安装检查不适用于 headless。
+
+### 8. 页面上只有一个 Yuno SDK {#8-only-one-yuno-sdk-on-the-page}
+
+- 在源代码、HTML 模板和标签管理器代码片段上运行 `grep -rn "sdk-web\.y\.uno\|sdk-web\.sandbox\.y\.uno\|@yuno-payments/sdk-web['\"]\|window\.Yuno\b\|yuno-script\|webpackChunksdk_web\|sdk-web-vtex\.y\.uno"`，
+  并询问第三方脚本的情况（VTEX IO 快捷
+  按钮、钱包代码片段）。
+- 如果页面还直接加载了 sdk-web，或在 `loadScript` 之外又用自己的 `<script>` 标签添加 `sdk-web-vtex` bundle，
+  则为 FAIL（加载器只会对它自己的 `#yuno-vtex-script` 去重）。
+- 原因：每个 sdk-web 构建都共享 `webpackChunksdk_web` 全局变量。第二个 sdk-web 版本会破坏 chunk
+  注册表，`startCheckout` 会崩溃并报 `Cannot read properties of undefined (reading 'call')`：加载图标
+  无限旋转。如果另一个 sdk-web 以 id `yuno-script` 加载，bundle 会复用那个 `window.Yuno`，
+  而不是它自己的 v1.6。Payment App 通过 `resetForeignYunoSdk()` 绕过这个问题；headless 页面
+  没有这样的重置。在一次已报告的事件中，一个页面上有两份 bundle，导致支付确认丢失。
+
+### 9. `loadScript` 选项 {#9-loadscript-options}
+
+- `version`：保持不设置（默认为 `'v1'`，即每个 1.x 版本都会替换的滚动文件夹）。除非 Yuno 以书面形式提供，
+  否则任何其他值都为 FAIL；`v1.11`、`v2` 和 `v2.0` 目前都返回 404。
+- `env`：在生产环境中保持不设置（默认为 `'prod'`），在 sandbox 中也一样：支付的环境来自
+  payload 内 `publicApiKeys` 的前缀，而不是 bundle 主机。如果已发布的配置中出现 `'dev'` 或 `'staging'`，则为 FAIL，
+  并报告任何 `'sandbox'`：`sdk-web-vtex.sandbox.y.uno` 没有 DNS 记录（截至撰写本文时），因此 `loadScript` 会以 `Failed to load script` 拒绝。
+- `MountProps` 中的 `sdkWebEnv` 是另一个选项：它选择 bundle 加载的 sdk-web 主机
+  （`'sandbox'` 会加载 `https://sdk-web.sandbox.y.uno/v1.6/main.js`，该地址可以解析）。在生产环境中保持不设置；
+  如果已发布的配置中出现 `'dev'` 或 `'staging'`，则为 FAIL。
+- 自 bundle 1.5.0 起，`sdkWebVersion` 不再有任何效果（sdk-web 被 bundle 固定为 v1.6）。将其报告为 N/A 噪声。
+- 重试：如果第一次 `loadScript` 失败，`#yuno-vtex-script` 标签会留在 `<head>` 中，第二次调用会
+  永远等待一个已经触发过的事件。如果重试逻辑在没有移除该
+  标签（或重新加载页面）的情况下再次调用 `loadScript`，则为 FAIL。
+
+### 10. 结果来自 `onPaymentDone`，并且错误得到处理 {#10-the-outcome-comes-from-onpaymentdone-and-errors-are-handled}
+
+- `onPaymentDone({ success, payments: [{ status, orderId, paymentId }] })` 每次挂载触发一次：在每个
+  结账会话都成功之后，或在某一个失败时立即触发。任何错误也会结束流程：`onError` 运行，随后
+  是 `onPaymentDone({ success: false })`（`sdk.main.tsx`），这可能发生在拆分
+  订单的后续会话运行之前。它是继续下一步的唯一信号：确认页面、原生 bridge 消息、读取 VTEX 订单。
+  如果结果是从 DOM、URL、定时器或 `onLoading` 推断出来的，或者代码假设 `onError`
+  和 `onPaymentDone` 互斥（例如出现两个失败界面，或从 `onError` 发起的重试被
+  随后的 `onPaymentDone` 覆盖），则为 FAIL。
+- 对于 `SUCCEEDED`、`PENDING`、`READY_TO_PAY` 和 `VERIFIED`，`success` 都为 `true`。如果在未读取 `payments[].status` 或 VTEX 订单状态的情况下，
+  将 `success === true` 显示为“已批准”，则为 FAIL（待处理的支付会在之后
+  通过 webhook 确定结果）。
+- 必须传入 `onError(message, error)`，并且它必须向购物者或 bridge 呈现某些信息。如果缺失
+  或为空，则为 FAIL。`mount` 必须在 `try/catch` 中 await：验证失败会调用 `onError`，同时也会抛出异常。
+- 在 WebView 中的建议：先将结果发送到原生 bridge，再进行任何其他 UI 工作，并保护
+  bridge 消息的每一次 `JSON.parse`（支持案例：某个加载器没有 await `mount`，
+  发送过晚，导致确认丢失）。
+- 报告，不判为 FAIL：当购物者取消钱包面板
+  （`CANCELED_BY_USER`）或点击其关闭按钮时，bundle 会调用 `window.location.reload()`；如果 sdk-web
+  无法加载，它会保持静默（没有 `onError`，没有 `onLoading(false)`）。看门狗可以提供重试，但绝不能决定支付结果。
+
+### 11. `language` 和 `deviceFingerprints` {#11-language-and-devicefingerprints}
+
+- `language` 是必填项。bundle 提供 `en`、`es`、`pt` 的字符串（它也通过前两个字母接受地区变体，
+  并回退到 `en`），并将该值原样转发给 sdk-web，而 sdk-web 的类型列出的是 `pt`，
+  而不是 `pt-BR`。建议使用 `pt`、`es` 或 `en`。如果为空或计算结果为 `undefined`，则为 FAIL。
+- `deviceFingerprints` 是一个 `{ provider_id, session_id }` 数组，其中 `provider_id` 为在 Yuno 中配置的值
+  （`RISKIFIED`、`SIGNIFYD`、`CYBERSOURCE`、`CIELO_CYBERSOURCE_FRAUD`）。在每个订单上，`session_id` 都应为 VTEX
+  `orderFormId`：公开指南说明连接器会在服务器端发送同一个 id，因此
+  只有当浏览器也使用该 id 时，服务提供商才能匹配设备数据（拆分订单也要求如此）。以下情况为 FAIL：
+  使用对象而非数组、使用其他键名（`providerId`、`sessionId`），或对于已配置的服务提供商，`session_id` 不是
+  `orderFormId`。
+
+### 12. WebView 设置（仅当页面在应用内运行时） {#12-webview-settings-only-if-the-page-runs-inside-an-app}
+
+检查原生代码（Kotlin/Java `WebView`、Swift `WKWebView`、`react-native-webview`、Flutter webview）：
+
+- 启用 JavaScript、启用 DOM storage、启用第三方或共享 Cookie，并具备双向 bridge。
+- Android 上的 Google Pay：启用 Payment Request API（`WebSettingsCompat.setPaymentRequestEnabled`），允许新窗口
+  在同一个 WebView 中打开（`window.open`；被阻止时会显示 `OR_BIBED_15`），并在 manifest 中添加
+  包含 `org.chromium.intent.action.PAY`、`IS_READY_TO_PAY` 和 `UPDATE_PAYMENT_DETAILS` 的 `<queries>`。
+- iOS 上的 Apple Pay：页面必须是托管在已于 Apple Developer 中验证并在 Yuno 中注册的域名上的 URL，
+  绝不能是本地文件（`file://`、打包的资源）。
+- 对于适用于该店铺所提供支付方式的每一项缺失设置，均判为 FAIL。
+
+### 13. 没有自定义 CSS 或 JS 依赖 SDK 内部名称 {#13-no-custom-css-or-js-depends-on-sdk-internal-names}
+
+- 运行 `grep -rn "[yY]uno-" --include=*.{css,scss,less,js,ts,jsx,tsx,html,vue}`，排除您自己的 id。
+- SDK 的 class 和 id 名称不是约定。bundle 加载的是 sdk-web v1.6，它使用 `yuno-*` /
+  `Yuno-*`；自 sdk-web 1.9 起，它们变为 `sdk-payments-*`，并且 `/v1/` bundle 会在您这边
+  没有任何部署的情况下被替换。VTEX 层保留了自己的名称，这些名称是安全的：`yuno-checkout-root`、`yuno-form-root`、
+  `yuno-external-button-root`、`yuno-vtex-script`，以及 `yuno-sdk-vtex-ready` 事件。
+- 任何针对 sdk-web 名称的选择器或 `querySelector` 都为 FAIL。运行
+  [1.11 升级检查](/zh-hans/docs/plugins/vtex/validators/upgrade-check-1-6-to-1-11)中的扫描器和重命名映射（`node yuno-upgrade-check.mjs <dir>`），并附上其输出。
+
+## 报告格式 {#report-format}
+
+```
+CHECK  1  Mount after payload          PASS  src/checkout/pay.tsx:88 (mount inside onGatewayCallback428)
+CHECK  5  domainVTEX origin            FAIL  src/config.ts:12 VTEX_HOST='https://mystore.myvtex.com/'
+                                             (trailing slash -> //api/io, CORS 405, no payment)
+CHECK  9  loadScript options           PASS  src/checkout/pay.tsx:80 loadScript() with defaults
+CHECK 12  WebView settings             N/A   no native code in this repository
+...
+Loader: @yuno-payments/sdk-web-vtex 0.6.1 (package-lock.json)
+```
+
+最后按影响程度列出失败项（未创建支付，然后是确认丢失，然后是 UX 降级），每一项
+附上一行修复说明。
+
+## 从失败的运行中需要捕获的诊断信息 {#diagnostics-to-capture-from-a-failing-run}
+
+1. VTEX `orderId` / `orderGroup` 以及该次尝试的 UTC 时间（bundle 的事件以 `orderId` 为键）。
+2. 来自 `gatewayCallback` 的 428 响应体（`appPayload` 字符串），并移除个人数据。
+3. 创建支付 POST 及其 `OPTIONS` 预检请求的网络条目：完整 URL、状态、响应标头。
+   如果表单提交后缺少请求，或出现不带状态的 `Network Error`，则指向检查 5 至 7。
+4. 浏览器控制台：bundle 会记录 `SET_ERROR`、`SET_STATUS` 和 `SEND_STATUS` 操作。
+5. `onPaymentDone` / `onError` 收到的内容、页面 origin（或 `file://` 路径），对于 WebView，还包括设备、
+   操作系统和 Android System WebView 版本。
+
+## 版本 {#versions}
+
+Bundle `sdk-web-vtex` 1.11.1 托管在 `https://sdk-web-vtex.y.uno/v1/main.js`，并加载 sdk-web v1.6。
+加载器 `@yuno-payments/sdk-web-vtex` 0.6.1。截至撰写本文时仍未解决：
+`domainVTEX` 的末尾斜杠去除。在该功能发布之前，检查 5 是唯一的保护措施。
+
+此验证器不涵盖以下内容：原生应用中通过 preflight endpoint 使用的钱包（请参阅本文件夹中的 Flutter 和
+React Native 验证器）、VTEX Payment App 本身，以及连接器配置。
+
+来源：公开指南 [Headless SDK 集成](/zh-hans/docs/plugins/vtex/direct-sdk-integration) 和
+[高级功能](/zh-hans/docs/plugins/vtex/advanced-features)、加载器 `@yuno-payments/sdk-web-vtex` 0.6.1、SDK Web
+for VTEX bundle 1.11.1、Payment App、Yuno WebView demo，以及
+[1.11 重命名映射](/files/validators/web-sdk-1.11-upgrade-check/rename-map.json)；2026年10月29日进行的 CDN 和 DNS 探测。
+事件详情以及 428 / `appPayload` 约定来自支持案例，未在代码中重新验证。

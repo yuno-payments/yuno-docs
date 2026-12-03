@@ -1,0 +1,385 @@
+---
+title: Lite SDK (Paiement Web)
+excerpt: ''
+deprecated: false
+hidden: false
+metadata:
+  title: Lite SDK (Payment Web)
+  description: >-
+    Guide pas à pas pour intégrer le Lite SDK (Payment Web) de Yuno dans votre
+    application web, avec plus de contrôle sur l'affichage des moyens de paiement.
+  robots: index
+description: "Intégrez le Lite SDK sur le Web pour afficher les moyens de paiement avec un contrôle total du checkout"
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Suivez ce guide pas à pas pour implémenter et activer la fonctionnalité de paiement du Lite Web SDK de Yuno dans votre application.
+
+## Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+Équivalent dans le nouveau SDK pour les étapes 1 et 2 : [Installer](/fr/docs/yuno-sdk/get-started#install).
+
+Le guide d'intégration propose [trois méthodes flexibles](/fr/docs/sdks/overview/quickstart) :
+
+1. Inclusion directe du script HTML
+2. Injection dynamique de JavaScript
+3. Installation du module NPM
+
+Choisissez la méthode d'intégration qui convient le mieux à votre flux de développement et à vos exigences techniques. Une fois l'intégration du SDK terminée, vous pouvez passer aux étapes suivantes pour implémenter la fonctionnalité Lite.
+
+<Note>
+**Bibliothèque TypeScript**
+
+Si vous utilisez TypeScript, Yuno propose une [bibliothèque](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) qui donne accès à toutes les méthodes disponibles dans le Yuno Web SDK.
+</Note>
+
+## Étape 2 : initialiser le SDK avec la clé publique {#step-2-initialize-sdk-with-the-public-key}
+
+Initialisez le Yuno SDK dans votre application JavaScript en fournissant une `PUBLIC_API_KEY` valide :
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+```
+
+<Note>
+**Identifiants**
+
+Consultez la page des identifiants pour plus d'informations : [/reference/getting-started/authentication](/fr/reference/getting-started/authentication)
+</Note>
+
+## Étape 3 : créer une session de paiement {#step-3-create-a-checkout-session}
+
+Équivalent dans le nouveau SDK : [Créer la session de paiement](/fr/docs/yuno-sdk/get-started#create-the-checkout-session-backend).
+
+Pour initialiser le flux de paiement, créez une nouvelle `checkout_session` avec l'endpoint [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session).
+
+* Commencez par [créer un client](/fr/reference/customers/create-customer) ou récupérez l'ID d'un client existant
+* Incluez-le lors de la création de la `checkout_session`
+
+<Note>
+**Contrôler l'autorisation et la capture**
+
+Pour contrôler l'autorisation et la capture avec les cartes, envoyez `payment_method.detail.card.capture` dans la requête [Créer un paiement](/fr/reference/payments/create-payment) que votre backend envoie depuis `createPayment` : définissez `false` pour autoriser uniquement, `true` pour capturer immédiatement. Yuno lit ce champ dans la requête de paiement. Consultez [Flux d'annulation et de capture](/fr/docs/payment-features/Cancel-and-capture-flow).
+</Note>
+
+### Paramètres clés {#key-parameters}
+
+| Paramètre            | Obligatoire | Description |
+| -------------------- | -------- | ----------- |
+| `amount`             | Oui      | L'objet du montant principal de la transaction, contenant `currency` (code ISO 4217) et `value` (montant numérique dans cette devise). |
+| `alternative_amount` | Non      | Une représentation du montant de la transaction dans une autre devise, avec la même structure que `amount` (`currency` et `value`). Utile pour les scénarios multidevises. Par exemple, vous pouvez afficher les prix aux clients dans leur devise préférée (par exemple, USD) tout en traitant le paiement dans la devise locale (par exemple, COP). |
+
+<Note>
+**Événement `onPaymentMethodSelect`**
+
+Pour tous les APM, y compris Google Pay, Apple Pay et PayPal, `onPaymentMethodSelected` se déclenche dès que le client choisit le moyen de paiement (avant le début du flux de paiement). Définissez `onPaymentMethodSelected` dans `await yuno.startCheckout()` avant `await yuno.mountCheckoutLite()`.
+</Note>
+
+## Étape 4 : démarrer le processus de checkout {#step-4-start-the-checkout-process}
+
+Équivalent dans le nouveau SDK pour les étapes 4 à 6 : [Migration du mode Lite](/fr/docs/yuno-sdk/migration/web/lite).
+
+Utilisez la configuration ci-dessous pour offrir à vos clients une expérience de paiement légère et conviviale :
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+  elementSelector: "#root",
+  countryCode: "US",
+  language: "en-US",
+  showLoading: true,
+  issuersFormEnable: true,
+  showPaymentStatus: true,
+  onLoading: (args) => console.log(args),
+  renderMode: {
+    type: "modal",
+    elementSelector: {
+      apmForm: "#form-element",
+      actionForm: "#action-form-element",
+    },
+  },
+  card: {
+    type: "extends",
+    styles: "",
+    cardSaveEnable: false,
+    texts: {},
+  },
+  texts: {},
+  async createPayment(oneTimeToken, tokenWithInformation) {
+    // Read ACH bank name if needed: const bankName = tokenWithInformation.bank_transfer?.bank_name;
+    await createPayment({ 
+      oneTimeToken, 
+      checkoutSession,
+      vault_on_success: true 
+    });
+    await yuno.continuePayment({ showPaymentStatus: true });
+  },
+  onPaymentMethodSelected(data) {
+    console.log("Payment method selected:", data);
+  },
+  async paymentResult(data) {
+    console.log("Payment result:", data);
+    await yuno.hideLoader();
+  },
+  async error(error, data) {
+    console.error("An error occurred:", error);
+    await yuno.hideLoader();
+  },
+});
+```
+
+Lorsque vous utilisez `startCheckout`, indiquez les callbacks qui gèrent les paiements. Vous pouvez aussi personnaliser l'interface du checkout avec les objets `texts`.
+
+### Paramètres {#parameters}
+
+Configurez le checkout lite avec les options suivantes :
+
+| Paramètre                   | Description |
+| --------------------------- | ----------- |
+| `checkoutSession`           | Fait référence à la [session de paiement](/fr/reference/checkout-sessions/create-checkout-session) du paiement en cours. Exemple : `438413b7-4921-41e4-b8f3-28a5a0141638`. |
+| `elementSelector`           | L'élément HTML dans lequel le checkout sera affiché. |
+| `countryCode`               | Ce paramètre indique le pays pour lequel le processus de paiement est configuré. Utilisez une valeur `ENUM` représentant le code du pays souhaité. Vous trouverez la liste complète des pays pris en charge et de leurs codes sur la page [Couverture par pays](/fr/docs/sdks/resources/country-coverage). |
+| `language`                  | Langue des formulaires de paiement. Utilisez n'importe quel code listé dans [Langues prises en charge](/fr/docs/sdks/resources/languages-supported). Exemple : `en-US`. Par défaut, la langue du navigateur lorsqu'elle est disponible. |
+| `showLoading`               | Contrôle la visibilité de la page de chargement (spinner) de Yuno pendant le processus de paiement. Par défaut : `true`. |
+| `onLoading`                 | Obligatoire pour recevoir les notifications sur les appels au serveur ou les événements de chargement pendant le processus de paiement. |
+| `issuersFormEnable`         | Active le formulaire de l'émetteur (par exemple, une liste de banques). Par défaut : `true`. |
+| `showPaymentStatus`         | Affiche la page de statut du paiement de Yuno, utile pour poursuivre un paiement. Par défaut : `true`. |
+| `showPayButton`             | Contrôle la visibilité du bouton de paiement dans le formulaire client ou carte. Par défaut : `true`. |
+| `renderMode`                | Indique comment et où les formulaires seront affichés. Les options disponibles sont : |
+|                             | ▪️ `type: modal` (par défaut) |
+|                             | ▪️ `type: element` - Si vous sélectionnez `element`, vous devez renseigner `elementSelector` pour indiquer où le formulaire doit être affiché. |
+| `card`                      | Définit la configuration du formulaire de carte. Elle contient des paramètres comme les styles personnalisés et l'option d'enregistrement de la carte. |
+| `texts`                     | Permet de définir des textes de bouton personnalisés pour les formulaires de paiement par carte et hors carte. |
+| `createPayment(oneTimeToken, tokenWithInformation)` | Fonction callback pour créer un paiement. Elle reçoit `oneTimeToken` et `tokenWithInformation` (conforme au [schéma du jeton du SDK checkout](/fr/reference/checkout-sessions/create-one-time-use-token-sdk-checkout), par exemple `tokenWithInformation.bank_transfer?.bank_name` pour ACH). Envoyez le jeton à usage unique à votre backend pour créer le paiement via l'API, puis appelez `await yuno.continuePayment()` pour reprendre le flux. Appelez aussi `continuePayment` pour les paiements par carte qui reviennent `DECLINED` ou `ERROR` afin d'exécuter la nouvelle tentative de paiement ; sinon, appelez `unmountSdk` pour nettoyer. Consultez [Nouvelle tentative de paiement](/fr/docs/sdks/resources/references/web#payment-retry). |
+| `onPaymentMethodSelected` | Callback appelé lorsqu'un moyen de paiement est sélectionné, avec le type et le nom du moyen. |
+| `paymentResult`         | Callback appelé une fois le paiement terminé. Il reçoit le [statut du paiement](/fr/reference/payments/status-and-response-codes/payment) (par exemple, `SUCCEEDED`, `DECLINED`, `PENDING`, `ERROR`) et un `subStatus` facultatif qui le précise. Consultez [Étapes annulées par l'acheteur](/fr/docs/sdks/resources/references/web#shopper-cancelled-steps). |
+| `error`                 | Callback appelé en cas d'erreur dans le processus de paiement. Il reçoit le type d'erreur et des données supplémentaires facultatives. |
+| `onChange`                        | Signale l'état du formulaire de paiement. Reçoit `{ form: { isValid, paymentMethodType, values, amount, taxQuoteStatus } }`. À utiliser avec `showPayButton: false` pour contrôler votre propre bouton de paiement. `isValid` est disponible depuis la v1.10.11. Sur une session de paiement avec `tax_collection` (v1.11.56 et ultérieures) : `values.billingAddress` contient les champs de facturation, `values.taxInformation` les données de l'entreprise, `amount` le prix avec taxes issu de la dernière réponse de `onBillingAddressChanged`, et `taxQuoteStatus` vaut `pending`, `ready` ou `error`. Gardez votre bouton de paiement désactivé tant que la valeur n'est pas `ready`. |
+| `onBillingAddressChanged`         | Obligatoire lorsque la session de paiement a `tax_collection` (v1.11.56 et ultérieures). Le SDK l'appelle chaque fois que le pays de facturation, le code postal ou les données de l'entreprise du moyen de paiement sélectionné changent, et attend jusqu'à 10 secondes le prix avec taxes. Consultez [Checkouts avec taxes](#checkouts-with-taxes). |
+
+### Checkouts avec taxes {#checkouts-with-taxes}
+
+Lorsque la session de paiement a `tax_collection` ([Prix local et taxes](/fr/docs/payment-features/subscriptions/local-price-and-taxes)), le formulaire demande le pays de facturation, le code postal aux États-Unis et au Canada, et un bloc d'entreprise facultatif (nom de l'entreprise, type d'identifiant fiscal et identifiant fiscal). Chaque fois que l'un d'eux change, le SDK appelle `onBillingAddressChanged`. Calculez la taxe depuis votre backend avec [Créer une cotation de taxe](/fr/reference/taxes/create-tax-quote) et renvoyez le total. Sans `onBillingAddressChanged`, le SDK ne se monte pas et appelle `error` avec le code `TAX_COLLECTION_CALLBACK_REQUIRED`.
+
+```javascript
+yuno.startCheckout({
+  checkoutSession: '<checkout_session>',
+  // ...
+  onBillingAddressChanged: async ({ paymentMethodType, billingAddress, taxInformation }) => {
+    // billingAddress: { country: 'US', zip_code: '10001' }
+    // taxInformation: { business: true, name: 'ACME Inc', type: 'us_ein', id: '12-3456789' } or undefined
+    const quote = await fetch('/my-backend/tax-quote', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ billingAddress, taxInformation }),
+    }).then((response) => response.json())
+
+    if (quote.code) {
+      // Your backend maps the tax quote error to the field the buyer has to fix
+      const fields = { TAX_LOCATION_INVALID: 'zip_code', TAX_ID_INVALID: 'tax_id' }
+      const error = new Error(quote.messages?.[0] ?? 'Tax quote failed')
+      error.code = quote.code
+      error.field = fields[quote.code] // country, zip_code, business_name, tax_id_type or tax_id
+      error.messageId = 'invalid' // invalid, unsupported or country_mismatch
+      throw error
+    }
+    return { amount: { currency: quote.currency, value: quote.total } }
+  },
+})
+```
+
+- Retournez une promesse qui se résout avec `{ amount: { currency, value } }` et une valeur supérieure ou égale à zéro. Le SDK l'affiche comme total et garde le bouton de paiement désactivé jusqu'à son arrivée : entre-temps, le bouton affiche « Adding tax… ».
+- Si la promesse est rejetée ou prend plus de 10 secondes, le bouton affiche « Try again to continue » avec une option de nouvelle tentative, et `error` est appelé avec le code `TAX_QUOTE_FAILED`. Un rejet avec `field` et `messageId` marque ce champ avec son message.
+- Conservez le `tax_quote_id` du dernier calcul : le paiement que vous créez dans `createPayment` le transporte dans sa ligne de taxe (`source: YUNO_TAX_QUOTE`) et débite le total calculé.
+- Avec `tax_collection`, Apple Pay est le seul bouton express. Google Pay, PayPal, Revolut Pay et Samsung Pay s'affichent comme des lignes de la liste avec leur propre bloc de facturation, et leur bouton reste désactivé tant que la facturation n'est pas valide et que le prix n'a pas été renvoyé.
+
+<Note>
+**Promotions**
+
+Lorsque [Promotions](/fr/docs/payment-features/promotions) est activé pour votre organisation, le checkout Lite demande un devis de promotion pendant que l'acheteur saisit la carte, et `createPayment` le reçoit dans `tokenWithInformation.quote`. Les portefeuilles ne sont pas une cible prise en charge dans cette version : `mountExternalButtons` ne demande pas de devis. Consultez [Promotions](/fr/docs/sdks/resources/references/web#promotions).
+</Note>
+
+<Note>
+**Transactions initiées par le client et par le commerçant**
+
+Les paiements peuvent être initiés par le client (CIT) ou par le commerçant (MIT). Vous trouverez plus d'informations sur leurs caractéristiques dans [Identifiants stockés](/fr/docs/payment-features/stored-credentials).
+</Note>
+
+## Étape 5 : monter le SDK {#step-5-mount-the-sdk}
+
+Pour présenter le processus de checkout selon le moyen de paiement sélectionné, utilisez la fonction `await yuno.mountCheckoutLite()`. Cette étape garantit que le SDK est correctement monté sur l'élément HTML que vous avez choisi.
+
+```javascript
+await yuno.mountCheckoutLite({
+  paymentMethodType: PAYMENT_METHOD_TYPE,
+  vaultedToken: VAULTED_TOKEN,
+});
+```
+
+Consultez la page [Type de paiement](/fr/reference/payment-type-list) pour voir la liste complète des types de moyens de paiement que vous pouvez utiliser lors du montage du SDK.
+
+Le `vaultedToken` est facultatif. Il représente un moyen de paiement déjà enregistré. Si vous fournissez le `vaultedToken`, l'utilisateur n'aura pas à saisir à nouveau les informations de paiement, car elles ont été fournies lors d'une transaction précédente.
+
+Après le montage, vous devez démarrer le flux de checkout en appelant `yuno.startPayment()`. Si vous ignorez cet appel, le formulaire de paiement ne s'ouvrira pas. Notez que `yuno.startPayment()` retourne aussi une promesse et doit être attendu avec await.
+
+## Étape 6 : démarrer le flux de paiement (obligatoire) {#step-6-start-the-payment-flow-required}
+
+Appelez `await yuno.startPayment()` immédiatement après `await yuno.mountCheckoutLite()` pour ouvrir l'interface du moyen de paiement sélectionné :
+
+```javascript
+await yuno.mountCheckoutLite({
+  paymentMethodType: PAYMENT_METHOD_TYPE,
+  vaultedToken: VAULTED_TOKEN,
+});
+
+await yuno.startPayment();
+```
+
+Vous pouvez aussi déclencher le démarrage à partir d'une action de l'utilisateur, comme un clic sur un bouton :
+
+```javascript
+const payButton = document.querySelector('#button-pay');
+payButton.addEventListener('click', async () => {
+  await yuno.startPayment();
+});
+```
+
+<Note>
+**Application de démonstration**
+
+En plus des exemples de code fournis, vous pouvez accéder à l'[application de démonstration](https://github.com/yuno-payments/yuno-sdk-web) pour une implémentation complète des SDK Yuno (à cloner depuis le dépôt).
+</Note>
+
+## Vérifier qu'un moyen de paiement s'affichera avant de le lister {#check-that-a-payment-method-will-render-before-listing-it}
+
+Si vous affichez votre propre liste de moyens de paiement, demandez au SDK quels moyens s'afficheront réellement pour cet acheteur et cette session de paiement avant de les montrer. Appelez `isPaymentMethodAvailable` après `startCheckout` et masquez chaque moyen qui se résout à `false`. Sinon, l'acheteur peut choisir un moyen non activé pour la session, ou un portefeuille que l'appareil ne peut pas utiliser, et voir une zone vide à la place du formulaire ou du bouton.
+
+```javascript
+await yuno.startCheckout({ checkoutSession, elementSelector: '#root', countryCode: 'US' });
+
+const methods = ['CARD', 'GOOGLE_PAY', 'APPLE_PAY', 'PAYPAL'];
+const answers = await Promise.all(
+  methods.map((paymentMethodType) => yuno.isPaymentMethodAvailable({ paymentMethodType }))
+);
+const availableMethods = methods.filter((_, index) => answers[index]);
+
+renderMyPaymentList(availableMethods);
+```
+
+La réponse correspond à la même décision que prend le SDK lorsqu'il affiche ce moyen, et la méthode ne rejette jamais. Consultez [`isPaymentMethodAvailable`](/fr/docs/sdks/resources/references/web#ispaymentmethodavailable) pour savoir ce qui est vérifié pour chaque moyen.
+
+## Monter des boutons externes {#mount-external-buttons}
+
+Vous pouvez utiliser la méthode `mountExternalButtons` pour afficher les boutons Google Pay et Apple Pay à des emplacements personnalisés de votre interface. Cela vous donne le contrôle de l'endroit où ces boutons sont affichés. Appelez-la après `startCheckout`.
+
+```javascript
+await yuno.startCheckout({ checkoutSession, elementSelector: '#root', countryCode: 'US' });
+
+await yuno.mountExternalButtons([
+  {
+    paymentMethodType: 'APPLE_PAY',
+    elementSelector: '#apple-pay',
+  },
+  {
+    paymentMethodType: 'GOOGLE_PAY',
+    elementSelector: '#google-pay',
+  },
+]);
+```
+
+<Note>
+Un bouton de portefeuille ne s'affiche que si le moyen de paiement est activé pour la session de paiement et réussit la vérification d'appareil et de navigateur du SDK, par exemple `isReadyToPay()` de Google Pay pour la configuration de la session. Le même code peut donc afficher un bouton de portefeuille sur un appareil ou un navigateur et pas sur un autre. Sur le Web SDK 1.11.43 et ultérieur, ou 1.10.35 et ultérieur, appelez [`isPaymentMethodAvailable`](/fr/docs/sdks/resources/references/web#ispaymentmethodavailable) pour chaque portefeuille avant de le monter, et n'affichez que les conteneurs des portefeuilles qui se résolvent à `true`.
+</Note>
+
+### Paramètres des boutons externes {#external-button-parameters}
+
+| Paramètre           | Description |
+| :------------------ | :---------- |
+| `paymentMethodType` | Le type de moyen de paiement. Doit être `'APPLE_PAY'` ou `'GOOGLE_PAY'`. |
+| `elementSelector`   | Le sélecteur CSS de l'élément HTML dans lequel le bouton doit être affiché (par exemple, `'#apple-pay'`, `'.button'`). |
+
+### Démonter les boutons {#unmounting-buttons}
+
+Vous pouvez démonter un seul bouton externe par type de moyen de paiement :
+
+```javascript
+await yuno.unmountExternalButton('APPLE_PAY');
+```
+
+Ou démonter tous les boutons externes à la fois :
+
+```javascript
+await yuno.unmountAllExternalButtons();
+```
+
+### Démonter le SDK {#unmounting-the-sdk}
+
+Pour un nettoyage explicite du Yuno SDK, par exemple lorsqu'un utilisateur annule le flux ou que vous devez retirer le SDK du DOM, utilisez la méthode `unmountSdk()` :
+
+```javascript
+await yuno.unmountSdk();
+```
+
+## Flux REDIRECT de PayPal {#paypal-redirect-workflow}
+
+Le Yuno SDK prend en charge un flux `REDIRECT` pour PayPal. Ce flux est utile lorsque PayPal n'a pas été initialisé au démarrage du SDK ou lors de l'utilisation d'un `orderId` PayPal préexistant.
+
+- **PaypalButtonModal** : si PayPal n'est pas initialisé, le SDK peut afficher le bouton PayPal dans une fenêtre modale.
+- **Flux** : le flux `REDIRECT` ignore la détection de fraude et la création de l'OTT, en utilisant l'`orderId` fourni.
+
+```javascript
+// Example PayPal configuration
+await yuno.startCheckout({
+  // ... other config
+  paypal: {
+    workflow: 'REDIRECT',
+    orderId: 'PAYPAL_ORDER_ID',
+  }
+});
+```
+
+## Inscrire des moyens de paiement dans le flux Lite {#enrolling-payment-methods-in-lite-flow}
+
+Équivalent dans le nouveau SDK : [Inscription](/fr/docs/yuno-sdk/features/enrollment).
+
+Vous pouvez inscrire des moyens de paiement (stocker des cartes pour un usage futur) directement pendant le flux de paiement lite en définissant `payment_method.vault_on_success = true` dans la requête [Create Payment](/fr/reference/payments/create-payment) que votre backend envoie depuis `createPayment`, imbriqué sous `payment_method`, comme indiqué ci-dessous. Dans le flux Lite, votre serveur crée le paiement : c'est donc là que le paramètre doit se trouver. Le définir sur la session de paiement correspond au modèle Seamless, où le SDK crée le paiement.
+
+Lorsque `vault_on_success` vaut `true` :
+
+* Le moyen de paiement sera enregistré automatiquement si le statut du paiement est `SUCCEEDED`
+* Si le paiement n'aboutit pas, aucun enregistrement n'a lieu
+* La réponse du paiement inclura un `vaulted_token` que vous pouvez utiliser pour de futures transactions
+
+**Exemple** (extrait partiel : seuls les champs pertinents sont affichés) :
+
+```json
+{
+    "account_id": "...",
+    ...
+    "payment_method": {
+        "vault_on_success": true
+    }
+}
+```
+
+<Note>
+**Conditions d'enregistrement**
+
+Pour générer et recevoir un `vaulted_token` lorsque `vault_on_success = true`, le paiement doit référencer un client Yuno existant via `customer_payer.id` dans la session de paiement. Créer ou envoyer les données du client directement dans la requête de paiement ne crée pas le client dans le système de Yuno, donc aucun enregistrement n'aura lieu.
+</Note>
+
+Pour plus d'informations sur l'enregistrement des moyens de paiement, consultez [Inscrire des moyens de paiement](/fr/docs/payment-features/enrollment/enroll-payment-methods).
+
+## Gestion des erreurs {#error-handling}
+
+Équivalent dans le nouveau SDK : le contrôleur [onStatus](/fr/docs/yuno-sdk/controllers/on-status).
+
+Gérez dans votre application les erreurs renvoyées par le SDK, comme les paiements échoués ou les erreurs de validation. Pour les codes de statut et de réponse HTTP, consultez [Statuts et codes de réponse](/fr/reference/getting-started/response-codes) dans la référence de l'API.
+
+## Rester informé {#stay-updated}
+
+Consultez le [changelog](/fr/changelog/web) pour les dernières mises à jour du SDK et l'historique des versions.

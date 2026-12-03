@@ -1,0 +1,163 @@
+---
+title: "创建支付"
+description: "使用 Yuno 创建支付。支持多种支付方式、卡 vault 存储和 3DS 配置。"
+keywords: ["browser_info", "payment_method", "vault", "checkout"]
+openapi: "/openapi/payments/create-payment.json POST /payments"
+---
+
+此请求用于创建支付。当工作流为 `SDK_CHECKOUT`（默认值）时，需要结账会话，因此请先创建结账会话。`DIRECT` 或 `REDIRECT` 工作流则不需要结账会话。
+
+<Danger>
+**重要**
+
+尽管创建**支付**时某些对象不是必需的，但如果您提供这些信息，可以提升用户的支付体验。
+</Danger>
+
+<Note>
+**3DS 支付**
+
+请查看 [3D Secure](/zh-hans/docs/security-and-compliance/3d-secure) 页面，了解如何在 Yuno 上使用 3DS 创建支付。
+
+</Note>
+
+<Note>
+**促销**
+
+要按促销价格收费，请发送原始 `amount`，并在 `additional_data.order.discounts` 中添加一条折扣行，其中包含 `type: YUNO_PROMOTION` 和促销报价的 `quote_id`。Yuno 会按折扣后的价格收费，保持您发送的 `amount` 不变，并返回 `discount_amount`。如果要兑换促销码而不是报价，请在折扣行上发送 `{ "code": "<code>" }`。试运行不接受促销码（请参阅[试运行](#dry-run)）。请参阅[促销码](#promotion-codes)和[促销](/zh-hans/docs/payment-features/promotions)。促销报价示例需要为您的组织启用 Promotions：在 Yuno 启用之前，[创建促销报价](/reference/promotions/create-promotion-quote)会返回 204，且不会有 `quote_id`。
+</Note>
+
+要授权支付但不立即捕获（不向客户扣款），请在支付方式详情中，在与支付方式类型匹配的对象下发送 `capture: false`：卡使用 `payment_method.detail.card.capture`，支持授权的钱包使用 `payment_method.detail.wallet.capture`（例如使用已保存账单协议的 PayPal）。Yuno 只读取与支付方式类型匹配的对象下的该标志，因此在钱包支付中，`card` 下的 `capture: false` 会被忽略，支付会被立即捕获。
+
+如果您希望以单步方式处理支付（同时完成授权和捕获），请在同一对象下将 `capture` 设为 `true`。
+
+<Note>
+**部分批准**
+
+要在卡支付中接受低于 `amount.value` 的批准金额，请发送 `payment_method.detail.card.partial_approval: true`。该字段适用于购买（`capture: true`）和授权（`capture: false`），在验证时会被忽略。服务提供商批准的金额通过 `amount.authorized` 返回，支付会保持与全额批准相同的状态，因此当 `amount.authorized` 低于 `amount.value` 减去 `discount_amount`（没有促销时，低于 `amount.value`）时，即为部分批准。如果未发送该字段，或服务提供商不支持部分批准，支付将按常规卡支付处理。
+</Note>
+
+要在 **Sandbox** 中测试 Yuno 内所有可能的交易结果，请参阅[测试数据文档](/zh-hans/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway)。
+
+<Warning>
+**元数据与路由逻辑**
+
+路由规则读取支付上的元数据，并与其[客户](/zh-hans/reference/customers/create-customer)上的元数据合并。如果您使用元数据驱动路由逻辑，请在支付或客户上设置元数据。仅在[结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)上设置的元数据不会影响支付路由。当路由规则带有元数据条件时，结账会话的元数据只决定该会话列出哪些支付方式和分期付款选项，因此如果两者都需要，请在两处设置相同的元数据。
+</Warning>
+
+<Warning>
+**`vaulted_token` 会覆盖设备 fingerprint**
+
+如果同时提供 `payment_method.vaulted_token` 和 `payment_method.token`，`vaulted_token` 会替换所有支付数据，包括设备 fingerprint（`third_party_session_id`）。如果您需要使用设备 fingerprint 进行欺诈筛查，请勿同时发送这两个字段。
+</Warning>
+
+对于两步支付（先授权再捕获），请按上述方式将 `capture` 设为 `false`，然后使用[捕获授权](/zh-hans/reference/payments/capture-authorization) endpoint。
+
+此请求需要 `X-Idempotency-Key`。详情请参阅[身份验证](/zh-hans/reference/getting-started/authentication#idempotency)。
+
+## 促销码 {#promotion-codes}
+
+<Note>
+**Promotions 按组织启用**
+
+只有在 Yuno 为您的组织启用 Promotions 之后，携带促销码的支付才能生效。在此之前，此类支付会被拒绝，返回 `422 PROMOTION_NOT_APPLICABLE` 和原因 `PROMOTIONS_NOT_ENABLED`，且不会创建支付。请参阅[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。
+</Note>
+
+要按促销码的价格收费，请将促销码放在 `additional_data.order.discounts` 的折扣行上，而不是放入 `quote_id`。请发送原始 `amount`，切勿发送折扣后的金额。
+
+```json Request
+{
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "country": "US",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "code": "SUMMER10" }]
+        }
+    }
+}
+```
+
+这里只展示了请求中与此相关的部分，其余部分是您已经在发送的请求体。Yuno 会在创建支付之前将促销码兑换为报价，之后该支付将按带报价的支付继续处理。响应内容请参阅[支付携带的内容](/zh-hans/docs/payment-features/promotions#what-the-payment-carries)。使用[创建促销](/reference/promotions/create-promotion)创建促销。[促销码](/zh-hans/docs/payment-features/promotion-codes)介绍了完整流程。
+
+折扣行遵循以下规则。违反任一规则的折扣行会在执行任何其他操作之前被拒绝，返回 `400 INVALID_PARAMETERS`，且不会创建支付。
+
+| 规则 | 违反时的消息 |
+| --- | --- |
+| `code` 包含 3 到 32 个字符：字母、数字、`-` 和 `_`。Yuno 会去除其前后的空格。 | `The field 'additional_data.order.discounts[0].code' must have 3 to 32 characters, letters, digits, hyphens and underscores only.` |
+| `code` 不能为空。 | `The field 'additional_data.order.discounts[0].code' must not be blank.` |
+| 该行没有 `quote_id`。一行只能携带促销码或报价 ID，不能同时携带两者。 | `The fields 'additional_data.order.discounts[0].code' and 'additional_data.order.discounts[0].quote_id' must not be sent together.` |
+| `type` 未填写或为 `YUNO_PROMOTION`。带有 `code`、没有 `type` 且没有 `id` 或 `name` 的行会被视为 `YUNO_PROMOTION`。 | `MERCHANT` 行上的促销码会被忽略，且不报错。请参阅此表后的说明。 |
+| 该行没有 `unit_amount`，且 `type: YUNO_PROMOTION` 的行没有 `id` 或 `name`。Yuno 会在应用促销后填充这些字段。 | `The field 'additional_data.order.discounts[0].id' must not be sent on a YUNO_PROMOTION discount line.`（`name` 和 `unit_amount` 同理） |
+| 该支付总共只有一条促销行：一个促销码或一个报价 ID。 | `Only one YUNO_PROMOTION discount line is permitted per payment.` |
+
+**`MERCHANT` 行上的促销码会被忽略。**当一行的 `type` 为 `MERCHANT`，或该行没有 `type` 但带有 `id` 或 `name` 时，Yuno 会将其视为 `MERCHANT` 行。Yuno 会丢弃此类行的 `code`，且不报错：不会应用任何促销，支付会在没有该折扣的情况下继续处理。要兑换促销码，请将其发送到没有 `id`、`name` 或 `unit_amount`，且 `type` 未填写或设为 `YUNO_PROMOTION` 的行上。
+
+任何响应都不会重复您的促销码。当促销服务在消息中引用该促销码时，Yuno 会将其替换为 `***`。
+
+使用促销码时不需要 `payment_method.type`。促销码适用于整笔支付，与支付方式无关。仅当您的支付包含该类型时，Yuno 才会将其发送给促销服务。
+
+### 幂等性键与使用次数 {#idempotency-key-and-uses}
+
+* **`X-Idempotency-Key` 为必填项。**创建支付要求每笔支付都提供该标头：缺少该标头时，响应为 `400 INVALID_PARAMETERS`，消息为 `The header 'x-idempotency-key' is required.`。Yuno 还会在计入使用次数之前去除键前后的空格，去除空格后为空的键会被拒绝，返回 `400 INVALID_PARAMETERS`：`The header 'x-idempotency-key' is required to apply a promotion code.`
+* **当 Yuno 接受某个促销码用于支付时，计为一次使用。**计数发生在支付尝试时，即支付到达服务提供商之前，并以该支付的 `X-Idempotency-Key` 作为键。
+* **再次使用相同的键不会计入第二次使用。**使用相同的键和相同的促销码重试支付时，将按第一次使用的结果计价。
+* **一个键只属于一个促销码。**将同一个键用于另一个促销码会被拒绝，返回 `422 PROMOTION_NOT_APPLICABLE` 和原因 `IDEMPOTENCY_KEY_REUSED`。
+* **已拒绝的支付仍会占用其使用次数。**Yuno 不会退回使用次数。支付被拒绝后的新尝试需要新的 `X-Idempotency-Key`，并会计入一次新的使用。
+
+### 试运行 {#dry-run}
+
+试运行不接受促销码。带有标头 `X-Dry-Run: true` 且在 `YUNO_PROMOTION` 行上携带 `code` 的支付会被拒绝，返回 `400 INVALID_PARAMETERS`，且不会创建支付：
+
+```json Dry run with a code (400)
+{
+    "code": "INVALID_PARAMETERS",
+    "messages": ["Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment."]
+}
+```
+
+Yuno 会在请求报价、对卡进行令牌化或到达服务提供商之前拒绝该支付，因此不会计入使用次数。消息中永远不会重复您的促销码。只有值 `true`（不区分大小写）才会触发试运行。不带促销码的试运行，或带有 `quote_id` 行的试运行，不受影响。要试用促销码，请使用 sandbox 环境。
+
+### 携带促销码的支付的响应 {#answers-to-a-payment-with-a-code}
+
+当促销码未能转换为报价时，不会创建支付，响应会说明原因。
+
+| HTTP | 代码 | 原因 | 何时出现 |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | 账户中没有任何促销包含该促销码，或包含该促销码的促销尚未开始。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | 促销已结束。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | 您已停用该促销。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | 该促销码已没有剩余使用次数。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | 该支付的键已计入另一个促销码的一次使用。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | 国家或金额不满足促销条件。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | 该促销没有为支付币种设置金额规则，或者它是固定折扣但没有该币种的金额。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | 该促销对此金额不提供任何折扣。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | 促销码适用，但支付的扣款金额将为零或更低。Yuno 不计入使用次数。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | 您的组织未启用 Promotions。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | 无法校验该促销码，因此未创建支付。此原因涵盖两类情况：一类是暂时性原因，可稍后重试；另一类是自动促销导致扣款金额为零，重试也无法改变。请参阅此表后的说明。 |
+
+**`ENGINE_UNAVAILABLE` 涵盖两种原因，且响应不会说明是哪一种。**两者返回的 `reason` 和消息都相同。
+
+* **暂时性原因：稍后重试。**促销服务未及时响应、返回了错误，或 Yuno 暂时停用了 Promotions。请稍后重试同一笔支付。
+* **非暂时性原因：重试会得到相同的响应。**某个自动促销在此支付的选择中胜出，并且会使扣款金额为零。请**不带促销码**发送该支付。不带促销码的支付会按全额扣款，促销检查不会拒绝它。
+
+对于这两种原因，消息都显示 `Try again.`，因此无法据此判断应重试哪一种。如果稍后重试后同一笔支付仍返回 `ENGINE_UNAVAILABLE`，请不带促销码发送该支付。此时客户将支付全价，并失去该促销码对这笔支付的折扣。
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+`ZERO_CHARGE` 属于胜出的促销码。当某个自动促销在选择中胜出且其报价会导致扣款金额为零时，支付不会因 `ZERO_CHARGE` 被拒绝：Yuno 会以 `422 PROMOTION_NOT_APPLICABLE` 和原因 `ENGINE_UNAVAILABLE` 拒绝该支付，且不会创建支付。这就是上文所述 `ENGINE_UNAVAILABLE` 的非暂时性原因：请不带促销码发送该支付。
+
+对于以下支付，促销码同样会被拒绝，且不会创建支付：
+
+| 支付 | 响应 |
+| --- | --- |
+| 携带 `subscription` 的支付 | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`：`YUNO_PROMOTION discount lines are not supported on subscriptions.` |
+| 携带 `external_subscription` 或 `external_invoice` 的支付 | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`：`Subscription payments cannot carry a promotion quote.` |
+| `amount` 携带 `currency_conversion` 或 `merchant_currency_conversion` 的支付 | `422 PROMOTION_CONTEXT_MISMATCH`：`The payment context does not match the promotion quote.` |
+
+[促销错误码](/reference/promotions/promotion-error-codes)列出了所有响应以及每条消息的文本。

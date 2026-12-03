@@ -1,0 +1,405 @@
+---
+title: "Pix Automático"
+description: "将巴西 Pix Automático 委托协议作为订阅进行计费：支付网络接受的计费频率、D−4 调度日期以及固定的 Pix 重试阶梯"
+---
+
+Yuno 将巴西 Pix Automático 委托协议作为普通订阅进行计费：您先注册委托协议，
+然后使用生成的 `vaulted_token` 创建订阅；或者，使用计划时，在首次支付中同时设置
+委托协议和订阅
+（[通过计划随首次支付开通订阅](#signing-up-from-a-plan-with-the-first-payment)）。使用 EBANX 时，您还可以
+通过 `PIX` 支付方式收取该委托协议并自行扣款
+（[使用 vault on success 的 Pix](#pix-with-vault-on-success)）。有三项行为
+与卡订阅不同，且这三项均由 Pix 支付网络而非您的
+请求决定：委托协议可表达的计费频率、扣款指令提交给
+支付网络的日期，以及扣款被拒绝时执行的重试阶梯。
+
+## 创建 Pix Automático 订阅 {#creating-a-pix-automático-subscription}
+
+将 `payment_method.type` 设置为 `PIX_AUTOMATIC`，并附上已注册
+委托协议的 `vaulted_token`，操作方式与卡完全相同：
+
+```json Create a monthly Pix Automático subscription
+{
+  "name": "Streaming BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 29.90
+  },
+  "frequency": {
+    "type": "MONTH",
+    "value": 1
+  },
+  "customer_payer": {
+    "id": "a15783f1-94e1-4ec0-ab8b-306f8517bcff"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vaulted_token": "296dff7f-a6cb-4ce2-bf42-c51f1b356a2d"
+  }
+}
+```
+
+`payment_method.type` 的匹配不区分大小写，因此 `pix_automatic` 会解析为同一支付
+方式，并适用相同的计费频率规则，与 `PIX_AUTOMATIC` 完全一致。
+
+除[使用 vault on success 的 Pix](#pix-with-vault-on-success) 外，本页的所有内容
+均描述由 **Yuno 执行**的订阅：`frequency.execution` 为 `YUNO`，
+因此 Yuno 会按计划生成每条扣款指令。在使用内联条款的一次调用路由中，
+`frequency.execution` 需要显式发送且没有默认值；使用 `plan_id` 时默认为 `YUNO`，请参阅
+[随首次支付开始订阅](/zh-hans/docs/payment-features/subscriptions/start-with-payment#execution-decides-who-bills)。
+当 `frequency.execution` 为 `MERCHANT` 时，由您自行生成每笔扣款，下文的调度和
+重试行为不适用，并且该订阅无法
+[计划取消](/zh-hans/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead)。
+
+## 通过计划随首次支付开通订阅 {#signing-up-from-a-plan-with-the-first-payment}
+
+上述调用需要一个已注册的委托协议。要在一次调用中设置委托协议并创建
+订阅，请发送[创建支付](/zh-hans/reference/payments/create-payment)请求，其中
+`payment_method.type` 为 `PIX_AUTOMATIC` 并包含 `subscription.plan_id`。该请求的说明见
+[通过计划创建订阅](/zh-hans/docs/payment-features/subscriptions/start-with-payment#create-a-subscription-from-a-plan)。
+客户在其银行应用中批准 Pix Automático 请求，该批准即授权
+委托协议。
+
+首次支付的作用取决于计划：
+
+* **无试用期的计划：** 该支付即为首次扣款，金额为计划价格。客户
+  批准后，支付成功并计为计费周期 1。下一次扣款在一个计费周期之后。
+  订阅保持 `CREATED`，直到服务提供商确认委托协议，然后变为有效。
+  如果首次支付被拒绝，订阅将保持 `CREATED` 且永远不会计费；请使用
+  [取消订阅](/zh-hans/reference/subscriptions/cancel-subscription)将其取消。如果支付过期，银行稍后
+  发出的批准仍可完成该支付并激活订阅；仅当您
+  不希望发生这种情况时才取消订阅。
+* **有免费试用期的计划：** 将常规价格作为支付的 `amount` 发送。委托协议设置
+  以 `0.00` 发送给服务提供商，订阅金额保持为常规价格。
+  订阅以 `TRIALING` 状态从计费周期 0 开始，在客户批准委托协议之前
+  不会计费。试用期从客户批准时开始（如果 `availability.start_at` 更晚，
+  则从该时间开始），首次付费扣款在试用期结束后进行。
+
+计划必须符合单个 Pix Automático 委托协议可表达的内容：要么没有试用期，要么是与常规阶段
+计费频率相同的**免费**试用期。其他任何情况都会在调用服务提供商之前被拒绝：
+
+```json Priced trial, or a trial on another cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix plans support only free trials with the regular billing cadence."
+  ]
+}
+```
+
+### 免费试用设置等待批准期间 {#while-a-free-trial-setup-awaits-approval}
+
+这些规则仅适用于免费试用计划，在客户批准之前不会收取任何费用。
+
+* **服务提供商拒绝设置：** Yuno 会取消订阅。该订阅永远不会计费。
+* **客户始终未批准：** Yuno 会在支付创建 31 天后取消
+  订阅。如果此后仍收到批准，Yuno 会请求服务提供商撤销委托协议
+  并记录一条警报。
+* **支付显示 `EXPIRED`：** 仅此一点不会取消订阅。二维码过期后，银行仍可能
+  发出批准，因此 Yuno 会一直等待，直到 31 天期限届满。
+* 在委托协议获得批准之前，暂停、恢复、重新激活和[更改订阅计划](/zh-hans/reference/subscriptions/change-subscription-plan)
+  都会被拒绝并返回 `400 INVALID_STATE`。如果设置在未获批准的情况下
+  被取消，这些操作将继续被拒绝。
+
+## 使用 vault on success 的 Pix {#pix-with-vault-on-success}
+
+使用 EBANX 时，您还可以通过 `PIX` 支付方式收取 Pix Automático：首次支付
+会创建定期授权并将其保存为 `vaulted_token`，之后的扣款使用该
+令牌。`PIX_AUTOMATIC` 仍是一个独立的支付方式；请仅在您的 checkout 中启用您
+想要提供的支付方式。此时由您的系统决定何时扣款（`frequency.execution` `MERCHANT`）。
+
+**1. 首次支付。** 发送 `payment_method.vault_on_success: true` 以及一个 `subscription` 块，用于
+描述客户授权的内容：
+
+* `frequency.type` 和 `frequency.value`：与
+  [Pix Automático](#accepted-billing-cadences) 相同的计费频率（`WEEK`、`MONTH`、`QUARTER`、`HALF_YEAR` 或 `YEAR`，
+  值为 `1`），另外还支持 `MONTH` `3`、`6` 或 `12`，分别对应每季度、每半年或每年。
+* `frequency.execution` `MERCHANT`：由您的系统决定何时扣款。Yuno 不会拒绝
+  `YUNO`，但此流程仅针对 `MERCHANT` 提供了文档说明。
+* `availability` 和 `amount`，以及 `amount.type`。缺少其中任一项的请求会被拒绝并返回
+  `HTTP 400`，不会进行任何扣款。当 `amount.type` 为 `FIXED` 时，`subscription.amount.value` 必须等于
+  支付的 `amount.value`；使用 `VARIABLE` 可授权之后金额大于首次支付的扣款。
+
+Yuno 会将支付 `amount` 与 `subscription.amount` 中较大的一个（当两者
+使用相同币种时）作为授权的最低限额发送给 EBANX。客户在批准时，会在其银行应用中设置单次扣款的最高金额，
+且该金额不能低于上述值。
+
+`customer_payer.id` 所引用的客户必须具有名字和姓氏、email，并在 `document` 中具有 CPF
+或 CNPJ。Yuno 会在创建授权时以及之后每次扣款时将这些信息发送给 EBANX；
+Yuno 不会预先验证这些信息，如果信息缺失，EBANX 会拒绝该支付。
+
+```json Create the first Pix payment
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0001",
+  "description": "Monthly plan",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "MERCHANT"
+    },
+    "availability": {
+      "finish_at": "2027-10-27T00:00:00Z"
+    },
+    "amount": {
+      "currency": "BRL",
+      "value": 15.00,
+      "type": "FIXED"
+    }
+  }
+}
+```
+
+如果没有 `subscription` 块，或者频率不属于上述频率（例如
+`MONTH` `2`），支付会以 `DECLINED` 状态创建，且不会调用服务提供商。该
+交易的 `response_message` 以
+`vault_on_success on PIX requires a subscription to enroll the recurring authorization` 开头，并列出
+可接受的频率。
+
+响应为 `READY_TO_PAY`（`sub_status` `CREATED`），并带有重定向：请将客户引导至
+`payment_method.payment_method_detail.bank_transfer.redirect_url`，即显示
+Pix 二维码的 EBANX 页面。响应中没有可供您渲染的二维码字段。客户在其银行应用中
+支付一次，即可结算此支付并批准定期授权。
+
+`subscription` 块还会创建一个 Yuno 订阅，以 `subscription_code` 返回。请使用
+下文所示的存储令牌对授权进行扣款，而不是使用 `subscription.id`。
+
+**2. 存储令牌。** Yuno 会在创建此支付时保存客户的 Pix 支付方式，
+即在客户批准之前。其令牌可在
+[检索已注册的支付方式](/zh-hans/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)
+中立即获取；支付达到 `SUCCEEDED` 后，也可从
+[检索支付](/zh-hans/reference/payments/retrieve-payment-by-id-v2)返回的 `transactions[].payment_method.vaulted_token` 中
+获取。仅在此支付变为 `SUCCEEDED` 后再扣款：在客户批准之前，使用该令牌的扣款
+会被拒绝。
+
+每个客户只有一个已保存的 Pix 支付方式。使用 `vault_on_success` 的新首次支付
+会用新授权替换原有授权，并保留相同的 `vaulted_token`，因此在客户批准新支付之前，
+使用该令牌的扣款都会被拒绝。
+
+**3. 后续扣款。** 使用存储令牌对已存储的授权进行扣款。无需二维码，也无需
+客户批准：
+
+```json Charge with the vaulted token
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0002",
+  "description": "Monthly plan — November",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vaulted_token": "665dfa97-3a64-4173-8552-58fee66abf80"
+  }
+}
+```
+
+Pix Automático 扣款是一种计划扣款：创建响应返回 `PENDING` 以及
+`sub_status` `PENDING_PROVIDER_CONFIRMATION`，Yuno 会请求 EBANX 在请求后两天的到期日
+从客户账户扣款。最终状态通过 webhook 送达：扣款结算时为 `SUCCEEDED`，
+否则为 `DECLINED` 或 `EXPIRED`。对于通过 Yuno 创建的授权，EBANX 不会重试失败的扣款。
+如果 EBANX 在创建扣款时就将其拒绝（例如因为
+客户尚未批准授权），该支付会在创建响应中显示为 `DECLINED`，
+且不会发生任何资金转移。
+
+**在 checkout 中。** 当您使用客户的 `customer_id` 创建结账会话，并且您的 checkout 中已启用 Pix
+时，已保存的 Pix 会作为单独的选项显示，并以客户证件号码的最后四位
+数字标示（例如 `Pix ****6893`），旁边是显示新二维码的常规 Pix 选项。
+使用已保存的选项付款无需二维码：SDK 会将支付显示为
+处理中，最终状态通过 webhook 送达。
+
+**在 Yuno 之前创建的授权。** 如果您已经持有通过 EBANX 创建的 Pix Automático 授权，
+请在通过 Yuno 扣款之前联系您的 Yuno 代表。
+
+## 可接受的计费频率 {#accepted-billing-cadences}
+
+这些规则适用于 `PIX_AUTOMATIC`。对于使用 vault on success 的 `PIX`，请参阅
+[使用 vault on success 的 Pix](#pix-with-vault-on-success)。
+
+Pix Automático 委托协议只能表达 Pix 支付网络定义的周期，因此委托协议
+无法执行的计费频率会在创建订阅时被拒绝，而不是在
+首次扣款时才失败。
+
+当前可接受：**`WEEK × 1`、`MONTH × 1`、`QUARTER × 1`、`HALF_YEAR × 1` 和 `YEAR × 1`**，
+即 `frequency.type` 为这五种之一，且 `frequency.value` 恰好为 `1`。Pix Automático 不支持
+按天计费：这是 BCB 对该支付网络本身的限制，而非 Yuno 或 Adyen 的限制。
+
+| `frequency` | 结果 |
+|---|---|
+| `WEEK`，值为 `1` | 接受 |
+| `MONTH`，值为 `1` | 接受 |
+| `QUARTER`，值为 `1` | 接受 |
+| `HALF_YEAR`，值为 `1` | 接受 |
+| `YEAR`，值为 `1` | 接受，但仅限通过计划（请参阅[按年计费需要计划](#yearly-needs-a-plan)） |
+| `WEEK`、`MONTH`、`QUARTER`、`HALF_YEAR` 或 `YEAR`，值为其他任意值 | `400 INVALID_PARAMETERS` |
+| `DAY`，任意值 | `400 INVALID_PARAMETERS` |
+
+在所有路径上，拒绝的结果都相同，均为 `HTTP 400`：
+
+```json Rejected cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix Automático only supports weekly, monthly, quarterly, half-yearly or yearly frequencies with value 1."
+  ]
+}
+```
+
+按固定日期计费的订阅（使用 `billing_date` 对象而非 `frequency`）不
+受影响：它没有可供规则判断的 `frequency.type`，因此 `PREPAID`、`POSTDATE`、`DAY` 和
+`PLAN_CREATION_DATE` 在 Pix Automático 上仍然全部可用。
+
+### 规则的适用范围 {#where-the-rule-applies}
+
+只要订阅解析为 Pix Automático 支付方式，就会判断计费频率：对于
+内联 `frequency`，判断所请求的计费频率；当订阅
+通过 `plan_id` 创建时，判断计划的计费频率。计划变更时也会再次判断目标计费频率：包括
+[更改订阅计划](/zh-hans/reference/subscriptions/change-subscription-plan)，以及
+带有 `plan_change` 块的 `PATCH /v1/subscriptions/{id}`，`NEXT_BILLING_CYCLE` 和
+`IMMEDIATE` 均适用。
+
+计划本身不受影响。任何计费频率的计划都可以创建（该规则限制的是
+订阅，而不是计划），因此 `DAY` 计划只会在 Pix Automático
+订阅尝试基于它计费时才被拒绝。
+
+### 现有订阅不会被重新判断 {#existing-subscriptions-are-never-re-judged}
+
+只判断正在请求的计费频率；已在运行中的订阅永远不会被重新判断。
+在此规则出现之前创建的 Pix Automático 订阅会继续按其原始
+计费频率计费，并且仍可迁移到计划上：该迁移会根据目标计划的计费频率进行判断，因此
+只要目标是五种可接受的计费频率之一，迁移就会成功。
+
+### 按年计费需要计划 {#yearly-needs-a-plan}
+
+以内联方式将 `frequency.type` 设置为 `YEAR`（不带 `plan_id` 且没有阶段）会被一条
+单独的、更早的规则拒绝，该规则适用于所有支付方式，而不仅仅是 Pix Automático：
+
+```json Inline YEAR, any payment method
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "YEAR is invalid for frequency.type field"
+  ]
+}
+```
+
+要按年对 Pix Automático 订阅计费，请基于频率为 `YEAR × 1` 的计划创建订阅。
+Pix 计费频率规则接受这种方式；只有内联路由不可用。这不适用于
+[使用 vault on success 的 Pix](#pix-with-vault-on-success)，它接受在支付的
+`subscription` 块中使用 `YEAR` `1`。
+
+## 调度日期 {#the-scheduling-date}
+
+Pix 扣款不是按需执行的：指令必须在扣款日期之前送达支付网络。
+对于由 Yuno 执行的 Pix Automático 订阅，Yuno 会在扣款日期**前四天**
+调度该指令，并将该时间点报告为 `billing_cycles.scheduling_date`。
+
+`scheduling_date` 恰好等于 `billing_cycles.next_at` 减去四天：
+
+```json billing_cycles on a Pix Automático subscription
+{
+  "billing_cycles": {
+    "total": null,
+    "current": 0,
+    "paid": 0,
+    "next_at": "2026-12-01T00:00:00Z",
+    "scheduling_date": "2026-11-27T00:00:00Z"
+  }
+}
+```
+
+在其他所有支付方式上，该键**不存在，而不是 `null`**：卡订阅的
+`billing_cycles` 包含 `total`、`current`、`paid` 和 `next_at`，没有其他内容。您可以从
+[检索订阅](/zh-hans/reference/subscriptions/retrieve-subscription)、
+[列出订阅](/zh-hans/reference/subscriptions/list-subscriptions)返回的条目以及订阅 webhook
+payload 中读取它，webhook payload 会在同一个 `billing_cycles` 块中携带该字段。
+
+`subscription.close_to_renewal` 也会随之变化：对于这些订阅，通知从
+`scheduling_date` 而不是 `next_at` 开始计算，因此与具有相同 `next_at` 和相同 `renewal_notification_days` 的
+卡订阅相比，通知会提前四天到达。
+
+如果在创建订阅时调度日期已经过去（即首次
+扣款距今不足四天），则无需等待，指令会
+立即被调度。
+
+<Note>
+**仅限加入允许列表的组织**
+
+四天的调度提前期和 `scheduling_date` 字段按组织启用。未
+启用时，所有读取结果中都不会出现 `scheduling_date`，指令会
+按 Yuno 的标准续订提前期进行调度。请联系您的 Yuno 代表启用此功能。
+</Note>
+
+## 重试阶梯 {#the-retry-ladder}
+
+被拒绝的 Pix 扣款会按照 Pix 支付网络自身的规则重试，而不是按照
+[Smart Retries](/zh-hans/docs/payment-features/subscriptions/retries) 计划。Yuno 会在订阅的 `retries` 对象中
+报告其应用的重试阶梯：
+
+| 字段 | Pix Automático 订阅上的值 |
+|---|---|
+| `profile` | `PIX_AUTOMATIC` |
+| `max_attempts` | `3` |
+| `min_gap_hours` | `24` |
+| `until` | `billing_cycles.next_at` 加 7 天 |
+
+在这些订阅上，`amount` 显示为 `3`，而不是卡的默认值 `6`，与
+`max_attempts` 一致。在 `CARD` 以及其他所有
+支付方式上，上述四个字段**不存在，而不是 `null`**。
+
+### `min_gap_hours` 按扣款日期计算，而非按发送次数计算 {#mingaphours-counts-debit-dates-not-dispatches}
+
+`min_gap_hours: 24` 是**扣款日期**之间的间隔：重试阶梯在 **D、D+1、D+2、D+3** 执行，
+即原始扣款在 D 日，之后三天内最多重试三次。它不是
+发送尝试之间的间隔，也不表示 Yuno 会等待 24 小时后再发送下一条指令。
+
+当服务提供商同步拒绝某条指令时，下一个扣款日期的指令可能在
+几秒后发出，因此面对拒绝所有请求的服务提供商时，整个重试阶梯可能
+几乎同时发送完毕。这是重试阶梯按规范运行的结果，而不是故障。请检查各次尝试中携带的
+**扣款日期**（D、D+1、D+2、D+3），而不是它们的发送时间。
+
+### 重试阶梯不可配置 {#the-ladder-is-not-configurable}
+
+`retries.retry_on_decline` 是这些订阅唯一接受的输入，双向均可：`false`
+会完全禁用重试阶梯，每个周期只保留一次尝试。在 Pix Automático 订阅上发送 `amount`、`strategy`、
+`schedule`、`stop_on_hard_decline` 或 `cancel_on_exhausted_retries`
+（无论是在创建时还是通过[更新订阅](/zh-hans/reference/subscriptions/update-subscription)）都会
+被拒绝：
+
+```json Configuring the Pix ladder
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Retries for PIX_AUTOMATIC follow the Pix rail (max 3, 24 h apart, within 7 days of the debit date) and cannot be configured."
+  ]
+}
+```
+
+## Yuno 计算的字段 {#fields-yuno-computes}
+
+`billing_cycles.scheduling_date` 以及 `retries.stopped`、`retries.attempts_made`、
+`retries.outcome` 和 `retries.next_retry_at` 快照由 Yuno 根据订阅
+自身的状态计算，在创建和更新时会被忽略：发送这些字段不会产生任何变化，您
+读回的值始终是 Yuno 计算的值。请参阅
+[订阅对象](/zh-hans/reference/subscriptions/the-subscription-object)，了解完整的字段
+参考。

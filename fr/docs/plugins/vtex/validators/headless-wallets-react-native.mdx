@@ -1,0 +1,337 @@
+---
+title: "Validateur : portefeuilles headless VTEX (React Native)"
+sidebarTitle: "Portefeuilles headless (React Native)"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de codage IA qui audite Google Pay, Apple Pay et Click to Pay dans une application React Native sur VTEX headless avec le flux preflight différé."
+---
+
+Déposez ce fichier à la racine de votre application React Native et demandez à Claude Code :
+
+> Validate my Yuno VTEX headless wallet integration following CLAUDE.md.
+
+Il audite l'application par rapport au contrat preflight différé pour les portefeuilles sur VTEX headless (Google Pay, Apple Pay,
+Click to Pay), décrit dans le flux ci-dessous, et signale ce qui ne va pas, avec le fichier et la ligne. Il ne fait que lire le code,
+il ne modifie rien sauf si vous le demandez.
+
+SDK : `@yuno-payments/yuno-sdk-react-native` ([docs](https://docs.y.uno/fr/docs/sdks/additional-platforms/react-native/index)).
+L'intégration utilisée ici est le **Lite SDK** (`startPaymentLite`), pas Full Checkout, Seamless ni Headless.
+
+## Le flux validé {#the-flow-being-validated}
+
+```
+VTEX cart (Steps 1–5, total final)
+  → POST /session/preflight                     → { checkoutSession, publicApiKey }
+  → (optional) POST /installments/apm           → plans for the wallet
+  → YunoSdk.initialize({ apiKey: publicApiKey, countryCode })   → the key preflight returned, nothing else
+  → YunoSdk.onOneTimeToken(...) subscribed
+  → YunoSdk.startPaymentLite({ checkoutSession,
+        methodSelected: { paymentMethodType: APPLE_PAY | GOOGLE_PAY | CLICK_TO_PAY, vaultedToken: null },
+        showPaymentStatus: false }, countryCode)
+  → OTT arrives in onOneTimeToken               ← the flow only continues here
+  → POST /session/preflight/payments            → body with the token, createPaymentInAuth: true → { deferred: true }
+  → VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+L'ordre est important : la commande VTEX (étapes 6 à 8) n'est passée **qu'après** que `/session/preflight/payments` a
+stocké le corps avec le jeton. Le paiement n'existe pas dans Yuno avant l'étape 8, donc `onPaymentStatus` ne
+signale jamais de résultat de paiement dans ce flux. Le résultat vient de VTEX (vérification 17).
+
+Les endpoints se trouvent sur l'hôte du magasin VTEX : `https://<store-host>/_v/<connector-app>/v4`.
+
+## Vérifications {#checks}
+
+Signalez chacune d'elles comme PASS / FAIL / N/A avec la preuve (file:line). Ne supposez pas qu'une vérification est réussie parce que le
+code « semble correct » : citez la ligne qui le prouve.
+
+### 1. Le transfert n'a lieu qu'après l'OTT {#1-the-hand-off-happens-only-after-the-ott}
+
+Le point de défaillance le plus courant. `/session/preflight/payments` doit être appelé **depuis l'intérieur du
+callback `onOneTimeToken` (ou `onOneTimeTokenInfo`)**, avec un jeton non vide, jamais avant
+`startPaymentLite` et jamais sur un minuteur.
+
+- Trouvez l'abonnement `YunoSdk.onOneTimeToken` / `onOneTimeTokenInfo` (ou l'appelant de `YunoSdk.startPaymentLite`)
+  et suivez le chemin du jeton.
+- FAIL si l'appel preflight-payments est atteignable sans jeton, envoie `token: ''`/`null`/`undefined`, ou
+  s'exécute juste après `await YunoSdk.startPaymentLite(...)`. Cette promesse se résout quand le portefeuille **démarre**,
+  pas quand il se termine ; elle ne transporte jamais le jeton.
+- FAIL si la commande VTEX (étapes 6 à 8) peut être passée avant que le transfert ne renvoie `{ deferred: true }`, ou si le
+  jeton est envoyé à `/payments/yuno` (la route de la Payment App) au lieu de `/session/preflight/payments`.
+- FAIL si le transfert peut s'exécuter deux fois pour une même tentative. Le SDK relie deux callbacks natifs au même
+  événement `YunoOneTimeToken`, donc l'événement peut arriver plus d'une fois avec le même jeton, et s'abonner à
+  la fois à `onOneTimeToken` et à `onOneTimeTokenInfo` le double encore. Protégez-le (une ref contenant le jeton déjà
+  transféré) pour que la commande ne soit passée qu'une fois.
+- Pourquoi : le connecteur accepte un corps sans jeton et répond `{ deferred: true }` ; l'échec n'apparaît qu'à
+  l'autorisation, sous la forme d'une commande refusée avec `Deferred preflight payment creation failed`. Une application qui passe la
+  commande d'abord, envoie un transfert sans jeton puis envoie le jeton à `/payments/yuno` peut mener un paiement à terme,
+  mais seulement tant que l'autorisation arrive avant le transfert ; le jour où elle arrive après,
+  le connecteur utilise le corps sans jeton et la commande est refusée.
+
+### 2. `createPaymentInAuth: true` {#2-createpaymentinauth-true}
+
+Doit figurer dans le corps de `/session/preflight/payments`. Sans lui, le paiement est créé immédiatement, avant qu'une commande
+VTEX n'existe.
+
+### 3. Le SDK est initialisé avec exactement la clé renvoyée par preflight {#3-the-sdk-is-initialized-with-exactly-the-key-preflight-returned}
+
+- `YunoSdk.initialize({ apiKey, countryCode })` doit recevoir la `publicApiKey` de **cette même réponse
+  preflight**.
+- Cherchez chaque point d'initialisation, JavaScript et natif :
+  `grep -rnE "YunoSdk\.initialize|YunoSdkModule\.initialize|Yuno\.initialize|markAsInitialized" --include='*.ts' --include='*.tsx' --include='*.js' --include='*.kt' --include='*.java' --include='*.swift' --exclude-dir=node_modules --exclude-dir=Pods --exclude-dir=.git --exclude-dir=build .`
+- **La première initialisation du processus est celle qui compte.** Sur Android, c'est certain : une fois le
+  SDK initialisé, `YunoSdk.initialize` depuis JavaScript revient sans toucher au SDK natif, donc un appel
+  ultérieur avec la clé de preflight ne change rien. Traitez iOS de la même façon.
+- FAIL en cas de : clé codée en dur dans `App.tsx`, clé provenant de `.env` / de la configuration distante / du build flavor, ou
+  `YunoSdkModule.initialize(this, "<key>")` dans `MainApplication.onCreate()`, **sauf si** cette valeur est prouvée
+  identique à la clé que preflight renvoie pour ce magasin et cet environnement. Le guide d'installation du SDK demande cet appel
+  natif, donc la plupart des applications Android l'ont : indiquez le préfixe d'environnement de la clé (`sandbox_`, `prod_`, jamais
+  la valeur complète) à côté du préfixe de la clé que renvoie preflight.
+- FAIL si le magasin utilise plus d'une affiliation Yuno (preflight appelé avec `affiliationName`) et que l'application
+  s'attend à changer de clé entre les commandes : la seconde clé est ignorée jusqu'au redémarrage de l'application. La vérification 4 indique quel
+  nom chaque appel doit envoyer.
+- Une clé obsolète fait échouer en 401 les premiers appels de la session, et le portefeuille se ferme sans message.
+
+### 4. Les deux appels preflight nomment l'affiliation de production {#4-both-preflight-calls-name-the-production-affiliation}
+
+S'applique au connecteur VTEX 4.2.378 et versions ultérieures. `affiliationName` est facultatif dans les corps de
+`/session/preflight` (`orderFormId`, `amount`, `currency`, `country`, `affiliationName`) et de
+`/session/preflight/payments` (`orderFormId`, `payment`, `affiliationName`, `createPaymentInAuth`), mais
+l'application doit l'envoyer dans les deux.
+
+- Sans lui, ou avec une chaîne vide, le connecteur prend la première affiliation du magasin dont le nom
+  d'implémentation contient « Yuno » (quelle que soit la casse), dans l'ordre où VTEX les liste. Une affiliation VTEX ne porte aucun indicateur de test ou de production, donc une
+  affiliation de test (statut « Teste » dans l'admin VTEX) listée avant celle de production est celle qui est utilisée. La session
+  est alors ouverte avec les identifiants de l'affiliation de test et échoue s'ils ne sont pas valides en production
+  (par exemple un Account ID qui n'existe pas), et preflight répond
+  `500 {"error":"Failed to create preflight session"}`.
+- Avec un nom, le connecteur cherche une affiliation portant exactement ce nom, avec la même orthographe et la même casse. Un nom
+  inconnu du magasin provoque une réponse `404 {"error":"Yuno affiliation not found"}` sur les deux routes.
+- Le nom est propre à chaque magasin. L'application doit connaître le nom de l'affiliation Yuno de production de chaque magasin, tel qu'il apparaît dans
+  l'admin VTEX sous Payments > Affiliations.
+- Envoyez le même nom dans les deux appels. Le paiement est lié à la session ouverte par le premier appel et au compte Yuno
+  de l'affiliation que résout le second appel, donc deux noms associent une session d'un compte à
+  un autre compte.
+- FAIL si l'un des appels omet `affiliationName` ou envoie `''`, `null` ou `undefined`.
+- FAIL si le nom est codé en dur avec une seule valeur alors que l'application sert des magasins dont l'affiliation de production porte un
+  nom différent.
+- FAIL si les deux appels peuvent envoyer des noms différents pour une même commande.
+- Indiquez la valeur envoyée dans chaque appel, d'où l'application la lit, et si le magasin possède plus d'une
+  affiliation du prestataire Yuno. Si le code ne permet pas de le savoir, dites-le et demandez la liste des affiliations du magasin.
+- Symptôme : avec le même build de l'application, le bouton du portefeuille échoue dans certains magasins et fonctionne dans d'autres, preflight
+  répond le 500 ci-dessus, et les paiements par carte dans les mêmes magasins fonctionnent. Le même 500 apparaît aussi quand la recherche d'affiliation du magasin échoue
+  côté VTEX, quel que soit le nom envoyé, donc un 500 seul ne prouve pas qu'un nom est erroné.
+
+### 5. Le type de moyen de paiement correspond à ce que VTEX autorise {#5-payment-method-type-matches-what-vtex-authorizes}
+
+`methodSelected.paymentMethodType` et le `payment_method.type` du transfert (`APPLE_PAY` / `GOOGLE_PAY` /
+`CLICK_TO_PAY`) doivent avoir la même valeur, et correspondre au moyen de paiement VTEX avec lequel la commande est passée
+(`Apple Pay` / `Google Pay` / `C2P`). Comparez le `paymentSystem` utilisé à l'étape 5 / l'étape 7 avec le type envoyé
+dans le transfert. Une discordance fait que le connecteur ignore le paiement stocké.
+
+### 6. Le montant, la devise et le pays sont identiques dans preflight et dans le transfert {#6-amount-currency-and-country-are-identical-in-preflight-and-hand-off}
+
+- Le montant est un **nombre JSON en unités décimales** (`845.90`), pas en centimes (`84590`) et pas une chaîne.
+- Le même triplet `amount:currency:country` va aux deux appels ; il sert à calculer une empreinte. Une discordance donne `409`.
+- FAIL si le montant est lu depuis une source différente dans les deux appels (p. ex. total du panier vs total de la commande), ou si
+  l'un des appels a lieu avant que le total du panier soit définitif.
+- Le `countryCode` donné à `YunoSdk.initialize` et à `startPaymentLite` est ce même pays. FAIL s'il
+  s'agit d'une constante alors que le magasin vend dans plus d'un pays.
+
+### 7. Le total est verrouillé avant preflight, et le flux redémarre s'il change {#7-the-total-is-locked-before-preflight-and-the-flow-restarts-if-it-changes}
+
+La livraison, les coupons et les paiements échelonnés doivent tous être résolus avant `/session/preflight`. Si le total change après
+cela, l'application doit relancer depuis preflight et démarrer le portefeuille avec le nouveau `checkoutSession`. FAIL si le code peut
+modifier le panier alors qu'une session est active sans la recréer.
+
+### 8. Un seul hôte de magasin par commande {#8-one-store-host-per-order}
+
+Preflight, preflight/payments et la passation de la commande doivent utiliser le même hôte de compte VTEX. FAIL si l'URL de base du
+connecteur et celle du checkout pointent vers des comptes différents.
+
+### 9. `showPaymentStatus` est désactivé {#9-showpaymentstatus-is-off}
+
+`startPaymentLite({ ..., showPaymentStatus: false })`. Il vaut `true` par défaut s'il est omis, donc FAIL si le champ
+est absent. Le résultat se trouve dans la commande VTEX, pas dans l'écran du SDK (vérification 17).
+
+### 10. Les listeners sont abonnés avant le démarrage du portefeuille, et le restent {#10-the-listeners-are-subscribed-before-the-wallet-starts-and-stay-subscribed}
+
+Le jeton arrive sous forme d'événement natif. Un abonnement qui n'existe pas à cet instant le manque : sur iOS
+rien ne conserve le jeton, il est donc perdu.
+
+- FAIL si `onOneTimeToken` est abonné après `startPaymentLite`, dans le même handler qui démarre le
+  portefeuille, ou dans un composant qui peut se démonter pendant que la feuille du portefeuille est ouverte (une fenêtre modale ou un bottom sheet, un écran
+  qui navigue ailleurs).
+- FAIL si un abonnement n'est jamais supprimé (`subscription.remove()` dans le nettoyage de l'effet) : un écran monté
+  deux fois effectue alors le transfert deux fois.
+- Android uniquement : `YunoSdk.getLastOneTimeToken()` renvoie le jeton de la tentative en cours quand l'événement a été
+  émis pendant que JavaScript était en pause (il est effacé au démarrage de `startPaymentLite`). Le lire quand l'application
+  revient au premier plan sans jeton est une récupération valide. Sur iOS, il renvoie toujours `null`.
+
+Journalisez chaque événement, pas seulement le jeton :
+
+```typescript
+useEffect(() => {
+  const token = YunoSdk.onOneTimeToken((ott) => {
+    console.log(`[yuno] token=${ott ? 'present' : '-'}`);
+    if (ott) handOffToConnector(ott); // guarded, runs once per attempt (check 1)
+  });
+  const status = YunoSdk.onPaymentStatus((state) => {
+    console.log(`[yuno] status=${state.status}`);
+  });
+  return () => {
+    token.remove();
+    status.remove();
+  };
+}, []);
+```
+
+Ne journalisez jamais le jeton lui-même. Comparez `state.status` comme une chaîne et gérez les deux orthographes : les plateformes n'émettent pas
+les mêmes valeurs (iOS `CANCELLED_BY_USER` / `PROCESSING` / `INTERNAL_ERROR`, Android `CANCELLED` /
+`PENDING` / `ERROR`), et l'enum `YunoStatus` ne liste que celles d'iOS. FAIL si la fermeture de la feuille du portefeuille est
+détectée avec `YunoStatus.CANCELLED_BY_USER` seul.
+
+### 11. Les commandes fractionnées ne sont pas proposées avec les portefeuilles {#11-split-orders-are-not-offered-with-wallets}
+
+Un panier traité par plus d'un vendeur devient plusieurs commandes VTEX, et un seul jeton de portefeuille ne peut pas les couvrir.
+FAIL si les portefeuilles sont proposés sans vérifier que le panier peut produire une seule commande.
+
+### 12. Paiements échelonnés (uniquement s'ils sont proposés, Apple Pay / Google Pay) {#12-installments-only-if-offered-apple-pay--google-pay}
+
+- `/installments/apm` est appelé **après** preflight, avec le `checkoutSession` + `publicApiKey` de cette session,
+  une fois par portefeuille, avec `country` et un `locale` complet (`pt-BR`).
+- Le nombre choisi est transmis dans `payment_method.detail.card.installments` dans le corps du transfert, jamais avec
+  `CLICK_TO_PAY`, et le montant reste le total de la commande.
+- Une liste vide, une erreur ou un délai dépassé doivent tous n'afficher aucun sélecteur et laisser le portefeuille continuer. FAIL si le checkout est
+  bloqué par cet appel.
+
+### 13. Configuration native {#13-native-setup}
+
+- L'application ne s'exécute pas dans Expo Go : le SDK est un module natif et nécessite un build de développement ou un projet
+  bare. Indiquez comment les projets natifs sont produits (bare, `expo prebuild`, EAS).
+- Android :
+  - le dépôt Maven de Yuno (`https://yunopayments.jfrog.io/artifactory/snapshots-libs-release`) figure dans les
+    dépôts au niveau du projet ;
+  - `minSdkVersion` 21 ou supérieur, `compileSdkVersion` 35 ou supérieur, Java 17, Kotlin 1.9.24 ou supérieur. Indiquez la version de Kotlin : le module
+    du SDK utilise Jetpack Compose avec l'extension de compilateur pour Kotlin 1.9, donc avec Kotlin 2.x indiquez si le
+    module compile ;
+  - `YunoSdkModule.initialize(...)` dans `MainApplication.onCreate()` (sa clé est jugée à la vérification 3) ;
+  - `YunoSdkModule.registerYunoCallbacks(this)` dans `MainActivity.onCreate()` **avant** `super.onCreate()`.
+    C'est ce qui transmet les événements de statut de paiement sur Android ; sans lui, une feuille de portefeuille fermée par l'acheteur est
+    invisible pour l'application. Indiquez s'il est présent.
+- iOS : `platform :ios, '14.0'` ou supérieur dans le `Podfile`, le fichier `.entitlements` de l'application contient
+  `com.apple.developer.in-app-payments` listant **l'ID de commerçant enregistré auprès de Yuno pour cette affiliation**,
+  et l'App ID dispose de la capacité Apple Pay. Indiquez l'ID de commerçant trouvé afin de pouvoir le comparer avec le
+  côté Yuno. Avec Expo, l'entitlement provient de `ios.entitlements` dans la configuration de l'application.
+
+### 14. Tests sur de vrais builds {#14-testing-on-real-builds}
+
+Les portefeuilles ne peuvent pas être validés sur un simulateur/émulateur ni sur un build debug : Google Pay a besoin du keystore de release
+enregistré dans la Google Pay & Wallet Console, Apple Pay d'un build signé avec l'entitlement ci-dessus.
+FAIL si les instructions de test du dépôt disent le contraire.
+
+### 15. Version du SDK {#15-sdk-version}
+
+`@yuno-payments/yuno-sdk-react-native` dans `package.json`. Indiquez la version que résout le lockfile et les
+versions natives qu'elle épingle, car le comportement des portefeuilles est déterminé par le SDK natif, pas par la couche JavaScript :
+
+- Android : `com.yuno.payments:android-sdk` dans
+  `node_modules/@yuno-payments/yuno-sdk-react-native/android/build.gradle`
+- iOS : `YunoSDK` dans `node_modules/@yuno-payments/yuno-sdk-react-native/YunoSdkReactNative.podspec`
+  (`YunoSdk.podspec` jusqu'à 1.3.0), et la version réellement installée dans `ios/Podfile.lock`
+
+| SDK React Native | SDK Android | SDK iOS |
+|---|---|---|
+| 1.3.0 | 2.17.2 | 2.18.0 |
+| 1.4.0 | 2.21.1 | 2.22.0 |
+
+FAIL si `Podfile.lock` contient un `YunoSDK` différent de celui que le podspec épingle (`pod install` non relancé après la
+mise à niveau).
+
+### 16. Le SDK natif atteint le service de jetons (à l'exécution, build signé) {#16-the-native-sdk-reaches-the-token-service-runtime-signed-build}
+
+Rien dans le code de l'application ne peut le prouver : le jeton à usage unique est demandé par le SDK natif, pas par JavaScript.
+Effectuez une tentative sur un build signé avec le trafic de l'appareil capturé (Proxyman / Charles avec l'iPhone ou
+l'appareil Android passé par un proxy, proxy SSL activé pour `*.y.uno`), terminez la feuille du portefeuille, et indiquez lesquels
+de ces appels vers l'API Yuno apparaissent après `startPaymentLite`, dans l'ordre :
+
+1. l'appel de configuration du portefeuille : Apple Pay : `.../payments/transactions/APPLE_PAY` (merchant session) ;
+   Google Pay : les appels config/`sdk` avant l'ouverture de la feuille
+2. `.../wallet/decrypt` : le payload du portefeuille est revenu de la feuille et a été remis à Yuno
+3. l'appel de création du jeton (`.../token` ou `.../one-time-token`) : l'OTT existe
+
+Indiquez le dernier appel observé et ce que la feuille affichait à sa fermeture. Lecture du résultat :
+
+- Seulement le 1 → la feuille n'a jamais renvoyé de paiement : entitlement / ID de commerçant non concordant (vérification 13) ou l'utilisateur
+  a annulé. Pas un défaut du SDK.
+- 1 et 2, pas de 3 → le SDK natif s'est arrêté entre decrypt et le jeton. Indiquez le couple de versions (vérification 15).
+- 1, 2 et 3, mais le listener n'a journalisé aucun jeton → l'événement a été émis sans qu'aucun abonné ne soit présent (vérification 10). Sur
+  Android, lisez `YunoSdk.getLastOneTimeToken()` pour confirmer que le jeton existait.
+- Les trois, et le listener a journalisé le jeton → le côté SDK est correct ; le problème est dans le transfert (vérification 1).
+
+Le bridge journalise aussi dans la console de l'appareil (`adb logcat | grep -i yuno`, la console Xcode sur iOS), et
+`enable_logs_ios` / `enable_logs_android` sur le compte Yuno journalisent ces appels depuis le SDK natif, mais ils
+sont désactivés par défaut, donc la capture par proxy est l'option fiable. Ne collez jamais la capture dans un canal public :
+les corps decrypt et token contiennent des données de carte.
+
+### 17. Le résultat est lu depuis VTEX, pas depuis le listener {#17-the-outcome-is-read-from-vtex-not-from-the-listener}
+
+Après le transfert, l'application ne doit pas attendre `onPaymentStatus` : aucun résultat de paiement n'arrive dans ce flux. Le
+résultat vient de l'étape 8 et de la commande :
+
+| Réponse de `gatewayCallback` | Signification | Ce que fait l'application |
+|---|---|---|
+| **428** | Le connecteur n'a pas utilisé le corps stocké et a répondu avec le payload de la Payment App (moyen de paiement non concordant, ou aucune session stockée pour cet order form id) | Écran d'erreur ; journaliser la réponse |
+| **Autre non-2xx** (p. ex. 500 `CHK0223`) | Paiement refusé ; le corps de l'erreur contient le message du connecteur, par exemple `Preflight session expired or does not match the order. Please retry.` en cas de discordance de montant/devise/pays ou de session de plus de 5 heures | Écran d'erreur ; journaliser la réponse |
+| **2xx** | Non refusé : **approuvé ou encore en attente** ; VTEX répond de la même façon dans les deux cas | Lire la commande |
+
+Après un 2xx, faites `GET /api/checkout/pub/orders/order-group/{orderGroup}` et décidez à partir du `status` de chaque commande :
+`payment-approved` (ou tout état ultérieur) signifie un succès, `payment-pending` signifie que le paiement est encore
+en cours de traitement.
+
+- FAIL si l'écran de succès/d'échec dépend de `onPaymentStatus`, de `continuePayment`, ou de la valeur de retour de
+  `startPaymentSeamlessLite`, ou si un 2xx est traité comme approuvé sans lire la commande.
+- FAIL si l'application n'affiche rien entre le jeton et le résultat. Le SDK ferme son interface une fois le jeton
+  émis (`keepLoader` n'a aucun effet dans le SDK 1.4.0, et `hideLoader()` ne fait rien sur Android), donc l'état de
+  progression est celui de l'application, et le bouton de paiement doit rester désactivé jusqu'à ce que le résultat soit connu.
+
+## Format du rapport {#report-format}
+
+```
+CHECK  1  Hand-off after OTT            FAIL  src/checkout/PaymentScreen.tsx:212 — preflight/payments is called
+                                              right after startPaymentLite, no token at that point
+CHECK  2  createPaymentInAuth           PASS  src/api/yunoConnector.ts:64
+CHECK  3  SDK key                       FAIL  android/app/src/main/java/com/store/MainApplication.kt:41 —
+                                              native key prefix sandbox_, preflight returns prod_
+...
+CHECK 16  Native token call             FAIL  capture 2026-09-22 13:07 UTC — merchant session only, no decrypt,
+                                              no token; sheet closed with "Payment Not Completed"
+SDK: @yuno-payments/yuno-sdk-react-native 1.4.0 (Android 2.21.1, iOS 2.22.0), React Native 0.76.3, new architecture on
+```
+
+Terminez par les échecs classés par impact, chacun avec le correctif en une ligne.
+
+## Diagnostics à capturer lors d'une exécution en échec sur un appareil {#diagnostics-to-capture-from-a-failing-device-run}
+
+Quand les vérifications réussissent et que le portefeuille ne se termine toujours pas, capturez et envoyez :
+
+1. Le `checkoutSession` de la réponse preflight, l'`affiliationName` envoyé dans les deux appels preflight,
+   et l'horodatage UTC de la tentative.
+2. Chaque ligne du listener de la vérification 10, dans l'ordre, plus les lignes de la console native qui mentionnent Yuno. Les événements de React
+   Native ne portent que le statut ; le sous-statut et le message n'existent que dans les logs natifs.
+3. Le modèle de l'appareil et la version de l'OS, le build de l'application (release/debug), la version de React Native et l'architecture
+   (ancienne / nouvelle), et les versions du SDK de la vérification 15.
+4. Si la feuille native du portefeuille est apparue, et ce qu'elle affichait à sa fermeture.
+5. L'`orderGroup` VTEX, le statut HTTP et le corps du `gatewayCallback`, et le statut de la commande lu ensuite.
+
+Cela suffit pour aligner les événements du client avec la trace serveur de la session côté Yuno.
+
+## Versions du SDK {#sdk-versions}
+
+Aucune version du SDK natif n'est connue pour casser ce flux. Le flux et le contrat du connecteur sont ceux vérifiés
+sur d'autres intégrations natives (iOS 2.23.1 a créé le jeton Apple Pay et mené à terme un paiement approuvé) ; les
+spécificités de React Native des vérifications 3, 10, 13 et 17 proviennent du code source du SDK en 1.4.0. Si le jeton n'atteint jamais
+le listener, exécutez la vérification 16 avant de soupçonner le SDK.

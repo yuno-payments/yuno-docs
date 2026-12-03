@@ -1,0 +1,246 @@
+---
+title: Informations sur la carte pendant la saisie
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Obtenez la marque, le type, la catégorie, l'émetteur et le pays de la carte pendant que l'acheteur saisit le numéro de carte dans le formulaire de carte sur iOS et Android"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Enregistrez le callback facultatif `onCardInfoChanged` pour recevoir la marque, le type, la catégorie, l'émetteur et le pays de la carte pendant que l'acheteur saisit le numéro de carte dans le formulaire de carte. Vous obtenez ces informations avant que l'acheteur ne soumette le formulaire, ce qui vous permet d'adapter votre checkout en temps réel : afficher la marque de la carte ou la banque émettrice dans le récapitulatif de commande, expliquer une promotion qui s'applique uniquement aux cartes de crédit, ou adapter un message au pays de la banque émettrice.
+
+Le callback est informatif et facultatif : si vous ne l'enregistrez pas, le comportement du SDK reste inchangé. Le SDK recherche déjà les informations de la carte dès le sixième chiffre pour afficher la marque et charger les paiements échelonnés, et le callback vous transmet le résultat de cette même recherche. Il ne fait aucun appel réseau supplémentaire et n'inclut jamais le numéro de carte complet, le code de sécurité, la date d'expiration ni le nom du titulaire de la carte.
+
+| Plateforme | Disponible à partir de | Où l'enregistrer |
+| -------- | -------------- | ----------------- |
+| iOS      | SDK `2.30.0`   | `onCardInfoChanged(_:)` sur `YunoPaymentDelegate` ou `YunoEnrollmentDelegate`. Pour Seamless, `SeamlessParams.onCardInfoChanged` |
+| Android  | SDK `2.29.0`   | `setOnCardInfoChanged { }`, appelé avant de démarrer le checkout ou l'inscription |
+
+Le callback se déclenche dans chaque formulaire de carte que le SDK affiche pour une nouvelle carte, dans les paiements comme dans les inscriptions. Il n'est pas appelé pour les cartes enregistrées (inscrites), car l'acheteur ne saisit pas de numéro, ni dans les intégrations headless, car le SDK n'y affiche aucun formulaire de carte.
+
+## Ce que vous recevez {#what-you-receive}
+
+Un objet d'informations de carte, ou `null` (`nil` sur iOS) comme décrit dans [Quand il est appelé](#when-it-is-called).
+
+| Propriété      | Clé            | Description                                                                                             |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `iin`         | `iin`          | Premiers chiffres du numéro de carte, entre 6 et 8. Jamais le numéro complet.                           |
+| `brand`       | `brand`        | Marque de la carte, par exemple `VISA` ou `MASTERCARD`.                                                 |
+| `scheme`      | `scheme`       | Réseau de la carte.                                                                                     |
+| `type`        | `type`         | Type de carte, généralement `CREDIT` ou `DEBIT`.                                                        |
+| `category`    | `category`     | Catégorie ou niveau de la carte, par exemple `GOLD` ou `PREPAID`. Les cartes prépayées sont signalées ici, pas dans `type`. |
+| `issuerName`  | `issuer_name`  | Nom de la banque émettrice.                                                                             |
+| `issuerCode`  | `issuer_code`  | Code de la banque émettrice.                                                                            |
+| `countryCode` | `country_code` | Code pays ISO de la banque émettrice, par exemple `BR`.                                                 |
+| `countryName` | `country_name` | Nom du pays de la banque émettrice.                                                                     |
+
+* Les valeurs sont transmises exactement comme la recherche de carte les renvoie. Le SDK ne les traduit pas et ne les normalise pas.
+* Une valeur que la recherche ne renvoie pas est `null` (`nil` sur iOS). Certains champs, comme `issuerCode`, sont souvent vides, ne les rendez donc pas obligatoires dans votre logique.
+* Sur iOS, `iin` est toujours présent. Tous les autres champs sont facultatifs sur les deux plateformes.
+* La longueur de `iin` varie entre 6 et 8 chiffres. Ne vous y fiez pas.
+* Chaque valeur est aussi disponible par clé : `rawData` sur iOS et `toMap()` sur Android renvoient toujours les neuf clés ci-dessus, avec les mêmes noms sur les deux plateformes. Sur iOS, une valeur manquante dans `rawData` est `NSNull`.
+
+## Quand il est appelé {#when-it-is-called}
+
+* Après la réponse de la recherche de carte, une fois que l'acheteur a saisi au moins 6 chiffres.
+* De nouveau uniquement lorsque le résultat change. Saisir d'autres chiffres de la même carte ne l'appelle pas de nouveau, sauf si la recherche renvoie des informations différentes. Sur iOS, un nouvel appel peut aussi arriver lorsque la recherche correspond à un préfixe plus long de la même carte, avec seulement `iin` modifié.
+* Avec `null` (`nil` sur iOS) lorsqu'une carte déjà reçue ne s'applique plus : le numéro descend sous 6 chiffres, le champ est vidé ou la recherche échoue. Le premier appel n'est jamais `null`.
+* Sur le thread principal, vous pouvez donc mettre à jour votre interface directement.
+
+Si l'acheteur continue de saisir ou modifie le numéro pendant qu'une recherche est en cours, les réponses obsolètes sont écartées, vous ne recevez donc jamais les informations d'un numéro que l'acheteur a déjà modifié.
+
+Rien n'est envoyé lorsque le formulaire de carte se ferme, lorsque l'acheteur paie ou lorsqu'il choisit un autre moyen de paiement : la dernière valeur reçue reste valable. Si votre interface doit la réinitialiser dans ces cas, faites-le de votre côté.
+
+Chaque formulaire de carte repart de zéro. Si l'acheteur ferme le formulaire puis le rouvre, le premier résultat du nouveau formulaire est transmis même s'il s'agit de la même carte qu'auparavant.
+
+| Ce que fait l'acheteur                           | Ce que vous recevez                                        |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| Saisit les 5 premiers chiffres                   | Rien.                                                      |
+| Saisit le 6e chiffre                             | Les informations de la carte, dès que la recherche répond. |
+| Continue de saisir la même carte                 | Rien, sauf si la recherche renvoie des informations différentes. |
+| Supprime des chiffres jusqu'à en avoir moins de 6 | `null` (`nil` sur iOS).                                   |
+| Saisit le numéro d'une autre carte               | Les informations de la nouvelle carte.                     |
+| La recherche échoue, par exemple sans connexion  | `null` (`nil` sur iOS), si vous aviez déjà reçu une carte. |
+| Paie, ferme le formulaire ou choisit un autre moyen de paiement | Plus rien. La dernière valeur reste valable. |
+
+## Implémentation {#implementation}
+
+<Tabs>
+<Tab title="iOS">
+
+Implémentez la méthode facultative `onCardInfoChanged(_:)` sur le delegate que vous transmettez au SDK : `YunoPaymentDelegate` pour les paiements (Full, Lite et Render) et `YunoEnrollmentDelegate` pour les inscriptions. La méthode est la même dans les deux cas.
+
+```swift
+class CheckoutViewController: UIViewController, YunoPaymentDelegate {
+
+    // ... required YunoPaymentDelegate implementation ...
+
+    func onCardInfoChanged(_ cardInfo: YunoCardInfo?) {
+        guard let cardInfo else {
+            // The card you received no longer applies
+            orderSummary.clearCardDetails()
+            return
+        }
+        orderSummary.showCardDetails(
+            brand: cardInfo.brand,
+            type: cardInfo.type,
+            issuer: cardInfo.issuerName,
+            country: cardInfo.countryCode
+        )
+    }
+}
+```
+
+La méthode reçoit une charge utile `YunoCardInfo?`, également disponible depuis Objective-C :
+
+```swift
+@objc public final class YunoCardInfo: NSObject {
+    @objc public let iin: String
+    @objc public let brand: String?
+    @objc public let scheme: String?
+    @objc public let type: String?
+    @objc public let category: String?
+    @objc public let issuerName: String?
+    @objc public let issuerCode: String?
+    @objc public let countryCode: String?
+    @objc public let countryName: String?
+    @objc public let rawData: [String: Any]
+}
+```
+
+Pour lire les valeurs par clé, utilisez `rawData` :
+
+```swift
+func onCardInfoChanged(_ cardInfo: YunoCardInfo?) {
+    guard let values = cardInfo?.rawData else { return }
+    let category = values["category"] as? String
+    if category == "PREPAID" {
+        orderSummary.showPrepaidNotice()
+    }
+}
+```
+
+Pour Seamless, définissez plutôt `SeamlessParams.onCardInfoChanged`, car Seamless n'accepte pas de delegate. Définissez la closure avant d'appeler `startPaymentSeamlessLite` : elle est lue une seule fois, au démarrage du paiement.
+
+```swift
+let params = SeamlessParams(
+    checkoutSession: checkoutSession,
+    countryCode: "CO",
+    language: "en",
+    viewController: self
+)
+params.onCardInfoChanged = { [weak self] cardInfo in
+    self?.orderSummary.update(with: cardInfo)
+}
+let result = await Yuno.startPaymentSeamlessLite(with: params, paymentSelected: paymentSelected)
+```
+
+En Objective-C :
+
+```objectivec
+- (void)onCardInfoChanged:(YunoCardInfo * _Nullable)cardInfo {
+    if (cardInfo == nil) {
+        [self.orderSummary clearCardDetails];
+        return;
+    }
+    [self.orderSummary showBrand:cardInfo.brand type:cardInfo.type];
+}
+```
+
+</Tab>
+
+<Tab title="Android">
+
+Appelez `setOnCardInfoChanged` une seule fois, avant de démarrer le checkout, le paiement ou l'inscription. Un seul enregistrement couvre tous les formulaires de carte (`startPayment`, `startPaymentLite`, `startPaymentSeamlessLite`, `startPaymentRender`, `startEnrollment` et `startEnrollmentRender`) jusqu'à ce que vous le remplaciez.
+
+```kotlin
+import com.yuno.sdk.payments.CardInfo
+import com.yuno.sdk.payments.setOnCardInfoChanged
+
+class CheckoutActivity : AppCompatActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setOnCardInfoChanged { cardInfo -> renderCardDetails(cardInfo) }
+        startCheckout(
+            checkoutSession = "checkout_session",
+            countryCode = "country_code_iso",
+            callbackPaymentState = { state, subState, message -> /* ... */ },
+        )
+    }
+
+    override fun onDestroy() {
+        setOnCardInfoChanged(null)
+        super.onDestroy()
+    }
+
+    private fun renderCardDetails(cardInfo: CardInfo?) {
+        if (cardInfo == null) {
+            orderSummary.clearCardDetails()
+            return
+        }
+        orderSummary.showCardDetails(cardInfo.brand, cardInfo.type, cardInfo.issuerName, cardInfo.countryCode)
+    }
+}
+```
+
+Appelez `setOnCardInfoChanged(null)` lorsque vous n'en avez plus besoin, par exemple dans `onDestroy`. Le SDK conserve le callback jusqu'à ce que vous le remplaciez ou que vous transmettiez `null` ; sans cela, une lambda qui capture une `Activity` la garderait en mémoire.
+
+Si vous enregistrez le callback alors que le formulaire de carte est déjà ouvert, vous recevez le changement suivant, pas la carte déjà affichée à l'écran.
+
+Pour lire les valeurs par clé, utilisez `toMap()` :
+
+```kotlin
+setOnCardInfoChanged { cardInfo ->
+    val values: Map<String, String?> = cardInfo?.toMap() ?: return@setOnCardInfoChanged
+    if (values["category"] == "PREPAID") {
+        orderSummary.showPrepaidNotice()
+    }
+}
+```
+
+En Java :
+
+```java
+import com.yuno.sdk.payments.PaymentsFlowKt;
+import kotlin.Unit;
+
+PaymentsFlowKt.setOnCardInfoChanged(cardInfo -> {
+    if (cardInfo == null) {
+        orderSummary.clearCardDetails();
+    } else {
+        orderSummary.showCardDetails(cardInfo.getBrand(), cardInfo.getType());
+    }
+    return Unit.INSTANCE;
+});
+```
+
+Une exception levée dans votre callback est interceptée et consignée par le SDK, elle ne peut donc pas casser le formulaire de carte. Gérez quand même vos propres erreurs, car le SDK ne réessaie pas l'appel.
+
+</Tab>
+</Tabs>
+
+## Bonnes pratiques {#best-practices}
+
+* Gardez le gestionnaire léger. Il s'exécute sur le thread principal pendant que l'acheteur saisit, déplacez donc tout traitement lent, comme un appel à votre backend, hors du thread principal.
+* Gérez `null` (`nil` sur iOS) : effacez ou masquez ce que vous aviez affiché pour la carte précédente.
+* Considérez chaque appel comme l'état actuel du formulaire, pas comme une valeur finale. L'acheteur peut encore modifier le numéro avant de payer.
+* Ne bloquez pas et ne retardez pas le paiement sur la base de ces valeurs. Le SDK valide la carte de lui-même.
+
+## Tests {#testing}
+
+1. En sandbox, ouvrez un formulaire de carte depuis votre application avec le callback enregistré.
+2. Saisissez un numéro de carte de test. Après le sixième chiffre, vous recevez les informations de la carte.
+3. Supprimez des chiffres jusqu'à en avoir moins de 6. Vous recevez `null` (`nil` sur iOS).
+4. Saisissez le numéro d'une carte d'une autre marque. Vous recevez les nouvelles informations.
+5. Payez avec une carte enregistrée. Le callback n'est pas appelé.
+
+Les valeurs proviennent de la recherche de carte de l'environnement que vous utilisez, les cartes de test en sandbox peuvent donc renvoyer des données d'émetteur génériques.
+
+## Voir aussi {#related}
+
+* [Paiements échelonnés](/fr/docs/sdks/additional-features/installments). Un callback similaire pour l'option de paiement échelonné que choisit l'acheteur.
+* [`onCardInfoChanged` dans le SDK Yuno](/fr/docs/yuno-sdk/controllers/on-card-info-changed). Les mêmes informations dans le SDK Yuno (iOS et Android v3.x).

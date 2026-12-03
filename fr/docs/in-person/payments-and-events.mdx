@@ -1,0 +1,168 @@
+---
+hidden: true
+noindex: true
+title: "Paiements et événements"
+description: "À quoi ressemble un paiement en magasin dans l'API Payments, comment il se relie au client et aux abonnements, ses statuts et ses codes de refus, et quels webhooks vous recevez."
+---
+
+Les ventes en magasin utilisent la même ressource `payment` qu'en ligne, avec les mêmes `status` et `sub_status`. La nouveauté, ce sont le `channel` et un bloc `in_person`, pour que vous puissiez filtrer, produire des rapports et faire le rapprochement par magasin, et voir le même client sur tous les canaux, sans intégration séparée.
+
+## Le paiement {#the-payment}
+
+```json Payment (in-person)
+{
+  "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "channel": "IN_PERSON",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "merchant_order_id": "ORD-48213",
+  "amount": { "currency": "USD", "value": 125.00, "refunded": 0 },
+  "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "entry_mode": "CHIP",
+        "cardholder_verification": "ONLINE_PIN",
+        "installments": 6,
+        "authorization_code": "004312",
+        "retrieval_reference_number": "627412003812",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "450799",
+          "lfd": "4242",
+          "type": "CREDIT",
+          "payment_account_reference": "V0010013022298169667651235942"
+        },
+        "emv": { "aid": "A0000000031010", "application_label": "VISA CREDIT" }
+      }
+    }
+  },
+  "in_person": {
+    "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93",
+    "terminal_id": "9b2e4d6f-1a3c-4e5b-8d7f-0c2a4e6b8d13",
+    "lane": "3",
+    "business_date": "2026-10-14",
+    "batch_number": "000118",
+    "routing": { "selected_acquirer": "ACQUIRER_A", "rule_name": "Instalments to Acquirer A" }
+  },
+  "transactions": [
+    {
+      "type": "PURCHASE",
+      "status": "SUCCEEDED",
+      "provider_id": "ACQUIRER_A",
+      "response_code": "SUCCEEDED",
+      "provider_data": {
+        "iso8583_response_code": "00",
+        "stan": "003812",
+        "acquirer_merchant_id": "8012345",
+        "acquirer_terminal_id": "TA104512"
+      }
+    }
+  ],
+  "created_at": "2026-10-14T18:41:07Z"
+}
+```
+
+| Champ | Ce qu'il contient |
+| --- | --- |
+| `id` | Créé par le terminal POS au début de la vente ; le même identifiant que celui reçu par le système de checkout |
+| `channel` | `IN_PERSON` pour chaque vente prise sur un terminal POS ; les paiements en ligne gardent leur canal actuel |
+| `customer_payer` | Le client Yuno auquel la carte appartient, le même que celui que vous voyez dans les paiements en ligne |
+| `payment_method.detail.card` | Mode de saisie (`CHIP`, `CONTACTLESS`), comment le titulaire de la carte a été vérifié, paiements échelonnés, code d'autorisation, carte masquée, la référence de compte de paiement de la carte et l'application EMV |
+| `in_person` | Où et quand : magasin, terminal, caisse, date ouvrée, lot, et quelle règle a choisi l'acquéreur |
+| `transactions[].provider_data` | Les identifiants de l'acquéreur (STAN, RRN, identifiant du commerçant et du terminal) et son code de réponse brut, utilisés pour le rapprochement |
+| `merchant_order_id` | La référence envoyée par votre système de checkout, pour que vous puissiez relier le paiement à votre propre commande |
+
+Le PIN, le numéro complet de la carte, la date d'expiration et le cryptogramme de la carte n'atteignent jamais votre système de checkout ni vos serveurs.
+
+## Clients, cartes enregistrées et abonnements {#customers-stored-cards-and-subscriptions}
+
+Une vente en magasin est liée au même `customer_payer` que les paiements en ligne de ce client, grâce à la référence de compte de paiement de la carte, au sein de votre propre compte Yuno et jamais entre commerçants. Avec l'accord du client, la carte peut être conservée sous forme de jeton et débitée sur l'un ou l'autre canal, et un abonnement peut démarrer en caisse et être facturé en ligne.
+
+Tout cela, et ce que cela demande de votre part, figure sur [Entre les canaux](/fr/docs/in-person/across-channels).
+
+## Statuts {#statuses}
+
+<Frame caption="Comment un paiement en personne passe d'un statut à l'autre.">
+  <img src="/images/in-person/status-lifecycle.svg" alt="Statuts du paiement : une vente se termine approuvée, refusée, abandonnée ou annulée par extourne ; une vente approuvée peut ensuite être annulée ou remboursée en partie ou en totalité" />
+</Frame>
+
+| `status` / `sub_status` | Signification |
+| --- | --- |
+| `SUCCEEDED` / `APPROVED` | Autorisé par l'acquéreur |
+| `DECLINED` / `DECLINED` | L'émetteur ou l'acquéreur a refusé ; `response_code` indique le motif |
+| `CANCELED` / `ABORTED` | Annulé avant la lecture de la carte ; rien n'a atteint un acquéreur |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | Pas de réponse à temps ; le terminal a annulé par extourne auprès du même acquéreur ; aucun débit ne subsiste (`PENDING_REVERSE` pendant que l'extourne est confirmée) |
+| `CANCELED` / `CANCELED` | Annulé avant la clôture du lot |
+| `REFUNDED` / `REFUNDED` | Remboursé en totalité |
+| `SUCCEEDED` / `PARTIALLY_REFUNDED` | Une partie du montant a été remboursée |
+
+## Motifs de refus {#decline-reasons}
+
+Le code de réponse de chaque acquéreur (champ 39 de l'ISO 8583) est associé au `response_code` de Yuno, le même catalogue qu'en ligne. La valeur d'origine reste dans `provider_data.iso8583_response_code`. Ceux que les caissiers voient le plus souvent :
+
+| `response_code` | ISO 8583 | Ce que fait le caissier |
+| --- | --- | --- |
+| `DO_NOT_HONOR` | 05 | Demander une autre carte |
+| `INSUFFICIENT_FUNDS` | 51 | Demander une autre carte ou un montant plus bas |
+| `EXPIRED_CARD` | 54 | Demander une autre carte |
+| `INCORRECT_PIN` | 55 | Démarrer une nouvelle vente pour que le client puisse saisir à nouveau le PIN |
+| `PIN_TRIES_EXCEEDED` | 75 | Demander une autre carte ; la carte est bloquée pour le PIN |
+| `PIN_REQUIRED` | 65 | Sans contact refusé : insérer la carte et saisir le PIN |
+| `PROVIDER_TIMEOUT` | 68 ou pas de réponse | Rien n'est débité ; réessayer |
+
+## Lister les paiements en personne {#list-in-person-payments}
+
+La liste des paiements se filtre par canal, magasin, terminal et date ouvrée, donc la journée d'un magasin tient en un seul appel.
+
+```bash List a store's in-person payments
+curl "https://api.y.uno/v1/payments?account_id=<account_id>&channel=IN_PERSON&store_id=<store_id>&business_date=2026-10-14" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+## Événements {#events}
+
+Votre endpoint de webhook existant reçoit les paiements en magasin sans aucun changement : même enveloppe, même signature (`x-hmac-signature`), mêmes nouvelles tentatives. Filtrez sur `data.payment.channel` si vous voulez les traiter différemment.
+
+| Événement (`type_event`) | Quand | Remarques |
+| --- | --- | --- |
+| `payment.purchase` | Une vente est terminée, approuvée ou refusée | Comme en ligne ; lisez `status` et `sub_status` |
+| `payment.cancel` | Une vente a été annulée | Comme en ligne |
+| `payment.refund` | Un remboursement a été effectué, au terminal ou depuis le Dashboard ou l'API | Comme en ligne |
+| `payment.reverse` | Une autorisation expirée a été annulée par extourne | En personne. Aucun débit ne subsiste |
+| `terminal.online` / `terminal.offline` | La connexion d'un terminal POS à Yuno change | En personne. Également visible dans le Dashboard |
+| `terminal.app_updated` | Un terminal POS a installé une nouvelle version de l'application | En personne |
+| `host.degraded` / `host.recovered` | Les délais dépassés ou les erreurs d'un acquéreur franchissent le seuil, ou reviennent à la normale | En personne. Les terminaux cessent de choisir un acquéreur en panne |
+| `batch.closed` | Un lot a été clôturé chez l'acquéreur | En personne. Contient les totaux du terminal et de l'acquéreur |
+| `reconciliation.difference_detected` | Un fichier de règlement a laissé un écart pour un magasin et un acquéreur | En personne |
+
+```json Webhook: payment.purchase (in-person)
+{
+  "type": "payment",
+  "type_event": "payment.purchase",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+      "channel": "IN_PERSON",
+      "status": "SUCCEEDED",
+      "sub_status": "APPROVED",
+      "merchant_order_id": "ORD-48213",
+      "amount": { "currency": "USD", "value": 125.00 },
+      "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+      "in_person": { "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93", "lane": "3" }
+    }
+  }
+}
+```
+
+## Livraison et idempotence {#delivery-and-idempotency}
+
+- Les événements sont signés et renvoyés de la même façon que vos webhooks en ligne ; dédupliquez sur la `idempotency_key` du paiement.
+- Quand un terminal POS n'a pas pu joindre Yuno, ses ventes sont signalées à sa reconnexion, avec leur `created_at` d'origine. Chaque vente conserve l'identifiant que le terminal lui a donné, donc un signalement répété ne crée jamais un deuxième paiement.
+- L'ordre d'arrivée n'est pas garanti entre les terminaux ; l'ordre par paiement l'est.

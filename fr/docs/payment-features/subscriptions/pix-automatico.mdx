@@ -1,0 +1,410 @@
+---
+title: "Pix Automático"
+description: "Facturez un mandat Pix Automático brésilien comme un abonnement : les cadences acceptées par le rail, la date de planification J−4 et la séquence de relances fixe de Pix"
+---
+
+Yuno facture un mandat Pix Automático brésilien comme un abonnement ordinaire : vous inscrivez d'abord le mandat,
+puis vous créez l'abonnement avec le `vaulted_token` obtenu, ou, avec un plan, vous configurez
+le mandat et l'abonnement dans le premier paiement
+([Souscrire depuis un plan avec le premier paiement](#signing-up-from-a-plan-with-the-first-payment)). Avec EBANX, vous pouvez aussi
+l'encaisser via le moyen de paiement `PIX` et le prélever vous-même
+([Pix avec vault en cas de succès](#pix-with-vault-on-success)). Trois éléments se comportent
+différemment d'un abonnement par carte, et tous trois sont définis par le rail Pix et non par votre
+requête : les cadences de facturation que le mandat peut exprimer, la date à laquelle l'instruction de débit est transmise au
+rail, et la séquence de relances qui s'exécute lorsqu'un débit est refusé.
+
+## Créer un abonnement Pix Automático {#creating-a-pix-automático-subscription}
+
+Envoyez `payment_method.type` avec la valeur `PIX_AUTOMATIC` et le `vaulted_token` d'un mandat déjà
+inscrit, exactement comme pour une carte :
+
+```json Create a monthly Pix Automático subscription
+{
+  "name": "Streaming BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 29.90
+  },
+  "frequency": {
+    "type": "MONTH",
+    "value": 1
+  },
+  "customer_payer": {
+    "id": "a15783f1-94e1-4ec0-ab8b-306f8517bcff"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vaulted_token": "296dff7f-a6cb-4ce2-bf42-c51f1b356a2d"
+  }
+}
+```
+
+`payment_method.type` est comparé sans tenir compte de la casse, donc `pix_automatic` correspond au même moyen
+de paiement, et aux mêmes règles de cadence, que `PIX_AUTOMATIC`.
+
+À l'exception de [Pix avec vault en cas de succès](#pix-with-vault-on-success), tout ce qui figure sur cette page
+décrit des abonnements **exécutés par Yuno** : `frequency.execution` vaut `YUNO`,
+donc Yuno génère chaque instruction de débit selon le calendrier. Dans le parcours en un seul appel avec des conditions définies dans la requête,
+`frequency.execution` est envoyé explicitement et n'a pas de valeur par défaut ; avec un `plan_id`, il vaut `YUNO` par défaut : voir
+[Start a subscription with the first payment](/fr/docs/payment-features/subscriptions/start-with-payment#execution-decides-who-bills).
+Lorsque `frequency.execution` vaut `MERCHANT`, vous générez vous-même chaque prélèvement, le comportement de planification et
+de relance décrit ci-dessous ne s'applique pas, et l'abonnement ne peut pas
+[planifier une annulation](/fr/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead).
+
+## Souscrire depuis un plan avec le premier paiement {#signing-up-from-a-plan-with-the-first-payment}
+
+L'appel ci-dessus nécessite un mandat déjà inscrit. Pour configurer le mandat et créer
+l'abonnement en un seul appel, envoyez [Create Payment](/fr/reference/payments/create-payment) avec
+`payment_method.type` `PIX_AUTOMATIC` et `subscription.plan_id`. La requête est décrite dans
+[Create a subscription from a plan](/fr/docs/payment-features/subscriptions/start-with-payment#create-a-subscription-from-a-plan). Le
+client approuve la demande Pix Automático dans l'application de sa banque, et cette approbation autorise le
+mandat.
+
+Ce que fait le premier paiement dépend du plan :
+
+* **Plan sans essai :** le paiement est le premier prélèvement, au prix du plan. Lorsque le client
+  approuve, le paiement réussit et compte comme le cycle de facturation 1. Le débit suivant a lieu une période plus tard.
+  L'abonnement reste `CREATED` jusqu'à ce que le prestataire confirme le mandat, puis il devient actif.
+  Si le premier paiement est refusé, l'abonnement reste `CREATED` et n'est jamais facturé ; annulez-le
+  avec [Cancel Subscription](/fr/reference/subscriptions/cancel-subscription). S'il expire, une approbation
+  tardive de la banque peut encore le finaliser et activer l'abonnement ; annulez-le uniquement si vous
+  ne le souhaitez pas.
+* **Plan avec essai gratuit :** envoyez le prix normal comme `amount` du paiement. La configuration du mandat
+  est envoyée au prestataire à `0.00`, et le montant de l'abonnement reste le prix normal.
+  L'abonnement démarre en `TRIALING` au cycle de facturation 0 et ne facture rien tant que le client n'a pas approuvé
+  le mandat. L'essai commence lorsque le client approuve (ou à `availability.start_at`, si cette date est
+  postérieure), et le premier débit payant intervient après l'essai.
+
+Le plan doit correspondre à ce qu'un mandat Pix Automático peut exprimer : soit aucun essai, soit un essai **gratuit**
+avec la même cadence que la phase normale. Toute autre configuration est rejetée avant l'appel au prestataire :
+
+```json Priced trial, or a trial on another cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix plans support only free trials with the regular billing cadence."
+  ]
+}
+```
+
+### Pendant qu'une configuration d'essai gratuit attend l'approbation {#while-a-free-trial-setup-awaits-approval}
+
+Ces règles s'appliquent uniquement aux plans avec essai gratuit, où rien n'est prélevé tant que le client n'a pas approuvé.
+
+* **Le prestataire refuse la configuration :** Yuno annule l'abonnement. Il n'est jamais facturé.
+* **Le client n'approuve jamais :** Yuno annule l'abonnement 31 jours après la création du
+  paiement. Si une approbation arrive malgré tout après ce délai, Yuno demande au prestataire de révoquer le mandat
+  et consigne une alerte.
+* **Le paiement affiche `EXPIRED` :** cela seul n'annule pas l'abonnement. La banque peut encore
+  transmettre une approbation après l'expiration du QR code, donc Yuno continue d'attendre jusqu'à la limite de 31 jours.
+* Les actions de pause, de reprise, de réactivation et [Change Subscription Plan](/fr/reference/subscriptions/change-subscription-plan)
+  sont rejetées avec `400 INVALID_STATE` tant que le mandat n'est pas approuvé. Si la configuration est annulée
+  sans approbation, elles restent rejetées.
+
+## Pix avec vault en cas de succès {#pix-with-vault-on-success}
+
+Avec EBANX, vous pouvez aussi encaisser Pix Automático via le moyen de paiement `PIX` : le premier paiement
+crée l'autorisation récurrente et l'enregistre comme `vaulted_token`, et les prélèvements suivants utilisent ce
+jeton. `PIX_AUTOMATIC` reste un moyen de paiement distinct ; activez dans votre checkout uniquement ceux que vous
+souhaitez proposer. Ici, c'est votre système qui décide quand prélever (`frequency.execution` `MERCHANT`).
+
+**1. Premier paiement.** Envoyez `payment_method.vault_on_success: true` et un bloc `subscription` qui
+décrit ce que le client autorise :
+
+* `frequency.type` et `frequency.value` : les mêmes cadences que
+  [Pix Automático](#accepted-billing-cadences) (`WEEK`, `MONTH`, `QUARTER`, `HALF_YEAR` ou `YEAR`
+  avec la valeur `1`), plus `MONTH` `3`, `6` ou `12` pour une fréquence trimestrielle, semestrielle ou annuelle.
+* `frequency.execution` `MERCHANT` : votre système décide quand prélever. Yuno ne rejette pas
+  `YUNO`, mais ce flux n'est documenté que pour `MERCHANT`.
+* `availability` et `amount`, avec `amount.type`. Une requête sans l'un d'eux est rejetée avec
+  `HTTP 400` avant tout prélèvement. Avec `amount.type` `FIXED`, `subscription.amount.value` doit être égal à
+  `amount.value` du paiement ; utilisez `VARIABLE` pour autoriser des prélèvements ultérieurs supérieurs au premier.
+
+Yuno envoie à EBANX le plus élevé entre `amount` du paiement et `subscription.amount` (lorsque les deux utilisent la
+même devise) comme limite minimale de l'autorisation. Lors de l'approbation, le client définit le montant maximal par prélèvement dans l'application de sa banque,
+et il ne peut pas être inférieur à cette valeur.
+
+Le client référencé par `customer_payer.id` doit avoir un prénom et un nom, un e-mail et un CPF
+ou un CNPJ dans `document`. Yuno les envoie à EBANX pour créer l'autorisation et à chaque
+prélèvement ultérieur ; il ne les valide pas au préalable, et EBANX refuse le paiement s'ils sont absents.
+
+```json Create the first Pix payment
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0001",
+  "description": "Monthly plan",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "MERCHANT"
+    },
+    "availability": {
+      "finish_at": "2027-10-27T00:00:00Z"
+    },
+    "amount": {
+      "currency": "BRL",
+      "value": 15.00,
+      "type": "FIXED"
+    }
+  }
+}
+```
+
+Sans le bloc `subscription`, ou avec une fréquence autre que celles ci-dessus (par exemple
+`MONTH` `2`), le paiement est créé avec le statut `DECLINED` et le prestataire n'est pas appelé. Le
+`response_message` de la transaction commence par
+`vault_on_success on PIX requires a subscription to enroll the recurring authorization` et liste
+les fréquences acceptées.
+
+La réponse est `READY_TO_PAY` (`sub_status` `CREATED`) avec une redirection : envoyez le client vers
+`payment_method.payment_method_detail.bank_transfer.redirect_url`, la page EBANX qui affiche le
+QR code Pix. La réponse ne contient aucun champ de QR code à afficher vous-même. Le client paie une fois dans
+l'application de sa banque, ce qui règle ce paiement et approuve l'autorisation récurrente.
+
+Le bloc `subscription` crée aussi un abonnement Yuno, renvoyé sous `subscription_code`. Prélevez
+l'autorisation avec le jeton enregistré comme indiqué ci-dessous, et non avec `subscription.id`.
+
+**2. Le jeton enregistré.** Yuno enregistre le moyen de paiement Pix du client lorsque ce paiement est
+créé, avant que le client ne l'approuve. Son jeton est disponible dans
+[Retrieve Enrolled Payment Methods](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)
+immédiatement, et dans `transactions[].payment_method.vaulted_token` via
+[Retrieve Payment](/fr/reference/payments/retrieve-payment-by-id-v2) une fois que le paiement atteint
+`SUCCEEDED`. Ne l'utilisez pour prélever qu'une fois ce paiement passé à `SUCCEEDED` : tant que le client n'a pas approuvé, un prélèvement
+avec le jeton est refusé.
+
+Chaque client a un seul moyen de paiement Pix enregistré. Un nouveau premier paiement avec `vault_on_success`
+remplace son autorisation par la nouvelle et conserve le même `vaulted_token`, donc les prélèvements avec
+ce jeton sont refusés tant que le client n'a pas approuvé le nouveau paiement.
+
+**3. Prélèvements ultérieurs.** Prélevez l'autorisation enregistrée avec le jeton enregistré. Aucun QR code et aucune
+approbation du client ne sont nécessaires :
+
+```json Charge with the vaulted token
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0002",
+  "description": "Monthly plan — November",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vaulted_token": "665dfa97-3a64-4173-8552-58fee66abf80"
+  }
+}
+```
+
+Un prélèvement Pix Automático est un débit planifié : la réponse de création renvoie `PENDING` avec
+`sub_status` `PENDING_PROVIDER_CONFIRMATION`, et Yuno demande à EBANX de débiter le client à une
+date d'échéance fixée à deux jours après la requête. Le statut final arrive par webhook : `SUCCEEDED` lorsque le débit
+est réglé, sinon `DECLINED` ou `EXPIRED`. EBANX ne relance pas un débit échoué sur les autorisations
+créées via Yuno. Si EBANX rejette le prélèvement à sa création, par exemple parce que le
+client n'a pas approuvé l'autorisation, le paiement est `DECLINED` dans la réponse de création et
+aucun fonds n'est débité.
+
+**Dans le checkout.** Lorsque vous créez la session de paiement avec le `customer_id` du client et que Pix
+est activé dans votre checkout, le Pix enregistré apparaît comme une option distincte, libellée avec les quatre derniers
+chiffres du document du client (par exemple `Pix ****6893`), à côté de l'option Pix classique qui
+affiche un nouveau QR code. Payer avec l'option enregistrée ne nécessite aucun QR code : le SDK affiche le paiement comme en
+cours, et le statut final arrive par webhook.
+
+**Autorisations créées avant Yuno.** Si vous détenez déjà des autorisations Pix Automático créées
+avec EBANX, contactez votre représentant Yuno avant de les prélever via Yuno.
+
+## Cadences de facturation acceptées {#accepted-billing-cadences}
+
+Ces règles s'appliquent à `PIX_AUTOMATIC`. Pour `PIX` avec vault en cas de succès, consultez
+[Pix avec vault en cas de succès](#pix-with-vault-on-success).
+
+Un mandat Pix Automático ne peut exprimer que les périodicités définies par le rail Pix, donc une cadence que le
+mandat ne pourrait pas exécuter est rejetée à la création de l'abonnement plutôt que d'échouer au
+premier débit.
+
+Acceptées aujourd'hui : **`WEEK × 1`, `MONTH × 1`, `QUARTER × 1`, `HALF_YEAR × 1` et `YEAR × 1`**,
+`frequency.type` est l'une de ces cinq valeurs et `frequency.value` vaut exactement `1`. La cadence quotidienne n'existe pas pour
+Pix Automático : il s'agit d'une restriction de la BCB sur le rail lui-même, et non d'une limite de Yuno ou d'Adyen.
+
+| `frequency` | Résultat |
+|---|---|
+| `WEEK`, valeur `1` | Acceptée |
+| `MONTH`, valeur `1` | Acceptée |
+| `QUARTER`, valeur `1` | Acceptée |
+| `HALF_YEAR`, valeur `1` | Acceptée |
+| `YEAR`, valeur `1` | Acceptée, uniquement via un plan : voir [La fréquence annuelle nécessite un plan](#yearly-needs-a-plan) |
+| `WEEK`, `MONTH`, `QUARTER`, `HALF_YEAR` ou `YEAR` avec toute autre valeur | `400 INVALID_PARAMETERS` |
+| `DAY`, toute valeur | `400 INVALID_PARAMETERS` |
+
+Le rejet est identique sur tous les chemins, `HTTP 400` :
+
+```json Rejected cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix Automático only supports weekly, monthly, quarterly, half-yearly or yearly frequencies with value 1."
+  ]
+}
+```
+
+Un abonnement facturé à date fixe, avec l'objet `billing_date` au lieu de `frequency`, n'est pas
+concerné : il n'a pas de `frequency.type` sur lequel la règle puisse porter, donc `PREPAID`, `POSTDATE`, `DAY` et
+`PLAN_CREATION_DATE` restent tous disponibles sur Pix Automático.
+
+### Où la règle s'applique {#where-the-rule-applies}
+
+La cadence est évaluée chaque fois qu'un abonnement correspond à un moyen de paiement Pix Automático, sur la
+cadence demandée pour un `frequency` défini directement dans la requête, et sur la cadence du plan lorsque l'abonnement est
+créé à partir d'un `plan_id`. Elle est évaluée de nouveau sur la cadence cible d'un changement de plan : sur
+[Change Subscription Plan](/fr/reference/subscriptions/change-subscription-plan), et sur
+`PATCH /v1/subscriptions/{id}` avec un bloc `plan_change`, pour `NEXT_BILLING_CYCLE` comme pour
+`IMMEDIATE`.
+
+Les plans eux-mêmes ne sont pas concernés. Un plan avec n'importe quelle cadence peut toujours être créé : la règle contrôle
+l'abonnement, pas le plan. Un plan `DAY` n'est donc refusé qu'au moment où un abonnement Pix Automático
+tente de facturer à partir de celui-ci.
+
+### Les abonnements existants ne sont jamais réévalués {#existing-subscriptions-are-never-re-judged}
+
+Seule la cadence demandée est évaluée ; un abonnement déjà en cours n'est jamais réévalué.
+Un abonnement Pix Automático créé avant l'existence de cette règle continue de facturer selon sa cadence
+d'origine, et peut toujours être déplacé vers un plan : ce changement est évalué sur la cadence du plan cible, donc
+il réussit dès que la cible correspond à l'une des cinq cadences acceptées.
+
+### La fréquence annuelle nécessite un plan {#yearly-needs-a-plan}
+
+Envoyer `frequency.type` avec la valeur `YEAR` directement dans la requête, sans `plan_id` et sans phases, est refusé par une
+règle distincte et plus ancienne qui s'applique à tous les moyens de paiement, pas seulement à Pix Automático :
+
+```json Inline YEAR, any payment method
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "YEAR is invalid for frequency.type field"
+  ]
+}
+```
+
+Pour facturer un abonnement Pix Automático chaque année, créez-le à partir d'un plan dont la fréquence est `YEAR × 1`.
+La règle de cadence Pix l'accepte ; seule la voie sans plan est fermée. Cela ne s'applique pas à
+[Pix avec vault en cas de succès](#pix-with-vault-on-success), qui accepte `YEAR` `1` dans le bloc
+`subscription` du paiement.
+
+## Date de planification {#the-scheduling-date}
+
+Un débit Pix n'est pas prélevé à la demande : l'instruction doit parvenir au rail avant la date de débit.
+Pour un abonnement Pix Automático exécuté par Yuno, Yuno planifie l'instruction **quatre jours
+avant** la date de débit et indique ce moment dans `billing_cycles.scheduling_date`.
+
+`scheduling_date` correspond exactement à `billing_cycles.next_at` moins quatre jours :
+
+```json billing_cycles on a Pix Automático subscription
+{
+  "billing_cycles": {
+    "total": null,
+    "current": 0,
+    "paid": 0,
+    "next_at": "2026-12-01T00:00:00Z",
+    "scheduling_date": "2026-11-27T00:00:00Z"
+  }
+}
+```
+
+Pour tous les autres moyens de paiement, la clé est **absente, et non `null`** : le
+`billing_cycles` d'un abonnement par carte contient `total`, `current`, `paid` et `next_at`, et rien d'autre. Lisez-la depuis
+[Retrieve Subscription](/fr/reference/subscriptions/retrieve-subscription), depuis les éléments de
+[List Subscriptions](/fr/reference/subscriptions/list-subscriptions), et depuis les payloads de webhook d'abonnement,
+qui la contiennent dans le même bloc `billing_cycles`.
+
+`subscription.close_to_renewal` suit le même décalage : pour ces abonnements, la notification est calculée à partir de
+`scheduling_date` et non de `next_at`, donc elle arrive quatre jours plus tôt que pour un
+abonnement par carte avec le même `next_at` et le même `renewal_notification_days`.
+
+Lorsque la date de planification est déjà passée au moment de la création de l'abonnement, c'est-à-dire que le premier
+débit a lieu dans moins de quatre jours, il n'y a rien à attendre et l'instruction est planifiée
+immédiatement.
+
+<Note>
+**Organisations en liste d'autorisation uniquement**
+
+Le délai de planification de quatre jours et le champ `scheduling_date` sont activés par organisation. Lorsqu'ils
+ne sont pas activés, `scheduling_date` est absent de toutes les lectures et l'instruction est planifiée
+selon le délai de renouvellement standard de Yuno. Contactez votre représentant Yuno pour le faire activer.
+</Note>
+
+## La séquence de relances {#the-retry-ladder}
+
+Un débit Pix refusé est relancé selon les règles propres au rail Pix et non selon le calendrier
+[Smart Retries](/fr/docs/payment-features/subscriptions/retries). Yuno indique la séquence qu'il
+applique dans l'objet `retries` de l'abonnement :
+
+| Champ | Valeur sur un abonnement Pix Automático |
+|---|---|
+| `profile` | `PIX_AUTOMATIC` |
+| `max_attempts` | `3` |
+| `min_gap_hours` | `24` |
+| `until` | `billing_cycles.next_at` plus 7 jours |
+
+`amount` vaut `3` sur ces abonnements au lieu de la valeur par défaut de `6` pour les cartes, conformément à
+`max_attempts`. Les quatre champs ci-dessus sont **absents, et non `null`**, sur `CARD` et sur tous les autres
+moyens de paiement.
+
+### `min_gap_hours` compte des dates de débit, pas des envois {#mingaphours-counts-debit-dates-not-dispatches}
+
+`min_gap_hours: 24` est l'écart entre les **dates de débit** : la séquence s'exécute sur **J, J+1, J+2, J+3**,
+le débit d'origine le jour J et jusqu'à trois relances les trois jours suivants. Ce n'est pas un écart entre
+des tentatives d'envoi, et cela ne signifie pas que Yuno attend 24 heures avant d'envoyer l'instruction suivante.
+
+Lorsque le prestataire refuse une instruction de façon synchrone, l'instruction pour la date de débit suivante peut
+partir quelques secondes plus tard, donc face à un prestataire qui rejette tout, la séquence entière peut être
+envoyée presque d'un coup. C'est le fonctionnement prévu de la séquence, pas une défaillance. Vérifiez les **dates
+de débit** portées par les tentatives, J, J+1, J+2, J+3, et non les heures auxquelles elles ont été envoyées.
+
+### La séquence n'est pas configurable {#the-ladder-is-not-configurable}
+
+`retries.retry_on_decline` est la seule entrée que ces abonnements acceptent, dans les deux sens : `false`
+supprime entièrement la séquence et laisse une seule tentative par cycle. Envoyer `amount`, `strategy`,
+`schedule`, `stop_on_hard_decline` ou `cancel_on_exhausted_retries` sur un abonnement Pix Automático,
+à la création ou via [Update Subscription](/fr/reference/subscriptions/update-subscription), est
+rejeté :
+
+```json Configuring the Pix ladder
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Retries for PIX_AUTOMATIC follow the Pix rail (max 3, 24 h apart, within 7 days of the debit date) and cannot be configured."
+  ]
+}
+```
+
+Un plan qui définit sa propre configuration de relances est également rejeté pour ces abonnements : en créer un
+sur ce plan, ou en faire passer un à ce plan, renvoie le même `400 INVALID_PARAMETERS`. Voir
+[Relances intelligentes](/fr/docs/payment-features/subscriptions/retries#pix-automático-subscriptions) et
+[Plans](/fr/docs/payment-features/subscriptions/plans).
+
+## Champs calculés par Yuno {#fields-yuno-computes}
+
+`billing_cycles.scheduling_date` ainsi que l'instantané `retries.stopped`, `retries.attempts_made`,
+`retries.outcome` et `retries.next_retry_at` sont calculés par Yuno à partir de l'état propre de
+l'abonnement et sont ignorés à la création et à la mise à jour : les envoyer ne change rien, et les valeurs que vous
+relisez sont toujours celles de Yuno. Consultez
+[The Subscription Object](/fr/reference/subscriptions/the-subscription-object) pour la référence complète
+des champs.

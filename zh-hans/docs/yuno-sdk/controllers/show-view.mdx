@@ -1,0 +1,154 @@
+---
+title: "showView"
+sidebarTitle: "您自己的视图（showView）"
+description: "当 SDK 有视图（表单或操作）需要呈现时调用。"
+---
+
+当 SDK 有一个准备好呈现的视图时，会调用 `showView`。该视图可以是用于收集用户输入的表单，也可以是二维码等操作视图。覆盖此控制器，即可将视图嵌入您自己的布局，而不是让 SDK 全屏呈现。
+
+<Note>
+WebView：例如 3DS 挑战或某些支付方式所需的重定向，始终由 SDK 全屏呈现。它们不经过 `showView`，因此覆盖它不会改变该行为。在 iOS 3.x 上，原生 3DS 尚不可用，因此所有 3DS 挑战都在 WebView 中运行。
+</Note>
+
+`showView` 可在 iOS、Android 和 React Native 上使用。在 Web 上，SDK 会在您作为 `elementSelector` 传入的元素内渲染表单，因此没有需要交出的视图。如需通过您自己的按钮提交该表单，请参阅 [Web：通过您自己的按钮提交](#web-submit-from-your-own-button)。
+
+## 行为 {#behavior}
+
+如果您不覆盖此控制器，SDK 会全屏呈现视图，并带有其自身的标头和提交按钮。
+
+当您覆盖它时，SDK 会将视图连同一个 `TransactionProcess` 控制对象一起传递给您的处理程序。您可以将视图放在布局中的任意位置，并调用 `process.onSubmit()` 告知 SDK 用户已触发提交。
+
+一旦交易越过该步骤，您需要负责从布局中移除该视图。
+
+每笔交易中，该控制器可能会被调用多次。`step` 参数表示视图所属的步骤。例如，`FORM` 表示数据捕获表单，`ACTION` 表示二维码等操作视图。如有需要，可以用它来区分每个视图的嵌入方式。
+
+在 iOS 上，`FORM` 承载支付或注册表单，`ACTION` 承载 SDK 在表单之后为某种方式渲染的页面：支付说明（例如二维码或支付码）以及 OTP 输入。当 SDK 无法构建 `ACTION` 页面时，`view` 为 `nil`；这种情况下没有可嵌入的内容，交易会通过 `onStatus` 报告其结果。
+
+如需从您的覆盖实现中将某个步骤交还给 SDK，请调用 `SdkPayments.defaultShowView(view:process:step:)`。例如，嵌入表单并让 SDK 呈现操作视图：
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep) {
+    guard step == .FORM, let view else {
+        SdkPayments.defaultShowView(view: view, process: process, step: step)
+        return
+    }
+    // Place `view` in your layout and call process.onSubmit() from your own button.
+}
+```
+
+在 React Native 上，请在您的覆盖实现中使用收到的参数调用 `SdkPayments.defaultShowView(view, process, step)`：
+
+```tsx
+showView: (view, process, step) => {
+  if (step !== 'FORM' || !view) {
+    SdkPayments.defaultShowView(view, process, step);
+    return;
+  }
+  setEmbeddedForm({ view, process }); // render <YunoView view={view} /> and call process.onSubmit() from your own button
+},
+```
+
+在 React Native 上，您收到的步骤取决于底层的原生 SDK：在 iOS 上，`FORM` 和 `ACTION` 视图都会到达 `showView`；在 Android 上，只有 `FORM` 会到达，因为 Android SDK 会自行呈现操作视图。
+
+## 签名 {#signature}
+
+<Tabs>
+  <Tab title="iOS">
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+showView?(view: YunoViewHandle | null, process: TransactionProcess, step: TransactionViewStep): void
+```
+
+使用 `@yuno-payments/yuno-sdk-react-native` 中的 `<YunoView view={view} />` 渲染视图。它会根据原生内容自动调整尺寸。
+
+  </Tab>
+</Tabs>
+
+## TransactionProcess {#transactionprocess}
+
+`TransactionProcess` 是 SDK 随视图一起传递的控制对象。它只公开一个方法：
+
+```
+onSubmit()
+```
+
+当用户从您自己的 UI 触发提交时（例如，点按您的自定义提交按钮时），请调用 `process.onSubmit()`。SDK 会验证表单，如果有效，则继续交易。
+
+您无需在此处理成功或失败。提交的结果会通过 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)（如已覆盖）和 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status) 传递。
+
+## TransactionViewStep {#transactionviewstep}
+
+`TransactionViewStep` 表示视图对应的步骤。
+
+| 值 | 含义 |
+|---|---|
+| `FORM` | 数据捕获表单（卡片表单、APM 数据等）。 |
+| `ACTION` | 附加操作视图，例如二维码。 |
+
+## 线程 {#threading}
+
+在 iOS 和 Android 上，`showView` 在主线程上调用。您可以直接在此处理程序中更新 UI。在 React Native 上，它在 JavaScript 线程上运行：请在其中更新您的组件状态。
+
+## Web：通过您自己的按钮提交 {#web-submit-from-your-own-button}
+
+在 Web 上，使用 [`showPayButton: false`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#showpaybutton-web-only) 隐藏 SDK 的 Pay 按钮，并从您自己的按钮调用 `transaction.submit()`。它是 `process.onSubmit()` 在 Web 上的对应方法。
+
+```javascript
+const transaction = sdkPayments.transaction({
+    checkoutSession,
+    countryCode: 'CO',
+    elementSelector: '#payment-form',
+    showPayButton: false,
+    onStatus: (result) => {
+        if (result.message?.code === 'FORM_INVALID') {
+            // Not final: the form stays mounted with its field errors. The user can try again.
+            return
+        }
+        // Final status of the transaction.
+    },
+})
+
+await transaction.start({ paymentMethod: { type: 'CARD' } })
+
+document.querySelector('#my-pay-button').addEventListener('click', () => {
+    transaction.submit()
+})
+```
+
+`submit()` 会验证表单，如果有效，则继续交易。如果表单无效，`onStatus` 会收到 `INTERNAL_ERROR`，代码为 `FORM_INVALID`。该状态不是最终状态：表单仍保持挂载。有效提交的结果会通过 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)（如已覆盖）和 [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status) 传递，与用户点击 SDK 的 Pay 按钮时相同。
+
+| 当您调用 `submit()` 时 | 结果 |
+|---|---|
+| 表单有效 | 表单被提交。 |
+| 表单无效 | 表单显示其字段错误，`onStatus` 收到 `INTERNAL_ERROR`，代码为 `FORM_INVALID`。用户可以更正表单，您可以再次调用 `submit()`。 |
+| 已有支付正在进行中 | 无任何操作。该调用会被忽略，因此双击不会创建第二笔支付。 |
+| 表单尚未加载完成 | `onStatus` 收到 `INTERNAL_ERROR`，代码为 `FORM_INVALID`，与表单无效时相同。用户可以再次按下您的按钮。 |
+| 在调用 `start()` 之前，或在 `unmount()` 之后 | 抛出异常。请先调用 `start()`。 |
+| `start()` 挂载的表单已不在页面上，因为 SDK 已将其替换为错误页面或将其卸载 | 抛出异常。请再次调用 `start({ paymentMethod })` 以挂载新表单。 |
+| 此结账会话上的支付已经完成 | 抛出异常。请创建新的结账会话和新的交易以再次支付。 |
+| 在 headless `start()`（传入 `data` 的调用）之后 | 抛出异常。headless `start()` 不会挂载表单。 |
+| 支付方式为钱包 | 抛出异常。用户通过点按钱包按钮进行支付。 |
+| SDK 的[支付方式列表](/zh-hans/docs/yuno-sdk/features/payment-methods-list)已挂载，且 `start()` 尚未挂载表单 | 抛出异常。在该列表上，您的按钮应使用所选方式调用 `transaction.start({ paymentMethod })`。 |
+| 该交易为注册 | 抛出异常。`submit()` 仅适用于支付交易。 |
+
+## 相关内容 {#related}
+
+- [交易](/zh-hans/docs/basic-concepts/transactions)。支付如何通过 Yuno 流转。
+- [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。在提交后接收令牌。
+- [`onStatus`](/zh-hans/docs/yuno-sdk/controllers/on-status)。接收最终状态。

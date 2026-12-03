@@ -1,0 +1,153 @@
+---
+title: "Mode Seamless"
+description: "Migrez les intégrations Android Seamless (Activity.startPaymentSeamlessLite) vers l'API Transaction unifiée."
+---
+
+Seamless était le point d'entrée historique le plus simple sur Android : après avoir branché le lanceur avec `startCheckout(…)`, un seul appel `startPaymentSeamlessLite(paymentSelected, …)` déléguait tout : le SDK affichait le formulaire, tokenisait, créait le paiement, exécutait 3DS et rendait compte via une lambda `callbackPaymentState`.
+
+Dans l'API unifiée, le même flux est le **comportement par défaut** de `Transaction.start(activity, paymentSelected)`. Aucune surcharge du contrôleur n'est nécessaire au-delà de `onStatus`. Le changement structurel concerne le mode de livraison du résultat : c'était une lambda passée à l'appel de démarrage, c'est désormais un callback via `onStatus` sur un `TransactionController`.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez les imports `com.yuno.sdk.*` et `com.yuno.presentation.*` par leurs équivalents `com.yuno.payments.sdk.api.*` (la comparaison côte à côte les liste). Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | En Seamless vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Aucun équivalent : Seamless ne vous laissait jamais le créer | Surchargez `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Toujours | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Seamless mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.payments.startCheckout
+import com.yuno.sdk.payments.startPaymentSeamlessLite
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        // 2. Wire up the checkout launcher
+        startCheckout(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+        )
+    }
+
+    // 3. Trigger the payment with a single call; result arrives in the lambda
+    fun pay(paymentSelected: PaymentSelected) {
+        startPaymentSeamlessLite(
+            paymentSelected = paymentSelected,
+            showPaymentStatus = true,
+            callbackPaymentState = { state, subState ->
+                when (state) {
+                    "SUCCEEDED"         -> println("Success")
+                    "REJECT"            -> println("Rejected")
+                    "FAIL"              -> println("Failed")
+                    "PROCESSING"        -> println("Processing")
+                    "INTERNAL_ERROR"    -> println("Internal error")
+                    "CANCELED_BY_USER"  -> println("User cancelled")
+                }
+            },
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    // 2. Implement a minimal controller
+    override fun onStatus(status: TransactionStatus) {
+        when (status.status) {
+            "SUCCEEDED"      -> println("Success")
+            "DECLINED"       -> println("Declined")
+            "REJECTED"       -> println("Rejected")
+            "ERROR"          -> println("Error")
+            "PENDING"        -> println("Pending")
+            "INTERNAL_ERROR" -> println("Internal error")
+            "USER_CANCEL"    -> println("User cancelled")
+        }
+    }
+
+    // 3. Trigger the payment
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Renommé | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Renommé | |
+| Arguments `checkoutSession`, `countryCode` de `startCheckout` | Les mêmes champs sur `TransactionConfig` | Déplacé | Mêmes valeurs ; la configuration accepte aussi le `controller` (voir Contrôleur). |
+| Argument `showPaymentStatus` de `startPaymentSeamlessLite` | `TransactionConfig.showStatusScreen` | Déplacé | Voir la note ci-dessous. |
+
+<Note>
+**L'écran de résultat du SDK est désormais désactivé par défaut.** Définissez `showStatusScreen = true` pour le conserver.
+</Note>
+
+### Contrôleur {#controller}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| *(pas de contrôleur : une lambda passée à l'appel de démarrage)* | `TransactionController` | Nouveau | Même le cas le plus simple nécessite une instance de contrôleur : implémentez `TransactionController` avec seulement `onStatus` et passez-la dans `TransactionConfig.controller`. Le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | Déplacé | Le résultat arrive via le contrôleur et non plus via une lambda passée à l'appel de démarrage. Il reste l'unique callback de résultat, appelé une fois par transaction, y compris lorsque le SDK affiche son écran de résultat. La paire brute `(state, subState)` devient un objet `TransactionStatus` : `status` et `substatus` proviennent du backend, tels que le backend les renvoie. Les anciennes chaînes `REJECT`, `FAIL` et `PROCESSING` ne sont plus émises : gérez `DECLINED`, `REJECTED`, `ERROR` et `PENDING` à la place. `CANCELED_BY_USER` devient `USER_CANCEL`. Le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `startCheckout(…)` + `startPaymentSeamlessLite(paymentSelected, showPaymentStatus, callbackPaymentState)` | `Transaction(config).start(activity, paymentSelected)` | Renommé | Construisez la configuration, puis appelez `start` : un seul point d'entrée, et le résultat arrive dans `onStatus`. Vous choisissez toujours le moyen de paiement et vous le transmettez. Les fonctions d'extension de `Activity` deviennent un seul appel sur une instance `Transaction` ordinaire, qui n'a pas besoin d'`Activity` pour être construite. |
+| `PaymentSelected` | `PaymentMethodSelected` | Renommé | Même rôle : la valeur que vous passez à `start`. |
+
+## Voir aussi {#related}
+
+- [Prise en main](/fr/docs/yuno-sdk/get-started). Le guide de l'API unifiée ; le nouvel « équivalent Seamless » est désormais le chemin par défaut.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Le contrôleur qui livre le statut final.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [Migration / Lite](/fr/docs/yuno-sdk/migration/android/payment/lite). Migration presque identique ; Seamless et Lite convergent vers le même chemin par défaut de l'API unifiée.

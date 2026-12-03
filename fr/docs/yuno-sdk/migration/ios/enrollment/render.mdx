@@ -1,0 +1,149 @@
+---
+title: "Inscription Render"
+description: "Migrez l'inscription Render iOS (Yuno.startEnrollmentRender) vers l'API Transaction unifiée."
+---
+
+L'inscription Render vous permettait d'intégrer le formulaire d'inscription du SDK dans votre propre mise en page. Vous obteniez un `YunoEnrollmentRenderFlowProtocol`, lui demandiez une `formView` et appeliez `submitForm()` depuis votre propre bouton. Il exposait aussi `needSubmit: Bool` pour indiquer si le formulaire nécessitait un bouton de soumission.
+
+Dans l'API unifiée, le même schéma s'exprime en surchargeant [`showView`](/fr/docs/yuno-sdk/controllers/show-view) : le SDK livre la vue du formulaire avec un `TransactionProcess` sur lequel vous appelez `onSubmit()`.
+
+## Avant de commencer {#before-you-start}
+
+- Remplacez `import YunoSDK` par `import SdkPayments`. Votre clé d'API publique et les sessions client que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas appelé pendant l'inscription, donc le surcharger n'a aucun effet.
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```swift Before. Render enrollment
+import SwiftUI
+import YunoSDK
+
+final class EnrollmentModel: YunoEnrollmentDelegate, ObservableObject {
+    var customerSession: String = "session-from-backend"
+    var countryCode: String = "CO"
+    var language: String? = "en"
+    var viewController: UIViewController?
+
+    func yunoEnrollmentResult(_ result: Yuno.Result) { /* ... */ }
+    func onLoading(isLoading: Bool) { /* show your own loader */ }
+}
+
+struct EnrollmentView: View {
+    @StateObject var model = EnrollmentModel()
+    @State var enrollmentFlow: YunoEnrollmentRenderFlowProtocol?
+    @State var formView: AnyView?
+
+    var body: some View {
+        VStack {
+            formView
+            if enrollmentFlow?.needSubmit == true {
+                Button("Enroll") {
+                    enrollmentFlow?.submitForm()
+                }
+            }
+        }
+        .task {
+            enrollmentFlow = Yuno.startEnrollmentRender(with: model)
+            formView = await enrollmentFlow?.formView(with: model)
+        }
+    }
+}
+```
+
+```swift After. showView override
+import SwiftUI
+import SdkPayments
+
+final class EnrollmentModel: SdkPayments.TransactionController, ObservableObject {
+
+    @Published var formView: AnyView?
+    @Published var process: SdkPayments.TransactionProcess?
+    @Published var isLoading: Bool = false
+
+    func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep) {
+        self.formView = view
+        self.process = process
+    }
+
+    func showLoading(isLoading: Bool) { self.isLoading = isLoading }
+
+    func onStatus(status: SdkPayments.TransactionStatus) { /* ... */ }
+}
+
+struct EnrollmentView: View {
+    @StateObject var model = EnrollmentModel()
+
+    var body: some View {
+        VStack {
+            if model.isLoading { ProgressView() }
+            model.formView
+            Button("Enroll") {
+                model.process?.onSubmit()
+            }
+        }
+        .task {
+            let config = SdkPayments.TransactionConfig(
+                customerSession: "session-from-backend",
+                countryCode: "CO",
+                controller: model
+            )
+
+            let paymentSelected = SdkPayments.PaymentMethodSelected(
+                paymentMethodType: "CARD"
+            )
+
+            SdkPayments.Transaction(config: config)
+                .start(paymentSelected: paymentSelected)
+        }
+    }
+}
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `import YunoSDK` | `import SdkPayments` | Renommé | |
+| `Yuno.initialize(apiKey:)` | `SdkPayments.initialize(apiKey:)` | Renommé | Le paramètre `callback:` n'existe plus ; utilisez la surcharge `async` si vous devez attendre. |
+| `Yuno.Appearance` passé dans `YunoConfig.appearance` | `SdkPayments.Appearance` dans `SdkPayments.TransactionConfig.appearance` | Renommé | Même initialiseur ; retirez le préfixe `Yuno.` et passez-le à chaque transaction au lieu d'une seule fois au démarrage. |
+| `YunoEnrollmentDelegate.customerSession`, `.countryCode`, `.language`, `.viewController` | Les mêmes champs sur `SdkPayments.TransactionConfig` | Déplacé | Les propriétés du delegate deviennent des champs de configuration. `viewController` reste propre à iOS et facultatif dans SwiftUI. |
+| *(aucun)* | `SdkPayments.PaymentMethodSelected` | Nouveau | `start` l'exige. Passez le `paymentMethodType` avec lequel la session client a été créée : comme avant, la session détermine le moyen réellement inscrit. |
+
+### Contrôleur {#controller}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoEnrollmentDelegate` | `SdkPayments.TransactionController` | Renommé | Rendez la même classe conforme au protocole et passez-la dans `TransactionConfig.controller`. Comme avant, le SDK ne la conserve pas : gardez-la en vie pendant toute la transaction. |
+| `yunoEnrollmentResult(_:)` | `onStatus(status:)` | Renommé | Toujours l'unique callback de résultat, appelé une fois par transaction, y compris lorsque le SDK affiche son écran de résultat. `status` et `substatus` proviennent du backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `YunoEnrollmentRenderFlowProtocol.formView(with:) async -> AnyView?` | `showView(view:process:step:)` | Renommé | Push, pas pull : le SDK livre la vue à votre gestionnaire lorsqu'elle est prête, avec le `TransactionProcess` sur lequel vous soumettez (voir Vues). Voir [`showView`](/fr/docs/yuno-sdk/controllers/show-view). |
+| `YunoLoaderDelegate.onLoading(isLoading:)` | `showLoading(isLoading:)` | Renommé | Facultatif. Appelé uniquement s'il est surchargé : le SDK masque alors son propre indicateur de chargement et vous signale l'état. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+
+### Vues {#views}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `YunoEnrollmentRenderFlowProtocol.submitForm()` | `process.onSubmit()` | Renommé | Même rôle. Appelez-le depuis votre propre bouton sur le `TransactionProcess` que vous recevez dans `showView`. |
+| `YunoEnrollmentRenderFlowProtocol.needSubmit` | *(supprimé)* | Supprimé | Aucun équivalent dans l'API unifiée : vous affichez votre propre bouton de soumission. Si vous devez le masquer pour les formulaires qui n'exigent pas de soumission, pilotez cela depuis votre propre état (par exemple en inspectant le `step` livré à `showView`). |
+| *(aucun)* | `SdkPayments.defaultShowView(view:process:step:)` | Nouveau | Appelez-le depuis votre surcharge de `showView` pour les étapes que vous ne voulez pas intégrer (par exemple, intégrez `.FORM` et laissez `.ACTION` au SDK). |
+
+### Points d'entrée {#entry-points}
+
+| Render | Unifié | Changement | À faire |
+|---|---|---|---|
+| `Yuno.startEnrollmentRender(with:)` renvoyant `YunoEnrollmentRenderFlowProtocol` | `SdkPayments.Transaction(config:).start(paymentSelected:)` + surcharge de `showView` | Renommé | Construisez la configuration et le `PaymentMethodSelected`, puis appelez `start`. Rien n'est renvoyé : la vue arrive via `showView` lorsqu'elle est prête. |
+| `Yuno.receiveDeeplink(_:)` | `SdkPayments.handleDeeplink(_:)` | Renommé | Même rôle : transmettez l'URL que votre application reçoit après une redirection externe. Voir [Gérer les deeplinks](/fr/docs/yuno-sdk/features/handle-deeplinks). |
+
+## Voir aussi {#related}
+
+- [Fonctionnalité d'inscription](/fr/docs/yuno-sdk/features/enrollment). Guide pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Lite](/fr/docs/yuno-sdk/migration/ios/enrollment/lite). Piloté par le SDK, sans intégration de vue.
+- [Inscription Headless](/fr/docs/yuno-sdk/migration/ios/enrollment/headless). Collectez les données dans votre propre interface.
+- [`showView`](/fr/docs/yuno-sdk/controllers/show-view). Le contrôleur que vous surchargez ici.

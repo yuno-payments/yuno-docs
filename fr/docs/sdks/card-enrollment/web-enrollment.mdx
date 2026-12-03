@@ -1,0 +1,273 @@
+---
+title: Inscription Web
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Inscrivez des moyens de paiement sur le Web avec full-checkout, en affichant le formulaire d'inscription et en gérant les callbacks"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Le Web SDK facilite la mise en place de flux d'inscription pour enregistrer des moyens de paiement dans le compte d'un client.
+
+Incluez la bibliothèque dans votre projet en suivant les mêmes étapes que pour les [flux de paiement](/fr/docs/sdks/full-checkout/web-payments#include-the-library-in-your-project). Vous terminez ainsi l'[étape 1](#step-1-include-the-library-in-your-project) et pouvez poursuivre avec le flux d'inscription ci-dessous.
+
+## Ressources supplémentaires {#additional-resources}
+
+* Yuno propose une [bibliothèque TypeScript](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) qui complète le SDK.
+
+* Consultez [Choisir l'intégration adaptée](/fr/docs/sdks/overview/choose-integration) si vous ne savez pas quel flux suivre.
+
+* Consultez l'[application de démonstration](https://github.com/yuno-payments/yuno-sdk-web) pour une implémentation complète (à cloner depuis le dépôt).
+
+## Prérequis {#requirements}
+
+* Un [client](/fr/reference/customers/create-customer) créé dans Yuno, une [session client](/fr/reference/customer-sessions-enrollment/create-customer-session) et un [objet de moyen de paiement pour l'inscription](/fr/reference/payment-methods-checkout/enroll-payment-method-checkout) : référez-vous à chaque API lors de la configuration de votre backend.
+* Clé d'API publique (à obtenir dans le [Dashboard Yuno](https://dashboard.y.uno/) → **Developers** > **Credentials**)
+
+## Paramètres {#parameters}
+
+Pour la liste complète des paramètres et des callbacks, consultez la [référence commune du SDK Web](/fr/docs/sdks/resources/references/web).
+
+| Paramètre              | Description                                                                    |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| `customerSession`      | ID de la session client provenant de votre backend (API Create customer session). Obligatoire. |
+| `countryCode`          | Code pays ISO (par exemple, `US`).                                                  |
+| `language`             | Code de langue pour l'interface (par exemple, `en`). Facultatif.                                |
+| `showLoading`          | Affiche l'indicateur de chargement. Facultatif.                                                |
+| `onLoading`            | Callback : mises à jour de l'état de chargement. Facultatif.                                     |
+| `elementSelector`      | Sélecteur CSS où le formulaire d'inscription est monté. Facultatif. Passez-le dans `renderMode: { type: "element", elementSelector }` ; au niveau racine, le SDK l'ignore. |
+| `card`                 | Options du formulaire de carte. Facultatif.                                                   |
+| `enrollmentStatus` | Callback : l'inscription est terminée ; reçoit `vaultedToken` et `status`.              |
+| `issuersFormEnable`    | Affiche la liste des émetteurs (banques). Facultatif.                                             |
+| `texts`                | Texte personnalisé des boutons et libellés. Facultatif.                                         |
+
+## Inscription full-checkout (Web) {#full-checkout-enrollment-web}
+
+Ce flux utilise `mountEnrollmentLite`, la méthode d'inscription du Web SDK actuel, qui affiche un formulaire d'inscription prêt à l'emploi. Mettez en place l'inscription comme suit.
+
+### Étape 1 : inclure la bibliothèque dans votre projet {#step-1-include-the-library-in-your-project}
+
+L'inclusion de la bibliothèque dans votre projet se fait de la même manière que pour les [flux de paiement](/fr/docs/sdks/full-checkout/web-payments#include-the-library-in-your-project).
+
+### Étape 2 : initialiser le SDK {#step-2-initialize-the-sdk}
+
+Consultez le [guide de démarrage rapide](/fr/docs/sdks/overview/quickstart#web-sdk-integration) pour l'initialisation.
+
+### Étape 3 : créer une session client et un objet de moyen de paiement pour l'inscription {#step-3-create-a-customer-session-and-an-enrollment-payment-method-object}
+
+Créez une [session client](/fr/reference/customer-sessions-enrollment/create-customer-session) et un [objet de moyen de paiement pour l'inscription](/fr/reference/payment-methods-checkout/enroll-payment-method-checkout) **côté serveur** afin de protéger vos clés d'API privées. Définissez le moyen de paiement que le client peut inscrire lors de la création de l'objet de moyen de paiement.
+
+#### Exemple côté serveur {#server-side-example}
+
+Créez une session client et un moyen de paiement pour l'inscription sur votre backend. Cela protège vos clés d'API privées.
+
+```javascript
+// 1. Create customer session
+const customerSession = await fetch(
+  "https://api-sandbox.y.uno/v1/customers/sessions",
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "public-api-key": PUBLIC_API_KEY,
+      "private-secret-key": PRIVATE_SECRET_KEY,
+    },
+    body: JSON.stringify({
+      account_id: ACCOUNT_ID,
+      customer_id: "your-customer-id",
+      country: "US",
+    }),
+  }
+).then((res) => res.json());
+
+// 2. Create enrollment payment method
+const enrollment = await fetch(
+  `https://api-sandbox.y.uno/v1/customers/sessions/${customerSession.customer_session}/payment-methods`,
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "public-api-key": PUBLIC_API_KEY,
+      "private-secret-key": PRIVATE_SECRET_KEY,
+      "X-Idempotency-Key": crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      account_id: ACCOUNT_ID,
+      payment_method_type: "CARD",
+      country: "US",
+    }),
+  }
+).then((res) => res.json());
+
+// Return the customer session ID to your client
+return customerSession.customer_session;
+```
+
+#### Exemple côté client {#client-side-example}
+
+Après avoir reçu la `customerSession` de votre serveur, initialisez le Yuno SDK et montez le formulaire d'inscription côté client.
+
+```javascript
+// Initialize Yuno SDK
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+
+// Mount the enrollment form
+await yuno.mountEnrollmentLite({
+  customerSession, // Received from your server
+  countryCode: "US",
+  language: "en",
+  showLoading: true,
+  onLoading: (args) => {
+    console.log(args);
+  },
+});
+```
+
+Pour vérifier les cartes (autorisation d'un montant nul) avant l'inscription, ajoutez la structure `verify` lors de la définition de l'objet de moyen de paiement sur le serveur.
+
+### Étape 4 : monter l'inscription {#step-4-mount-the-enrollment}
+
+Utilisez `await yuno.mountEnrollmentLite()` avec les paramètres ci-dessous.
+
+| Paramètre                         | Description                                                                                                                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`                 | Désigne la [session client](/fr/reference/customer-sessions-enrollment/create-customer-session) de l'inscription en cours. Exemple : `e15648b0-fcd5-4799-a14c-cc463ae8a133`.                                                                                                              |
+| `countryCode`                     | Pays du processus de paiement. Utilisez une valeur `ENUM` ; consultez [Couverture par pays](/fr/docs/sdks/resources/country-coverage).                                                                                                                                                   |
+| `language`                        | Langue des formulaires de paiement. Utilisez l'un des codes listés dans [Langues prises en charge](/fr/docs/sdks/resources/languages-supported). Exemple : `en`. Par défaut, la langue du navigateur lorsqu'elle est disponible.                                                                                     |
+| `showLoading`                     | Contrôle l'affichage de la page ou de l'indicateur de chargement de Yuno pendant le processus de paiement.                                                                                                                                                                  |
+| `onLoading`                       | Obligatoire pour recevoir les notifications sur les appels serveur ou les événements de chargement.                                                                                                                                                                           |
+| `elementSelector`                 | Élément HTML où le Yuno SDK est monté. Passez-le dans `renderMode: { type: "element", elementSelector }` ; au niveau racine, le SDK l'ignore.                                                                                                                                                                                                       |
+| `card`                            | Définit des paramètres spécifiques pour le formulaire de carte de crédit.                                                                                                                                                                                                |
+| `enrollmentStatus`            | Callback appelé à la fin de l'inscription ; reçoit `vaultedToken` et `status`. Options de statut : `CREATED`, `EXPIRED`, `REJECTED`, `READY_TO_ENROLL`, `ENROLL_IN_PROCESS`, `UNENROLL_IN_PROCESS`, `ENROLLED`, `DECLINED`, `CANCELED`, `ERROR`, `UNENROLLED`. |
+| `issuersFormEnable`               | Active le formulaire des émetteurs (liste des banques).                                                                                                                                                                                                             |
+| `texts`                           | Texte personnalisé pour les boutons des formulaires de paiement, afin de correspondre à la langue ou à l'identité visuelle de votre application.                                                                                                                                                            |
+| `card.isCreditCardProcessingOnly` | Facultatif. Force le traitement des transactions par carte en crédit uniquement, utile lorsque les cartes sont à la fois de crédit et de débit.                                                                                                                                     |
+
+Le bloc de code suivant présente un exemple de configuration et de montage de l'inscription.
+
+```javascript
+await yuno.mountEnrollmentLite({
+  customerSession: 'e15648b0-fcd5-4799-a14c-cc463ae8a133',
+  /**
+   * The complete list of country codes is available on /docs/sdks/resources/country-coverage
+   */
+  countryCode: country,
+  /**
+  - Language for payment forms (see Supported languages)
+  - Defaults to browser language when available
+  */
+  language: 'en',
+  /**
+   * Hide or show the Yuno loading/spinner page
+   * Default is true
+   * @optional
+   */
+  showLoading: true,
+  /**
+   * Required if you'd like to be informed if there is a server call
+   * @param { isLoading: boolean, type: 'DOCUMENT' | 'ONE_TIME_TOKEN'  } data
+   * @optional
+   */
+  onLoading: (args) => {
+    console.log(args);
+  },
+  /**
+   *  API card
+   *  @optional
+   */
+  card: {
+    /**
+     * Mode render card can be step or extends
+     * Default extends
+     */
+    type: "extends",
+    /**
+     * Write custom CSS to style the card form. Your CSS will be injected into the iframe.
+     * Example:
+     * `@import url('https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap');
+     *  .Yuno-front-side-card__name-label {
+     *    color: red !important;
+     *    font-family: 'Luckiest Guy' !important;
+     *   }`
+     */
+    styles: '',
+    /**
+     * Show checkbox for save/enroll card
+     * Default is false
+     */
+    cardSaveEnable: false,
+    /**
+     * Custom texts in Card forms buttons
+     * Example:
+     *
+     *  texts: {
+     *    cardForm?: {
+     *      enrollmentSubmitButton?: string;
+     *       paymentSubmitButton?: string;
+     *     }
+     *     cardStepper?: {
+     *       numberCardStep?: {
+     *         nextButton?: string;
+     *       },
+     *       cardHolderNameStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       },
+     *       expirationDateStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       },
+     *       cvvStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       }
+     *     }
+     *  }
+     */
+    texts: {},
+    /**
+     * Hide or show the document fields into card form
+     * Default is true
+     * @optional
+     */
+    documentEnable: true,
+  },
+  /**
+   * Call back is called with the following object
+   * @param {{
+   *  status: 'CREATED'
+   *    | 'EXPIRED',
+   *    | 'REJECTED',
+   *    | 'READY_TO_ENROLL',
+   *    | 'ENROLL_IN_PROCESS',
+   *    | 'UNENROLL_IN_PROCESS',
+   *    | 'ENROLLED',
+   *    | 'DECLINED',
+   *    | 'CANCELED',
+   *    | 'ERROR',
+   *    | 'UNENROLLED',
+   *  vaultedToken: string,
+   * }}
+   */
+  enrollmentStatus: ({ status, vaultedToken}) => {
+    console.log('status', { status, vaultedToken})
+  },
+  /**
+   * If this is called the SDK should be mounted again
+   * @param { error: 'CANCELED_BY_USER' | any }
+   * @optional
+   */
+  error: (error) => {
+    console.log('There was an error', error)
+  },
+});
+```
+
+L'option `card.isCreditCardProcessingOnly` décrite ci-dessus est omise de cet exemple par souci de concision ; consultez le tableau des paramètres pour plus de détails.
+
+## Référence commune {#common-reference}
+
+Pour les détails complets sur les paramètres et la personnalisation, consultez la [référence commune du SDK Web](/fr/docs/sdks/resources/references/web).

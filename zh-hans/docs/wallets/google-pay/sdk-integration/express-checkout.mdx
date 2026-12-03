@@ -1,0 +1,370 @@
+---
+title: "快捷 checkout"
+description: "使用 Android 或 Web SDK，在 Google Pay 表单上显示订单明细、提供配送方式，并响应收货地址的更改。"
+---
+
+自 Yuno Android SDK 2.24.0 和 Yuno Web SDK 1.10.8 起可用。
+
+订单明细、收货地址更新和配送方式选择器可将 Google Pay 表单变为快捷 checkout：
+
+- **订单明细**：显示小计、运费、税费和折扣，而不是单一的总额。
+- **收货地址更新**：当客户选择或更改其收货地址时重新计算订单，无需离开表单。
+- **配送方式选择器**：让客户在表单上选择 Standard、Express 或 Same-day，价格即时更新。
+
+每项功能都需要主动启用。如果您不使用它们，您的 Google Pay 集成将与以前完全相同。
+
+## 要求 {#requirements}
+
+| 要求 | 值 |
+|---|---|
+| Yuno Android SDK | 2.24.0 或更高版本，`minSdkVersion` 为 23（Android 6.0）或更高。无需更改 manifest。 |
+| Yuno Web SDK | 1.10.8 或更高版本 |
+| Google Pay | 已在您的 Yuno 账户中启用 |
+
+<Warning>
+  **在 Android 上，升级到 2.24.0 是一项破坏性变更。**
+
+  - 将 `minSdkVersion` 设置为 23 或更高。如果为 21 或 22，构建会在 manifest 合并步骤失败。
+  - 如果您的应用将 `com.google.android.gms:play-services-wallet` 固定在 `20.0.0` 以下的版本，请移除该固定版本或使用 `20.0.0` 或更高版本。
+  - 如果您调用 `startCheckout`、`startPayment`、`startPaymentLite`、`startPaymentSeamlessLite` 或 `continuePayment` 时按位置传递每个参数，请更新调用：在最后一个 callback 之前新增了一个可选参数。使用命名参数或尾随 lambda 的调用无需更改。
+
+  详情请参阅 [Android SDK 更新日志](/zh-hans/changelog/android#v2-24-0)。
+</Warning>
+
+在 Web 上没有破坏性变更，也无需更改页面：SDK 会为您加载并配置 Google Pay。如果您加载固定的 SDK 版本（例如使用完整性哈希），请确保其为 1.10.8 或更高版本。
+
+## 工作原理 {#how-it-works}
+
+1. 您的 backend 在创建结账会话时添加 `summary_items` 和/或 `shipping_methods`。
+2. 您的应用在启动支付流程时注册 `onShippingAddressChanged`。
+3. 在 Google Pay 表单上，切换配送方式会即时更新价格，而不会调用您的应用。选择或更改收货地址会调用您的处理程序，因此您可以返回新的总额、新的配送方式或错误。
+4. 客户授权后，一次性令牌包含一个 `shipping` 对象，其中有所选配送方式和完整地址。
+
+以下两条规则在所有情况下都适用：
+
+- 每个 `summary_items` 列表都必须以总计结尾。其 `amount` 是表单上显示的总额，其 `label` 显示在总额旁边（我们建议使用您的店铺名称）。
+- 所有金额都必须使用会话币种。使用不同的币种会导致 SDK 忽略该明细或响应。
+
+## 第 1 步：显示订单明细（仅 backend） {#step-1-show-an-order-breakdown-backend-only}
+
+在您[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)时添加 `summary_items`：
+
+```json
+{
+  "amount": { "currency": "USD", "value": 108.00 },
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "summary_items": [
+    { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+    { "id": "tax", "label": "Tax", "amount": { "currency": "USD", "value": 8.00 } },
+    { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 108.00 } }
+  ]
+}
+```
+
+表单现在会显示一个可展开的明细，总额标记为“ACME Inc.”。无需任何应用代码。
+
+- id `subtotal`、`shipping`、`tax` 和 `discount` 使用 Google 的原生行类型。其他任何 id 都显示为普通行。客户只会看到您的标签。
+- 最后一项必须是总计，并且必须与会话金额一致（Android 上容差为 0.001，Web 上为 0.01）。如果不一致，表单只显示总额。
+- 折扣可以为负数，例如 `-5.00`。
+- 至少发送两项：一行加上总计。如果列表无效（少于两项、缺少标签或金额、币种混用、没有总计），表单只显示总额。不会出现故障，客户也不会看到错误。
+- 没有明细时，Web SDK 会以结账语言将金额标记为“Total”（SDK 1.11.17 或更高版本）。
+- 当您同时发送 `shipping_methods`（第 2 步）并注册处理程序时，表单会显示第一种配送方式的明细，并忽略此列表。
+
+## 第 2 步：在表单上提供配送方式 {#step-2-offer-shipping-methods-on-the-sheet}
+
+将 `shipping_methods` 添加到结账会话中。每种配送方式都有自己的 `summary_items`，因此客户一切换配送方式，表单就能更新价格：
+
+```json
+"shipping_methods": [
+  {
+    "id": "standard",
+    "label": "Standard shipping",
+    "detail": "Arrives in 3-5 business days",
+    "amount": { "currency": "USD", "value": 5.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 5.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 105.00 } }
+    ]
+  },
+  {
+    "id": "express",
+    "label": "Express shipping",
+    "detail": "Arrives in 1-2 business days",
+    "amount": { "currency": "USD", "value": 12.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 12.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 112.00 } }
+    ]
+  }
+]
+```
+
+选择器需要第 3 步中的处理程序。如果没有处理程序，表单会忽略这些配送方式，并照常工作。
+
+- 每种配送方式都需要唯一的 id。如果两种配送方式使用相同的 id，则不会显示选择器。
+- 第一种配送方式会被预先选中。
+- 价格显示在选项名称中，例如“$5.00: Standard shipping”。`detail` 显示为描述。
+- 切换配送方式绝不会调用您的应用或您的 backend。总额来自该配送方式的 `summary_items`。
+- 每种配送方式的 `summary_items` 都必须以该配送方式的总额结尾，该总额可以与会话金额不同。至少发送一行加上总额。只有总额的配送方式不会显示明细，并使用 Google 的默认总额标签。
+- 如果任何一种配送方式无效，则不会显示选择器。
+- `delivery_estimate`（`{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }`）会被接受，但 Google Pay 在 Android 和 Web 上都不会显示它。
+
+## 第 3 步：响应收货地址的更改 {#step-3-react-to-shipping-address-changes}
+
+在启动流程时注册 `onShippingAddressChanged`。您的处理程序会收到经过遮盖的地址，并以新的总额、新的配送方式、错误作答，或不返回任何内容以保持表单不变。
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+import com.yuno.sdk.payments.shipping.*
+
+activity.startCheckout(
+    checkoutSession = session,
+    countryCode = "US",
+    callbackOTT = { token -> /* create the payment on your server */ },
+    onShippingAddressChanged = { paymentMethodType, shippingInfo, complete ->
+        // paymentMethodType is "GOOGLE_PAY"
+        myShippingService.quoteAsync(shippingInfo.shippingAddress) { quote ->
+            complete(quote) // a ShippingUpdate, or null to keep the current values
+        }
+    },
+)
+```
+
+`startPayment`、`startPaymentLite`、`startPaymentSeamlessLite` 和 `continuePayment` 中也有相同的可选参数。每次启动流程时都要注册它。
+
+</Tab>
+<Tab title="Web">
+
+在启动 checkout 时，在 `externalButtons` 的根级别注册 `onShippingAddressChanged`：
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY)
+
+await yuno.startCheckout({
+  checkoutSession: CHECKOUT_SESSION,
+  elementSelector: '#root',
+  countryCode: 'US',
+  language: 'en',
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      // paymentMethodType is "GOOGLE_PAY"
+      const quote = await myShippingService.quote(shippingInfo.shippingAddress)
+      return quote // a ShippingUpdate, or null to keep the current values
+    },
+  },
+  async createPayment(oneTimeToken) {
+    // create the payment on your server
+  },
+})
+
+await yuno.mountCheckout()
+```
+
+- 处理程序必须是 `async` 函数或返回 Promise。如果它返回普通对象，SDK 会忽略该答复。
+- 它适用于所有显示 Google Pay 按钮的流程（`mountCheckout`、`mountExternalButtons` 和 `mountSeamlessExternalButtons`），只要您将它传给 `startCheckout` 或 `startSeamlessCheckout`。
+- 请在 Google Pay 按钮渲染之前注册它。SDK 只会在按钮出现时检查一次。
+- 该处理程序与 Apple Pay 共用：当客户使用 Apple Pay 支付时，会以 `paymentMethodType: "APPLE_PAY"` 调用它，因此如果您针对不同钱包给出不同报价，请根据该值进行分支处理。
+
+</Tab>
+</Tabs>
+
+### 您收到的内容：ShippingInfo {#what-you-receive-shippinginfo}
+
+在授权之前，Google 只共享地址的一部分，这足以报出运费和税费：
+
+| 字段 | 类型 | 示例 |
+|---|---|---|
+| `shippingAddress.city` | `String?` | `"Mountain View"` |
+| `shippingAddress.state` | `String?` | `"CA"` |
+| `shippingAddress.postalCode` | `String?` | `"94043"`（在某些国家/地区可能会被缩短） |
+| `shippingAddress.countryCode` | `String?` | `"US"` |
+
+每个字段都可能缺失：在 Android 上为 `null`，在 Web 上则不存在。完整地址会在一次性令牌中提供（第 4 步）。
+
+### 您返回的内容：ShippingUpdate {#what-you-return-shippingupdate}
+
+以下列内容的任意组合作答，或以 `null` 作答以保持表单不变。在 Android 上调用 `complete(...)`；在 Web 上从处理程序返回该值。
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+// A) New totals for this address
+complete(ShippingUpdate(
+    summaryItems = listOf(
+        SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+        SummaryItem("tax", "Tax", SummaryAmount("USD", 10.00)),
+        SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 110.00)), // must be last
+    ),
+))
+```
+
+```kotlin
+// B) New shipping methods for this address
+complete(ShippingUpdate(
+    shippingMethods = listOf(
+        ShippingMethod(
+            id = "same-day", label = "Same-day delivery", detail = "Today before 9pm",
+            amount = SummaryAmount("USD", 15.00),
+            summaryItems = listOf(
+                SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+                SummaryItem("shipping", "Shipping", SummaryAmount("USD", 15.00)),
+                SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 115.00)),
+            ),
+        ),
+    ),
+))
+```
+
+```kotlin
+// C) An address you can't serve
+complete(ShippingUpdate(
+    errors = listOf(ShippingError(
+        code = "CITY_NOT_SUPPORTED",
+        message = "We don't ship to this city yet", // shown to the customer
+    )),
+))
+```
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+// A) New totals for this address
+return {
+  summaryItems: [
+    { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+    { id: 'tax', label: 'Tax', amount: { currency: 'USD', value: 10.00 } },
+    { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 110.00 } }, // must be last
+  ],
+}
+```
+
+```javascript
+// B) New shipping methods for this address
+return {
+  shippingMethods: [
+    {
+      id: 'same-day', label: 'Same-day delivery', detail: 'Today before 9pm',
+      amount: { currency: 'USD', value: 15.00 },
+      summaryItems: [
+        { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+        { id: 'shipping', label: 'Shipping', amount: { currency: 'USD', value: 15.00 } },
+        { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 115.00 } },
+      ],
+    },
+  ],
+}
+```
+
+```javascript
+// C) An address you can't serve
+return {
+  errors: [
+    { code: 'CITY_NOT_SUPPORTED', message: "We don't ship to this city yet" }, // shown to the customer
+  ],
+}
+```
+
+</Tab>
+</Tabs>
+
+### 规则 {#rules}
+
+| 情况 | 结果 |
+|---|---|
+| 您返回 `null`（或在 Web 上不返回任何内容） | 保留当前值。 |
+| 您答复得较晚 | 请尽快答复。SDK 本身不设时间限制，但 Google 设有限制（在 Web 上约为 30 到 45 秒）。超过该时间后，表单会显示超时提示并保留当前值。在 Android 上，只有第一次 `complete(...)` 有效。 |
+| 某个币种与会话不同 | 整个响应都会被忽略，包括错误。 |
+| 您发送 `summaryItems` | 列表必须以总计结尾，该总计会成为表单总额。它可以与会话金额不同。请始终发送标签。 |
+| 您发送 `shippingMethods` | 它们会替换现有选项，并预先选中第一种。其明细决定总额，同一响应中任何顶层 `summaryItems` 都会被忽略。请在每种配送方式中包含 `summaryItems`，否则客户切换时总额不会改变。只有当会话中已有有效的 `shipping_methods` 时它们才会显示；否则它们会被丢弃，而您的 `summaryItems` 和 `errors` 仍然适用。 |
+| 某种配送方式无效，或两种配送方式使用相同的 id | 在 Android 上，整个响应都会被忽略。在 Web 上，配送方式会被忽略且总额不变，但同一响应中的错误仍会显示。 |
+| 您发送 `errors` | Google 会在表单上显示第一个错误。以下代码指向地址字段：`CITY_NOT_SUPPORTED`、`STATE_NOT_SUPPORTED`、`COUNTRY_NOT_SUPPORTED`、`POSTAL_CODE_INVALID`、`ADDRESS_NOT_SUPPORTED`。任何其他代码都会显示为通用错误。如果同一响应中还包含总额或配送方式，Google 会显示错误并应用它们。 |
+| 您的处理程序抛出异常（或在 Web 上 reject） | 保留当前值。表单和您的应用不会崩溃。 |
+| 表单打开时 | Google 通常会立即使用默认地址调用您的处理程序。请确保您的处理程序可以安全地被多次调用，并且不要依赖第一次调用。如果您在该次调用中返回配送方式，它们会替换会话的配送方式；返回 `null` 即可保留。 |
+
+要在显示选择器时更改价格，请返回完整的 `shippingMethods` 列表，每种配送方式都带有自己的 `summaryItems`。如果您只返回 `summaryItems`，总额会改变，但下次客户切换配送方式时，表单会恢复为该配送方式原来的明细。
+
+<Warning>
+  表单上的错误不会阻止支付。客户仍然可以支付，令牌中会带有您拒绝的地址。在创建支付时，请始终在您的服务器上验证地址。如果某笔销售不得发生，请针对该地址不返回任何可用的配送方式。
+</Warning>
+
+## 第 4 步：读取一次性令牌中的结果 {#step-4-read-the-result-in-the-one-time-token}
+
+客户授权后，您在 `callbackOTT`（Android）或 `createPayment`（Web）中收到的一次性令牌会包含一个 `shipping` 对象，其中有完整地址和所选配送方式：
+
+```json
+"shipping": {
+  "method": {
+    "id": "express",
+    "label": "Express shipping",
+    "amount": { "currency": "USD", "value": 12.00 }
+  },
+  "address": {
+    "address_line_1": "1600 Amphitheatre Parkway",
+    "address_line_2": "",
+    "city": "Mountain View",
+    "state": "CA",
+    "zip_code": "94043",
+    "country": "US"
+  }
+}
+```
+
+- `method` 是在表单上选中的配送方式；如果客户没有更改，则为第一种。其标签是您发送的标签，不含价格。
+- 空的地址字段在 Android 上以空字符串返回，在 Web 上则会被省略。
+- `summary_items` 不会被返回。
+- 如果您没有注册处理程序，令牌中不会包含 `shipping`。
+
+请在您的服务器上使用此对象收取最终金额、验证地址并配送订单。
+
+## 各种情况下的结果 {#what-happens-in-each-case}
+
+| 是否注册了处理程序 | 会话中的 `summary_items` | 会话中的 `shipping_methods` | Google Pay 表单 |
+|---|---|---|---|
+| 否 | 否 | 否 | 与以前相同（单一总额） |
+| 否 | 是 | 不限 | 显示明细，无地址更新 |
+| 否 | 不限 | 是 | 没有处理程序时会忽略配送方式。有效的 `summary_items` 仍会显示 |
+| 是 | 否 | 否 | 地址更新；总额随您的答复而变化。无选择器 |
+| 是 | 是 | 否 | 先显示明细；您的答复可以更新它 |
+| 是 | 不限 | 是 | 完整体验：选择器、即时切换配送方式和地址更新 |
+
+## 须知 {#good-to-know}
+
+- 这些地址属于客户的 Google 账户。在 Google Pay 的 TEST 环境中，您只会看到 Google 的测试地址；您无法添加自己的地址。
+- 一旦注册了处理程序，表单就会要求提供收货地址。如果没有处理程序，只有当收货地址在 Checkout Builder 中被启用为必填字段时，表单才会要求提供。
+- 当客户更改地址时，所选配送方式保持选中状态，除非您返回新的配送方式。
+- **隐私：** SDK 绝不会记录地址、email 或支付数据。
+- Google Pay Pix（巴西）不受影响。
+
+## 故障排除 {#troubleshooting}
+
+| 症状 | 可能的原因 |
+|---|---|
+| 升级后构建在 manifest 合并时失败（Android） | 您的 `minSdkVersion` 低于 23。 |
+| 选择器没有出现 | 本次流程启动时未注册处理程序（在 Web 上，渲染按钮时未注册），两种配送方式使用相同的 id，某种配送方式无效（每种都需要 id、标签、金额以及以总额结尾的 `summary_items`），或某个币种与会话不同。 |
+| 明细没有出现 | `summary_items` 无效（没有总计、标签为空、币种混用），或总额与会话金额不同。 |
+| 我的处理程序从未被调用 | 在 Web 上，它是在按钮渲染之后添加的，或者 `externalButtons` 未传给 `startCheckout` 或 `startSeamlessCheckout`。切换配送方式永远不会调用它；请更改地址来测试它。 |
+| 我的处理程序运行了，但表单没有变化 | 在 Web 上，处理程序返回的是普通对象而不是 Promise；请将其设为 `async`。 |
+| 我的处理程序返回的配送方式没有出现，但总额出现了 | 会话中没有有效的 `shipping_methods`，因此没有可更新的选择器。请在会话中至少发送一种有效的配送方式。 |
+| 表单打开时，我的配送方式替换了会话的配送方式 | Google 会在表单打开时调用您的处理程序，并应用您的答复。在该次调用中返回 `null` 即可保留会话的配送方式。 |
+| 切换配送方式不会改变总额 | 这些配送方式没有 `summaryItems`。请为每种配送方式发送明细。 |
+| 某种配送方式显示了总额但没有明细 | 其 `summary_items` 只有总额。请至少添加一行。 |
+| 客户切换配送方式时，我的新总额恢复为旧总额 | 您在显示选择器时只返回了 `summaryItems`。请改为返回完整的 `shippingMethods` 列表。 |
+| 某位客户使用我拒绝的地址完成了支付 | 表单上的错误不会阻止支付。在创建支付时，请在您的服务器上验证地址。 |
+| 我答复后表单仍保留旧的总额 | 您的答复在 Google 的时间限制之后才到达，`complete(...)` 被调用了两次（Android），或某个币种与会话不同。 |
+| 不显示配送日期 | Google Pay 不会显示 `delivery_estimate`。 |
+
+## 相关文档 {#related-documentation}
+
+* [Google Pay 概览](/zh-hans/docs/wallets/google-pay)
+* [设置和一次性支付](/zh-hans/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Apple Pay SDK 集成](/zh-hans/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [Web SDK 参考：`externalButtons`](/zh-hans/docs/sdks/resources/references/web#express-button-styling-externalbuttons)
+* [Android SDK 更新日志](/zh-hans/changelog/android#v2-24-0)和 [Web SDK 更新日志](/zh-hans/changelog/web#v1-10-8)

@@ -1,0 +1,141 @@
+---
+title: "Fraude"
+description: "Migrez les intégrations de fraude Web (yuno.mountFraud + yuno.executeFraudCheck) vers le SDK unifié."
+---
+
+Le contrôle antifraude avait deux points d'entrée hérités sur Web :
+
+- `yuno.mountFraud(...)` : mode interface. Affichait un widget de fraude ET créait le paiement via son propre `yunoCreatePayment`.
+- `yuno.executeFraudCheck(...)` : headless. Renvoyait des identifiants d'empreinte d'appareil ; pas d'interface.
+
+Dans l'API unifiée, le contrôle antifraude s'exécute **automatiquement dans `Transaction`** pendant la tokenisation (vous ne branchez rien). Le contrôle headless autonome passe dans une méthode de premier niveau de `SdkPayments` (et non de `Transaction`, car c'est une requête, pas une transaction). La variante avec interface est supprimée : ses responsabilités sont absorbées par `Transaction`.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que crée votre backend ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Si vous remplacez `mountFraud` par une `Transaction`, décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Fraud UI, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `yunoCreatePayment` sur `mountFraud` | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Aucun équivalent : `mountFraud` créait le paiement via `yunoCreatePayment` | Aucune surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine en `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+### Contrôle de fraude headless {#headless-fraud-check}
+
+<CodeGroup>
+
+```typescript Before. executeFraudCheck
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+const result = await yuno.executeFraudCheck({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    paymentType: 'CARD',
+    deviceFingerprints: [],
+})
+
+if (result.status === 'success') {
+    console.log('fingerprints:', result.deviceFingerprints)
+} else {
+    console.error('fraud check failed:', result.error)
+}
+```
+
+```typescript After. sdkPayments.antifraud
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const result = await sdkPayments.antifraud({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    paymentType: 'CARD',
+})
+
+if (result.status === 'success') {
+    for (const fp of result.deviceFingerprints) {
+        console.log('fingerprint:', fp.providerId, fp.sessionId)
+    }
+} else {
+    console.error('fraud check failed:', result.error)
+}
+```
+
+</CodeGroup>
+
+### Interface de fraude {#fraud-ui}
+
+<CodeGroup>
+
+```typescript Before. mountFraud (UI)
+await yuno.mountFraud({
+    checkoutSession: 'session-from-backend',
+    language: 'en',
+    deviceFingerprints: [],
+    type: 'CARD',
+    yunoCreatePayment: async (oneTimeToken, info) => {
+        await myBackend.pay(oneTimeToken)
+        yuno.continuePayment()
+    },
+    yunoError: (msg) => console.error(msg),
+})
+```
+
+```typescript After. Normal Transaction, fraud is automatic
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    elementSelector: '#root',
+    deviceFingerprints: [],            // optional: inject your own
+    createPayment: async (token) => {
+        await myBackend.pay(token.token)
+    },
+    showLoading: (isLoading) => mySpinner.toggle(isLoading),
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+await transaction.start({ paymentMethod: { type: 'CARD' } })
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : sans équivalent hérité. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Fraude | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments`. |
+| Arguments `checkoutSession`, `countryCode` de `executeFraudCheck` | Les mêmes arguments de `sdkPayments.antifraud` | Déplacé | |
+| `executeFraudCheck.paymentType` (valait `CARD` par défaut en interne) | `antifraud.paymentType?` | Déplacé | Même valeur par défaut. |
+| `executeFraudCheck.deviceFingerprints?` | `antifraud.deviceFingerprints?` | Déplacé | Même structure (`ExternalProviderId[]`). |
+| `deviceFingerprints?: ExternalProviderId[]` passé à `mountFraud` avec les données de paiement | `deviceFingerprints?: ExternalProviderId[]` dans `TransactionConfig` | Déplacé | Facultatif : injectez les vôtres. |
+| `checkoutSession`, `language`, `type` sur `mountFraud` | `checkoutSession`, `language` dans la configuration de la transaction ; `type` devient `paymentMethod.type` dans `start()` | Déplacé | |
+
+### Callbacks {#callbacks}
+
+| Fraude | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `yunoCreatePayment(oneTimeToken, info)` sur `mountFraud` | `createPayment(token)` dans la configuration de la transaction | Renommé | La création du paiement n'est plus associée à la fraude : c'est `createPayment` (ou elle est gérée par le SDK, voir Avant de commencer). Basé sur les Promises, un seul argument. Créez le paiement et résolvez : résoudre remplace l'ancien `yuno.continuePayment()`. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| `yunoError(msg)` sur `mountFraud` | *(supprimé)* | Supprimé | La transaction signale son résultat via `onStatus`. |
+| *(aucun)* | `showLoading(isLoading)` | Nouveau | Facultatif. Utilisez-le si vous avez besoin d'un retour visuel personnalisé maintenant que le widget de fraude a disparu. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+| *(aucun)* | `onStatus(result)` | Nouveau | La transaction y signale son statut final. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Fraude | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `yuno.executeFraudCheck({...})` | `sdkPayments.antifraud({...})` | Renommé | Méthode de premier niveau de `SdkPayments`, pas de `Transaction` : une requête autonome, qui ne fait pas partie du cycle de vie d'une transaction. Utilisez-la si vous avez besoin d'un pré-contrôle avant de créer une session de paiement. |
+| `ExecuteFraudCheckReturn` (`status`, `deviceFingerprints`, `error`) | Union discriminée `FraudResult` | Renommé | La Promise ne rejette jamais. `status: 'success'` → `deviceFingerprints` est présent (`{ providerId: string; sessionId: string }[]`) ; `status: 'error'` → `error: Error` est présent. Par rapport à la v1, où `error` était toujours facultatif à côté de `deviceFingerprints`, la nouvelle structure vous oblige à vérifier `status` avant de lire l'un ou l'autre champ (TS restreint le type) : plus de champs facultatifs. |
+| `yuno.mountFraud({...})` | *(supprimé)* | Supprimé | Pas de remplacement direct : un `sdkPayments.transaction(config).start({ paymentMethod })` normal prend sa place. Les responsabilités du widget font désormais partie de `Transaction` : les signaux de fraude sont collectés automatiquement pendant la tokenisation dans les flux normaux, et la création du paiement passe par `createPayment` (voir Callbacks). |
+| `yuno.continuePayment()` dans `yunoCreatePayment` | *(supprimé)* | Supprimé | Supprimez l'appel : résoudre `createPayment` poursuit le flux. |
+
+## Voir aussi {#related}
+
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). Pour la création manuelle du paiement dans les flux `Transaction` normaux.

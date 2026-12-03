@@ -1,0 +1,131 @@
+---
+title: "Mode Full"
+description: "Migrez les intégrations Web Full (yuno.startCheckout avec la liste intégrée des moyens de paiement) vers l'API Transaction unifiée."
+---
+
+Le mode Full affichait le panneau des moyens de paiement du SDK dans votre mise en page. L'utilisateur choisissait un moyen de paiement, le SDK affichait le formulaire correspondant, tokenisait, traitait le paiement et renvoyait le résultat. Dans l'API unifiée, le même flux utilise une seule `Transaction` plus `transaction.getPaymentMethodsViews({ types: ['paymentMethodList'], onPaymentSelected })`. L'objet `views.paymentMethodList` renvoyé expose une méthode `.mount({ elementSelector })`.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Full, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | `yunoCreatePayment` implémenté | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Pas de `yunoCreatePayment` | Pas de surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine par `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Full mode
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    renderMode: { type: 'modal' },
+    paymentListConfig: {
+        scrollContainerSelector: '#scroll-container',
+        bottomOffsetPx: 0,
+    },
+    yunoPaymentMethodSelected: ({ type, name }) => {
+        console.log('selected:', type, name)
+    },
+    yunoPaymentResult: (status, subStatus) => {
+        console.log('Final status:', status, subStatus)
+    },
+    yunoError: (error) => {
+        console.log('Error', error)
+    },
+})
+
+await yuno.mountCheckout()
+```
+
+```typescript After. Unified Transaction
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#payment-form', // form container for the selected method
+    paymentListConfig: {
+        scrollContainerSelector: '#scroll-container',
+        bottomOffsetPx: 0,
+    },
+    onStatus: (result) => {
+        console.log('Final status:', result.status, result.substatus)
+    },
+})
+
+let selectedPaymentMethod: PaymentMethodSelected | null = null
+
+const views = transaction.getPaymentMethodsViews({
+    types: ['paymentMethodList'],
+    onPaymentSelected: (paymentMethod) => {
+        selectedPaymentMethod = paymentMethod
+    },
+})
+
+views.paymentMethodList?.mount({ elementSelector: '#root' })
+
+// Your Pay button. With forms unfolded in the list, start() submits the form the shopper filled.
+// With folded forms, start() mounts the form into #payment-form and the shopper pays from it.
+document.getElementById('pay').addEventListener('click', () => {
+    if (selectedPaymentMethod) transaction.start({ paymentMethod: selectedPaymentMethod })
+})
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Full | Unifié | Changement | À faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| `checkoutSession`, `countryCode`, `language` dans la configuration de `startCheckout` | Les mêmes champs dans la configuration de la transaction | Déplacé | Mêmes champs, une seule fabrique : `sdkPayments.transaction({ checkoutSession, countryCode, language, … })`. |
+| `paymentListConfig` | `paymentListConfig` dans la configuration de la transaction | Déplacé | Même structure, mêmes champs. |
+| `renderMode: { type, elementSelector }` | `elementSelector` dans la configuration de la transaction | Déplacé | Le mode modal n'existe plus. Définissez `elementSelector` dans la configuration de la transaction pour afficher le formulaire du moyen de paiement sélectionné. Il est obligatoire lorsque `start({ paymentMethod })` affiche un formulaire et ignoré par les flux headless. La liste des moyens de paiement elle-même s'affiche là où vous transmettez `elementSelector` à `views.paymentMethodList.mount({ elementSelector })` (voir Vues). |
+| `yuno.mountStatusPayment(...)` | `sdkPayments.transactionStatus({ checkoutSession, elementSelector })` | Renommé | Voir [Statut du paiement](/fr/docs/yuno-sdk/migration/web/status). Dans une transaction, l'écran de résultat est contrôlé par `showStatusScreen`, qui vaut `true` par défaut. Définissez `showStatusScreen: false` pour afficher le résultat vous-même à partir de `onStatus`. |
+
+### Callbacks {#callbacks}
+
+| Full | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Renommé | Toujours l'unique callback de résultat, désormais un champ de la configuration de la transaction. Il reçoit un seul objet `TransactionStatus` avec `.status`, `.substatus` et `.message`. Convention de nommage des nouveaux callbacks : les surcharges n'ont pas de préfixe `on` (`createPayment`, `showLoading`), les observateurs en ont un (`onStatus`, `onPaymentSelected`). Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `yunoCreatePayment(ott, info)` | `createPayment(token)` | Renommé | Facultatif. Basé sur une Promise, un seul argument. Créez le paiement et résolvez la Promise : la résolution correspond à l'ancien `continuePayment()`. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| `yunoError(message, data?)` | *(supprimé)* | Supprimé | Les erreurs passent par `onStatus`, ou par une Promise `start()` rejetée. |
+| `onLoading({ isLoading, type })` | `showLoading(isLoading)` | Renommé | Facultatif. Simple signal booléen. Voir [`showLoading`](/fr/docs/yuno-sdk/controllers/show-loading). |
+| `yunoPaymentMethodSelected({ type, name })` (notification au niveau de la session) | `onPaymentSelected(paymentMethod)` dans `getPaymentMethodsViews` | Renommé | Facultatif dans le type, mais sans lui la liste ne peut pas démarrer un paiement. L'ancien callback était une notification. Dans l'API unifiée, stockez le [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected) qu'il reçoit et transmettez-le à `transaction.start({ paymentMethod })` depuis votre bouton Payer. Lorsque la liste a ouvert le formulaire de ce moyen de paiement directement en son sein, `start()` l'envoie. Pour une ligne de portefeuille express, c'est le bouton du portefeuille qui paie et `start()` ne fait rien. |
+
+### Vues {#views}
+
+| Full | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.startCheckout({ elementSelector: '#root' })` + `yuno.mountCheckout()` | `transaction.getPaymentMethodsViews({ types: ['paymentMethodList'], onPaymentSelected })`, puis `views.paymentMethodList?.mount({ elementSelector: '#root' })` | Renommé | `mountCheckout()` affichait la liste à l'`elementSelector` de `startCheckout`. L'API unifiée vous remet un handle de vue, et vous appelez `.mount(...)` avec le sélecteur plus toute configuration propre à la vue. Cela rend l'intention (« afficher le panneau ici ») visible à l'endroit de l'appel. Voir [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). |
+
+### Points d'entrée {#entry-points}
+
+| Full | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.startCheckout(config)` | `sdkPayments.transaction(config)` | Renommé | Fabrique unique : construisez la transaction avec la configuration (champs et callbacks ci-dessus), puis montez la liste (voir Vues) et appelez `start` depuis votre bouton Payer avec le moyen de paiement sélectionné (voir Callbacks). |
+| `yuno.continuePayment()` | *(supprimé)* | Supprimé | Supprimez l'appel : le SDK orchestre 3DS et l'interrogation du statut en interne une fois que `createPayment` est résolu. |
+
+## Voir aussi {#related}
+
+- [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). Référence complète de `getPaymentMethodsViews` par plateforme.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected). L'objet que vous transmettez à `start()`.

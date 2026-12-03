@@ -1,0 +1,221 @@
+---
+title: "拒付管理"
+description: "说明拒付和争议状态、证据提交，以及跨服务提供商的预争议拦截处理"
+---
+
+Yuno 提供统一的自动化争议处理解决方案，让您可以在一个 Dashboard 中管理所有服务提供商的拒付。Yuno 平台可自动执行工作流，帮助您挽回收入，并让您随时做好审计准备。
+
+## 什么是拒付？ {#what-is-a-chargeback}
+
+拒付是客户因认为某笔交易存在问题，通过其发卡银行发起的索赔。常见原因包括未经授权的支付、金额错误或与商户的纠纷。
+
+在 Yuno 中，**拒付**和**争议**在技术上是相同的：两者都表示一笔有异议的交易。\
+概念上的区别在于商户的响应：当商户提供文件对拒付提出异议时，它就成为**活跃争议**。不过，交易本身保持不变，只有其状态会根据所采取的操作而变化。
+
+## 拒付工作流 {#chargeback-workflow}
+
+<iframe
+  src="https://yuno-diagrams-public.pages.dev/diagrams/payouts-and-disputes/chargeback-management/chargeback-workflow.html"
+  style={{ width: "100%", aspectRatio: "1540 / 874" }}
+  frameBorder="0"
+  allow="fullscreen"
+  allowFullScreen
+/>
+
+1. **拒付创建**
+   * 客户向其发卡银行提出索赔
+   * 银行通知支付服务提供商
+   * 服务提供商将该索赔告知 Yuno
+   * Yuno 记录该拒付，其初始交易状态为 `CREATED`
+
+2. **商户通知**
+   * Yuno 将拒付通知商户，并更新支付的状态
+
+3. **商户操作**
+   * 商户可以：
+     * **提交证据**：提供支持交易有效性的文件，使拒付成为活跃争议
+     * **接受拒付**：认可该索赔而不提出异议，并损失资金（`LOST`）
+
+4. **证据审核**
+   * 如果提交了证据，发卡银行会审核文件并作出最终决定（`PENDING_REVIEW`）
+
+5. **拒付/争议解决**
+   * **争议胜诉**（`WON`）：客户的索赔被驳回，交易仍然有效
+   * **争议败诉**（`LOST`）：客户的索赔被接受，结果是向客户退款
+
+## 拒付状态 {#chargeback-states}
+
+Yuno 中的拒付状态代表流程的各个阶段：
+
+<Frame><img src="/images/reference/chargeback-management/image2.png" /></Frame>
+
+| **状态**        | **描述**                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `CREATED`        | 已收到拒付；如果服务提供商支持，商户可以采取操作或提交证据。 |
+| `PENDING_REVIEW` | 证据已提交，正在由发卡银行审核。                                         |
+| `WON`            | 争议的解决结果有利于商户。                                                           |
+| `LOST`           | 索赔被接受，结果是向客户退款。                                               |
+
+<br />
+
+<div className="code-nowrap-table dense-table">
+
+| **支付状态** | **支付子状态** | **交易类型** | **交易状态** | **描述**                                                                                            |
+| ------------------ | --------------------- | -------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | APPROVED              | Chargeback           | Won                    | 拒付争议胜诉                                                                                     |
+| `IN_DISPUTE`       | RECEIVED              | Chargeback           | Created                | 已收到拒付或问询。必须提供决定或文件才能发起争议。 |
+|                    | PENDING\_REVIEW       | Chargeback           | Pending\_review        | 争议正在由服务提供商审核                                                                          |
+| `CHARGEBACK`       | LOST                  | Chargeback           | Lost                   | Expired/Closed/Review\_lost                                                                                |
+
+</div>
+
+## 预争议（拦截） {#predisputes-deflections}
+
+当服务提供商或卡组织明确报告预争议拦截时，Yuno 会：
+
+* 创建一笔 `status = PREVENTED` 的 `CHARGEBACK` 交易，以便您审计某笔拒付已被阻止
+* 将支付设置为 `status = CHARGEBACK` 和 `sub_status = LOST`，以反映财务结果
+* 仅针对 `CHARGEBACK / PREVENTED` 交易发出拒付 webhook（不单独发出退款 webhook）
+* 强制执行幂等性，以避免重复的交易和通知
+
+更多详情：
+
+* 无需证据：预争议拦截不需要提交证据
+* Dispute ID 映射：Dispute ID 等于拒付交易 ID
+* 可选字段：拒付 webhook 可能包含 `provider_dispute_id` 和 `is_pre_dispute`，用于标识源自预争议的案例
+
+对于 `CHARGEBACK` 交易，`PREVENTED` 不是最终状态：如果发卡机构之后撤销了结果，且服务提供商报告该争议胜诉，交易会变为 `WON`，支付会恢复为 `status = SUCCEEDED`。
+
+### 预争议示例 {#example-predispute}
+
+```json
+{
+  "transaction": {
+    "id": "tx_cb_001",
+    "type": "CHARGEBACK",
+    "status": "PREVENTED",
+    "category": "CARD",
+    "amount": 19700,
+    "provider_id": "STRIPE",
+    "provider_dispute_id": "du_1S2umUCXdfp1jQhWSW3lALH2"
+  },
+  "payment": {
+    "id": "pay_123",
+    "status": "CHARGEBACK",
+    "sub_status": "LOST",
+    "amount": { "currency": "USD", "value": 19700, "refunded": 0, "captured": 19700 }
+  }
+}
+```
+
+## 拒付前预警（Ethoca 和 Verifi） {#pre-chargeback-alerts-ethoca-and-verifi}
+
+当持卡人向其银行对某笔支付提出争议时，Ethoca（Mastercard）和 Verifi（Visa）会在其成为拒付之前向您发出预警。如果您及时答复（通常是退款），争议就此终止，不会计为拒付。
+
+预警到达您的方式：
+
+1. Yuno 将预警与您的支付进行匹配，并添加一笔类型为 `PRE_CHARGEBACK`、状态为 `PENDING_REVIEW` 的交易。
+2. 您会收到 `payment.pre_chargeback` webhook。在这些交易中，它携带 `alert_source`（`ETHOCA` 或 `VERIFI`）和 `deadline`（ISO 8601 格式，即卡组织停止等待您答复的时间）。
+3. 您需要在截止时间之前以下列两种方式之一进行答复：
+   * 通过[退款 endpoint](/zh-hans/reference/payments/refund-payment) 退款。覆盖预警金额的退款会将预警以 `REFUNDED` 关闭，Yuno 会代您答复卡组织。您可以在退款的 `pre_chargeback_id` 中发送预警的交易 id，以明确关联两者。
+   * 调用[结算拒付前预警](/zh-hans/reference/payments/settle-pre-chargeback)并提供您的结果。使用 `REFUNDED` 时，Yuno 会自行发起缺少的退款，因此一次调用就足够了。
+
+| 卡组织 | 答复时限 | Yuno 代您答复的时间 |
+| --- | --- | --- |
+| Ethoca | 24 小时 | 预警到达 Yuno 后 23 小时 |
+| Verifi | 72 小时 | Verifi 收到案例后 66 小时 |
+
+当预警自带截止时间且该截止时间更近时，Yuno 会更早答复：Ethoca 为 23 小时或截止时间前 1 小时，Verifi 为 66 小时或截止时间前 6 小时，以先到者为准。如果届时仍无人答复：
+
+* 当已确认的退款覆盖该预警时，Yuno 答复 `REFUNDED`，交易变为 `SUCCEEDED`。
+* 当退款仍处于待处理状态时，Yuno 会等待并重试，直到截止时间。如果到截止时间仍处于待处理状态，Yuno 不发送任何内容，预警保持在 `PENDING_REVIEW`。
+* 其他情况下（包括退款失败或部分退款），Yuno 答复 `MISSED`，交易变为 `EXPIRED`。
+
+如果预警到达时支付已全额退款，预警会立即关闭。
+
+### 已由发卡机构解决的 Verifi RDR 预警 {#verifi-rdr-alerts-already-resolved-by-the-issuer}
+
+部分 Verifi 预警到达时已经解决：根据 Rapid Dispute Resolution（RDR）规则，发卡机构在您得知之前就已向持卡人入账。对于这些预警，Yuno 会添加状态为 `PREVENTED` 的 `PRE_CHARGEBACK` 交易，其 `resolution` 为 `ISSUER_CREDITED`，`is_pre_dispute` 设置为 `true`。没有截止时间，也无需答复：结算 endpoint 会以 `INVALID_STATUS` 拒绝该操作。支付本身的状态不会改变。
+
+拒付前预警仅存在于生产环境中。目前没有用于触发它们的 sandbox 方式。
+
+## 使用 Yuno 管理拒付的主要优势 {#key-benefits-of-managing-chargebacks-with-yuno}
+
+Yuno 通过以下几项主要优势，简化并优化您的拒付管理：
+
+### 所有争议集中在一个集成工作流中 {#all-your-disputes-in-one-integrated-workflow}
+
+将所有支付服务提供商的拒付数据整合到一个 Dashboard 中。无论是 Visa、Mastercard 还是本地收单机构，您都可以集中跟踪、响应和管理争议。
+
+### 简化的拒付响应 {#streamlined-chargeback-response}
+
+使用合适的支持文件自动执行拒付响应，确保每个争议都得到快速高效的处理。
+
+### 确保合规 {#ensure-compliance}
+
+每一笔拒付、每一次响应、每一次更新都会被记录并可供查阅。借助内置的审计跟踪和可导出的记录，合规审查和内部审查会更快、更轻松。
+
+## 了解原因代码 {#understand-the-reason-code}
+
+了解每笔拒付背后的原因代码至关重要，因为它说明了客户发起争议的原因。熟悉这些代码可以让您更有效地调整响应，并为每个案例收集必要的信息。在[拒付响应代码部分](/zh-hans/docs/payouts-and-disputes/reason-codes)中，您可以找到收单机构提供的所有可能代码的完整列表。在每笔拒付交易中，您都可以在 `response_code` 字段中找到原因代码。
+
+## 证据管理 {#evidence-management}
+
+要对拒付提出异议，商户必须提交支持其主张的证据。在争议解决服务中，证据是指在分歧或索赔中能够证实您立场的任何信息或文件。提供有说服力的证据对于获得有利结果至关重要。此类证据的示例包括：
+
+* *交付证明*：确认产品已发货并被客户签收的文件，例如追踪号码或交付确认
+* *客户沟通记录*：电子邮件、短信或任何往来的记录，用于证明与客户达成的协议或作出的澄清
+* *退款和退货政策*：客户在购买时同意的政策副本，其中列明了退货或退款的条件
+* *真实性证明*：证实交易合法性的文件，例如签名收据或认证记录
+
+提交的证据必须清晰、相关，并与所涉问题直接相关。此外，以专业、简洁的方式整理和呈现证据，有助于参与解决争议的各方进行评估。
+
+<Note>
+**证据要求**
+
+上传的文件必须满足以下标准：
+
+* *格式*：文件必须为 PDF 格式，并以 base64 编码
+* *大小*：文件大小不得超过 1 MB
+* *语言*：争议应使用英语或所在国家的当地语言撰写
+</Note>
+
+### 提交证据的请求示例 {#example-request-to-submit-evidence}
+
+```json
+POST https://api-sandbox.y.uno/v1/payments/:payment_id/transactions/:transaction_id/dispute
+
+Headers:
+  X-Idempotency-Key: <unique-key>
+  X-Public-Api-Key: <api-key>
+  X-Private-Secret-Key: <secret-key>
+
+Body:
+{
+  "account_id":"<Your Yuno account_id>",
+  "evidence": [
+    {
+      "file_name": "signed_receipt.pdf",
+      "content_type": "application/pdf",
+      "content_category": "RECEIPT",
+      "content": "JVBERi0xLjMKJcTl8uXrp/Og0MT..."
+    }
+  ]
+}
+```
+
+该 endpoint 返回标准的支付响应结构，其中包含更新后的支付信息，包括拒付/争议状态。
+
+### 更新争议证据 {#updating-dispute-evidence}
+
+如果您需要为现有争议添加更多证据，可以使用 [更新争议](/zh-hans/reference/payments/update-dispute) endpoint。这样您就可以在提交初始争议后提供补充文件。
+
+<Info>
+**重要说明**
+
+* **状态不变**：添加更多证据不会改变拒付状态。无论如何更新，状态都保持不变。
+* **服务提供商支持**：并非所有服务提供商都支持更新争议。如果服务提供商不支持更新，您会收到受控的错误响应，且拒付状态保持不变。
+* **检索争议信息**：使用 [按 ID 检索支付](/reference/payments/retrieve-payment-by-id) endpoint 查看拒付/争议的当前状态。响应包含交易详情以及拒付信息。
+</Info>
+
+如需了解更多信息，请参阅 [争议 API](/zh-hans/reference/payments/disputes) 和 [更新争议 API](/zh-hans/reference/payments/update-dispute) 参考部分。

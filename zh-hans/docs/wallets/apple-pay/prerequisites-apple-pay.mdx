@@ -1,0 +1,317 @@
+---
+title: "前提条件（Apple Pay）"
+description: "介绍 Apple Pay 证书设置、域名注册以及 Yuno Dashboard 连接配置。"
+---
+
+按照本指南在 Yuno 中准备并配置 Apple Pay。
+
+- [**Apple Developer 前提条件**](#apple-pay-certificate-options)：根据您选择的证书路径，您可能需要创建商户 ID 并生成证书/密钥（Own），或注册您的商户域名（Yuno）。
+- [**Yuno Dashboard 设置**](#finish-in-the-dashboard)：添加 Apple Pay 连接，设置路由，并在 Checkout Builder 中启用 Apple Pay。
+
+完成后，您就可以为一次性支付和定期支付[选择您的集成路径](#next-steps)（SDK 或 Direct）。
+
+## Apple Pay 证书选项 {#apple-pay-certificate-options}
+
+在 Yuno Dashboard 中，您会看到三个 Apple Pay 证书选项：
+
+- **Yuno**：此选项适用于没有 Apple Developer 账户或移动应用（即仅使用网页）的商户。在这种情况下，您必须注册您的商户域名才能使用 Yuno 的证书。[→ Yuno 证书：注册您的商户域名](#yuno-certificates-register-your-merchant-domains)
+- **Own (manual)**：此选项适用于拥有 Apple Developer 账户并希望自行管理私钥的商户。您使用 Keychain Access 和 OpenSSL 手动生成并转换证书（步骤 2 至 9），然后将 PEM 值粘贴到 Yuno Dashboard 中。[→ 自有证书（手动）](#own-certificates-manual)
+- **Own (Yuno generates the CSRs)**：此选项适用于拥有 Apple Developer 账户、但不想生成私钥或运行 OpenSSL 命令的商户。Yuno 为您生成证书签名请求（Certificate Signing Request），然后您将其上传到 Apple 并返回已签名的证书。[→ 使用 Yuno 生成的 CSR 的自有证书](#own-certificates-with-yuno-generated-csrs)
+
+## 自有证书（手动） {#own-certificates-manual}
+
+此路径适用于拥有 Apple Developer 账户、并希望使用 Keychain Access 和 OpenSSL 手动生成和管理证书的商户。
+
+### 步骤 1：注册商户标识符 {#step-1-register-a-merchant-identifier}
+
+<Note>
+  如果您使用 VTEX 作为电子商务平台，则需要配置您的 Apple Pay Merchant ID。有关详细说明，请查看 [VTEX 官方文档](https://developers.vtex.com/docs/guides/setting-up-merchant-id-in-apple-pay)。
+</Note>
+
+在 Apple Developer 控制台中：
+
+1. 登录 [Apple Developer](https://idmsa.apple.com/IDMSWebAuth/signin?appIdKey=891bd3417a7776362562d2197f89480a8547b108fd934911bcbea0110d07f757&path=%2Faccount%2F&rv=1)，前往 **Certificates, Identifiers & Profiles**，然后选择 **Register a new identifier**。
+2. 选择 **Merchant IDs**。
+3. 输入 **Description**（例如 `Apple Pay Integration`）以及格式为 `merchant.com.y.uno.YourBusinessName` 的 **Identifier**。
+
+### 步骤 2：生成支付处理证书 {#step-2-generate-a-payment-processing-certificate}
+
+1. 创建一个新目录（例如 `Downloads/ApplePayFiles`）来存储证书文件。
+2. 在您的 Mac 上打开 **Keychain Access**。
+3. 前往 **Keychain Access \> Certificate Assistant \> Request a Certificate From a Certificate Authority**。
+
+<Frame>
+  ![Keychain Access 菜单，已打开 Certificate Assistant 并高亮显示 Request a Certificate From a Certificate Authority](/images/reference/prerequisites-apple-pay/image1.png)
+</Frame>
+
+4. 填写表单：
+   - **Email Address**：您的 email 地址
+   - **Common Name**：证书名称（例如 `John Doe ProcessingCertificate`）
+   - **CA Email Address**：留空
+   - 选择 **Saved to disk**
+   - 勾选 **Let me specify key pair information**
+5. 点击 **Continue**，然后在您的工作目录中将文件保存为 `CertificateSigningRequestPaymentProcessingCertificate.certSigningRequest`。
+6. 当系统提示设置密钥对时，使用：
+   - **Key Type**：Elliptic Curve (EC)
+   - **Key Size**：256-bit
+   - **Algorithm**：ECDSA
+
+### 步骤 3：获取并转换支付处理证书 {#step-3-retrieve-and-convert-the-payment-processing-certificate}
+
+1. 前往 [Apple Developer Merchant ID 列表](https://developer.apple.com/account/resources/identifiers/list/merchant)。
+2. 选择您的 Merchant ID，然后在 **Apple Pay Payment Processing Certificate** 下点击 **Create Certificate**。
+3. 出现提示时，对“Will payments... be processed exclusively in China mainland?”回答 **No**。
+4. 上传文件 `CertificateSigningRequestPaymentProcessingCertificate.certSigningRequest`。
+5. 将已签名的证书下载为 `apple_pay.cer` 并保存到您的目录中。
+6. 将证书转换为 PEM 格式：
+
+```bash
+openssl x509 -inform DER -in apple_pay.cer -out apple_pay.pem
+```
+
+### 步骤 4：导出私钥 {#step-4-export-the-private-key}
+
+1. 在 **Keychain Access** 中，找到您创建的密钥（例如 `John Doe ProcessingCertificate`）。
+2. 右键点击并选择 **Export**。
+3. 将密钥导出为 `.p12` 文件（例如 `JohnDoeProcessingCertificate.p12`），并保存到您的工作目录中。
+4. 设置一个强密码（您将在下一步中使用它）。
+5. 将 `.p12` 转换为 PEM 格式的私钥：
+
+```bash
+openssl pkcs12 -in JohnDoeProcessingCertificate.p12 -nocerts -nodes | sed -ne '/-BEGIN PRIVATE KEY-/,/-END PRIVATE KEY-/p' > ProcessingCertificatePrivateKey.pem
+```
+
+私钥将存储在 `ProcessingCertificatePrivateKey.pem` 中。
+
+### 步骤 5：将证书和密钥上传到 Yuno {#step-5-upload-the-certificate-and-key-to-yuno}
+
+1. 打开 [Yuno Dashboard](https://dashboard.y.uno/auth/login) **\> Connections \> Apple Pay \> Connect**
+2. 将 `ProcessingCertificatePrivateKey.pem` 的内容输入到 **Payment processing key** 字段中。
+3. 将 `apple_pay.pem` 的内容输入到 **Payment processing certificate** 字段中。
+
+<Frame>
+  ![Yuno Connections 中的 Add Apple Pay 对话框，包含支付处理密钥和证书字段以及商户身份字段](/images/reference/prerequisites-apple-pay/image2.png)
+</Frame>
+
+### 步骤 6：生成商户身份证书 {#step-6-generate-a-merchant-identity-certificate}
+
+1. 打开 **Keychain Access**，前往 **Certificate Assistant \> Request a Certificate From a Certificate Authority**，然后输入：
+
+- **Email Address**：您的 email
+- **Common Name**：例如 `John Doe MerchantIdentityCertificate`
+- 将 **CA Email Address** 留空
+- 选择 **Saved to disk**
+
+2. 保存为 `CertificateSigningRequestMerchantIdentityCertificate.certSigningRequest`。
+
+### 步骤 7：获取并转换商户身份证书 {#step-7-retrieve-and-convert-the-merchant-identity-certificate}
+
+1. 前往 [Apple Developer Merchant ID 列表](https://developer.apple.com/account/resources/identifiers/list/merchant)。
+2. 选择您的 Merchant ID，然后在 **Apple Pay Merchant Identity Certificate** 下点击 **Create Certificate**。
+3. 上传 `CertificateSigningRequestMerchantIdentityCertificate.certSigningRequest` 文件。
+4. 将已签名的证书下载为 `merchant_id.cer` 并保存。
+5. 将其转换为 PEM：
+
+```bash
+openssl x509 -inform DER -in merchant_id.cer -out merchant_id.pem
+```
+
+### 步骤 8：导出商户身份私钥 {#step-8-export-the-merchant-identity-private-key}
+
+1. 在 **Keychain Access** 中，找到在步骤 6 中创建的证书，例如 `John Doe MerchantIdentityCertificate`。
+2. 右键点击并导出为 `JohnDoeMerchantIdentityCertificate.p12`。
+3. 设置一个强密码。
+4. 将私钥转换为 PEM：
+
+```bash
+openssl pkcs12 -in JohnDoeMerchantIdentityCertificate.p12 -nocerts -nodes | sed -ne '/-BEGIN PRIVATE KEY-/,/-END PRIVATE KEY-/p' > MerchantIdentityCertificatePrivateKey.pem
+```
+
+私钥将以 `MerchantIdentityCertificatePrivateKey.pem` 的形式提供。
+
+### 步骤 9：上传商户身份证书和密钥 {#step-9-upload-the-merchant-identity-certificate-and-key}
+
+1. 在 [Yuno Dashboard](https://dashboard.y.uno/auth/login) 中返回您的 Apple Pay 连接，并进入 **Certificates & domains** 步骤。
+2. 复制 `MerchantIdentityCertificatePrivateKey.pem` 的内容，并将其粘贴到 **Merchant Identity key** 字段中。
+3. 将 `merchant_id.pem` 的内容粘贴到 **Merchant Identity certificate** 字段中。
+
+<Frame>
+  ![Yuno Connections 中的 Add Apple Pay 对话框，包含商户身份密钥和商户身份证书字段](/images/reference/prerequisites-apple-pay/image3.png)
+</Frame>
+
+## 使用 Yuno 生成的 CSR 的自有证书 {#own-certificates-with-yuno-generated-csrs}
+
+此选项适用于拥有 Apple Developer 账户、但不想生成私钥、运行 OpenSSL 命令或将 PEM 值粘贴到 Dashboard 中的商户。Yuno 为您生成两个证书签名请求（Payment Processing 和 Merchant Identity）。您将其上传到 Apple，下载 Apple 返回的已签名 .cer 文件，然后通过 Apple Pay 连接表单将这些 .cer 文件上传回 Yuno。
+
+**位置：**在 Yuno Dashboard 中，打开您的 Apple Pay 连接并进入 **Certificates & domains** 步骤。创建连接时，该步骤紧接在凭证之后；对于现有连接，打开该连接并进入同一步骤。
+
+### 步骤 1：输入您的 Apple Merchant ID {#step-1-enter-your-apple-merchant-id}
+
+在 **Your Apple Merchant ID** 字段中，输入您在 Apple Developer Portal 中注册的 Merchant ID（例如 `merchant.com.example.app`）。
+
+<Note>
+  您可以在 Apple Developer Portal → Certificates, Identifiers & Profiles → Merchant IDs 中找到您的 Apple Merchant ID。
+</Note>
+
+### 步骤 2：生成 Payment Processing CSR {#step-2-generate-the-payment-processing-csr}
+
+Apple Pay 需要两个独立的证书。Payment Processing Certificate 是一个 ECC P-256 证书，Apple 使用它来加密您的商店收到的支付令牌。
+
+<Note>
+  Apple 只允许每个 Merchant ID 有一个有效的 Payment Processing 证书。
+</Note>
+
+点击 **Generate Payment Processing CSR**。Yuno 会生成签名请求。点击 **Download .csr file** 将其保存到本地。
+
+### 步骤 3：生成 Merchant Identity CSR {#step-3-generate-the-merchant-identity-csr}
+
+Merchant Identity Certificate 是一个 RSA 2048 证书，用于在 Web 上启动 Apple Pay 会话时，通过 mTLS 向 Apple 验证您的服务器身份。
+
+<Note>
+  每个 Merchant ID 允许有多个有效的 Merchant Identity 证书。
+</Note>
+
+点击 **Generate Merchant Identity CSR**。点击 **Download .csr file** 将第二个 .csr 保存到本地。
+
+### 步骤 4：将每个 .csr 上传到 Apple {#step-4-upload-each-csr-to-apple}
+
+重复以下步骤两次：一次用于 Payment Processing CSR，一次用于 Merchant Identity CSR。
+
+1. 前往 [developer.apple.com](https://developer.apple.com) → **Certificates, Identifiers & Profiles**。
+2. 选择您的 Merchant ID。
+3. 在 **Apple Pay Payment Processing Certificate**（第一次）或 **Apple Pay Merchant Identity Certificate**（第二次）下，点击 **Create Certificate**。
+4. 出现提示时，对“Will payments… be processed exclusively in China mainland?”回答 **No**。
+5. 出现提示时，上传 .csr 文件。
+6. 下载 Apple 提供给您的 .cer 文件。
+
+最终您将得到两个 .cer 文件：一个用于 Payment Processing，一个用于 Merchant Identity。
+
+### 步骤 5：设置 Apple Pay 连接 {#step-5-set-up-the-apple-pay-connection}
+
+1. 在 **Use certificates** 中，选择 **Own (Yuno generates the CSRs)**。
+2. 从下拉列表中选择您的 **Merchant Identifier**，该列表已预先填入您生成的 CSR。
+3. 填写 **Display Name** 和 **Domain Name**。
+4. 在 **Payment Processing Certificate** → **Apple-issued .cer file** 下，点击 **Choose file** 并选择 Apple 为 Payment Processing 签发的 .cer。
+5. 在 **Merchant Identity Certificate** → **Apple-issued .cer file** 下，点击 **Choose file** 并选择 Apple 为 Merchant Identity 签发的 .cer。
+
+<Frame>
+  ![Apple Pay 连接表单，包含 Own 证书选项、域名以及 Apple 签发的 .cer 文件上传字段](/images/reference/prerequisites-apple-pay/image7.png)
+</Frame>
+
+## Yuno 证书：注册您的商户域名 {#yuno-certificates-register-your-merchant-domains}
+
+在您的网站上显示 Apple Pay 按钮之前，必须注册显示该按钮的每个域名。您有两个选项：
+
+### Dashboard（推荐） {#dashboard-recommended}
+
+直接在 Yuno Dashboard 中注册您的域名：Yuno 会代表您向 Apple 注册每个域名。
+
+域名属于您注册它们时所在的 Apple Pay 连接，因此请在您的路由将 Apple Pay 支付发送到的那个连接上注册它们。
+
+1. 在 Dashboard 中，打开该 Apple Pay 连接并进入 **Certificates & domains** 步骤。
+2. 打开 **Association file**，点击 **Download file**，并在您即将注册的每个域名上托管其内容（请参阅下方的警告）。
+3. 点击 **Add domain**。
+4. 输入将显示 Apple Pay 按钮的域名，**每行一个**（每个连接最多 10 个）。每个子域名需要单独注册：`example.com`、`www.example.com` 和 `checkout.example.com` 是三个域名。
+
+<Warning>
+  在添加域名之前，您必须以纯文本形式在该域名上托管验证文件（不要将其保留为可下载文件），并使用以下托管路径：
+
+  `/.well-known/apple-developer-merchantid-domain-association`
+
+  请永久托管该文件。Apple 会不时重新检查该文件，如果某个域名上的文件无法再访问，Apple Pay 可能会在该域名上停止工作。一个域名只能托管一个此类文件，因此使用 Yuno 证书注册的域名无法同时在您自己的 Apple 商户 ID 下进行验证。
+</Warning>
+
+5. 点击 **Add**。在 Yuno 完成向 Apple 注册期间，每个域名都会以 **Verifying** 状态显示在表格中。
+6. 注册成功后，状态将变为 **Active**：该域名已可以显示 Apple Pay。如果显示 **Failed**，请检查该文件在该域名上是否可访问，并在该行上使用 **Retry**。
+
+<Note>
+  创建新连接时，至少要有一个域名达到 **Active** 状态，您才能进入下一步，因为在域名注册并验证之前，Apple Pay 无法处理支付。编辑现有连接永远不会被阻止，因此之后域名失败的连接仍然可以修正。
+
+  如果使用您自己的证书，此步骤中没有域名列表：您需要在您自己的商户 ID 下直接向 Apple 注册域名。
+</Note>
+
+### API {#api}
+
+使用以下 endpoint 管理您的域名注册。注册域名会为每个域名返回一个 `id`：将其作为 `domain_id` 传递，以查询其状态或将其删除。
+
+- [注册域名](/reference/domains/register-domain)：`POST /v1/payment-methods/domains`
+- [获取域名](/reference/domains/get-domain)：`GET /v1/payment-methods/{payment_method}/domains/{domain_id}`
+- [删除域名](/reference/domains/delete-domain)：`DELETE /v1/payment-methods/{payment_method}/domains/{domain_id}`
+
+API 报告的状态与 Dashboard 显示的状态相同：`CREATED` 即 **Verifying**，`REGISTERED` 即 **Active**，`ERROR` 即 **Failed**，`INACTIVE` 表示已删除的域名。域名事件不会通过 webhook 发送：请在注册域名的响应中读取状态，并调用获取域名，直到状态不再是 `CREATED`。
+
+<Warning>
+  Apple 允许每个商户标识符最多有 99 个域名。Yuno 为每个 Apple Pay 连接注册一个标识符，因此无论您是在 Dashboard 中还是通过 API 添加域名，一个连接最多容纳 99 个域名。删除不再使用的域名可以释放其名额。如果您预计一个连接上的域名会超过 99 个（例如每个卖家一个域名），请在扩大规模之前联系 Yuno。
+</Warning>
+
+## 在 Dashboard 中完成设置 {#finish-in-the-dashboard}
+
+Yuno、Own 和 Own（Yuno 生成的 CSR）这三种证书路径都在此汇合，以在 Yuno Dashboard 中完成设置。
+
+### 步骤 1：连接 Apple Pay {#step-1-connect-apple-pay}
+
+1. 登录您的 [Yuno Dashboard](https://dashboard.y.uno/connections)。
+2. 前往 **Connections**，在服务提供商目录中找到 **Apple Pay**，然后点击 **Connect**。
+3. 为连接提供一个 **Name**，选择 **Apple Pay** 作为 **Payment method**，然后在 **Use certificates** 下拉列表中，选择与您的设置相匹配的选项：
+   - **Yuno**：Yuno 会自动代表您管理证书。无需额外的证书配置。
+   - **Own (paste PEM values)**（手动）：粘贴您在前面步骤中生成的 PEM 值。
+   - **Own (Yuno generates the CSRs)**：选择此选项，然后在 **Certificates & domains** 步骤中生成签名请求并上传 Apple 签发的 `.cer` 文件，如[使用 Yuno 生成的 CSR 的自有证书](#own-certificates-with-yuno-generated-csrs)部分所述。
+4. 点击 **Next**。**Certificates & domains** 步骤会要求您提供所选证书类型所需的内容：使用 Yuno 证书时为您的域名，使用任一自有证书选项时为您的证书设置。
+5. 再次点击 **Next**，然后完成接下来的两个界面：设置费用（可选）和账户。
+6. 点击 **Save**。Apple Pay 将被添加到您的连接中。
+
+<Note>
+  连接创建后无法更改证书类型，因为附加到一种类型的内容不会转移到另一种类型。如需切换，请创建一个新连接，并将您的路由指向该连接。
+</Note>
+
+<Frame>
+  ![Yuno Connections 中的 Add Apple Pay 对话框，包含可折叠的凭证步骤和 Name 字段](/images/reference/prerequisites-apple-pay/image4.png)
+</Frame>
+
+### 步骤 2：配置路由 {#step-2-configure-routing}
+
+设置新路由，以控制如何通过 Apple Pay 处理支付。
+
+<Note>
+  有关此步骤的更多信息，请访问[路由](/zh-hans/docs/using-yuno/dashboard-overview/routing)页面。
+</Note>
+
+1. 在 [Yuno Dashboard](https://dashboard.y.uno/) 中，前往 **Routing** 部分。
+2. 找到 **Apple Pay** 连接。如果您尚未为 Apple Pay 创建路由，它将位于 **Not published** 标签页中。
+3. 在您的 **Apple Pay** 模块上点击 **Setup**（如果路由已发布，则点击 **View**），然后点击 **Create new route**，设置新路由。为连接命名并点击 **Save**。
+4. 添加条件，指定支付应如何通过 Apple Pay 进行路由。
+5. 将 Apple Pay 添加为此路由的支付处理商，以确保满足所定义条件的支付通过 Apple Pay 处理。
+6. 定义所有配置后，**Publish** 该路由。
+
+下面是一个通过 Apple Pay 处理所有支付的简单路由。
+
+<Frame>
+  ![路由编辑器，其中 All other payments 被路由到 Apple Pay 连接，结果为成功、已拒绝和错误](/images/reference/prerequisites-apple-pay/image5.png)
+</Frame>
+
+### 步骤 3：在 Checkout Builder 中启用 Apple Pay {#step-3-enable-apple-pay-in-checkout-builder}
+
+<Note>
+  有关此步骤的更多信息，请访问 [Checkout Builder](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder) 页面。
+</Note>
+
+要让您的终端用户可以使用 Apple Pay，您必须在 Checkout Builder 中启用它：
+
+1. 在 [Yuno Dashboard](https://dashboard.y.uno/) 中，前往 **Checkout Builder** 部分。
+2. 找到可用的 **Payment methods** 并启用 **Apple Pay**。点击支付方式旁边的 **Edit** 以查看更多选项。
+3. 点击 **Review & publish**，使 Apple Pay 成为所有满足所定义路由条件的交易的可用支付选项。
+
+<Frame>
+  ![Checkout Builder，支付方式列表中已启用 Apple Pay，右侧显示 checkout 预览](/images/reference/prerequisites-apple-pay/image6.png)
+</Frame>
+
+<Note>
+  如果您计划实施定期支付，则需要在您的 Apple Pay 连接中配置一个额外的 URL，供客户管理其订阅（取消、修改等）。此 URL 必须由您的商户平台创建和托管。
+</Note>
+
+## 后续步骤 {#next-steps}
+
+完成 Dashboard 设置后，选择通过 SDK 或 Direct 进行集成的路径：
+
+- **SDK 集成**：[一次性](/zh-hans/docs/wallets/apple-pay/apple-pay-sdk-integration#one-time-payments-with-sdk)和[定期](/zh-hans/docs/wallets/apple-pay/sdk-integration/recurring-payments)
+- **Direct 集成**：[一次性](/zh-hans/docs/wallets/apple-pay/apple-pay-direct-integration#one-time-payments)和[定期](/zh-hans/docs/wallets/apple-pay/apple-pay-direct-integration#recurring-payments-with-direct-api)
