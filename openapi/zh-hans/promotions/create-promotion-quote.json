@@ -1,0 +1,768 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "promotions",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    },
+    {
+      "sec0": []
+    }
+  ],
+  "paths": {
+    "/promotions/quote": {
+      "post": {
+        "summary": "创建促销报价",
+        "description": "在创建支付之前为支付定价。当有促销适用时返回已签名的报价，没有适用促销时返回 `204`。不会消耗任何内容：再次请求会得到相同的价格，但 `expires_at`（以及 `quote_id`）会随您请求的时间而变化，并且一个报价可用于多笔支付。报价自签发起 30 分钟内有效，对两种凭证均适用。携带 `code` 的请求得到的是预览：金额相同，但没有 `quote_id` 和 `expires_at`。不会签名、存储或计数，优惠码在支付携带它时才会生效。促销的每个条件都必须已满足，才会生成报价。使用此 endpoint 之前，Yuno 必须为您的组织启用促销。参见[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。",
+        "operationId": "create-promotion-quote",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "country",
+                  "payment_method"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "amount",
+                      "account_id"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "checkout_session"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string",
+                    "description": "将创建该支付的账户（UUID）。使用私密密钥时必填。使用公钥和 `checkout_session` 时为可选：Yuno 会从结账会话中获取账户，您发送的值必须与之一致。"
+                  },
+                  "amount": {
+                    "type": "object",
+                    "required": [
+                      "currency",
+                      "value"
+                    ],
+                    "properties": {
+                      "currency": {
+                        "type": "string",
+                        "description": "MAX 3；MIN 3；[ISO 4217](/reference/country-reference)。"
+                      },
+                      "value": {
+                        "type": "number",
+                        "format": "float",
+                        "description": "以主要货币单位表示的金额（例如 250.00），小数位数不得超过该币种允许的位数：USD 为两位，JPY 为零位。小数位数超出会返回 `204`；零小数位币种带有小数会被拒绝并返回 `400`。"
+                      }
+                    },
+                    "description": "支付的原始金额，不含任何促销。必须与您之后在支付中发送的 `amount` 相同。仅限私密密钥：发送此字段，而不是 `checkout_session`。"
+                  },
+                  "checkout_session": {
+                    "type": "string",
+                    "description": "结账会话 ID（UUID v4）。与公钥搭配使用，代替 `amount`；金额取自会话。该会话必须尚未用于支付，创建时间不超过 2 小时，并属于您的组织。切勿与私密密钥一起发送。"
+                  },
+                  "country": {
+                    "type": "string",
+                    "description": "支付所在国家（最多 2 个字符，最少 2 个字符；[ISO 3166-1](/reference/country-reference)）。"
+                  },
+                  "payment_method": {
+                    "type": "object",
+                    "required": [
+                      "type"
+                    ],
+                    "description": "您即将创建的支付的支付方式。对于银行卡，请用以下三种方式之一来标识：发送 `bin`，或 `token`，或 `vaulted_token`。其中任意两个同时发送都会被拒绝，并返回 `400 INVALID_PARAMETERS`。",
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "description": "客户选择的支付方式类型，例如 `CARD`。参见[支付类型列表](/zh-hans/reference/payment-type-list)。"
+                      },
+                      "token": {
+                        "type": "string",
+                        "description": "仅限银行卡。来自 Yuno SDK 的银行卡一次性令牌。Yuno 会据此解析 BIN 和卡类型，因此无需发送 `bin`。不得与 `bin` 或 `vaulted_token` 同时发送。"
+                      },
+                      "vaulted_token": {
+                        "type": "string",
+                        "description": "仅限银行卡。已保存银行卡的存储令牌。Yuno 会据此解析 BIN 和卡类型，因此无需发送 `bin`。不得与 `bin` 或 `token` 同时发送。"
+                      },
+                      "bin": {
+                        "type": "string",
+                        "description": "仅限银行卡。BIN：卡号的前 6 到 8 位，仅限数字。少于 6 位、多于 8 位（包括更长的卡号前缀或完整卡号）或包含非数字字符，都会被拒绝并返回 `400 INVALID_PARAMETERS`。切勿发送完整卡号。当您的服务器持有卡号时发送 `bin`；持有令牌时发送令牌；不要两者都发送。在不发送令牌的情况下，带有 `bins` 条件（值或范围）的促销需要此字段。6 位 BIN 只匹配覆盖其整个 6 位区段的条件，因此当促销列出 8 位前缀或更窄的范围时，请发送 8 位。"
+                      },
+                      "card_type": {
+                        "type": "string",
+                        "description": "仅限银行卡。卡类型，例如 `CREDIT` 或 `DEBIT`；不区分大小写。已知时请与 `bin` 一起发送；带有 `card_types` 条件的促销需要此字段。使用令牌时可以省略：Yuno 会从银行卡中解析。促销条件未列出的卡类型会返回 `204`。"
+                      }
+                    }
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "可选。要定价的促销码：3 到 32 个字符，可使用 `A-Z`、`0-9`、`_` 和 `-`，不区分大小写。包含其他字符或长度不符的优惠码找不到任何促销。此 endpoint 不发送幂等键，因此带有 `code` 的请求得到的是预览：金额与报价相同，但没有 `quote_id` 和 `expires_at`。Yuno 不会签名、存储或计数：优惠码在支付携带它时才会生效，预览不能用于支付。当自动促销为客户节省的金额高于优惠码时，预览针对的是该自动促销。不适用的优惠码会返回 `404` 或 `422`，而不是 `204`；扣款金额为零的优惠码会返回 `422`，原因为 `ZERO_CHARGE`。参见[促销码](/zh-hans/docs/payment-features/promotion-codes)。"
+                  }
+                }
+              },
+              "examples": {
+                "Card payment with the BIN": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "bin": "457896",
+                      "card_type": "CREDIT"
+                    }
+                  }
+                },
+                "Public key with checkout session": {
+                  "value": {
+                    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "bin": "457896",
+                      "card_type": "CREDIT"
+                    }
+                  }
+                },
+                "Card payment with a vaulted token": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "AR",
+                    "payment_method": {
+                      "type": "CARD",
+                      "vaulted_token": "330953e7-09d8-47cf-a99c-cfb7968f13f9"
+                    }
+                  }
+                },
+                "Price a promotion code": {
+                  "value": {
+                    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 250.0
+                    },
+                    "country": "US",
+                    "payment_method": {
+                      "type": "CARD"
+                    },
+                    "code": "SUMMER10"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "200",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "A promotion applies": {
+                    "summary": "A promotion applies",
+                    "value": {
+                      "quote_id": "qte_eyJ2IjoxLCJrIjoi…",
+                      "promotions": [
+                        {
+                          "id": "b7c1a4f2-6e0d-4a3b-9c55-1f2e7d8a0b31",
+                          "name": "10% off with credit cards - Mother's Day",
+                          "description": "10% off with your credit card.",
+                          "discount": {
+                            "type": "PERCENTAGE",
+                            "value": 10
+                          },
+                          "discount_amount": {
+                            "currency": "USD",
+                            "value": 25.0
+                          }
+                        }
+                      ],
+                      "original_amount": {
+                        "currency": "USD",
+                        "value": 250.0
+                      },
+                      "discount_amount": {
+                        "currency": "USD",
+                        "value": 25.0
+                      },
+                      "charge_amount": {
+                        "currency": "USD",
+                        "value": 225.0
+                      },
+                      "expires_at": "2026-10-04T18:41:02Z"
+                    }
+                  },
+                  "A promotion code (preview)": {
+                    "summary": "A promotion code (preview)",
+                    "value": {
+                      "promotions": [
+                        {
+                          "id": "00000000-0000-4000-8000-0000000000b1",
+                          "name": "Summer 10",
+                          "description": null,
+                          "discount": {
+                            "type": "PERCENTAGE",
+                            "value": 10
+                          },
+                          "discount_amount": {
+                            "currency": "USD",
+                            "value": 25.0
+                          }
+                        }
+                      ],
+                      "original_amount": {
+                        "currency": "USD",
+                        "value": 250.0
+                      },
+                      "discount_amount": {
+                        "currency": "USD",
+                        "value": 25.0
+                      },
+                      "charge_amount": {
+                        "currency": "USD",
+                        "value": 225.0
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "promotions",
+                    "original_amount",
+                    "discount_amount",
+                    "charge_amount"
+                  ],
+                  "properties": {
+                    "quote_id": {
+                      "type": "string",
+                      "description": "不透明且较长：约 300 到 730 个字符。请完整保存（最多 1000 个字符），并在支付中原样发送，作为 `additional_data.order.discounts` 行（`type: YUNO_PROMOTION`）上的 `quote_id`。切勿解析或截短。请求携带 `code` 时不会返回：该响应是预览，预览不能用于支付。"
+                    },
+                    "promotions": {
+                      "type": "array",
+                      "minItems": 1,
+                      "description": "适用的促销。此版本只有一项，后续版本可能返回多项。外层的 `discount_amount` 是各项 `discount_amount` 之和。",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "name",
+                          "description",
+                          "discount",
+                          "discount_amount"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "description": {
+                            "type": [
+                              "string",
+                              "null"
+                            ],
+                            "description": "促销描述。始终存在；促销没有描述时为 `null`。"
+                          },
+                          "discount": {
+                            "type": "object",
+                            "description": "促销的折扣：`type` 和 `value`。`PERCENTAGE`：`value` 为百分比。`FIXED`：`value` 为以支付币种表示的固定金额，在按支付金额封顶之前。",
+                            "required": [
+                              "type",
+                              "value"
+                            ],
+                            "properties": {
+                              "type": {
+                                "type": "string",
+                                "enum": [
+                                  "PERCENTAGE",
+                                  "FIXED"
+                                ]
+                              },
+                              "value": {
+                                "type": "number"
+                              }
+                            }
+                          },
+                          "discount_amount": {
+                            "type": "object",
+                            "description": "此促销在已报价的支付上节省的金额。",
+                            "properties": {
+                              "currency": {
+                                "type": "string"
+                              },
+                              "value": {
+                                "type": "number",
+                                "format": "float"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "original_amount": {
+                      "type": "object",
+                      "description": "您发送的金额，折扣前。",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "discount_amount": {
+                      "type": "object",
+                      "description": "折扣总额（`promotions[].discount_amount` 之和）。始终为正数。",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "charge_amount": {
+                      "type": "object",
+                      "description": "客户实际支付的金额：原始金额减去折扣。",
+                      "properties": {
+                        "currency": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "number",
+                          "format": "float"
+                        }
+                      }
+                    },
+                    "expires_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "报价有效期截止到此时刻：签发后 30 分钟。预览（携带 `code` 的请求）中不存在。"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "BIN not 6 to 8 digits": {
+                    "summary": "BIN not 6 to 8 digits",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'payment_method.bin' must contain 6 to 8 digits."
+                      ]
+                    }
+                  },
+                  "BIN and token together": {
+                    "summary": "BIN and token together",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The fields 'payment_method.bin' and 'payment_method.token' cannot be sent together."
+                      ]
+                    }
+                  },
+                  "Token and vaulted token together": {
+                    "summary": "Token and vaulted token together",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The fields 'payment_method.token' and 'payment_method.vaulted_token' cannot be sent together."
+                      ]
+                    }
+                  },
+                  "amount sent with a public key": {
+                    "summary": "amount sent with a public key",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'amount' is not allowed when using the public API key."
+                      ]
+                    }
+                  },
+                  "checkout_session sent with a secret key": {
+                    "summary": "checkout_session sent with a secret key",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'checkout_session' is not allowed when using the secret key."
+                      ]
+                    }
+                  },
+                  "account_id doesn't match the session": {
+                    "summary": "account_id doesn't match the session",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'account_id' must match the checkout session."
+                      ]
+                    }
+                  },
+                  "country doesn't match the session": {
+                    "summary": "country doesn't match the session",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The field 'country' must match the checkout session."
+                      ]
+                    }
+                  },
+                  "Checkout session already used": {
+                    "summary": "Checkout session already used",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The checkout session has already been used."
+                      ]
+                    }
+                  },
+                  "Checkout session expired": {
+                    "summary": "Checkout session expired",
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The checkout session has expired."
+                      ]
+                    }
+                  },
+                  "account_id is not valid": {
+                    "summary": "account_id is not valid",
+                    "value": {
+                      "code": "INVALID_ACCOUNT_ID",
+                      "messages": [
+                        "Account id is invalid"
+                      ]
+                    }
+                  },
+                  "Field with the wrong data type": {
+                    "summary": "Field with the wrong data type",
+                    "value": {
+                      "code": "BAD_REQUEST",
+                      "messages": [
+                        "The field 'payment_method.bin' wrong data type."
+                      ]
+                    }
+                  },
+                  "Body is not valid JSON": {
+                    "summary": "Body is not valid JSON",
+                    "value": {
+                      "code": "BAD_REQUEST",
+                      "messages": [
+                        "Bad request"
+                      ]
+                    }
+                  },
+                  "Checkout session not found": {
+                    "summary": "Checkout session not found",
+                    "value": {
+                      "code": "CHECKOUT_SESSION_NOT_EXISTS",
+                      "messages": [
+                        "session with code 3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77 not found"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_PARAMETERS"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "INVALID_CREDENTIALS",
+                      "messages": [
+                        "Invalid Credentials"
+                      ]
+                    }
+                  },
+                  "Not authenticated": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_CREDENTIALS"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "example": "Invalid Credentials"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "此支付上下文没有适用的促销（携带 `code` 的请求会得到 `404` 或 `422`），或您的组织未启用促销、或促销被 Yuno 暂时禁用，或 Yuno 未能及时为支付定价，或自动促销会使扣款金额为零。没有响应体。请照常创建支付，折扣行中不带 `quote_id`。"
+          },
+          "404": {
+            "description": "404。请求携带 `code`，且账户下没有促销持有该优惠码，或持有该优惠码的促销尚未开始，或优惠码包含 `A-Z`、`0-9`、`_` 和 `-` 以外的字符，或长度不在 3 到 32 之间。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "code": "PROMOTION_NOT_FOUND",
+                      "messages": [
+                        "The promotion does not exist on the account."
+                      ]
+                    },
+                    "summary": "Result"
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "PROMOTION_NOT_FOUND"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "422。请求携带 `code`，账户下有促销持有该优惠码，但该优惠码不适用。`reason` 说明原因：`EXPIRED`、`DISABLED`、`USAGE_LIMIT_REACHED`、`CONDITIONS_NOT_MET`、`CURRENCY_MISMATCH`、`ZERO_DISCOUNT` 或 `ZERO_CHARGE`。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Code that reached its limit": {
+                    "summary": "Code that reached its limit",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion reached its limit of uses."
+                      ],
+                      "reason": "USAGE_LIMIT_REACHED"
+                    }
+                  },
+                  "Code outside the conditions": {
+                    "summary": "Code outside the conditions",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The payment does not meet the conditions of the promotion."
+                      ],
+                      "reason": "CONDITIONS_NOT_MET"
+                    }
+                  },
+                  "Code that expired": {
+                    "summary": "Code that expired",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion expired."
+                      ],
+                      "reason": "EXPIRED"
+                    }
+                  },
+                  "Code that leaves a charge of zero": {
+                    "summary": "Code that leaves a charge of zero",
+                    "value": {
+                      "code": "PROMOTION_NOT_APPLICABLE",
+                      "messages": [
+                        "The promotion leaves a charge of zero on this amount."
+                      ],
+                      "reason": "ZERO_CHARGE"
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "PROMOTION_NOT_APPLICABLE"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "EXPIRED",
+                        "DISABLED",
+                        "USAGE_LIMIT_REACHED",
+                        "CONDITIONS_NOT_MET",
+                        "CURRENCY_MISMATCH",
+                        "ZERO_DISCOUNT",
+                        "ZERO_CHARGE"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "408。Yuno 响应时间过长。请按 `204` 处理：不使用促销创建支付。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Request timeout": {
+                    "value": {
+                      "code": "REQUEST_TIMEOUT",
+                      "messages": [
+                        "Request Timeout"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "REQUEST_TIMEOUT"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "413。请求体大于 16 KiB。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Request too large": {
+                    "value": {
+                      "code": "REQUEST_ENTITY_TOO_LARGE",
+                      "messages": [
+                        "Request entity too large"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "REQUEST_ENTITY_TOO_LARGE"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deprecated": false
+      }
+    }
+  },
+  "x-readme": {
+    "headers": [
+      {
+        "value": "utf-8",
+        "key": "charset"
+      }
+    ],
+    "explorer-enabled": true,
+    "proxy-enabled": true
+  },
+  "x-readme-fauxas": true
+}
