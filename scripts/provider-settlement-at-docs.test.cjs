@@ -134,13 +134,9 @@ test("webhook payloads page explains provider_settlement_at under data and leave
   assert.match(intro, /`provider_settlement_at`/);
   assert.match(intro, /only (once|when) the provider reported it/);
   assert.match(intro, /final status/);
-  assert.match(intro, /`created_at`/);
-  assert.match(intro, /is sent again with the value/);
-  assert.match(intro, /When the provider reports it after the transaction's webhook was already sent/);
-  assert.match(intro, /or later reports a different settlement time/);
-  assert.match(intro, /not on the event type plus the idempotency key, or this update is dropped/);
-  assert.match(intro, /the same value reported again sends nothing/);
-  assert.match(intro, /De-duplicate deliveries on `webhook-id` \(see \[De-duplication\]\(\/docs\/webhooks#de-duplication\)\)/);
+  assert.match(intro, /When it arrives after the transaction's webhook was sent, or the provider later reports a different time, you receive the same transaction webhook again \(in v2, the same `type_event`\) with the value/);
+  assert.match(intro, /Each of these webhooks has its own `webhook-id`, so \[de-duplicating\]\(\/docs\/webhooks#de-duplication\) on it keeps the update/);
+  assert.doesNotMatch(intro, /dropped|sends nothing/);
   assert.match(read("reference/payments/the-payment-object.mdx"), /If the provider later reports a different time, the value is replaced\./);
   assert.doesNotMatch(intro, /\u2014/);
   for (const block of page.match(/```json[\s\S]*?```/g)) {
