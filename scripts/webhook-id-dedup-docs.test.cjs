@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
+const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -73,7 +74,7 @@ test("example webhook ids are fake placeholders from one shared sequence", () =>
 function loadSample() {
   const code = dedup.match(/```js\n([\s\S]*?)```/)[1];
   return (store, processed) =>
-    new Function("store", "processEvent", `${code}; return handleWebhookEvent;`)(store, async (event) => processed.push(event));
+    vm.runInNewContext(`${code}\nhandleWebhookEvent;`, { store, processEvent: async (event) => processed.push(event) });
 }
 
 function memoryStore() {
