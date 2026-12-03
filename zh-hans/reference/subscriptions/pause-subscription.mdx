@@ -1,0 +1,71 @@
+---
+title: "暂停订阅"
+openapi: "/openapi/subscriptions/pause-subscription.json POST /subscriptions/{subscription_id}/pause"
+description: "暂停有效的订阅，之后可以恢复或取消该订阅。"
+---
+
+调用此 endpoint 会将订阅的 `status` 更改为 PAUSED。此状态之后可以更改为 ACTIVE 或 CANCELED。
+
+## 暂停一段设定的时间 {#pause-for-a-set-time}
+
+默认情况下，暂停没有结束时间：订阅会保持 `PAUSED` 状态，直到您恢复它。发送带有时长的请求体会提前安排恢复时间，到达该时刻时订阅会自动恢复。
+
+通过以下两种方式之一指定时长，不能同时使用两种方式：
+
+- `pause_cycles`：1 到 3 之间的整数，从暂停时刻起按订阅自身的频率计算。
+- `pause_until`：一个 RFC 3339 时间点。它必须是将来的时间，并且如果订阅设有 `availability.finish_at`，则必须早于该时间。
+
+`billing_cycle_behavior` 为可选字段，用于决定订阅恢复时的计费日期，`KEEP`/`RESTART` 的含义与 [恢复订阅](/zh-hans/reference/subscriptions/resume-subscription#keep-and-restart-compared) 中的相同：`KEEP`（默认值）保留原计费日期，`RESTART` 从恢复时刻重新锚定。发送该字段但不发送 `pause_cycles` 或 `pause_until` 也会被接受：这是一个没有结束时间的暂停，只会记录该行为，供之后恢复订阅时使用。
+
+`reason` 是一个可选的自由格式字符串，最多 255 个字符，存储在订阅的 `reason` 字段中。之后对该订阅执行 `GET` 会返回该值，并且该值会一直保留，直到被其他操作覆盖，例如发送了自己的 `reason` 的恢复操作。
+
+<CodeGroup>
+```json Pause for two cycles
+{ "pause_cycles": 2 }
+```
+
+```json Pause until a date
+{ "pause_until": "2026-09-22T15:47:04.964Z" }
+```
+
+```json Pause and re-anchor on resume
+{ "pause_cycles": 1, "billing_cycle_behavior": "RESTART" }
+```
+
+```json Pause with a reason
+{ "pause_cycles": 1, "reason": "customer requested a break" }
+```
+</CodeGroup>
+
+`pause_cycles` 只在暂停时刻解析一次：解析得到的时间点等于暂停时刻加上 `pause_cycles` × 订阅的频率。此后只要订阅仍处于暂停状态，每次读取时订阅都会以 `pause_until` 的形式携带该时间点，因此以周期指定的暂停和以日期指定的暂停之后无法区分。例如，对于在 `2026-09-15T15:54:18Z` 暂停的月度订阅，`{ "pause_cycles": 1 }` 会解析为 `pause_until: "2026-10-15T15:54:22.780166Z"`。
+
+### 暂停期间以及恢复时会发生什么 {#what-happens-while-it-is-paused-and-when-it-returns}
+
+暂停期间不会对任何周期收费。在时长计时期间，每次读取订阅时都会携带 `pause_until`；订阅会在该时间点后约一分钟内自动恢复到暂停前的计费状态，并且您会收到携带 `resume_reason: SCHEDULED` 的 `subscription.resume` webhook。在该时间点之前手动恢复会取消此预定恢复：您可以随时自行调用 [恢复订阅](/zh-hans/reference/subscriptions/resume-subscription) 提前结束暂停。如果自动恢复在多次重试后仍无法完成，订阅将保持 `PAUSED` 状态，并改为发送 [`subscription.auto_resume_failed`](/zh-hans/docs/webhooks/object-and-examples#subscription-auto_resume_failed) 事件。
+
+<Note>
+**可用性**
+
+按设定时间暂停以及 `reason` 字段仅适用于已启用该功能的组织；请联系 Yuno。
+</Note>
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `400` | `BAD_REQUEST` | 同时发送了 `pause_cycles` 和 `pause_until`：`"pause_cycles cannot be combined with pause_until."` |
+| `400` | `BAD_REQUEST` | `pause_until` 不是将来的时间：`"pause_until must be in the future."` |
+| `400` | `BAD_REQUEST` | `pause_until` 等于或晚于 `availability.finish_at`：消息中会列出这两个时间点。 |
+| `400` | `BAD_REQUEST` | 对没有周期性计费节奏的订阅发送了 `pause_cycles`。 |
+| `400` | `BAD_REQUEST` | 组织未启用 `pause_cycles`/`pause_until`，但发送了其中一个：消息中会列出该字段。 |
+| `400` | `BAD_REQUEST` | 发送了无法识别的字段，在 gateway 被驳回：`"Bad request"` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` 不是 `KEEP` 或 `RESTART`：`"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `INVALID_PARAMETERS` | `pause_cycles` 超出 1 到 3 的范围：`"The field 'pause_cycles' has a value greater than allowed."` |
+| `400` | `BAD_REQUEST` | 请求体是格式错误的 JSON，在 gateway 被驳回：`"The field '' wrong data type."` |
+| `400` | `INVALID_STATE` | 订阅的状态不支持暂停。 |
+
+</div>
+
+完全不发送请求体表示没有结束时间的暂停，永远不会因上述任何原因被驳回。

@@ -1,0 +1,49 @@
+---
+title: "创建 Onboarding"
+openapi: "/openapi/recipients-for-marketplace/create-onboarding.json POST /recipients/{recipient_id}/onboardings"
+description: "启动新的 onboarding，向支付服务提供商注册收款方，用于拆分出款"
+---
+
+为收款方创建 onboarding。
+
+此 endpoint 为收款方创建 onboarding，使子商户能够与支付服务提供商集成，用于拆分支付场景。使用此 endpoint 注册新的子商户，或在收款方能够接收拆分支付之前完成设置。
+
+## 概述 {#overview}
+
+Onboarding 是 [拆分支付 marketplace](/zh-hans/docs/payment-features/split-payments-marketplace#/) 工作流程的第一步。每个收款方（子商户）都必须先在支付服务提供商处完成 onboarding，才能接收拆分支付。
+
+Onboarding 流程支持两种流程：
+
+* **已完成 onboarding 的账户**：适用于已在服务提供商处注册的子商户。使用 `type: "PREVIOUSLY_ONBOARDED"` 并发送 `provider.recipient_id`，此类型必须提供该字段。请参阅 [之前已完成 onboarding 的账户](#previously-onboarded-accounts)。
+* **动态 onboarding**：适用于新子商户注册，包括 KYC/KYB（Know Your Customer/Know Your Business）验证。使用 `type: "ONE_STEP_ONBOARDING"` 或 `type: "TWO_STEP_ONBOARDING"`（以前为 `type: "ONBOARD_ONTO_PROVIDER"`）。
+
+<Note>
+**两步 Onboarding**
+
+对于 `type: "TWO_STEP_ONBOARDING"` 流程，请在账户创建后使用 [继续 Onboarding](/zh-hans/reference/recipients-for-marketplace/continue-onboarding) endpoint 完成 KYC 流程。
+</Note>
+
+## 之前已完成 onboarding 的账户 {#previously-onboarded-accounts}
+
+使用 `type: "PREVIOUSLY_ONBOARDED"` 关联子商户在服务提供商处已有的账户，这样 Yuno 就不会创建新账户。
+
+在 `provider` 对象中发送服务提供商账户 id，同时发送 `provider.id` 和 `provider.connection_id`。Yuno 会将这些 id 按原样转发给服务提供商集成：
+
+| 字段 | 描述 |
+| --- | --- |
+| `provider.recipient_id` | 收款方在服务提供商处的账户 id。此类型必填。 |
+| `provider.recipient_additional_id` | 附加账户 id，适用于使用多个 id 标识账户的服务提供商。 |
+| `provider.balance_account_id` | 收款方在服务提供商处的余额账户。 |
+| `provider.legal_entity` | 收款方在服务提供商处的法律实体。 |
+| `provider.recipient_type` | 服务提供商的收款方类型。 |
+
+服务提供商需要其中哪些 id 由其集成决定。请发送服务提供商用于标识账户的所有 id。
+
+后续流程取决于服务提供商集成是否支持采用现有账户：
+
+* **集成支持采用现有账户**：Yuno 向服务提供商注册该账户。响应为 `201`，状态为 `CREATED`，之后 onboarding 变为：
+  * `SUCCEEDED`：服务提供商接受该账户时。您会收到 `onboarding.succeeded` webhook。
+  * `ERROR`：服务提供商驳回该账户时，例如该账户 id 在服务提供商处不存在。服务提供商的消息位于 `response_message` 中，您会收到 `onboarding.error` webhook。如需修复，请使用正确的 id [重新注册账户](/zh-hans/reference/recipients-for-marketplace/update-onboarding#previously-onboarded-accounts)。
+* **其他任何服务提供商**：onboarding 会立即记录为 `SUCCEEDED`，且不会调用服务提供商。这些 id 按原样存储，不会在服务提供商处验证，因此请确保其正确无误。
+
+哪些服务提供商支持采用现有账户由 Yuno 端按环境配置，而不是 API 字段。如需了解您的服务提供商连接是否支持此功能，请联系您的大客户经理。
