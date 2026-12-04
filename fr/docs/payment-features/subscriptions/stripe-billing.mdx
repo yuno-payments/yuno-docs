@@ -186,6 +186,12 @@ Yuno ne signale un premier paiement à Stripe qu'une fois approuvé. Tant qu'il 
 
 Un renouvellement qui revient en attente est signalé à Stripe immédiatement, comme une tentative sans résultat. Quand le paiement est approuvé, Yuno le signale comme payé. Si le renouvellement en attente est finalement refusé, expiré ou annulé, Yuno ne signale pas ce résultat et ne débite pas les requêtes suivantes que Stripe envoie pour cette facture. Si une facture reste ouverte avec une tentative en attente, adressez-vous à votre contact Yuno.
 
+### Autoriser maintenant, capturer plus tard {#authorize-now-capture-later}
+
+Vous pouvez envoyer le premier paiement avec `capture: false` et le [capturer](/fr/reference/payments/capture-authorization) plus tard. Tant que le paiement n'est qu'autorisé, Yuno ne signale rien à Stripe : la facture reste ouverte et l'abonnement reste `incomplete`. Quand vous le capturez, Yuno signale le paiement, Stripe marque la facture comme payée et l'abonnement passe à `active`. Si vous [annulez](/fr/reference/payments/cancel-payment) plutôt l'autorisation, Yuno ne signale rien et la facture reste ouverte.
+
+Capturez dans les 23 heures suivant la création de l'abonnement. Passé ce délai, Stripe le fait expirer en `incomplete_expired`, et une capture ultérieure débite le client pour un abonnement qui n'existe plus dans Stripe.
+
 ### Si l'abonnement ne peut pas être créé {#if-the-subscription-cannot-be-created}
 
 Un premier paiement peut se terminer avec le statut `SUCCEEDED` sans abonnement Stripe derrière lui. Yuno a encaissé l'argent, mais n'a pas pu créer ni activer l'abonnement dans Stripe. Cela arrive, par exemple, quand le paiement manque de données dont l'abonnement a besoin, quand le devis de taxe a expiré ou que la taxe n'a pas été calculée, ou quand un objet Stripe dont l'abonnement a besoin n'existe plus. Yuno ne rembourse pas le paiement de lui-même.
@@ -284,11 +290,23 @@ Utilisez ce parcours pour changer la carte d'un abonnement, y compris un abonnem
 
 ### Passer à un moyen de paiement déjà inscrit par le client {#switch-to-a-payment-method-the-customer-already-enrolled}
 
-Si le client a déjà un autre moyen de paiement enregistré dans le vault Yuno, vous pouvez y basculer l'abonnement sans ramener le client au checkout. Appelez [Modifier le moyen de paiement d'un abonnement externe](/fr/reference/subscriptions/change-external-subscription-payment-method) avec l'ID de l'abonnement Stripe dans le chemin, et envoyez l'ID du client Yuno dans `customer_payer.id` (pas l'ID Stripe `cus_`) et le nouveau `vaulted_token`.
+Si le client a déjà un autre moyen de paiement enregistré dans le vault Yuno, vous pouvez y basculer l'abonnement sans ramener le client au checkout. Appelez [Définir le moyen de paiement d'un abonnement externe](/fr/reference/subscriptions/change-external-subscription-payment-method) avec l'ID de l'abonnement Stripe dans le chemin, et envoyez l'ID du client Yuno dans `customer_payer.id` et le nouveau `vaulted_token`. `external_customer_id` (l'ID client Stripe) est optionnel ici : si vous l'envoyez, Yuno vérifie qu'il s'agit du client Stripe de l'abonnement.
 
 Aucun paiement n'est effectué : Yuno ne débite pas le client et ne lance ni vérification à 0 $ ni 3DS. Yuno définit le nouveau moyen de paiement comme moyen par défaut de l'abonnement dans Stripe, et les prochains renouvellements le débitent. Si Stripe ne confirme pas le changement, l'abonnement garde son moyen de paiement précédent et l'API renvoie `502` `BILLING_PLATFORM_ERROR` : réessayez avec un nouveau `X-Idempotency-Key`.
 
 Cette API est activée par compte. Contactez votre Key Account Manager pour en demander l'accès.
+
+### Lier un abonnement Stripe existant à une carte déjà vérifiée dans Yuno {#link-an-existing-stripe-subscription-to-a-card-already-verified-in-yuno}
+
+Un abonnement que vous avez créé dans Stripe avant d'intégrer Yuno n'est pas lié à Yuno : Stripe continue de le débiter. Si son client a déjà inscrit et vérifié une carte dans Yuno, vous pouvez lier l'abonnement à cette carte sans nouvelle vérification, afin que le client ne repasse pas par 3DS. Appelez le même endpoint [Définir le moyen de paiement d'un abonnement externe](/fr/reference/subscriptions/change-external-subscription-payment-method) avec les mêmes champs plus `external_customer_id`, obligatoire pour lier. La réponse renvoie `result` `LINKED`.
+
+Yuno ne lie l'abonnement que lorsque :
+
+- L'abonnement Stripe est `active` ou `trialing` et débité automatiquement (`collection_method: charge_automatically`).
+- `external_customer_id` est le client Stripe de l'abonnement.
+- La carte a été vérifiée au préalable dans Yuno, par exemple avec une vérification à 0 $ lors de son inscription. Yuno débite les renouvellements en tant que transactions initiées par le commerçant grâce à cette vérification.
+
+Aucun paiement n'est effectué. Yuno définit la carte comme moyen par défaut de l'abonnement dans Stripe, et Yuno débite les prochains renouvellements. Liez un abonnement par requête.
 
 ## Portail client {#customer-portal}
 

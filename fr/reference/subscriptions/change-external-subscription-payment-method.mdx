@@ -1,15 +1,18 @@
 ---
-title: "Changer le moyen de paiement d'un abonnement externe"
+title: "Définir le moyen de paiement d'un abonnement externe"
 openapi: "/openapi/fr/subscriptions/change-external-subscription-payment-method.json POST /external-subscriptions/{external_subscription_id}/payment-method"
-description: "Fait passer un abonnement Stripe Billing à un autre moyen de paiement que le client a déjà enregistré dans Yuno, sans paiement."
+description: "Lie un abonnement Stripe Billing à une carte que le client a déjà vérifiée dans Yuno, ou fait passer un abonnement lié à un autre moyen de paiement inscrit, sans paiement."
 ---
 
-Utilisez cet endpoint avec les [abonnements Stripe Billing](/fr/docs/payment-features/subscriptions/stripe-billing) pour faire passer un abonnement à un autre moyen de paiement enregistré (vaulted) du même client.
+Utilisez cet endpoint avec les [abonnements Stripe Billing](/fr/docs/payment-features/subscriptions/stripe-billing) dans deux cas :
+
+- **L'abonnement n'est pas encore lié à Yuno.** Par exemple, un abonnement créé dans Stripe avant que vous n'intégriez Yuno, dont le client a déjà inscrit et vérifié une carte dans Yuno. Yuno lie l'abonnement à cette carte, et Yuno débite les prochains renouvellements.
+- **L'abonnement est déjà lié.** Yuno le fait passer à un autre moyen de paiement enregistré (vaulted) du même client.
 
 <Note>
 **Aucun paiement n'est effectué**
 
-Yuno ne débite pas le client et n'exécute ni vérification à 0 $ ni 3DS. Yuno définit le nouveau moyen de paiement comme moyen par défaut de l'abonnement dans Stripe, et les prochains renouvellements le débitent.
+Yuno ne débite pas le client et n'exécute ni vérification à 0 $ ni 3DS. Yuno définit le moyen de paiement comme moyen par défaut de l'abonnement dans Stripe, et les prochains renouvellements le débitent.
 </Note>
 
 ## Requête {#request}
@@ -20,8 +23,23 @@ Yuno ne débite pas le client et n'exécute ni vérification à 0 $ ni 3DS. Yuno
 | `account_id` | Le compte Yuno intégré au pont de facturation (UUID). |
 | `customer_payer.id` | L'**ID client Yuno** (UUID) propriétaire de l'abonnement. Ce n'est pas l'ID client Stripe (`cus_...`). |
 | `vaulted_token` | Le jeton enregistré (UUID) de l'un des moyens de paiement inscrits de ce client. |
+| `external_customer_id` | L'**ID client Stripe** (`cus_...`) de l'abonnement, entre 3 et 255 caractères. Obligatoire pour lier un abonnement qui n'est pas encore lié. Optionnel pour faire passer un abonnement lié à un autre moyen de paiement : si vous l'envoyez, Yuno vérifie qu'il s'agit du client Stripe de l'abonnement. Une valeur vide compte comme non envoyée. |
 
-L'en-tête `X-Idempotency-Key` est obligatoire. Rejouer la même clé avec la même requête renvoie le premier résultat. Envoyer le moyen de paiement que l'abonnement débite déjà renvoie `200` et ne modifie rien.
+L'en-tête `X-Idempotency-Key` est obligatoire. Rejouer la même clé avec la même requête renvoie le premier résultat.
+
+La réponse renvoie les champs de la requête. Lorsque la requête envoie `external_customer_id`, elle renvoie aussi `external_customer_id` et `result` :
+
+| `result` | Signification |
+|---|---|
+| `LINKED` | L'abonnement n'était pas lié à Yuno. Yuno l'a lié au moyen de paiement. |
+| `PAYMENT_METHOD_CHANGED` | L'abonnement était lié. Yuno l'a fait passer au moyen de paiement. |
+| `NO_CHANGE` | L'abonnement débite déjà le moyen de paiement. Rien n'a changé. |
+
+Pour lier un abonnement qui n'est pas encore lié :
+
+- La requête doit envoyer `external_customer_id`. Sans lui, un abonnement non lié renvoie `EXTERNAL_SUBSCRIPTION_NOT_FOUND`.
+- L'abonnement Stripe doit être `active` ou `trialing` et débité automatiquement (`collection_method: charge_automatically`), et son client doit être `external_customer_id`.
+- La carte doit avoir été vérifiée au préalable dans Yuno, par exemple avec une vérification à 0 $ lors de son inscription. Yuno utilise cette vérification pour débiter les renouvellements en tant que transactions initiées par le commerçant.
 
 Cette API est activée par compte. Contactez votre Key Account Manager pour demander l'accès.
 
@@ -32,8 +50,14 @@ Cette API est activée par compte. Contactez votre Key Account Manager pour dema
 | `400` | `INVALID_PARAMETERS` | Un champ ou l'en-tête `X-Idempotency-Key` est manquant ou mal formé, ou la clé a déjà été utilisée pour un autre abonnement ou un autre moyen de paiement. | Corrigez la requête. Utilisez une nouvelle clé pour un changement différent. |
 | `400` | `CUSTOMER_NOT_FOUND` | Le client n'existe pas dans le compte. | Vérifiez que `customer_payer.id` est l'ID client Yuno, et non l'ID Stripe `cus_`. |
 | `400` | `VAULTED_TOKEN_NOT_FOUND` | Le `vaulted_token` ne fait pas partie des moyens de paiement du client. | Utilisez un jeton parmi les [moyens de paiement inscrits](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) du client. |
-| `400` | `EXTERNAL_SUBSCRIPTION_NOT_FOUND` | Aucun abonnement externe actif avec cet ID pour le compte. | Vérifiez l'ID de l'abonnement Stripe et le compte. |
-| `400` | `CUSTOMER_MISMATCH` | L'abonnement appartient à un autre client. | Envoyez le client propriétaire de l'abonnement. |
+| `400` | `VAULTED_TOKEN_NOT_ENROLLED` | Le moyen de paiement n'est pas inscrit. Uniquement lorsque la requête envoie `external_customer_id`. | Utilisez un moyen de paiement avec le statut `ENROLLED`. |
+| `400` | `VAULTED_TOKEN_WITHOUT_COUNTRY` | Le moyen de paiement n'a pas de pays, alors que la liaison d'un abonnement en a besoin. | Utilisez un autre moyen de paiement du client, ou inscrivez de nouveau la carte. |
+| `400` | `VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID` | La carte n'a jamais été vérifiée, donc Yuno ne peut pas débiter les renouvellements en tant que transactions initiées par le commerçant. | Vérifiez d'abord la carte : exécutez une vérification à 0 $ avec l'objet `external_subscription`, comme pour une [période d'essai gratuite](/fr/docs/payment-features/subscriptions/stripe-billing#free-trials). |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_FOUND` | Stripe n'a aucun abonnement avec cet ID pour le compte, ou la requête n'a pas envoyé `external_customer_id` et l'abonnement n'est pas lié à Yuno. | Vérifiez l'ID de l'abonnement Stripe et le compte. Pour lier l'abonnement, envoyez `external_customer_id`. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_ACTIVE` | L'abonnement Stripe n'est ni `active` ni `trialing`. | Seuls les abonnements actifs ou en période d'essai peuvent être liés. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_CHARGED_AUTOMATICALLY` | L'abonnement Stripe envoie des factures au lieu de débiter automatiquement. | Définissez `collection_method` sur `charge_automatically` dans Stripe. |
+| `400` | `CUSTOMER_MISMATCH` | L'abonnement appartient à un autre client, ou `external_customer_id` n'est pas le client Stripe de l'abonnement. | Envoyez les clients propriétaires de l'abonnement. |
 | `403` | `PRODUCT_NOT_ENABLED` | Le compte n'est pas activé pour le pont de facturation. | Contactez votre Key Account Manager. |
 | `409` | `CONCURRENT_CHANGE` | Un autre changement de moyen de paiement pour cet abonnement s'est terminé en premier. | Vérifiez l'abonnement dans Stripe avant d'envoyer un autre changement. |
-| `502` | `BILLING_PLATFORM_ERROR` | La plateforme de facturation n'a pas pu confirmer le changement. Le moyen de paiement précédent est conservé. | Réessayez avec une nouvelle `X-Idempotency-Key`. |
+| `409` | `EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION` | L'abonnement est en cours de migration vers Yuno. Uniquement lorsque la requête envoie `external_customer_id` ; sans lui, la réponse est `EXTERNAL_SUBSCRIPTION_NOT_FOUND`. | Réessayez une fois la migration terminée. |
+| `502` | `BILLING_PLATFORM_ERROR` | La plateforme de facturation n'a pas pu confirmer le changement. Le moyen de paiement précédent est conservé, ou l'abonnement reste non lié. | Réessayez avec une nouvelle `X-Idempotency-Key`. |
