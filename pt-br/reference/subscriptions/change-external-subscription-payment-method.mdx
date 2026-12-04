@@ -1,15 +1,18 @@
 ---
 title: "Alterar o meio de pagamento de uma assinatura externa"
 openapi: "/openapi/pt-br/subscriptions/change-external-subscription-payment-method.json POST /external-subscriptions/{external_subscription_id}/payment-method"
-description: "Move uma assinatura do Stripe Billing para outro meio de pagamento que o cliente já cadastrou na Yuno, sem um pagamento."
+description: "Vincula uma assinatura do Stripe Billing a um cartão que o cliente já verificou na Yuno, ou move uma assinatura vinculada para outro meio de pagamento cadastrado, sem um pagamento."
 ---
 
-Use este endpoint com [assinaturas do Stripe Billing](/pt-br/docs/payment-features/subscriptions/stripe-billing) para trocar uma assinatura para outro meio de pagamento armazenado do mesmo cliente.
+Use este endpoint com [assinaturas do Stripe Billing](/pt-br/docs/payment-features/subscriptions/stripe-billing) em dois casos:
+
+- **A assinatura ainda não está vinculada à Yuno.** Por exemplo, uma assinatura criada no Stripe antes de você integrar a Yuno, cujo cliente já cadastrou e verificou um cartão na Yuno. A Yuno vincula a assinatura a esse cartão, e a Yuno cobra as próximas renovações.
+- **A assinatura já está vinculada.** A Yuno a move para outro meio de pagamento armazenado do mesmo cliente.
 
 <Note>
 **Nenhum pagamento é feito**
 
-A Yuno não cobra o cliente e não executa uma verificação de $0 nem 3DS. A Yuno define o novo meio de pagamento como o padrão da assinatura no Stripe, e as próximas renovações o cobram.
+A Yuno não cobra o cliente e não executa uma verificação de $0 nem 3DS. A Yuno define o meio de pagamento como o padrão da assinatura no Stripe, e as próximas renovações o cobram.
 </Note>
 
 ## Requisição {#request}
@@ -20,8 +23,23 @@ A Yuno não cobra o cliente e não executa uma verificação de $0 nem 3DS. A Yu
 | `account_id` | A conta da Yuno integrada à ponte de cobrança (UUID). |
 | `customer_payer.id` | O **ID do cliente na Yuno** (UUID) dono da assinatura. Não é o ID do cliente no Stripe (`cus_...`). |
 | `vaulted_token` | O vaulted token (UUID) de um dos meios de pagamento cadastrados desse cliente. |
+| `external_customer_id` | O **ID do cliente no Stripe** (`cus_...`) da assinatura, entre 3 e 255 caracteres. Obrigatório para vincular uma assinatura que ainda não está vinculada. Opcional para mover uma já vinculada: quando você o envia, a Yuno verifica se ele é o cliente do Stripe da assinatura. Um valor vazio conta como não enviado. |
 
-O cabeçalho `X-Idempotency-Key` é obrigatório. Repetir a mesma chave com a mesma requisição retorna o primeiro resultado. Enviar o meio de pagamento que a assinatura já cobra retorna `200` e não altera nada.
+O cabeçalho `X-Idempotency-Key` é obrigatório. Repetir a mesma chave com a mesma requisição retorna o primeiro resultado.
+
+A resposta retorna os campos da requisição. Quando a requisição envia `external_customer_id`, ela também retorna `external_customer_id` e `result`:
+
+| `result` | Significado |
+|---|---|
+| `LINKED` | A assinatura não estava vinculada à Yuno. A Yuno a vinculou ao meio de pagamento. |
+| `PAYMENT_METHOD_CHANGED` | A assinatura estava vinculada. A Yuno a moveu para o meio de pagamento. |
+| `NO_CHANGE` | A assinatura já cobra o meio de pagamento. Nada mudou. |
+
+Para vincular uma assinatura que ainda não está vinculada:
+
+- A requisição deve enviar `external_customer_id`. Sem ele, uma assinatura que não está vinculada retorna `EXTERNAL_SUBSCRIPTION_NOT_FOUND`.
+- A assinatura do Stripe deve estar `active` ou `trialing` e ser cobrada automaticamente (`collection_method: charge_automatically`), e o cliente dela deve ser `external_customer_id`.
+- O cartão deve ter sido verificado na Yuno antes, por exemplo com uma verificação de $0 quando foi cadastrado. A Yuno usa essa verificação para cobrar as renovações como iniciadas pelo lojista.
 
 Esta API é habilitada por conta. Entre em contato com o seu Key Account Manager para solicitar acesso.
 
@@ -32,8 +50,14 @@ Esta API é habilitada por conta. Entre em contato com o seu Key Account Manager
 | `400` | `INVALID_PARAMETERS` | Um campo ou o cabeçalho `X-Idempotency-Key` está ausente ou malformado, ou a chave já foi usada para outra assinatura ou outro meio de pagamento. | Corrija a requisição. Use uma nova chave para uma alteração diferente. |
 | `400` | `CUSTOMER_NOT_FOUND` | O cliente não existe na conta. | Verifique se `customer_payer.id` é o ID do cliente na Yuno, e não o ID `cus_` do Stripe. |
 | `400` | `VAULTED_TOKEN_NOT_FOUND` | O `vaulted_token` não é um dos meios de pagamento do cliente. | Use um token dos [meios de pagamento cadastrados](/pt-br/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) do cliente. |
-| `400` | `EXTERNAL_SUBSCRIPTION_NOT_FOUND` | Não há assinatura externa ativa com este ID para a conta. | Verifique o ID da assinatura no Stripe e a conta. |
-| `400` | `CUSTOMER_MISMATCH` | A assinatura pertence a outro cliente. | Envie o cliente dono da assinatura. |
+| `400` | `VAULTED_TOKEN_NOT_ENROLLED` | O meio de pagamento não está cadastrado. Somente quando a requisição envia `external_customer_id`. | Use um meio de pagamento com status `ENROLLED`. |
+| `400` | `VAULTED_TOKEN_WITHOUT_COUNTRY` | O meio de pagamento não tem país, e vincular uma assinatura exige isso. | Use outro meio de pagamento do cliente ou cadastre o cartão novamente. |
+| `400` | `VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID` | O cartão nunca foi verificado, então a Yuno não consegue cobrar as renovações como iniciadas pelo lojista. | Verifique o cartão primeiro: execute uma verificação de $0 com o objeto `external_subscription`, como em um [período de teste gratuito](/pt-br/docs/payment-features/subscriptions/stripe-billing#free-trials). |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_FOUND` | O Stripe não tem assinatura com este ID para a conta, ou a requisição não enviou `external_customer_id` e a assinatura não está vinculada à Yuno. | Verifique o ID da assinatura no Stripe e a conta. Para vincular a assinatura, envie `external_customer_id`. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_ACTIVE` | A assinatura do Stripe não está `active` nem `trialing`. | Somente assinaturas ativas ou em período de teste podem ser vinculadas. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_CHARGED_AUTOMATICALLY` | A assinatura do Stripe envia faturas em vez de cobrar automaticamente. | Defina `collection_method` como `charge_automatically` no Stripe. |
+| `400` | `CUSTOMER_MISMATCH` | A assinatura pertence a outro cliente, ou `external_customer_id` não é o cliente do Stripe da assinatura. | Envie os clientes donos da assinatura. |
 | `403` | `PRODUCT_NOT_ENABLED` | A conta não está habilitada para a ponte de cobrança. | Entre em contato com o seu Key Account Manager. |
 | `409` | `CONCURRENT_CHANGE` | Outra alteração de meio de pagamento desta assinatura foi concluída primeiro. | Verifique a assinatura no Stripe antes de enviar outra alteração. |
-| `502` | `BILLING_PLATFORM_ERROR` | A plataforma de cobrança não conseguiu confirmar a alteração. O meio de pagamento anterior permanece. | Tente novamente com um novo `X-Idempotency-Key`. |
+| `409` | `EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION` | A assinatura está sendo migrada para a Yuno. Somente quando a requisição envia `external_customer_id`; sem ele, a resposta é `EXTERNAL_SUBSCRIPTION_NOT_FOUND`. | Tente novamente quando a migração terminar. |
+| `502` | `BILLING_PLATFORM_ERROR` | A plataforma de cobrança não conseguiu confirmar a alteração. O meio de pagamento anterior permanece, ou a assinatura continua sem vínculo. | Tente novamente com um novo `X-Idempotency-Key`. |
