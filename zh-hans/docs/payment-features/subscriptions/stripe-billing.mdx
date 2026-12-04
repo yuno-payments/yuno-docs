@@ -186,6 +186,12 @@ Yuno 只在首次支付获得批准后才将其回报给 Stripe。在支付待�
 
 返回待处理状态的续订会立即回报给 Stripe，作为一次没有结果的尝试。支付获得批准后，Yuno 将其回报为已支付。如果待处理的续订最终被拒绝、过期或取消，Yuno 不会回报该结果，也不会对 Stripe 之后为该发票发送的请求扣款。如果发票在有待处理尝试的情况下保持未结状态，请联系您的 Yuno 联系人。
 
+### 先授权，后捕获 {#authorize-now-capture-later}
+
+您可以使用 `capture: false` 发送首次支付，并在之后[捕获](/zh-hans/reference/payments/capture-authorization)。支付仅处于授权状态时，Yuno 不向 Stripe 回报任何内容：发票保持未结状态，订阅保持 `incomplete`。捕获后，Yuno 回报该支付，Stripe 将发票标记为已支付，订阅变为 `active`。如果您改为[取消](/zh-hans/reference/payments/cancel-payment)该授权，Yuno 不回报任何内容，发票保持未结状态。
+
+请在创建订阅后 23 小时内完成捕获。超过该期限后，Stripe 会将订阅转为 `incomplete_expired`，之后再捕获会为 Stripe 中已不存在的订阅向客户扣款。
+
 ### 如果无法创建订阅 {#if-the-subscription-cannot-be-created}
 
 首次支付可能以 `SUCCEEDED` 结束，但背后没有对应的 Stripe 订阅。Yuno 已捕获资金，但无法在 Stripe 中创建或激活订阅。例如，当支付缺少订阅所需的数据、税费报价已过期或未计算税费，或订阅所需的某个 Stripe 对象已不存在时，就会发生这种情况。Yuno 不会自行退还该支付。
@@ -284,11 +290,23 @@ Stripe 没有专门的“重试已用尽”事件。在以下情况下，将失�
 
 ### 切换到客户已注册的支付方式 {#switch-to-a-payment-method-the-customer-already-enrolled}
 
-如果客户在 Yuno 中已存储了另一种支付方式，您可以将订阅切换到该支付方式，而无需引导客户回到 checkout。调用 [更改外部订阅支付方式](/zh-hans/reference/subscriptions/change-external-subscription-payment-method)，在路径中传入 Stripe 订阅 ID，并在 `customer_payer.id` 中发送 Yuno 客户 ID（而不是 Stripe 的 `cus_` ID）以及新的 `vaulted_token`。
+如果客户在 Yuno 中已存储了另一种支付方式，您可以将订阅切换到该支付方式，而无需引导客户回到 checkout。调用 [更改外部订阅支付方式](/zh-hans/reference/subscriptions/change-external-subscription-payment-method)，在路径中传入 Stripe 订阅 ID，并在 `customer_payer.id` 中发送 Yuno 客户 ID 以及新的 `vaulted_token`。此处 `external_customer_id`（Stripe 客户 ID）为可选；发送后，Yuno 会检查它是否为该订阅的 Stripe 客户。
 
 不会进行支付：Yuno 不会向客户扣款，也不会执行 $0 验证或 3DS。Yuno 会在 Stripe 中将新的支付方式设为订阅的默认支付方式，之后的续订将对其扣款。如果 Stripe 未确认此更改，订阅将保留其之前的支付方式，API 会返回 `502` `BILLING_PLATFORM_ERROR`：请使用新的 `X-Idempotency-Key` 重试。
 
-此 API 按账户启用。请联系您的关键客户经理申请访问权限。
+此 API 按账户启用。请联系您的大客户经理申请访问权限。
+
+### 将现有 Stripe 订阅关联到已在 Yuno 中验证的卡片 {#link-an-existing-stripe-subscription-to-a-card-already-verified-in-yuno}
+
+您在集成 Yuno 之前于 Stripe 中创建的订阅并未关联到 Yuno：Stripe 会继续对其扣款。如果其客户已在 Yuno 中注册并验证了卡片，您可以将订阅关联到该卡片，而无需新的验证，这样客户不必再次进行 3DS。请使用相同字段，并加上关联时必需的 `external_customer_id`，调用同一个[更改外部订阅支付方式](/zh-hans/reference/subscriptions/change-external-subscription-payment-method) endpoint。响应返回 `result` `LINKED`。
+
+仅在以下情况下，Yuno 才会关联该订阅：
+
+- Stripe 订阅为 `active` 或 `trialing`，并且自动收款（`collection_method: charge_automatically`）。
+- `external_customer_id` 是该订阅的 Stripe 客户。
+- 该卡片此前已在 Yuno 中验证，例如在注册时进行过 $0 验证。Yuno 使用该验证以商户发起交易的方式对续订扣款。
+
+不会进行支付。Yuno 会在 Stripe 中将该卡片设为订阅的默认支付方式，并对之后的续订扣款。每个请求只关联一个订阅。
 
 ## 客户门户 {#customer-portal}
 
