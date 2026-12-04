@@ -1,0 +1,163 @@
+---
+title: "Ödeme oluşturma"
+description: "Yuno ile bir ödeme oluşturun. Çeşitli ödeme yöntemlerini, kartların vault’ta saklanmasını ve 3DS yapılandırmalarını destekler."
+keywords: ["browser_info", "payment_method", "vault", "checkout"]
+openapi: "/openapi/tr/payments/create-payment.json POST /payments"
+---
+
+Bu istek bir ödeme oluşturur. İş akışı `SDK_CHECKOUT` olduğunda (varsayılan) bir ödeme oturumu gereklidir, bu yüzden önce onu oluşturun. `DIRECT` veya `REDIRECT` iş akışları için gerekli değildir.
+
+<Danger>
+**Önemli**
+
+**Ödeme** oluştururken bazı nesneler zorunlu olmasa da, bu bilgileri sağlarsanız kullanıcının ödeme deneyimi iyileştirilebilir.
+</Danger>
+
+<Note>
+**3DS ödemeleri**
+
+Yuno’da 3DS kullanarak ödemelerin nasıl oluşturulacağını öğrenmek için [3D Secure](/docs/security-and-compliance/3d-secure) sayfasına bakın.
+
+</Note>
+
+<Note>
+**Promosyonlar**
+
+Bir promosyonun fiyatını tahsil etmek için orijinal `amount` değerini ve `additional_data.order.discounts` içinde `type: YUNO_PROMOTION` ile bir promosyon teklifinin `quote_id` değerini taşıyan bir indirim satırını gönderin. Yuno indirimli fiyatı tahsil eder, `amount` değerini gönderdiğiniz gibi korur ve `discount_amount` değerini döndürür. Teklif yerine bir promosyon kodunu kullanmak için indirim satırında `{ "code": "<code>" }` gönderin. Dry run kod almaz ([Dry run](#dry-run) bölümüne bakın). [Promosyon kodları](#promotion-codes) ve [Promosyonlar](/docs/payment-features/promotions) bölümlerine bakın. Promosyon teklifi örneği, kuruluşunuz için Promosyonların etkinleştirilmesini gerektirir: Yuno bunu etkinleştirene kadar [Promosyon teklifi oluşturma](/reference/promotions/create-promotion-quote) 204 yanıtı verir ve hiçbir `quote_id` oluşmaz.
+</Note>
+
+Bir ödemeyi hemen tahsil etmeden yetkilendirmek için (müşteriden ücret alınmaz), ödeme yöntemi ayrıntısında, ödeme yöntemi türüyle eşleşen nesnenin altında `capture: false` gönderin: kartlar için `payment_method.detail.card.capture`, yetkilendirmeyi destekleyen cüzdanlar için `payment_method.detail.wallet.capture` (örneğin vault’ta saklanan bir fatura anlaşmasıyla PayPal). Yuno bayrağı yalnızca ödeme yöntemi türüyle eşleşen nesnenin altında okur, bu nedenle bir cüzdan ödemesinde `card` altındaki `capture: false` yok sayılır ve ödeme hemen tahsil edilir.
+
+Ödemeleri Tek Adımda işlemek isterseniz (yetkilendirme ve tahsilat aynı anda), `capture` değerini aynı nesnenin altında `true` olarak gönderin.
+
+<Note>
+**Kısmi onaylar**
+
+Bir kart ödemesinde `amount.value` tutarından düşük bir onayı kabul etmek için `payment_method.detail.card.partial_approval: true` gönderin. Bu, satın alımlar (`capture: true`) ve yetkilendirmeler (`capture: false`) için geçerlidir, doğrulama (verify) işleminde yok sayılır. Sağlayıcının onayladığı tutar `amount.authorized` içinde döndürülür ve ödeme tam onayın durumunu korur; dolayısıyla `amount.authorized`, `amount.value` eksi `discount_amount` değerinden düşükse ödeme kısmen onaylanmıştır (promosyon yoksa `amount.value` değerinden düşükse). Alan gönderilmezse veya sağlayıcı kısmi onayları desteklemiyorsa ödeme normal bir kart ödemesi olarak işlenir.
+</Note>
+
+Yuno içindeki tüm olası işlem sonuçlarını **Sandbox** ortamında test etmek için [test verileri dokümantasyonuna](/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway) bakın.
+
+<Warning>
+**Metadata ve yönlendirme mantığı**
+
+Yönlendirme kuralları, ödemedeki metadata’yı, [müşteri](/reference/customers/create-customer) üzerindeki metadata ile birleştirilmiş halde okur. Yönlendirme mantığını metadata ile yönetiyorsanız, bunu ödemeye veya müşteriye ayarlayın. Yalnızca [ödeme oturumu](/tr/reference/checkout-sessions/create-checkout-session) üzerinde ayarlanan metadata ödeme yönlendirmesine ulaşmaz. Ödeme oturumunun metadata’sı, bir yönlendirme kuralında metadata koşulu olduğunda yalnızca oturumun hangi ödeme yöntemlerini ve taksitleri listeleyeceğini belirler, bu nedenle ikisine de ihtiyacınız varsa aynı metadata’yı her ikisine de ayarlayın.
+</Warning>
+
+<Warning>
+**`vaulted_token` değeri cihaz fingerprint’ini geçersiz kılar**
+
+`payment_method.vaulted_token`, `payment_method.token` ile birlikte sağlanırsa `vaulted_token` değeri, cihaz fingerprint’i (`third_party_session_id`) dahil tüm ödeme verilerinin yerini alır. Cihaz fingerprint’i ile dolandırıcılık taraması gerekiyorsa her iki alanı birlikte göndermeyin.
+</Warning>
+
+İki Adımlı ödemeler için (önce yetkilendirme, sonra tahsilat), `capture` değerini yukarıda açıklandığı gibi `false` olarak gönderin, ardından [Yetkilendirme tahsilatı](/reference/payments/capture-authorization) endpoint’ini kullanın.
+
+Bu istek bir `X-Idempotency-Key` gerektirir. Ayrıntılar için [Kimlik doğrulama](/reference/getting-started/authentication#idempotency) sayfasına bakın.
+
+## Promosyon kodları {#promotion-codes}
+
+<Note>
+**Promosyonlar kuruluş başına etkinleştirilir**
+
+Kod taşıyan bir ödeme, yalnızca Yuno kuruluşunuz için Promosyonları etkinleştirdikten sonra çalışır. O zamana kadar `422 PROMOTION_NOT_APPLICABLE` ve `PROMOTIONS_NOT_ENABLED` nedeniyle reddedilir ve hiçbir ödeme oluşturulmaz. [Promosyonlar](/docs/payment-features/promotions#enable-promotions-for-your-organization) sayfasına bakın.
+</Note>
+
+Bir promosyon kodunun fiyatını tahsil etmek için kodu, `quote_id` yerine `additional_data.order.discounts` içindeki bir indirim satırına koyun. İndirimli tutarı değil, her zaman orijinal `amount` değerini gönderin.
+
+```json Request
+{
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "country": "US",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "code": "SUMMER10" }]
+        }
+    }
+}
+```
+
+İsteğin burada önemli olan kısmı budur; geri kalanı zaten gönderdiğiniz gövdedir. Yuno, ödemeyi oluşturmadan önce kodu bir teklifle değiştirir ve ödeme, teklifli bir ödeme olarak devam eder. Yanıt, [Ödemenin taşıdıkları](/docs/payment-features/promotions#what-the-payment-carries) bölümündeki yanıttır. Promosyonu [Promosyon oluşturma](/reference/promotions/create-promotion) ile oluşturun. [Promosyon kodları](/docs/payment-features/promotion-codes) sayfası akışın tamamını açıklar.
+
+İndirim satırı şu kurallara uyar. Bir kuralı ihlal eden satır, başka hiçbir şey olmadan önce `400 INVALID_PARAMETERS` ile reddedilir ve hiçbir ödeme oluşturulmaz.
+
+| Kural | İhlal edildiğinde mesaj |
+| --- | --- |
+| `code` 3 ila 32 karakterden oluşur: harfler, rakamlar, `-` ve `_`. Yuno, çevresindeki boşlukları keser. | `The field 'additional_data.order.discounts[0].code' must have 3 to 32 characters, letters, digits, hyphens and underscores only.` |
+| `code` boş değildir. | `The field 'additional_data.order.discounts[0].code' must not be blank.` |
+| Satırda `quote_id` yoktur. Bir satır ya kod ya da teklif kimliği taşır, asla ikisini birden taşımaz. | `The fields 'additional_data.order.discounts[0].code' and 'additional_data.order.discounts[0].quote_id' must not be sent together.` |
+| `type` belirtilmemiştir veya `YUNO_PROMOTION` değerindedir. `code` içeren, `type` içermeyen ve `id` veya `name` içermeyen bir satır `YUNO_PROMOTION` olarak okunur. | `MERCHANT` satırındaki bir kod hata verilmeden yok sayılır. Tablodan sonraki nota bakın. |
+| Satırda `unit_amount` yoktur ve `type: YUNO_PROMOTION` olan bir satırda `id` veya `name` yoktur. Yuno, promosyonu uyguladıktan sonra bunları doldurur. | `The field 'additional_data.order.discounts[0].id' must not be sent on a YUNO_PROMOTION discount line.` (aynısı `name` ve `unit_amount` için de geçerlidir) |
+| Ödemede toplamda tek bir promosyon satırı vardır: bir kod veya bir teklif kimliği. | `Only one YUNO_PROMOTION discount line is permitted per payment.` |
+
+**`MERCHANT` satırındaki bir kod yok sayılır.** Yuno, bir satırı `MERCHANT` olarak okur: `type` değeri `MERCHANT` olduğunda veya `type` yoksa ve satır bir `id` ya da `name` taşıdığında. Yuno böyle bir satırın `code` değerini hata vermeden atar: hiçbir promosyon uygulanmaz ve ödeme o indirim olmadan devam eder. Bir kodu kullanmak için kodu `id`, `name` veya `unit_amount` içermeyen ve `type` değeri belirtilmemiş ya da `YUNO_PROMOTION` olan bir satırda gönderin.
+
+Hiçbir yanıt kodunuzu tekrar etmez. Promosyon servisi kodu bir mesajda geri aktardığında Yuno onu `***` ile değiştirir.
+
+`payment_method.type` bir kod için gerekli değildir. Bir kod, ödeme yönteminden bağımsız olarak tüm ödemeye uygulanır. Yuno, türü promosyon servisine yalnızca ödemenizde bir tür varsa gönderir.
+
+### Idempotency anahtarı ve kullanımlar {#idempotency-key-and-uses}
+
+* **`X-Idempotency-Key` zorunludur.** Ödeme oluşturma, bunu her ödemede gerektirir: başlık olmadan yanıt `400 INVALID_PARAMETERS` ve `The header 'x-idempotency-key' is required.` olur. Yuno ayrıca bir kullanımı saymadan önce anahtarı kırpar ve kırpıldıktan sonra boş kalan bir anahtar `400 INVALID_PARAMETERS` ile reddedilir: `The header 'x-idempotency-key' is required to apply a promotion code.`
+* **Yuno kodu bir ödeme için kabul ettiğinde bir kullanım sayılır.** Sayım, ödeme bir sağlayıcıya ulaşmadan önce ödeme denemesinde gerçekleşir ve ödemenin `X-Idempotency-Key` değerine göre anahtarlanır.
+* **Aynı anahtar ikinci bir kullanım saymaz.** Aynı anahtar ve aynı kodla bir ödemenin yeniden denenmesi, ilk kullanımdan fiyatlandırılır.
+* **Bir anahtar tek bir koda aittir.** Aynı anahtarın başka bir kodla kullanılması `422 PROMOTION_NOT_APPLICABLE` ve `IDEMPOTENCY_KEY_REUSED` nedeniyle reddedilir.
+* **Reddedilen bir ödeme kullanımını korur.** Yuno hiçbir kullanımı geri vermez. Ödeme reddedildikten sonra yapılan yeni deneme yeni bir `X-Idempotency-Key` gerektirir ve yeni bir kullanım sayar.
+
+### Dry run {#dry-run}
+
+Dry run bir promosyon kodu almaz. `X-Dry-Run: true` başlığını taşıyan ve `YUNO_PROMOTION` satırında bir `code` içeren bir ödeme `400 INVALID_PARAMETERS` ile reddedilir ve hiçbir ödeme oluşturulmaz:
+
+```json Dry run with a code (400)
+{
+    "code": "INVALID_PARAMETERS",
+    "messages": ["Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment."]
+}
+```
+
+Yuno, ödemeyi bir teklif istemeden, bir kartı tokenize etmeden veya bir sağlayıcıya ulaşmadan önce reddeder, bu nedenle hiçbir kullanım saymaz. Mesaj kodunuzu asla tekrar etmez. Yalnızca `true` değeri, büyük veya küçük harf fark etmeksizin, bir dry run oluşturur. Kodsuz bir dry run veya `quote_id` satırı olan bir dry run etkilenmez. Bir promosyon kodunu denemek için sandbox ortamını kullanın.
+
+### Kodlu bir ödemenin yanıtları {#answers-to-a-payment-with-a-code}
+
+Bir kod teklife dönüşmediğinde hiçbir ödeme oluşturulmaz ve yanıt nedenini söyler.
+
+| HTTP | Kod | Neden | Ne zaman |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` |  | Hesabın hiçbir promosyonu bu kodu içermiyor veya kodu içeren promosyon henüz başlamadı. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | Promosyon sona erdi. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | Promosyonu devre dışı bıraktınız. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | Kodun kalan kullanımı yok. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | Ödeme anahtarı başka bir kodun kullanımını zaten saymıştı. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | Ülke veya tutar promosyonun koşullarını karşılamıyor. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | Promosyon, ödemenin para birimi için tutar kuralı listelemiyor veya o para biriminde tutarı olmayan sabit bir indirim. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | Promosyon bu tutarda indirim vermiyor. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | Kod uygulanıyor ve ödeme sıfır veya daha az tahsil edilecekti. Yuno hiçbir kullanım saymaz. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | Promosyonlar kuruluşunuz için etkinleştirilmemiş. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | Kod kontrol edilemedi, bu nedenle hiçbir ödeme oluşturulmadı. Bu nedeni iki tür sebep paylaşır: sonra yeniden denenecek geçici olanlar ve sıfır tahsilat bırakan, yeniden denemenin değiştirmediği otomatik bir promosyon. Tablodan sonraki nota bakın. |
+
+**`ENGINE_UNAVAILABLE` iki nedeni kapsar ve yanıt hangisi olduğunu söylemez.** İkisi de aynı `reason` ve aynı mesajla döner.
+
+* **Geçici: sonra yeniden deneyin.** Promosyon servisi zamanında yanıt vermedi, hatayla yanıt verdi veya Promosyonlar Yuno tarafından geçici olarak devre dışı bırakıldı. Aynı ödemeyi daha sonra yeniden deneyin.
+* **Geçici değil: yeniden deneme aynı yanıtı verir.** Otomatik bir promosyon bu ödeme için seçimi kazanır ve sıfır tahsilat bırakır. Ödemeyi **kod olmadan** gönderin. Kodsuz bir ödeme tam tutar üzerinden tahsil edilir ve promosyon kontrolü onu reddetmez.
+
+Mesaj her iki neden için de `Try again.` der, bu nedenle hangisini yeniden deneyeceğinizi söylemez. Aynı ödeme daha sonra yeniden denedikten sonra hâlâ `ENGINE_UNAVAILABLE` alıyorsa onu kod olmadan gönderin. Müşteri o zaman tam fiyatı öder ve o ödeme için o kodun indirimini kaybeder.
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+`ZERO_CHARGE`, kazanan bir koda aittir. Otomatik bir promosyon seçimi kazandığında ve teklifi sıfır tahsil edecekse ödeme `ZERO_CHARGE` ile reddedilmez: Yuno onu `422 PROMOTION_NOT_APPLICABLE` ve `ENGINE_UNAVAILABLE` nedeniyle reddeder ve hiçbir ödeme oluşturulmaz. Bu, yukarıdaki `ENGINE_UNAVAILABLE` değerinin geçici olmayan nedenidir: ödemeyi kod olmadan gönderin.
+
+Bir kod şu ödemeler için de reddedilir ve hiçbir ödeme oluşturulmaz:
+
+| Ödeme | Yanıt |
+| --- | --- |
+| `subscription` taşıyan bir ödeme | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `YUNO_PROMOTION discount lines are not supported on subscriptions.` |
+| `external_subscription` veya `external_invoice` taşıyan bir ödeme | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `Subscription payments cannot carry a promotion quote.` |
+| `amount` değeri bir `currency_conversion` veya `merchant_currency_conversion` taşıyan bir ödeme | `422 PROMOTION_CONTEXT_MISMATCH`: `The payment context does not match the promotion quote.` |
+
+[Promosyon hata kodları](/reference/promotions/promotion-error-codes) sayfası, her mesajın metniyle birlikte tüm yanıtları listeler.
