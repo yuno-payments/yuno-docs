@@ -23,8 +23,8 @@
   "paths": {
     "/external-subscriptions/{external_subscription_id}/payment-method": {
       "post": {
-        "summary": "Modifier le moyen de paiement d'un abonnement externe",
-        "description": "Fait passer un abonnement externe (un abonnement Stripe Billing lié via le billing bridge) à un autre moyen de paiement que le client a déjà inscrit dans Yuno, sans paiement.\n\nAucun paiement n'est effectué : Yuno ne débite pas le client et n'exécute ni vérification à 0 $ ni 3DS. Les prochains renouvellements débitent le nouveau moyen de paiement.\n\n`customer_payer.id` est l'identifiant client Yuno, et non l'identifiant client Stripe (`cus_...`). Envoyer le moyen de paiement que l'abonnement débite déjà renvoie `200` et ne change rien.\n\nCette API est activée par compte : contactez votre Key Account Manager pour demander l'accès.",
+        "summary": "Définir le moyen de paiement d'un abonnement externe",
+        "description": "Définit le moyen de paiement que prélève un abonnement Stripe Billing, sans effectuer de paiement. Utilisez-le dans deux cas :\n\n- **L'abonnement n'est pas encore lié à Yuno** : envoyez `external_customer_id`, et Yuno le lie à une carte que le client a déjà vérifiée dans Yuno. L'abonnement Stripe doit être `active` ou `trialing`, prélevé automatiquement (`collection_method: charge_automatically`) et appartenir à `external_customer_id`. La carte doit avoir été vérifiée auparavant, afin que Yuno puisse prélever les renouvellements comme initiés par le commerçant.\n- **L'abonnement est déjà lié** : Yuno le déplace vers un autre moyen de paiement que le client a déjà inscrit dans Yuno. Dans ce cas, `external_customer_id` est facultatif.\n\nAucun paiement n'est effectué : Yuno ne débite pas le client et n'exécute ni vérification à 0 $ ni 3DS. Les prochains renouvellements prélèvent le moyen de paiement de `vaulted_token`.\n\n`customer_payer.id` est l'ID client Yuno ; `external_customer_id` est l'ID client Stripe (`cus_...`). Envoyer le moyen de paiement que l'abonnement prélève déjà renvoie `200` et ne change rien (`result` `NO_CHANGE`). La réponse inclut `external_customer_id` et `result` lorsque la requête envoie `external_customer_id`.\n\nCette API est activée par compte : contactez votre Key Account Manager pour demander l'accès.",
         "operationId": "change-external-subscription-payment-method",
         "parameters": [
           {
@@ -94,6 +94,15 @@
                     "examples": [
                       "2deff5c9-da62-4888-8f05-df76ab2967a5"
                     ]
+                  },
+                  "external_customer_id": {
+                    "type": "string",
+                    "minLength": 3,
+                    "maxLength": 255,
+                    "description": "L'ID client Stripe (`cus_...`) de l'abonnement. Entre 3 et 255 caractères. Obligatoire pour lier un abonnement qui n'est pas encore lié ; facultatif pour déplacer un abonnement déjà lié. Lorsqu'il est envoyé, Yuno vérifie que l'abonnement Stripe appartient à ce client. Une valeur vide compte comme non envoyée.",
+                    "examples": [
+                      "cus_RplXYZ"
+                    ]
                   }
                 }
               },
@@ -104,7 +113,8 @@
                     "customer_payer": {
                       "id": "cfae0941-7234-427a-a739-ef4fce966c79"
                     },
-                    "vaulted_token": "2deff5c9-da62-4888-8f05-df76ab2967a5"
+                    "vaulted_token": "2deff5c9-da62-4888-8f05-df76ab2967a5",
+                    "external_customer_id": "cus_RplXYZ"
                   }
                 }
               }
@@ -113,7 +123,7 @@
         },
         "responses": {
           "200": {
-            "description": "L'abonnement utilise maintenant le moyen de paiement indiqué dans `vaulted_token`. Également renvoyé, sans changement, lorsque ce moyen de paiement est celui que l'abonnement utilise déjà.",
+            "description": "L'abonnement prélève désormais le moyen de paiement de `vaulted_token`. `result` indique s'il a été lié, modifié ou s'il utilisait déjà ce moyen de paiement.",
             "content": {
               "application/json": {
                 "schema": {
@@ -142,10 +152,35 @@
                       "type": "string",
                       "format": "uuid",
                       "description": "Le jeton enregistré que l'abonnement débite désormais."
+                    },
+                    "external_customer_id": {
+                      "type": "string",
+                      "description": "L'ID client Stripe de la requête. Uniquement lorsque la requête envoie `external_customer_id`."
+                    },
+                    "result": {
+                      "type": "string",
+                      "enum": [
+                        "LINKED",
+                        "PAYMENT_METHOD_CHANGED",
+                        "NO_CHANGE"
+                      ],
+                      "description": "Uniquement lorsque la requête envoie `external_customer_id`. `LINKED` lorsque l'abonnement n'était pas encore lié à Yuno, `PAYMENT_METHOD_CHANGED` lorsqu'il a été déplacé vers ce moyen de paiement, `NO_CHANGE` lorsqu'il le prélevait déjà."
                     }
                   }
                 },
                 "examples": {
+                  "Subscription linked": {
+                    "value": {
+                      "external_subscription_id": "sub_1QF2abc",
+                      "account_id": "9104911d-5df9-429e-8488-ad41abea1a4b",
+                      "customer_payer": {
+                        "id": "cfae0941-7234-427a-a739-ef4fce966c79"
+                      },
+                      "vaulted_token": "2deff5c9-da62-4888-8f05-df76ab2967a5",
+                      "external_customer_id": "cus_RplXYZ",
+                      "result": "LINKED"
+                    }
+                  },
                   "Payment method changed": {
                     "value": {
                       "external_subscription_id": "sub_1QF2abc",
@@ -153,7 +188,9 @@
                       "customer_payer": {
                         "id": "cfae0941-7234-427a-a739-ef4fce966c79"
                       },
-                      "vaulted_token": "2deff5c9-da62-4888-8f05-df76ab2967a5"
+                      "vaulted_token": "2deff5c9-da62-4888-8f05-df76ab2967a5",
+                      "external_customer_id": "cus_RplXYZ",
+                      "result": "PAYMENT_METHOD_CHANGED"
                     }
                   }
                 }
@@ -161,7 +198,7 @@
             }
           },
           "400": {
-            "description": "La requête est invalide, ou le client, le moyen de paiement ou l'abonnement est introuvable ou ne correspond pas.",
+            "description": "La requête est invalide, le client, le moyen de paiement ou l'abonnement est introuvable ou ne correspond pas, ou l'abonnement ou la carte ne peut pas être lié.",
             "content": {
               "application/json": {
                 "schema": {
@@ -200,11 +237,70 @@
                       ]
                     }
                   },
+                  "EXTERNAL_SUBSCRIPTION_NOT_FOUND_WITHOUT_EXTERNAL_CUSTOMER_ID": {
+                    "summary": "Without external_customer_id",
+                    "value": {
+                      "code": "EXTERNAL_SUBSCRIPTION_NOT_FOUND",
+                      "messages": [
+                        "No active external subscription with this id for the account."
+                      ]
+                    }
+                  },
                   "CUSTOMER_MISMATCH": {
                     "value": {
                       "code": "CUSTOMER_MISMATCH",
                       "messages": [
                         "The external subscription belongs to another customer."
+                      ]
+                    }
+                  },
+                  "CUSTOMER_MISMATCH_WITHOUT_EXTERNAL_CUSTOMER_ID": {
+                    "summary": "Without external_customer_id",
+                    "value": {
+                      "code": "CUSTOMER_MISMATCH",
+                      "messages": [
+                        "The external subscription belongs to another customer."
+                      ]
+                    }
+                  },
+                  "VAULTED_TOKEN_NOT_ENROLLED": {
+                    "summary": "Only when the request sends external_customer_id",
+                    "value": {
+                      "code": "VAULTED_TOKEN_NOT_ENROLLED",
+                      "messages": [
+                        "The vaulted_token is not enrolled."
+                      ]
+                    }
+                  },
+                  "VAULTED_TOKEN_WITHOUT_COUNTRY": {
+                    "value": {
+                      "code": "VAULTED_TOKEN_WITHOUT_COUNTRY",
+                      "messages": [
+                        "The vaulted_token has no country."
+                      ]
+                    }
+                  },
+                  "VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID": {
+                    "value": {
+                      "code": "VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID",
+                      "messages": [
+                        "The vaulted_token has no network transaction id to charge the renewals merchant-initiated."
+                      ]
+                    }
+                  },
+                  "EXTERNAL_SUBSCRIPTION_NOT_ACTIVE": {
+                    "value": {
+                      "code": "EXTERNAL_SUBSCRIPTION_NOT_ACTIVE",
+                      "messages": [
+                        "The external subscription is neither active nor trialing."
+                      ]
+                    }
+                  },
+                  "EXTERNAL_SUBSCRIPTION_NOT_CHARGED_AUTOMATICALLY": {
+                    "value": {
+                      "code": "EXTERNAL_SUBSCRIPTION_NOT_CHARGED_AUTOMATICALLY",
+                      "messages": [
+                        "The external subscription is not charged automatically."
                       ]
                     }
                   }
@@ -233,7 +329,7 @@
             }
           },
           "409": {
-            "description": "CONCURRENT_CHANGE : un autre changement de moyen de paiement pour cet abonnement s'est terminé en premier.",
+            "description": "CONCURRENT_CHANGE : un autre changement de moyen de paiement de cet abonnement s'est terminé en premier. EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION : l'abonnement est en cours de migration vers Yuno ; réessayez une fois la migration terminée. Uniquement lorsque la requête envoie external_customer_id ; sans lui, l'abonnement répond EXTERNAL_SUBSCRIPTION_NOT_FOUND.",
             "content": {
               "application/json": {
                 "schema": {
@@ -247,13 +343,21 @@
                         "Another payment method change for this subscription completed first."
                       ]
                     }
+                  },
+                  "EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION": {
+                    "value": {
+                      "code": "EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION",
+                      "messages": [
+                        "The external subscription is being migrated to Yuno. Retry once the migration finishes."
+                      ]
+                    }
                   }
                 }
               }
             }
           },
           "502": {
-            "description": "BILLING_PLATFORM_ERROR : la plateforme de facturation n'a pas pu confirmer le changement. Le moyen de paiement précédent est conservé. Réessayez avec une nouvelle clé d'idempotence.",
+            "description": "BILLING_PLATFORM_ERROR : la plateforme de facturation n'a pas pu confirmer le changement. L'abonnement continue de prélever ce qu'il prélevait avant. Réessayez avec une nouvelle clé d'idempotence.",
             "content": {
               "application/json": {
                 "schema": {
@@ -261,6 +365,15 @@
                 },
                 "examples": {
                   "BILLING_PLATFORM_ERROR": {
+                    "value": {
+                      "code": "BILLING_PLATFORM_ERROR",
+                      "messages": [
+                        "The billing platform could not confirm the change. The previous payment method stays. Retry with a new idempotency key."
+                      ]
+                    }
+                  },
+                  "BILLING_PLATFORM_ERROR_WITHOUT_EXTERNAL_CUSTOMER_ID": {
+                    "summary": "Without external_customer_id",
                     "value": {
                       "code": "BILLING_PLATFORM_ERROR",
                       "messages": [
