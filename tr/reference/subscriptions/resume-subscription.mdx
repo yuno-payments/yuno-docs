@@ -1,0 +1,73 @@
+---
+title: "Aboneliği devam ettirin"
+openapi: "/openapi/tr/subscriptions/resume-subscription.json POST /subscriptions/{subscription_id}/resume"
+description: "Duraklatılmış bir aboneliği yeniden etkinleştirir ve faturalandığı duruma geri döndürür."
+---
+
+Bu endpoint’i çağırmak bir aboneliği yeniden etkinleştirir. `status` değeri PAUSED olan bir aboneliği, faturalandığı duruma geri döndürür: `ACTIVE` veya hâlâ bir deneme aşamasındaysa `TRIALING`.
+
+İsteğe bağlı olarak, en fazla 255 karakterlik serbest biçimli bir dize olan `reason` değerini de gönderebilirsiniz; abonelikteki `reason` alanında saklanır. Önceki bir duraklatmanın kaydettiği her `reason` değerinin üzerine yazar.
+
+<Note>
+**Faturalama tarihine ne olacağını seçme**
+
+`billing_cycle_behavior`, bu çağrıda isteğe bağlı bir alandır. Abonelik devam ettiğinde faturalama çapasına, yani `billing_cycles.next_at` içindeki tarihe ne olacağını belirler:
+
+- `KEEP`: özgün faturalama tarihi korunur. Abonelik duraklatılmışken vadesi gelmişse, gelecekte olana kadar tam faturalama dönemleri kadar ilerler.
+- `RESTART`: döngü, devam ettirme anına artı aboneliğin sıklığına yeniden çapalanır.
+
+Alanı belirtmezseniz duraklatmada saklanan `billing_cycle_behavior` uygulanır: orada açıkça ayarlanmış veya varsayılan olarak `KEEP` kaydedilmiştir. Bu çağrıdaki açık bir değer, duraklatmanın sakladığı değere her zaman üstün gelir. Bu özellik organizasyonunuz için etkinleştirilmeden önce duraklatılmış bir abonelikte saklanan bir şey yoktur ve bunlardan biri üzerinde gövdesiz bir devam ettirme, önceden var olan varsayılanı korur: gelecekteki bir faturalama tarihine dokunulmaz ve geçmişte kalmış olan, devam ettirmeden itibaren bir faturalama dönemi ileri taşınır.
+
+Bunların hiçbirinde çağrı sırasında tahsilat yapılmaz. `billing_cycle_behavior` **yalnızca yazılabilirdir**: istekte kabul edilir ve hiçbir yanıtta geri döndürülmez.
+</Note>
+
+<Note>
+**Kullanılabilirlik**
+
+`billing_cycle_behavior`, bunun için etkinleştirilmiş organizasyonlar tarafından kullanılabilir; Yuno ile iletişime geçin. Henüz etkinleştirilmemiş bir organizasyon için alanı göndermek `400` döndürür: `"billing_cycle_behavior is not enabled for this organization."`
+</Note>
+
+### KEEP ve RESTART karşılaştırması {#keep-and-restart-compared}
+
+Gelecekte bir faturalama çapası olan bir abonelik her değerle devam ettirilir:
+
+<CodeGroup>
+```json KEEP
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged (the anchor already in the future is kept)
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the resume instant plus one month
+// frequency.monthly_billing_day -> stamped to the day of the resume
+```
+</CodeGroup>
+
+Örneğin, ayın 15’inde aylık bir aboneliği `RESTART` ile devam ettirmek `billing_cycles.next_at` değerini bir ay ileri taşır ve `frequency.monthly_billing_day` değerini `15` olarak ayarlar; bu, hem doğrudan motor zincirinde hem de satıcı zincirinde geçerlidir. Zaten bir `monthly_billing_day` tanımlayan bir abonelik onu korur: `RESTART` tarihi yeniden çapalar ama tarihin düştüğü günü taşımaz.
+
+<Note>
+**RESTART ve aylık faturalama günü**
+
+Açık bir `frequency.monthly_billing_day` olmadan oluşturulmuş aylık bir abonelikte `RESTART`, bu alanı yeniden başlatma gününe ayarlar ve gelecekteki her yenileme bunu okur. Zaten bir faturalama günü tanımlayan bir abonelik onu korur: tarih yeniden başlatma gününe taşınmaz, yalnızca günün saati yeniden çapalanır. `frequency.monthly_billing_day`, abonelik nesnesinde döndürülür; bu nedenle bir yeniden başlatmanın yerleştiği değer herhangi bir abonelik yanıtından okunabilir.
+
+Aynı kural, [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) üzerindeki bir `RESTART` için de geçerlidir: her iki endpoint’te de tek bir kuraldır.
+</Note>
+
+`subscription.resume` webhook’u bir kez tetiklenir ve kendiniz çağırdığınız bir devam ettirme için `resume_reason: MERCHANT` taşır.
+
+### Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` değeri `KEEP` veya `RESTART` değil: `"billing_cycle_behavior must be one of KEEP, RESTART."` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` değeri `KEEP` veya `RESTART` değil, gateway’de yakalandı: `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `BAD_REQUEST` | Organizasyon `billing_cycle_behavior` için etkinleştirilmemiş ve alan gönderildi: `"billing_cycle_behavior is not enabled for this organization."` |
+| `400` | `INVALID_STATE` | Abonelik `PAUSED` değil. |
+| `400` | `INVALID_DATE` | `availability.finish_at` değeri zaten geçti. |
+
+</div>

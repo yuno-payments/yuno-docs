@@ -1,0 +1,124 @@
+---
+title: "Promosyon fiyat teklifi oluşturun"
+openapi: "/openapi/tr/promotions/create-promotion-quote.json POST /promotions/quote"
+description: "Bir ödemeyi oluşturmadan önce fiyatlandırır. Bir promosyon uygulanıyorsa imzalı bir teklif, aksi halde bir promosyon kodunun fiyatının önizlemesini döndürür."
+noindex: true
+---
+
+<Warning>
+**Promosyonlar organizasyon başına etkinleştirilir**
+
+Yuno organizasyonunuz için Promosyonları etkinleştirene kadar bu endpoint `204` (hiçbir şey uygulanmaz) yanıtını verir. Technical Account Manager’ınıza veya Key Account Manager’ınıza başvurun. Bkz. [Promosyonlar](/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+<Note>
+**Ödeme bağlantısı veya Web SDK mı kullanıyorsunuz? Bu endpoint’i siz çağırmazsınız**
+
+Bir ödeme bağlantısının checkout sayfası, müşterinin yazdığı ilk rakamlardan kartı tanıdığı anda teklifi kendisi ister ve sipariş özetindeki fiyatı ve indirimi günceller. Web SDK de teklifi public key’inizle kendisi ister ve teklifi sayfanıza iletir. Bu endpoint’i doğrudan bir API entegrasyonundan çağırın: sunucunuzdan secret key’inizle veya tarayıcıdan public key’inizle. Bkz. [Promosyonlar](/docs/payment-features/promotions).
+</Note>
+
+## Çağırmanın iki yolu {#two-ways-to-call-it}
+
+* **Secret key, sunucunuzdan.** `amount` ve `account_id` gönderin, `checkout_session` göndermeyin. Aşağıda anlatılan akış budur.
+* **Public key, tarayıcıdan.** `amount` yerine `checkout_session` gönderin; tutar oturumdan gelir. Yuno hesabı ödeme oturumundan aldığı için burada `account_id` isteğe bağlıdır ve gönderdiğiniz değer oturumun hesabıyla eşleşmelidir. `country` yine de bu oturuma göre doğrulanır. Oturum henüz ödeme için kullanılmamış, en fazla 2 saatlik olmalı ve organizasyonunuza ait olmalıdır.
+
+`payment_method` ikisinde de zorunludur. Teklif, verildikten sonra ikisinde de 30 dakika geçerlidir. `code` ikisinde de isteğe bağlıdır: bir promosyon kodunu fiyatlandırmak için gönderin. Bkz. [Promosyon kodunu fiyatlandırın](#price-a-promotion-code).
+
+```json Secret key (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+```json Public key (browser)
+{
+    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+## Teklif nasıl kullanılır {#how-to-use-the-quote}
+
+1. Oluşturmak üzere olduğunuz ödemenin bağlamını gönderin. `amount`, herhangi bir promosyondan önceki özgün tutardır. Bir kart için `payment_method` içinde ya `bin` (ilk 6 ila 8 hane) ya da bir token (`token` veya `vaulted_token`) gönderin, asla ikisini birden değil.
+2. `200` yanıtında müşterinize `charge_amount` değerini gösterin. Ödeyecekleri tutar budur. Yanıt `quote_id`, `promotions` (bugün tek giriş: `id`, `name`, `description`, `discount`, `discount_amount`), listenin dışındaki üç toplam (`original_amount`, `discount_amount`, `charge_amount`) ve `expires_at` değerlerini içerir. `quote_id` uzundur, yaklaşık 300 ila 730 karakter: bütün olarak saklayın (en fazla 1000 karakter) ve değiştirmeden gönderin. Bir `code` taşıyan istek bunun yerine `quote_id` ve `expires_at` içermeyen bir önizleme alır: bkz. [Promosyon kodunu fiyatlandırın](#price-a-promotion-code).
+3. Ödemeyi aynı özgün `amount` ve `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]` ile oluşturun. Bkz. [Ödeme oluşturun](/tr/reference/payments/create-payment) ve [Promosyonlar](/docs/payment-features/promotions).
+
+Bir promosyon **yalnızca** ödeme, bir indirim satırında o `quote_id` değerini taşıdığında uygulanır. Bunu taşımayan bir ödeme tam tutar üzerinden tahsil edilir.
+
+## Kurallar {#rules}
+
+* **En yüksek tasarruf kazanır.** İki veya daha fazla promosyon eşleştiğinde teklif, müşteriye en çok tasarruf ettiren, ardından en eski, ardından en küçük `id` değerine sahip promosyon için verilir. Ödeme başına bir promosyon; birleştirme yok. Bir `code` aynı seçimde yarışır.
+* **30 dakika.** Bir teklif, verildikten 30 dakika sonraki `expires_at` zamanına kadar geçerlidir. Bu süre içinde ödeme, promosyonun bitiş tarihi teklif verildikten sonra geçmiş olsa veya promosyonu teklif verildikten sonra devre dışı bırakmış olsanız bile teklif edilen fiyattan tahsil edilir.
+* **Her koşul zaten doğru olmalıdır.** Teklif, yalnızca promosyonun tüm koşulları gönderdiğiniz bağlam için geçerliyse oluşur.
+* **Teklif edilen fiyat ya da ödeme yok.** Teklifin süresi dolduysa, ödemenin tutarı, para birimi veya hesabı teklif ettiğinizden farklıysa ya da ödeme, teklifin bağlı olduğu bir ayrıntıda farklıysa (ülke, ödeme yöntemi, promosyonun koşulları bunları kullanıyorsa kart türü ve kart BIN’i ve teklif bir oturumla alındıysa ödeme oturumu), Yuno ödemeyi `422` ve [Promosyonlar](/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected) sayfasında listelenen `PROMOTION_*` kodlarından biriyle reddeder. Hiçbir zaman yeniden fiyatlandırmaz. Yeni bir teklif alın ve yeniden denemeyi yeni bir `X-Idempotency-Key` ile gönderin.
+* **Hiçbir şey tüketilmez.** Teklif bir okumadır. Yeniden sormak aynı fiyatı verir; `expires_at` ve dolayısıyla `quote_id`, sorduğunuz zamana göre değişir, bu yüzden ID’yi anahtar olarak kullanmayın. Hiç kullanmadığınız bir teklif temizlik gerektirmez ve bir teklif birkaç ödemeyi destekleyebilir.
+* **Eşleşme olmaması hata değildir.** Hiçbir şey uygulanmadığında yanıt `204` olur. Ödemeyi her zamanki gibi, bir indirim satırında `quote_id` olmadan oluşturun. `204` ayrıca Promosyonların organizasyonunuz için etkinleştirilmediği veya Yuno tarafından geçici olarak devre dışı bırakıldığı, Yuno’nun ödemeyi zamanında fiyatlandıramadığı ya da otomatik bir promosyonun sıfır tutarlı bir tahsilat oluşturacağı anlamına gelir (bir promosyon hiçbir zaman sıfır tutarlı bir tahsilat oluşturmaz; bir kod için bkz. [Promosyon kodunu fiyatlandırın](#price-a-promotion-code)). İsteğin kendisi başarısız olursa (`408`, `5xx`, yanıt yok) ödemeyi yine her zamanki gibi oluşturun: bir teklif hiçbir zaman ödemeyi engellemez.
+* **`payment_method` içinde BIN veya token, asla ikisi birden değil.** Kart numarasını tutan bir sunucu `payment_method.bin` gönderir, yani ilk 6 ila 8 hane. Bir token tutan sunucu `payment_method.token` veya `payment_method.vaulted_token` gönderir ve Yuno, ödemede yaptığı gibi BIN’i ve kart türünü karttan çözümler. `bin`, `token` ve `vaulted_token` değerlerinden herhangi ikisi birlikte `400 INVALID_PARAMETERS` ile reddedilir; bu nedenle iki token’ı da taşıyan bir Ödeme oluşturma isteğinin `payment_method` nesnesini kopyalamayın. `bins` koşuluna sahip bir promosyon BIN’e, `card_types` koşuluna sahip bir promosyon ise `card_type` değerine (BIN’e değil) ihtiyaç duyar; bunlar olmadan uygulanmaz. Cüzdanlar (Apple Pay, Google Pay) bu sürüm için desteklenen bir hedef değildir: henüz bir cüzdan teklifi üzerine geliştirme yapmayın.
+* **BIN gönderin, kart numarasını asla.** `payment_method.bin`, kartın yalnızca rakamlardan oluşan ilk 6 ila 8 hanesidir. 6’dan az hane, 8’den fazla hane (daha uzun bir kart öneki veya kart numarasının tamamı dahil) ya da rakam dışında herhangi bir şey `400 INVALID_PARAMETERS` ile reddedilir.
+
+## Promosyon kodunu fiyatlandırın {#price-a-promotion-code}
+
+Kod gerektiren bir promosyon yalnızca ödeme o kodu taşıdığında uygulanır. İndirimi müşteri ödemeden önce göstermek için kodu, bağlamın geri kalanıyla birlikte `code` alanında gönderin:
+
+```json Code (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "US",
+    "payment_method": { "type": "CARD" },
+    "code": "SUMMER10"
+}
+```
+
+Bu endpoint bir idempotency anahtarı göndermez; bu nedenle yanıt bir **önizlemedir**: bir teklifle aynı tutarlar, `quote_id` ve `expires_at` olmadan.
+
+```json Preview (200)
+{
+    "promotions": [
+        {
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "name": "Summer 10",
+            "description": null,
+            "discount": { "type": "PERCENTAGE", "value": 10 },
+            "discount_amount": { "currency": "USD", "value": 25.00 }
+        }
+    ],
+    "original_amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "charge_amount": { "currency": "USD", "value": 225.00 }
+}
+```
+
+* **Bir önizleme fiyatı gösterir, daha fazlasını değil.** Müşterinize `charge_amount` değerini gösterin. Yuno hiçbir şeyi imzalamaz, saklamaz veya saymaz. Bir önizleme ödenemez: bir indirim satırına konacak `quote_id` yoktur. Ödeme, kodun kendisini taşır: `additional_data.order.discounts: [{ "code": "SUMMER10" }]`. Bkz. [Promosyon kodları](/docs/payment-features/promotion-codes#send-the-code-on-the-payment).
+* **Kod 3 ila 32 karakterden oluşur:** harfler, rakamlar, `_` ve `-`. Yuno, büyük/küçük harfe bakmadan eşleştirir. Başka bir karakter içeren veya başka uzunlukta bir kod hiçbir promosyon bulamaz ve `404 PROMOTION_NOT_FOUND` yanıtını verir.
+* **`payment_method.type` bu endpoint’te yine de zorunludur**, kod olmadan olduğu gibi.
+* **Önizleme, kodun hiçbir kullanımını saymaz.** Yuno bir kullanımı, bir ödeme kodu taşıdığında sayar. Bkz. [Promosyon kodları](/docs/payment-features/promotion-codes#uses-and-limits).
+* **Uygulanmayan bir kod önizlenmez, reddedilir.** `204` değil, `404` veya `422` yanıtı verir. Hesabın hiçbir promosyonu kodu taşımıyorsa veya kodu taşıyan promosyon henüz başlamadıysa yanıt `404 PROMOTION_NOT_FOUND` olur; bir promosyon kodu taşıyor ancak uygulanmıyorsa yanıt, bir `reason` ile birlikte `422 PROMOTION_NOT_APPLICABLE` olur: `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` veya `ZERO_CHARGE`. [Promosyon hata kodları](/reference/promotions/promotion-error-codes) sayfasında her birinin mesajı bulunur.
+* **Sıfır tutarlı bir tahsilat bırakan kod `ZERO_CHARGE` yanıtını verir.** Kod kazandığında ve tahsilat sıfır veya altında olacaksa (yüzde 100 indirim veya tutara eşit ya da tutarı aşan sabit bir indirim), yanıt, bir ödemede olduğu gibi `ZERO_CHARGE` nedeniyle `422 PROMOTION_NOT_APPLICABLE` olur. Bu neden, `USAGE_LIMIT_REACHED` nedeninden önce gelir.
+* **Önizleme başka bir promosyon için olabilir.** Otomatik bir promosyon müşteriye koddan daha fazla tasarruf ettirdiğinde önizleme o promosyon içindir ve `promotions[0].id` onun ID’sidir. Sıfır tutarlı bir tahsilat bırakacak otomatik bir promosyon `204` yanıtını verir.
+* **`code` içermeyen bir istek değişmez.** `quote_id` ve `expires_at` içeren imzalı bir teklif alır. Kod taşıyan bir ödeme kendi `X-Idempotency-Key` değeriyle fiyatlandırılır ve bu teklif imzalanır ve bir kullanım sayar. Bkz. [Promosyon kodları](/docs/payment-features/promotion-codes#uses-and-limits).
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+## Yanıtlar {#answers}
+
+| Durum | Anlamı |
+| --- | --- |
+| `200` | Bir promosyon uygulanır: teklif. `code` içeren bir istek, `quote_id` ve `expires_at` olmadan bir önizleme alır. |
+| `204` | Hiçbir şey uygulanmaz (`code` içeren bir istek bunun yerine `404` veya `422` alır), Promosyonlar organizasyonunuz için etkin değil veya Yuno tarafından geçici olarak devre dışı bırakılmış, Yuno ödemeyi zamanında fiyatlandıramadı ya da otomatik bir promosyon tahsilatı sıfır yapacak. Gövde yok. |
+| `400` | İstek doğrulanmıyor (`messages[]` içinde nedeniyle birlikte `INVALID_PARAMETERS`, `INVALID_ACCOUNT_ID`, `CHECKOUT_SESSION_NOT_EXISTS` veya `BAD_REQUEST`) ya da ödeme oturumu zaten kullanılmış veya süresi dolmuş. |
+| `401` | Kimlik bilgileri eksik veya geçersiz. |
+| `404` | `PROMOTION_NOT_FOUND`: istek bir `code` taşıyor ve hesabın hiçbir promosyonu onu taşımıyor, kodu taşıyan promosyon henüz başlamadı ya da kod `A-Z`, `0-9`, `_` ve `-` dışında bir karakter içeriyor veya uzunluğu 3 ile 32 arasında değil. |
+| `422` | `PROMOTION_NOT_APPLICABLE`: istek, bir promosyonun taşıdığı ve uygulanmayan bir `code` taşıyor. `reason` değeri `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` veya `ZERO_CHARGE` olur. |
+| `408` | Yuno yanıt vermekte çok uzun sürdü. Bunu `204` gibi değerlendirin. |
+| `413` | Gövde 16 KiB’tan büyük. |

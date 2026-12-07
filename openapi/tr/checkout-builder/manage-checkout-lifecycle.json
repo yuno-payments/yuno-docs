@@ -1,0 +1,324 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "checkout-builder",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "publicApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PUBLIC-API-KEY",
+        "description": "Satıcının genel API anahtarı. Yuno Dashboard → Settings → API Keys bölümünde bulunur."
+      },
+      "privateSecretKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PRIVATE-SECRET-KEY",
+        "description": "Satıcının özel gizli anahtarı, genel anahtarla eşleştirilir. Asla istemci tarafı koduna eklemeyin."
+      },
+      "accountCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Account-Code",
+        "description": "İsteğin kapsamındaki satıcı hesabının UUID’si. Tenant yalnızca bu başlıktan çözümlenir."
+      }
+    },
+    "schemas": {
+      "CheckoutMutationResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Checkout tanımlayıcısı (UUID)."
+          },
+          "name": {
+            "type": "string",
+            "description": "Checkout adı."
+          },
+          "description": {
+            "type": "string",
+            "description": "Checkout açıklaması."
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "Bunun hesabın varsayılan checkout’u olup olmadığı."
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Checkout’un etkin olup olmadığı (trafik alıp almadığı)."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Oluşturulma zaman damgası (ISO-8601)."
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "publicApiKey": [],
+      "privateSecretKey": [],
+      "accountCode": []
+    }
+  ],
+  "paths": {
+    "/checkouts/{checkout_code}": {
+      "patch": {
+        "summary": "Checkout yaşam döngüsünü yönetin",
+        "description": "Checkout’u yeniden adlandırır, yayınlar, yayından kaldırır, arşivler, geri yükler veya varsayılan yapar. Gövde `name`, `description`, `status` ve `is_default` alanlarının herhangi bir kombinasyonunu taşıyabilir; en az bir alan zorunludur (boş gövde 400 ile reddedilir). Durum geçişleri yaşam döngüsü durum makinesini izler: yayınlama (`PUBLISHED`) yalnızca `NOT_PUBLISHED` durumundan geçerlidir; ARCHIVED bir checkout iki adımda geri yüklenir (önce `status: NOT_PUBLISHED`, sonra `status: PUBLISHED`); mevcut duruma güncelleme reddedilir. Metadata (`name`/`description`) ARCHIVED durumundayken de düzenlenebilir. `is_default` yalnızca `true` kabul eder: checkout’u hesabın varsayılanı yapar, her durumdan zorla yayınlar ve önceki varsayılanı atomik olarak varsayılan olmaktan çıkarır; `is_default: true` ile `status` birlikte gönderilirse varsayılan yapma işlemi geçerli olur ve `status` yok sayılır. Varsayılan checkout arşivlenemez veya yayından kaldırılamaz.",
+        "operationId": "manage-checkout-lifecycle",
+        "parameters": [
+          {
+            "name": "checkout_code",
+            "in": "path",
+            "description": "Güncellenecek checkout’un benzersiz tanımlayıcısı (UUID, 36 karakter). UUID olmayan değerler işlenmeden önce 400 ile reddedilir.",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "description": "İsteğe bağlı istemci anahtarı, en fazla 64 karakter. En iyi çaba esasına dayanır; aynı anahtarın yeniden gönderilmesinde mükerrer işlemin önleneceği garanti edilmez.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "Yeni checkout adı. Hesap başına benzersizdir (yinelenen ad 409 ile reddedilir). ARCHIVED dahil her durumda düzenlenebilir."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Yeni checkout açıklaması. ARCHIVED dahil her durumda düzenlenebilir."
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "PUBLISHED",
+                      "NOT_PUBLISHED",
+                      "ARCHIVED"
+                    ],
+                    "description": "Hedef yaşam döngüsü durumu. PUBLISHED yalnızca NOT_PUBLISHED durumundan erişilebilir; NOT_PUBLISHED, PUBLISHED (yayından kaldırma) veya ARCHIVED (geri yükleme) durumundan erişilebilir; ARCHIVED, PUBLISHED veya NOT_PUBLISHED durumundan erişilebilir. Diğer tüm geçişler (mevcut duruma güncelleme dahil) 400 ile reddedilir. Bilinmeyen değerler 400 ile reddedilir."
+                  },
+                  "is_default": {
+                    "type": "boolean",
+                    "description": "Yalnızca `true` kabul edilir: bu checkout’u hesabın varsayılanı yapar, her durumdan zorla yayınlar ve önceki varsayılanı atomik olarak varsayılan olmaktan çıkarır. `false` 400 ile reddedilir; bunun yerine başka bir checkout’u varsayılan yaparak mevcut varsayılanı değiştirin."
+                  }
+                }
+              },
+              "examples": {
+                "Rename": {
+                  "value": {
+                    "name": "Promo Checkout (renamed)"
+                  }
+                },
+                "Publish": {
+                  "value": {
+                    "status": "PUBLISHED"
+                  }
+                },
+                "Unpublish": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Archive": {
+                  "value": {
+                    "status": "ARCHIVED"
+                  }
+                },
+                "Restore an archived checkout (step 1 of 2)": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Promote to default": {
+                  "value": {
+                    "is_default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Güncellenen checkout özeti. Tanımlayıcı üst düzey `id` alanında sunulur. Ortaya çıkan `status` değerini Fetch endpoint’i ile okuyun.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutMutationResponse"
+                },
+                "examples": {
+                  "Updated": {
+                    "value": {
+                      "id": "0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19",
+                      "name": "Promo Checkout (renamed)",
+                      "description": "Seasonal promo storefront",
+                      "is_default": false,
+                      "is_active": true,
+                      "created_at": "2026-07-17T10:02:33.000Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Boş gövde, geçersiz veya aynı duruma geçiş, bilinmeyen `status` değeri, `is_default: false`, UUID olmayan bir `checkout_code` ya da hatalı biçimlendirilmiş JSON gövdesi.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Invalid transition (e.g. direct ARCHIVED → PUBLISHED)": {
+                    "value": {
+                      "code": "INVALID_STATUS_TRANSITION",
+                      "messages": [
+                        "Cannot transition from 'ARCHIVED' via this operation"
+                      ]
+                    }
+                  },
+                  "Empty body": {
+                    "value": {
+                      "code": "INVALID_PATCH_BODY",
+                      "messages": [
+                        "body is empty"
+                      ]
+                    }
+                  },
+                  "is_default false": {
+                    "value": {
+                      "code": "INVALID_OPERATION",
+                      "messages": [
+                        "isDefault: false direct demotion is not allowed; promote another checkout instead"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Kimlik doğrulaması yapılmamış veya hesap beta izin listesinde değil.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Bu hesap için checkout bulunamadı.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Checkout not found": {
+                    "value": {
+                      "code": "CHECKOUT_NOT_FOUND",
+                      "messages": [
+                        "No Custom Checkout found for checkout_code: 0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Yinelenen ad veya checkout hesabın varsayılanı olduğundan arşivlenemez ya da yayından kaldırılamaz.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  },
+                  "Archive the default": {
+                    "value": {
+                      "code": "CANNOT_ARCHIVE_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot archive the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  },
+                  "Unpublish the default": {
+                    "value": {
+                      "code": "CANNOT_UNPUBLISH_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot unpublish the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+---
+title: "Yetkilendirmeyi artırın"
+openapi: "/openapi/tr/payments/increment-authorization.json POST /payments/{payment_id}/transactions/{transaction_id}/increment"
+description: "Mevcut bir yetkilendirme blokajını, yeni bir yetkilendirme oluşturmadan bir delta tutarı kadar yükseltir."
+---
+
+Bu istek, daha önce yetkilendirilmiş bir ödemenin tutarını yükseltir (artımlı yetkilendirme). Önce küçük bir tutarı yetkilendirdiğiniz ve nihai tutar belli oldukça blokajı artırdığınız, ardından [tahsilat API’si](/tr/reference/payments/capture-authorization) ile bir kez tahsil ettiğiniz açık uçlu tutar senaryoları için tasarlanmıştır: EV şarjı, yakıt, konaklama, araç kiralama.
+
+Gönderdiğiniz `amount` bir **deltadır**: mevcut yetkilendirilmiş tutara eklenecek miktar. Yuno bunu her sağlayıcının beklediği semantiğe çevirir.
+
+Her artış, artış başına bir sonuçla kendi `AUTHORIZE_INCREMENT` işlemini oluşturur; bu işlem [Ödemeyi getirin](/tr/reference/payments/retrieve-payment-by-id-v2) içinde görünür. Artışlar `payment.authorize` [webhook olayıyla](/tr/docs/webhooks/events) bildirilir, bu yüzden bunları almak için `AUTHORIZE` tetikleyicisine abone olun; ayrı bir artış olayı yoktur. Başarılı bir artış `payment.amount.authorized` değerini yükseltir; `payment.amount.value` özgün tutarı korur. Bir artış reddedildiğinde daha önce yetkilendirilmiş tutara dokunulmaz. Aynı yetkilendirme üzerinde birden fazla artış yapılabilir, ancak bunlar ardışık olmalıdır: önceki artış hâlâ sürerken istenen yeni bir artış `400` döndürür.
+
+Bu istek bir `X-Idempotency-Key` gerektirir. Daha fazla bilgi için [Kimlik doğrulama](/tr/reference/getting-started/authentication#idempotency) sayfasına bakın.
+
+## Artışlardan sonra tahsilat {#capturing-after-increments}
+
+Açık bir `amount` ile yapılan bir [tahsilat](/tr/reference/payments/capture-authorization), mevcut toplam yetkilendirilmiş tutara (özgün yetkilendirme artı tüm başarılı artışlar) kadar herhangi bir tutarı kapatabilir. **Tutar olmadan** yapılan bir tahsilat, işlemin mevcut blokajının tamamını kapatır: özgün yetkilendirilmiş tutar artı o işlemdeki tüm `SUCCEEDED` artışlar. Tahsilat anında hâlâ `PENDING` olan artışlar dahil edilmez.
+
+<Warning>
+**Özgün yetkilendirme buna izin vermelidir**
+
+Bazı sağlayıcılar artışlara yalnızca ön yetkilendirme blokajı olarak oluşturulmuş yetkilendirmelerde izin verir. [Ödemeyi oluştururken](/tr/reference/payments/create-payment) `authorization_type: "PRE_AUTHORIZATION"` değerini (`capture: false` ile birlikte) ayarlayın; bkz. [İptal ve tahsilat akışı](/tr/docs/payment-features/Cancel-and-capture-flow#pre-authorization-holds-authorization_type) kılavuzu. Sağlayıcı artışı reddettiğinde (özgün yetkilendirme bir ön yetkilendirme olmadığı için veya sağlayıcının artış limitleri aşıldığı için, örneğin 10’dan fazla artış ya da ilk tutarın 5 katını aşan bir toplam), artış işlemi `AUTHORIZATION_NOT_INCREMENTABLE` yanıt koduyla döndürülür.
+</Warning>
+
+## Sağlayıcı desteği {#provider-support}
+
+Destek sağlayıcıya bağlıdır. Ödeme için yönlendirilen sağlayıcı artımlı yetkilendirmeyi desteklemiyorsa çağrı yine de `201` döndürür, ancak `status` değeri `ERROR` ve `response_code` değeri `OPERATION_NOT_SUPPORTED_BY_PROVIDER` olan bir artış işlemiyle: bu bir HTTP hatası değildir, bu yüzden HTTP durum koduna göre değil, işlemin `status` değerine göre dallanın. Daha önce yetkilendirilmiş tutara dokunulmaz.
+
+**Revolut** şu anda artımlı yetkilendirme desteği olan tek sağlayıcıdır.
+
+| Sağlayıcı | Sonuç | Notlar |
+| --- | --- | --- |
+| Revolut | Asenkron | İşlem `PENDING` olarak döndürülür; nihai sonuç `payment.authorize` webhook’uyla iletilir. Artışlar, özgün yetkilendirmenin `authorization_type: "PRE_AUTHORIZATION"` ile oluşturulmasını gerektirir, yalnızca kart, Apple Pay ve Google Pay için kullanılabilir, yalnızca canlı ortamda test edilebilir (sandbox’ta kullanılamaz) ve ilk tutarın 5 katına kadar toplamla 10 ardışık artışla sınırlıdır |
+
+Diğer sağlayıcılar (Stripe, Adyen, Checkout.com, CyberSource) yol haritasındadır ve henüz kullanılamaz; bugün bunlarda endpoint’i çağırmak yukarıda açıklanan `OPERATION_NOT_SUPPORTED_BY_PROVIDER` işlemini döndürür.

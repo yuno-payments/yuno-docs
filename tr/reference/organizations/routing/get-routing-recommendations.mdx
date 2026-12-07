@@ -1,0 +1,229 @@
+---
+title: "Yönlendirme önerisi alın"
+description: "Bir ödeme bağlamı ve aday sağlayıcılarınızı gönderin: Yuno, bildirdiğiniz kendi işlem geçmişinize göre sıralanmış önerilen yönlendirmeyi döndürür."
+openapi: "/openapi/tr/organizations/routing/get-routing-recommendations.json POST /routing/recommendations"
+---
+
+Bu endpoint, [İşlem Raporlama API’si](/tr/reference/reporting/report-transactions) aracılığıyla Yuno’ya gönderdiğiniz sonuç geçmişine dayanarak bir ödemeyi **kendi sağlayıcı hesaplarınızdan** hangisine yönlendireceğinizi önerir. Ödeme bağlamını ve gerçekten kullanabileceğiniz adayları gönderirsiniz; Yuno önerilen adayı, aday başına metriklerle birlikte tam bir sıralamayı ve bir `recommendation_id` döndürür.
+
+İşlemin kendisi hiçbir zaman Yuno’dan geçmez. **Yuno önerir; siz karar verir ve işlersiniz.**
+
+<Note>
+**Organizasyon bazında etkinleştirilir:** bu API, organizasyonunuz için etkinleştirme gerektirir. Etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin. Etkinleştirilene kadar her çağrı `403 PRODUCT_NOT_ENABLED` döndürür.
+</Note>
+
+## Nasıl çalışır {#how-it-works}
+
+1. Yuno dışı işlem sonuçlarınızı [İşlem Raporlama API’si](/tr/reference/reporting/report-transactions) üzerinden bildirirsiniz. Yalnızca `origin: REPORTED` olan ödemeler istatistikleri besler: Yuno tarafından işlenen trafik farklı bir popülasyondur ve bilinçli olarak dışarıda bırakılır.
+2. Bir ödemeyi yönlendirmeden önce, ödeme bağlamı ve aday sağlayıcılarınızla bu endpoint’i çağırırsınız.
+3. Yuno, her aday için istatistikleri (onay oranı, ortalama sağlayıcı gecikmesi, örneklem boyutu) bildirdiğiniz ödemelerin **30 günlük** kayan penceresi üzerinden hesaplar. Bunları sağlayıcıya, ülkeye ve ödeme yöntemine göre, bir kart BIN’i gönderdiğinizde BIN’e göre ([BIN düzeyi istatistikler](#bin-level-statistics) bölümüne bakın) ve bir `CIT`/`MIT` başlatma türü gönderdiğinizde bu türe göre ([başlatma düzeyi istatistikler](#initiation-level-statistics) bölümüne bakın) segmentlere ayırır ve hedefinize göre sıralanmış sıralamayı döndürür.
+4. Ödemeyi kendiniz yönlendirir ve sonucunu burada döndürülen `recommendation_id` ile bildirirsiniz; Yuno sonucu tam olarak bu öneriye atfeder. Bildirilen olay bir `recommendation_id` taşımıyorsa, Yuno burada gönderdiğiniz aynı `merchant_order_id` değerine başvurur.
+
+Onay oranını yalnızca nihai durumdaki bildirilmiş ödemeler besler: `SUCCEEDED` onaylandı, `SUCCEEDED + DECLINED` ise karara bağlandı olarak sayılır. Diğer durumlardaki ödemeler (örneğin `ERROR`, beklemede) oran ve gecikme için yok sayılır, ancak yine de `sample_size` değerine dahil edilir.
+
+## İstek gövdesi {#request-body}
+
+<ParamField body="account_id" type="string (UUID)" required>
+  Önerinin düzenlendiği satıcı hesabı. Gövdede taşınır; Yuno bunu dahili olarak hesap başlığına yükseltir. API kimlik bilgilerinin organizasyonuna ait olmalıdır.
+</ParamField>
+
+<ParamField body="merchant_order_id" type="string">
+  İsteğe bağlı, satıcı tarafından sağlanan sipariş referansı (en fazla 255). Kapalı döngü atfı için korelasyon anahtarı olarak verilen öneriyle birlikte saklanır.
+</ParamField>
+
+<ParamField body="payment" type="object" required>
+  Önerinin puanlandığı ödeme bağlamı.
+  <Expandable title="özellikler">
+    <ParamField body="amount" type="object" required>
+      <Expandable title="özellikler">
+        <ParamField body="currency" type="string" required>
+          ISO 4217 para birimi kodu, örn. `USD`.
+        </ParamField>
+        <ParamField body="value" type="number" required>
+          İşlem tutarı. `≥ 0` olmalıdır.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField body="country" type="string" required>
+      ISO 3166-1 alpha-2 ülke kodu, örn. `US`. İstatistik segmentini seçer.
+    </ParamField>
+    <ParamField body="payment_method" type="object" required>
+      <Expandable title="özellikler">
+        <ParamField body="type" type="string" required>
+          Örn. `CARD`, `PIX`, `WALLET`. İstatistik segmentini seçer.
+        </ParamField>
+        <ParamField body="details" type="object">
+          İsteğe bağlı. `card.bin`: kartın BIN’i, tam olarak **6 veya 8 hane**. Bu BIN için yeterli bildirilmiş geçmiş olduğunda sıralama kendi istatistiklerine göre puanlanır ([BIN düzeyi istatistikler](#bin-level-statistics) bölümüne bakın); aksi halde veya başka herhangi bir değer için istatistikler ülke ve ödeme yöntemine geri döner.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+    <ParamField body="initiation" type="enum">
+      İsteğe bağlı. `CIT` (kart sahibi tarafından başlatılan) veya `MIT` (satıcı tarafından başlatılan). Gönderdiğinizde ve aynı başlatma türü segmentte yeterli bildirilmiş geçmişe sahip olduğunda, sıralama o başlatma türünün kendi istatistiklerine göre puanlanır ([başlatma düzeyi istatistikler](#initiation-level-statistics) bölümüne bakın); aksi halde tüm segmente geri döner. Daha önceki gibi tüm segment üzerinden sıralamak için atlayın.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="candidates" type="object[]" required>
+  Sıralanacak sağlayıcılar. **2 ile 20** öğe arasında olmalıdır: tek bir adaya yönelik öneri anlamsızdır.
+  <Expandable title="öğe">
+    <ParamField body="provider_id" type="string" required>
+      Sağlayıcı kodu, örn. `ADYEN`, `STRIPE`, `DLOCAL`.
+    </ParamField>
+    <ParamField body="merchant_connection_id" type="string">
+      İsteğe bağlı, kendi kayıt tutma işleminiz için geçirilen değer: gönderildiği gibi döndürülür, doğrulanmaz.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="optimize_for" type="enum" default="APPROVAL_RATE">
+  Sıralamanın optimize ettiği hedef. `APPROVAL_RATE` (varsayılan), `LATENCY` veya `BALANCED`.
+</ParamField>
+
+## Yanıt {#response}
+
+<ResponseField name="recommendation_id" type="string">
+  Verilen önerinin benzersiz tanımlayıcısı, küçük harfli bir UUID v4. Her çağrıda yeni bir ID üretilir. Sonucu bu öneriye atfetmek için [bildirilen olayda](/tr/reference/reporting/report-transactions#recommendation-id-for-outcome-attribution) `recommendation_id` olarak geri gönderin.
+</ResponseField>
+<ResponseField name="merchant_order_id" type="string">
+  Sağlanmışsa istek alanının yankısı, aksi halde `null`.
+</ResponseField>
+<ResponseField name="optimized_for" type="enum">
+  Sıralamaya uygulanan hedef.
+</ResponseField>
+<ResponseField name="decision_source" type="enum">
+  Sıralamanın nasıl belirlendiği: `MERCHANT_HISTORY` veya `INSUFFICIENT_DATA` (aşağıya bakın).
+</ResponseField>
+<ResponseField name="recommended" type="object">
+  Sıralamanın en üstü. Her zaman bulunur.
+  <Expandable title="özellikler">
+    <ResponseField name="provider_id" type="string">Önerilen sağlayıcı kodu.</ResponseField>
+    <ResponseField name="merchant_connection_id" type="string">Sağlanmışsa adayın `merchant_connection_id` değeri.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="ranking" type="object[]">
+  Hedefe göre sıralanmış her aday.
+  <Expandable title="öğe">
+    <ResponseField name="provider_id" type="string">Sağlayıcı kodu.</ResponseField>
+    <ResponseField name="merchant_connection_id" type="string">Sağlanmışsa adayın `merchant_connection_id` değeri.</ResponseField>
+    <ResponseField name="approval_rate" type="number">Bildirilen geçmiş üzerinden `SUCCEEDED / (SUCCEEDED + DECLINED)`, `0` ile `1` arasında. Veri yoksa `null`.</ResponseField>
+    <ResponseField name="avg_latency_ms" type="integer">`SUCCEEDED + DECLINED` üzerinden milisaniye cinsinden ortalama yetkilendirme gecikmesi. Veri yoksa `null`.</ResponseField>
+    <ResponseField name="sample_size" type="integer">Pencere boyunca segmentteki tüm durumlar dahil toplam bildirilmiş ödeme sayısı: bu adayın metriklerini ne kadar geçmişin desteklediğini gösterir.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Yanıtı okuma {#reading-the-response}
+
+- **`recommended` her zaman bulunur**, yeterli geçmiş olmasa bile. Özel bir dala ihtiyacınız yoktur: `decision_source` ona ne kadar güveneceğinizi söyler.
+- **`decision_source: MERCHANT_HISTORY`**: en az bir aday asgari örneklem boyutuna ulaştı, sıralama bildirdiğiniz ödemeler üzerindeki gerçek istatistikleri yansıtır.
+- **`decision_source: INSUFFICIENT_DATA`**: hiçbir aday yakın zamanda bildirilen olayların asgari örneklem boyutuna ulaşmadı. Tam sıralama yine de döner ve öneri, mevcut en iyi verilere, son çare olarak da istek sırasına geri döner. Sıraya güvenmeden önce her adayın `sample_size` değerine bakarak onu ne kadar geçmişin desteklediğini görün.
+- **`sample_size`**, önerinin dürüstlüğüdür. 12 olay üzerindeki yüksek bir onay oranı, 12.000 olay üzerindeki bir oranla aynı sinyal değildir.
+- **Tam `ranking` her zaman döner**, hedefinize göre sıralanmış olarak. Önerilen aday reddederse bir sonraki kaydı alın: ikinci bir çağrı olmadan kademeli yeniden deneme.
+
+## BIN düzeyi istatistikler {#bin-level-statistics}
+
+`CARD` olaylarınızda kart BIN’ini bildiriyorsanız (`payment_method_details.card.bin`, [İşlem Raporlama API’si](/tr/reference/reporting/report-transactions) içinde), aynı BIN’i burada `payment.payment_method.details.card.bin` alanında gönderin. Her aday için sıralama, ödemenin ülkesinde asgari örneklem boyutuna ulaşan en spesifik segmenti kullanır:
+
+1. **8 haneli BIN**: 8 hane gönderdiğinizde ve tam olarak o BIN yeterli bildirilmiş geçmişe sahip olduğunda.
+2. **6 haneli BIN**: ilk 6 hane (6 haneli bir BIN gönderdiğinizde de kullanılan segment).
+3. **Ülke**: BIN olmadan olduğu gibi sağlayıcı, ülke ve ödeme yöntemi.
+4. **Ödeme yöntemi**: ülkeler genelinde sağlayıcı ve ödeme yöntemi.
+
+Bildirilmiş geçmişi olmayan bir BIN, ülke ve ödeme yöntemi segmentlerine düşer: yanıt, onu göndermediğinizde alacağınızla tamamen aynıdır. Tam olarak 6 veya 8 hane olmayan bir değer yok sayılır, asla reddedilmez.
+
+## Başlatma düzeyi istatistikler {#initiation-level-statistics}
+
+Olaylarınızda `initiation` (`CIT` veya `MIT`) bildiriyorsanız ([İşlem Raporlama API’sinde](/tr/reference/reporting/report-transactions)), aynı `payment.initiation` değerini burada gönderin. CIT ve MIT sağlayıcıya göre çok farklı onaylandığından, yukarıdaki her segment düzeyinde sıralama önce **aynı başlatma türüne** sahip geçmişi dener ve yalnızca bu asgari örneklem boyutuna ulaşmazsa tüm düzeyi kullanır. Geçerli sıra şöyledir: BIN8 + başlatma türü → BIN8 → BIN6 + başlatma türü → BIN6 → ülke + başlatma türü → ülke → ödeme yöntemi + başlatma türü → ödeme yöntemi.
+
+Başlatma türü olmadan bildirdiğiniz olaylar yalnızca başlatma türü içermeyen (tüm düzey) istatistiklere sayılır. `payment.initiation` **olmadan** gelen bir istek, bu alan kullanılmadan önceki gibi tüm segment üzerinden puanlanır: yanıt değişmez. `approval_rate`, `avg_latency_ms` ve `sample_size` her zaman gerçekte kullanılan segmenti yansıtır.
+
+## Hedef seçimi {#choosing-an-objective}
+
+`optimize_for` sıralamayı belirler: `APPROVAL_RATE` (varsayılan), `LATENCY` veya `BALANCED` (ikisinin ağırlıklı karışımı). Henüz maliyet hedefi yoktur: Reporting API ücretleri toplamaz ve Yuno sahip olmadığı veriler üzerinden sıralama yapmaz.
+
+`LATENCY` ve `BALANCED`, her olayda bildirdiğiniz `latency_ms` değerine göre sıralar. Bildirilen olaylarınız `latency_ms` taşımıyorsa sıralanacak gecikme yoktur: `LATENCY` adayları istek sırasıyla döndürür, `BALANCED` ise yalnızca onay oranını tartar. İki hedeften birini kullanmak için `latency_ms` değerini bildirin (sağlayıcıya gidiş dönüş süresi, sizin ölçtüğünüz şekilde).
+
+## Adaylar sizin kısıt katmanınızdır {#candidates-are-your-constraint-layer}
+
+Öneri her zaman gönderdiğiniz `candidates` listesinden biridir: Yuno, listelemediğiniz bir sağlayıcı önermez. Yalnızca bu ödemenin gerçekten kullanmasına izin verilen sağlayıcıları gönderin (uygunluk, sözleşmeler, taahhüt edilen hacimler) ve öneri bu kısıtlara tasarım gereği uyar.
+
+## Yeniden denemeler {#retries}
+
+Bu endpoint’te idempotency başlığı yoktur ve gerekmez: her çağrı yeni bir `recommendation_id` ile yeni bir öneri hesaplar ve öneri istemek hiçbir durumu değiştirmez. Bir ağ hatasından sonra yeniden denemek her zaman güvenlidir.
+
+## Örnekler {#examples}
+
+<CodeGroup>
+```bash cURL
+curl -X POST 'https://api-sandbox.y.uno/v1/routing/recommendations' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+    "merchant_order_id": "order_45678",
+    "payment": {
+      "amount": { "currency": "USD", "value": 99.00 },
+      "country": "US",
+      "payment_method": { "type": "CARD", "details": { "card": { "bin": "45717360" } } }
+    },
+    "candidates": [
+      { "provider_id": "ADYEN", "merchant_connection_id": "acct-adyen-us-1" },
+      { "provider_id": "STRIPE" },
+      { "provider_id": "DLOCAL" }
+    ],
+    "optimize_for": "APPROVAL_RATE"
+  }'
+```
+
+```json 200 — MERCHANT_HISTORY
+{
+  "recommendation_id": "3e37f0c9-e9cd-4d85-9e1a-ec5f09af296d",
+  "merchant_order_id": "order_45678",
+  "optimized_for": "APPROVAL_RATE",
+  "decision_source": "MERCHANT_HISTORY",
+  "recommended": { "provider_id": "ADYEN", "merchant_connection_id": "acct-adyen-us-1" },
+  "ranking": [
+    { "provider_id": "ADYEN",  "merchant_connection_id": "acct-adyen-us-1", "approval_rate": 0.9987, "avg_latency_ms": 180, "sample_size": 767 },
+    { "provider_id": "STRIPE", "merchant_connection_id": null, "approval_rate": 0.9167, "avg_latency_ms": 150, "sample_size": 60 },
+    { "provider_id": "DLOCAL", "merchant_connection_id": null, "approval_rate": 0.8000, "avg_latency_ms": 210, "sample_size": 60 }
+  ]
+}
+```
+
+```json 200 — INSUFFICIENT_DATA
+{
+  "recommendation_id": "7249c858-1f0f-4654-93e7-ebe34bc5048f",
+  "merchant_order_id": "order_45678",
+  "optimized_for": "APPROVAL_RATE",
+  "decision_source": "INSUFFICIENT_DATA",
+  "recommended": { "provider_id": "ADYEN", "merchant_connection_id": null },
+  "ranking": [
+    { "provider_id": "ADYEN",  "merchant_connection_id": null, "approval_rate": null, "avg_latency_ms": null, "sample_size": 0 },
+    { "provider_id": "STRIPE", "merchant_connection_id": null, "approval_rate": null, "avg_latency_ms": null, "sample_size": 0 }
+  ]
+}
+```
+
+```json 400 — Too Few Candidates
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": ["The field 'candidates' has a value less than allowed."]
+}
+```
+</CodeGroup>
+
+## Hatalar {#errors}
+
+Hatalar bir `code` ve bir `messages` dizisi döndürür.
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+| --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | Hatalı biçimli gövde, eksik zorunlu alan, 2’den az veya 20’den fazla aday, ISO olmayan bir `country`/`currency` ya da geçersiz bir enum (`optimize_for`, `initiation`). |
+| `400` | `INVALID_ACCOUNT_ID` | `account_id` hatalı biçimli veya organizasyonunuza ait değil. |
+| `401` | `INVALID_CREDENTIALS` | Eksik veya geçersiz `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` başlıkları. |
+| `403` | `PRODUCT_NOT_ENABLED` | Yönlendirme Önerileri API’si organizasyonunuz için etkin değil. KAM’inizle iletişime geçin. |
+| `502` | `ROUTING_UPSTREAM_ERROR` | Yönlendirme hizmetine ulaşılamadı. |
+
+</div>

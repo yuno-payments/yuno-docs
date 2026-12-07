@@ -1,0 +1,59 @@
+---
+title: "Ödemeleri arayın"
+openapi: "/openapi/tr/payments/search-payments.json GET /payments/search"
+description: "Hesabın en fazla 1 günlük bir pencerede oluşturulan ödemelerini, filtreler ve cursor tabanlı sayfalama ile listeler."
+---
+
+Bu istek, `X-Account-Code` başlığında gönderilen hesabın ödemelerini listeler. Ödemeleri bir veri ambarına senkronize etmek veya bir yönetim paneli oluşturmak için kullanın. Tek bir ödemeyi sorgulamak için bunun yerine [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id-v2) veya [Ödemeyi satıcı sipariş kimliğiyle getirin](/tr/reference/payments/retrieve-payment-by-merchant-order-id) kullanın.
+
+## Oluşturma penceresi {#creation-window}
+
+`created_at_from` ve `created_at_to`, saat dilimi farkı içeren RFC 3339 biçiminde zorunlu tarih-saat değerleridir, örneğin `2026-11-03T00:00:00Z` veya `2026-11-03T00:00:00-03:00`. `created_at_from` dahil, `created_at_to` hariçtir; böylece bir sınırı paylaşan ardışık pencereler çakışmaz. `created_at_to`, `created_at_from` değerinden sonra olmalıdır ve aralarındaki pencere en fazla 1 gündür (24 saat). Daha geniş bir pencere `400 DATE_RANGE_TOO_WIDE` döndürür. Daha uzun bir dönemi kapsamak için, örneğin ardışık UTC günleri olacak şekilde, her 24 saatlik pencere için bir istek gönderin.
+
+## Filtreler {#filters}
+
+Tüm filtreler isteğe bağlıdır ve AND ile birleşir:
+
+| Parametre | Eşleşen |
+| --- | --- |
+| `updated_at_from`, `updated_at_to` | Bu aralıkta son güncellenen ödemeler (`updated_at_from` dahil, `updated_at_to` hariç) |
+| `status` | Gönderilen durumlardan herhangi biri, virgülle ayrılmış (`status=SUCCEEDED,DECLINED`) veya tekrarlanmış (`status=SUCCEEDED&status=DECLINED`) |
+| `customer_id` | Bu müşterinin ödemeleri (UUID) |
+| `country` | Bu ülkenin ödemeleri (ISO 3166-1 alpha-2, örneğin `US`) |
+| `currency` | Bu para birimindeki ödemeler (ISO 4217, örneğin `USD`) |
+| `merchant_order_id` | Bu satıcı sipariş kimliğine sahip ödemeler |
+
+Her parametreyi yalnızca bir kez gönderin, `status` hariç. Bu sayfada listelenmeyen bir parametre veya geçersiz değerli bir filtre `400 INVALID_PARAMETERS` döndürür.
+
+## Sayfalama {#pagination}
+
+Satırlar `created_at` değerine göre artan sırada sıralanır. `limit` sayfa boyutunu 1 ile 100 arasında belirler ve varsayılan olarak 50’dir.
+
+Yanıt, üç alanlı bir nesnedir:
+
+| Alan | Açıklama |
+| --- | --- |
+| `payments` | Sayfanın satırları |
+| `next_cursor` | Sonraki sayfanın cursor’ı veya son sayfada `null` |
+| `has_more` | Başka bir sayfa varsa `true`, son sayfada `false` |
+
+Sonraki sayfayı okumak için, `next_cursor` değerini hiç değiştirmeden `cursor` olarak ve onu döndüren istekle aynı `X-Account-Code` ve filtrelerle gönderin. `has_more` değeri `false` olana kadar sayfalamaya devam edin. Değiştirilmiş bir cursor veya farklı bir hesap ya da farklı filtrelerle gönderilen bir cursor `400 INVALID_CURSOR` döndürür. Sayfalama yalnızca ileri doğru ilerler.
+
+## Satırlar {#rows}
+
+Her satır, ödemenin bir özetidir: `id`, `account_id`, `merchant_order_id`, `description`, `country`, `status`, `sub_status`, `amount.value`, `amount.currency`, `payment_method.type`, `customer_payer.id`, `created_at` ve `updated_at`.
+
+<Info>
+  Satırlar `transactions` dizisi taşımaz. Ödemenin tam nesnesini almak için ödemeyi `id` değeriyle alın.
+</Info>
+
+## Hatalar {#errors}
+
+Hatalar `code` ve `messages` zarfını kullanır.
+
+| Durum | Kod | Neden |
+| --- | --- | --- |
+| 400 | `INVALID_PARAMETERS` | Zorunlu bir parametre eksik, bir parametre desteklenmiyor veya birden çok kez gönderilmiş ya da bir değer geçersiz: saat dilimi farkı içeren RFC 3339 biçiminde olmayan bir tarih, `created_at_from` değerinden sonra olmayan `created_at_to`, bilinmeyen bir `status`, UUID olmayan bir `customer_id` veya `X-Account-Code`, ya da 1 ile 100 aralığının dışında bir `limit` |
+| 400 | `DATE_RANGE_TOO_WIDE` | `created_at_from` ile `created_at_to` arasındaki pencere 1 günden (24 saat) uzun |
+| 400 | `INVALID_CURSOR` | Cursor değiştirilmiş veya onu döndüren istekten farklı bir hesap ya da filtrelerle gönderilmiş |
+| 400 | `INVALID_ACCOUNT_ID` | `X-Account-Code` organizasyonunuza ait bir hesap değil |
