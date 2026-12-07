@@ -1,0 +1,194 @@
+---
+title: "Transferleri alma"
+description: "Alıcı ve onboarding transferlerini izlemeye yönelik yaygın kullanım senaryolarını ve hata kodlarını açıklar"
+---
+
+## Kullanım senaryoları {#use-cases}
+
+### Kullanım senaryosu 1: Transferin tamamlandığını doğrulama {#use-case-1-verify-transfer-completion}
+
+Bir transfer oluşturun ve başarılı olduğunu doğrulayın.
+
+1. **Transferi başlatın**
+
+```http
+   POST /v1/recipients/A/onboardings/O1/transfer
+```
+
+**Yanıt**
+
+```json
+{ "id": "T1", ... }
+```
+
+2. **Durumu kontrol edin**
+
+```http
+   GET /v1/transfers/T1
+```
+
+Yanıt:
+
+```json
+   {
+     "id": "T1",
+     "destination_onboarding": { "status": "SUCCEEDED" }
+   }
+```
+
+3. **Sonuç**: Transfer başarılı oldu ✓
+
+**Başarıyı belirlemek için:**
+
+* `destination_onboarding.status` alanını kontrol edin
+* `SUCCEEDED`: Transfer başarıyla tamamlandı
+* `PENDING`: Transfer hâlâ devam ediyor
+* `FAILED`: Transfer başarısız oldu
+
+<br />
+
+### Kullanım senaryosu 2: Seller transfer geçmişini görüntüleme {#use-case-2-display-seller-transfer-history}
+
+Bir marketplace panosunda bir seller’ın tüm transferlerini görüntüleyin.
+
+1. **Seller profil sayfasını yükleyin**: `seller_id = "770e8400-..."`
+2. **Transfer geçmişini getirin**
+
+```http
+GET /v1/recipients/770e8400-.../transfers
+```
+
+**Yanıt**
+
+```json
+[
+  { "id": "T1", "created_at": "2026-01-15T16:59:22Z", ... },
+  { "id": "T2", "created_at": "2026-01-10T08:30:00Z", ... }
+]
+```
+
+3. **Arayüzde görüntüleyin**
+
+<div className="dense-table">
+
+| Tarih      | Gönderen   | Alıcı      | Durum     |
+| ---------- | ---------- | ---------- | --------- |
+| 2026-01-15 | seller-123 | seller-456 | Başarılı  |
+| 2026-01-10 | seller-123 | seller-789 | Başarılı  |
+
+</div>
+
+<br />
+
+### Kullanım senaryosu 3: Geri almalarla transfer zincirini denetleme {#use-case-3-audit-transfer-chain-with-reversals}
+
+Transfer edilen ve ardından geri alınan bir onboarding’i izleyin.
+
+1. **Özgün transfer**: O1, Alıcı A’dan Alıcı B’ye, Transfer T1 oluşturuldu
+2. **Daha sonra geri alındı**: O1, Alıcı B’den Alıcı A’ya geri, Transfer T2 oluşturuldu (geri alma)
+3. **Denetim izi**
+
+```http
+GET /v1/onboardings/O1/transfers
+```
+
+Yanıt:
+
+```json
+[
+  {
+    "id": "T1",
+    "origin_onboarding": { "id": "O1", "recipient": { "id": "A" } },
+    "destination_onboarding": { "id": "O2", "recipient": { "id": "B" } },
+    "created_at": "2026-01-15T10:00:00Z"
+  },
+  {
+    "id": "T2",
+    "origin_onboarding": { "id": "O2", "recipient": { "id": "B" } },
+    "destination_onboarding": { "id": "O1", "recipient": { "id": "A" } },
+    "created_at": "2026-01-16T11:00:00Z"
+  }
+]
+```
+
+4. **Analiz**: Onboarding önce transfer edildi, sonra geri alındı
+
+<br />
+
+### Kullanım senaryosu 4: Destek talebi incelemesi {#use-case-4-support-ticket-investigation}
+
+Kök nedeni belirleyip çözmek için başarısız bir transferi sorgulayın.
+
+1. **“Transfer T1 başarısız oldu, yardımcı olabilir misiniz?”**
+2. **Transferi sorgulayın**
+
+```http
+GET /v1/transfers/T1
+```
+
+**Yanıt**
+
+```json
+{
+  "id": "T1",
+  "origin_onboarding": {
+    "id": "O1",
+    "status": "TRANSFERRED",
+    "recipient": { "id": "A", "email": "seller@example.com" }
+  },
+  "destination_onboarding": {
+    "id": "O2",
+    "status": "FAILED",
+    "response_message": "Invalid bank account",
+    "recipient": { "id": "B", "email": "newseller@example.com" }
+  }
+}
+```
+
+3. **Kök neden belirlendi**: Hedefte geçersiz banka hesabı
+4. **Eylem**: B alıcısından banka bilgilerini güncellemesini isteyin
+
+<br />
+
+### Kullanım senaryosu 5: Uyumluluk denetimi {#use-case-5-compliance-audit}
+
+Bir alıcının tüm transferlerini doğrulayın.
+
+1. **Transfer raporu isteyin**
+
+```http
+GET /v1/recipients/770e8400-.../transfers
+```
+
+2. **Sistem tüm transferleri döndürür**
+
+```json
+[
+  { "id": "T1", "created_at": "...", ... },
+  { "id": "T2", "created_at": "...", ... },
+  { "id": "T3", "created_at": "...", ... }
+]
+```
+
+3. **Uyumluluk kayıtları için CSV olarak dışa aktarın**
+4. **Rapor şunları içerir**:
+   * Transfer tarihleri
+   * Kaynak/hedef ayrıntıları
+   * Güncel durum
+   * Sağlayıcı bilgileri
+
+## Hata kodları referansı {#error-codes-reference}
+
+<div className="code-nowrap-table dense-table">
+
+|          Kod           | HTTP durumu |                  Açıklama                  |
+| :--------------------: | :---------: | :----------------------------------------: |
+|  `TRANSFER_NOT_FOUND`  |     404     |              Transfer mevcut değil         |
+|  `RECIPIENT_NOT_FOUND` |     404     |               Alıcı mevcut değil           |
+| `ONBOARDING_NOT_FOUND` |     404     |            Onboarding mevcut değil         |
+|       `FORBIDDEN`      |     403     |     Kaynak farklı bir kuruma ait           |
+|     `UNAUTHORIZED`     |     401     |      Geçersiz kimlik doğrulama bilgileri   |
+
+</div>
+
+<br />
