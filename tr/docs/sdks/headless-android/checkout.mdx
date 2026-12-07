@@ -1,0 +1,486 @@
+---
+title: Headless SDK (Payment Android)
+description: "Headless SDK ile Android’de ödeme oluşturun, tek kullanımlık token’lar üretin ve 3DS işlemlerini yönetin"
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Bu sayfa, ödemeler için Yuno Headless Android SDK kılavuzudur.
+
+Bu SDK şu satıcılar için idealdir:
+
+* Ödeme arayüzü ve kullanıcı deneyimi üzerinde tam kontrole ihtiyaç duyanlar
+* Özel ödeme akışları oluşturmak isteyenler
+* Gelişmiş entegrasyon yeteneklerine ihtiyaç duyanlar
+
+Headless SDK şu temel özellikleri içerir:
+
+* Ödeme işleme için doğrudan API erişimi
+* Ödeme yöntemleri için token üretimi
+* 3DS kimlik doğrulama yönetimi
+* Dolandırıcılık önleme verilerinin toplanması
+
+Hazır bir arayüz çözümünü tercih eden satıcılar bunun yerine Yuno’nun [Full Checkout SDK](/docs/sdks/full-checkout/android-payments) veya [Lite SDK](/tr/docs/sdks/lite-android/checkout) çözümünü kullanmayı düşünebilir.
+
+## Gereksinimler {#requirements}
+
+Yuno Android SDK entegrasyonuna başlamadan önce projenizin teknik gereksinimleri karşıladığından emin olun. Ayrıca aşağıdaki ön koşulların da sağlandığından emin olun:
+
+* **Minimum SDK sürümü**: `minSdkVersion` 23 veya üzeri (Android 6.0). Yuno Android SDK 2.24.0 sürümünden itibaren gereklidir
+* **Java**: Java 8 etkin olmalıdır
+* **AndroidX**: Eski destek kütüphaneleri yerine AndroidX kullanın
+* **Android Gradle Plugin**: 4.0.0 veya üzeri
+* **ProGuard**: 6.2.2 veya üzeri
+* **Kotlin Gradle Plugin**: 1.4.0 veya üzeri
+* **ELF sayfa boyutu desteği**: Google’ın 16 KB ELF sayfa hizalama gereksinimleriyle uyumludur (Android 15 / ARMv9 hazır)
+
+### ProGuard / R8 yapılandırması {#proguard--r8-configuration}
+
+Projenizde `minifyEnabled = true` varsa SDK’nın, özellikle **AGP 8.x+ R8 full mode** ile doğru çalışmasını sağlamak için bu kuralları `proguard-rules.pro` dosyanıza ekleyin.
+
+<Accordion title="Resmi Yuno ProGuard / R8 kuralları">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Bu kurallar neden gereklidir?
+
+  AGP 8.x+ varsayılan olarak, genel tür imzalarını agresif biçimde kaldıran **R8 full mode** özelliğini etkinleştirir. `-keepattributes Signature` olmadan Gson’un `TypeToken<T>` yapısı çalışma zamanında `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType` hatasıyla başarısız olabilir.
+</Accordion>
+
+<Info>
+**En son SDK sürümü**
+
+Mevcut SDK sürümünü doğrulamak için sürüm notlarına bakın veya [Yuno Android SDK deposunu](https://github.com/yuno-payments/yuno-sdk-android) ziyaret edin.
+</Info>
+
+## Adım 1: Müşteri oluşturun {#step-1-create-a-customer}
+
+Ödemeleri başlatmadan önce [Create customer endpoint](/reference/customers/create-customer) ile bir müşteri oluşturun. Bu adım şunlar için gereklidir:
+
+* Ödemeyi yapan kişiyi tanımlamak
+* Kayıtlı ödeme yöntemi işlevini (etkinse) etkinleştirmek
+* Ödeme geçmişini takip etmek
+
+Bu endpoint’ten dönen müşteri kimliği, `checkout_session` oluştururken kullanılır.
+
+## Adım 2: Ödeme oturumu oluşturun {#step-2-create-a-checkout-session}
+
+Ödeme akışını başlatmak için [Create checkout session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’ini kullanarak yeni bir `checkout_session` oluşturun. Şunlardan emin olun:
+
+* Önceki adımda elde edilen müşteri kimliğini ekleyin
+* Sonraki adımlarda kullanmak üzere dönen `checkout_session` kimliğini saklayın
+
+`checkout_session` her ödeme denemesi için benzersizdir ve yeniden kullanılamaz.
+
+## Adım 3: Kütüphaneyi projenize ekleyin {#step-3-include-the-library-in-your-project}
+
+Yuno SDK’yı projenize Gradle ile ekleyin. Depo kaynağını ekleyin:
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+Yuno SDK bağımlılığını uygulamanıza `build.gradle` dosyasında ekleyin:
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+Yuno SDK, ağ istekleri yapmak için gerekli olan `INTERNET` iznini varsayılan olarak içerir.
+
+`<uses-permission android:name="android.permission.INTERNET" />`
+
+## Adım 4: Headless SDK’yı public key ile başlatın {#step-4-initialize-headless-sdk-with-the-public-key}
+
+Headless SDK’yı başlatmak için Yuno’yu içe aktarın ve geçerli bir **PUBLIC_API_KEY** sağlayın. API kimlik bilgileriniz yoksa bunları dashboard’dan nasıl alacağınızı görmek için [Developers (Credentials)](/tr/docs/using-yuno/settings/developers-credentials) sayfasına bakın.
+
+Henüz yapmadıysanız özel bir application sınıfı oluşturun. Application sınıfınızın `onCreate()` yönteminde `Yuno.initialize()` fonksiyonunu çağırarak SDK’yı başlatın:
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      PUBLIC_API_KEY,
+      config = YunoConfig(
+        keepLoader = true,
+      ),
+    )
+  }
+}
+```
+
+<Info>
+  `keepLoader` parametresinin ayrıntılı açıklaması ve zorunlu hata yönetimi için [Android Reference Guide](/tr/docs/sdks/resources/references/android#keeploader-parameter) sayfasına bakın.
+</Info>
+
+## Adım 5: Ödeme sürecini başlatın {#step-5-start-the-checkout-process}
+
+Ödeme sürecini başlatmak için müşteriniz bir ödeme yöntemi seçtikten sonra `apiClientPayment` fonksiyonunu çağırın. Bu fonksiyon yapılandırma parametreleri gerektirir ve yönlendirmenizde yapılandırılan 3DS kimlik doğrulaması ile dolandırıcılık önleme araçları için gereken bilgilerin toplanmasını başlatır.
+
+Aşağıdaki tablo gerekli parametreleri açıklar:
+
+| Parameter | Description |
+| --- | --- |
+| `country_code` | Bu parametre, ödeme sürecinin hangi ülke için yapılandırıldığını belirler. Desteklenen ülkelerin ve `country_code` değerlerinin tam listesi [Country coverage](/tr/docs/sdks/resources/country-coverage) sayfasında bulunur. |
+| `checkout_session` | Mevcut ödemenin, [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’i kullanılarak oluşturulan ödeme oturumunu ifade eder. Örnek: `'438413b7-4921-41e4-b8f3-28a5a0141638'` |
+
+Aşağıdaki kod bloğu, parametre yapılandırmasına bir örnek gösterir:
+
+```kotlin
+ val apiClientPayment = Yuno.apiClientPayment(
+   countryCode = "US",
+   checkoutSession = "74bf4b96-6b35-42a6-8c73-2fe094c34ca9",
+   context = this
+)
+
+```
+
+## Adım 6: Token oluşturun {#step-6-generate-token}
+
+Kullanıcı bilgilerini topladıktan sonra `apiClientPayment.generateToken` fonksiyonunu kullanarak tek kullanımlık bir token (OTT) oluşturun. Bu fonksiyon asenkron olduğundan, oluşabilecek hataları ele almak için bir `try/catch` bloğu kullanın. Aşağıdaki örnekler, tek kullanımlık bir token oluşturmak için iki farklı senaryoyu gösterir:
+
+1. **Örnek 1**: Ödeme yöntemi olarak bir kart kullanarak ve gerekli tüm kart bilgilerini ekleyerek tek kullanımlık bir token oluşturun.
+2. **Örnek 2**: `vaulted_token` bilgilerini kullanarak tek kullanımlık bir token oluşturun.
+
+### Vaulted token kullanmanın avantajları {#benefits-of-using-a-vaulted-token}
+
+SDK ile bir vaulted token kullandığınızda, kart yönlendirmenizde yapılandırdığınız sağlayıcılardan gelen tüm dolandırıcılık bilgileri toplanır. Bu bilgiler tek kullanımlık token’a eklenir. Sağlayıcı gerektiriyorsa taksit bilgilerini ve güvenlik kodunu da ekleyebilirsiniz.
+
+Her iki örnek de `ApiClientPayment` companion nesnesi üzerinde tanımlı olan `generateToken` fonksiyonunu çağırır. Dosyanıza `import com.yuno.sdk.ApiClientPayment.Companion.generateToken` satırını ekleyin.
+
+```kotlin Example 1
+apiClientPayment.generateToken(
+   collectedData = TokenCollectedData(
+       checkoutSession = "checkout_session",
+       paymentMethod = PaymentMethod (
+           type = "CARD",
+           vaultedToken = null,
+           card = CardData(
+               save = true,
+               detail = Detail(
+                   expirationMonth = 11,
+                   expirationYear = 55,
+                   number = "4111111111111111",
+                   securityCode = "123",
+                   holderName = "Firstname Lastname",
+                   type = CardType.CREDIT
+               ),
+               installment = Installment(
+                   id = "id",
+                   value = 12
+               )
+           ),
+           customer = Customer(
+               id = "id",
+               merchantCustomerId = "merchant_customer_id",
+               firstName = "firstName",
+               lastName = "lastName",
+               dateOfBirth = "DD/MM/YYYY",
+               email = "email@email.com",
+               country = "US",
+               document = Document(
+                   documentType = "PAS",
+                   documentNumber = "PAS12312"
+               ),
+               phone = Phone(
+                   number = "321123321123",
+                   countryCode = "1"
+               )
+           )
+       )
+   ),
+   context = this
+)
+
+```
+```kotlin Example 2
+apiClientPayment.generateToken(
+   collectedData = TokenCollectedData(
+       checkoutSession = "checkout_session",
+       paymentMethod = PaymentMethod(
+           type = "CARD",
+           vaultedToken = "a1c7c5d1-b260-4dc6-909a-8368704233cf",
+           card = CardData(
+               save = true,
+               detail = Detail(
+                   expirationMonth = 11,
+                   expirationYear = 55,
+                   number = "4111111111111111",
+                   securityCode = "123",
+                   holderName = "Firstname Lastname",
+                   type = CardType.CREDIT
+               ),
+               installment = Installment(
+                   id = "id",
+                   value = 12
+               )
+           ),
+           customer = Customer(
+               id = "id",
+               merchantCustomerId = "merchant_customer_id",
+               firstName = "firstName",
+               lastName = "lastName",
+               dateOfBirth = "DD/MM/YYYY",
+               email = "email@email.com",
+               country = "CO",
+               document = Document(
+                   documentType = "PAS",
+                   documentNumber = "PAS12312"
+               ),
+               phone = Phone(
+                   number = "321123321123",
+                   countryCode = "57"
+               )
+           )
+       )
+   ),
+   context = this
+)
+
+```
+
+`Detail` içindeki `type` isteğe bağlıdır. Göndermezseniz Yuno kart türünü kart numarasından algılar. Yalnızca emin olduğunuzda gönderin, çünkü yanlış bir tür ret yanıtına yol açabilir.
+
+**apiClientPayment.generateToken** fonksiyonu bir `suspend` fonksiyonudur. Onu bir coroutine içinden çağırın (örneğin `lifecycleScope.launch`). Yanıtın tamamını içeren bir `Map<String, Any?>` döndürür. Aşağıdaki kod bloğu, `apiClientPayment.generateToken` fonksiyonu çağrıldıktan sonra dönen yanıt örneklerini gösterir.
+
+```json Example 1
+["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": null,
+                  "first_name": null,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": null,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint":null,
+                  "email": null],
+     "country": "US",
+     "vaulted_token": null,
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+```json Example 2
+["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": null,
+                  "first_name": null,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": null,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint":null,
+                  "email": null],
+     "country": "BR",
+     "vaulted_token":"a1c7c5d1-b260-4dc6-909a-8368704233cf",
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+
+Endpoint yanıtı, ek işlemlerin gerekli olup olmadığını belirleyen `sdk_action_required` parametresini sağlar.
+
+Aşağıdaki kod bloğu, yanıtın nasıl okunacağına dair bir örnek gösterir. `generateToken` ve `continueCardPayment`, `ApiClientPayment` companion nesnesi üzerinde tanımlıdır; bu nedenle bunları açıkça içe aktarın:
+
+```kotlin
+import com.yuno.sdk.ApiClientPayment.Companion.continueCardPayment
+import com.yuno.sdk.ApiClientPayment.Companion.generateToken
+
+lifecycleScope.launch {
+   val response = apiClientPayment.generateToken(data, context)
+   val token = response["token"] as String?
+   val error = response["error"] as String?
+}
+
+```
+
+## Adım 7: Ödemeyi oluşturun {#step-7-create-the-payment}
+
+Tek kullanımlık token’ı oluşturduktan sonra [Create Payment endpoint](/tr/reference/payments/create-payment)’ini çağırarak ödemeyi oluşturun. Adım 6’da elde edilen tek kullanımlık token’ı isteğinizin `payment_method.token` parametresine ekleyin. Aşağıdaki kod bloğu, bir ödeme oluşturma isteği örneğini gösterir:
+
+```json
+{
+  "merchant_order_id": "0000022",
+  "country": "US",
+  "account_id": "<Your account_id>",
+  "description": "Test",
+  "amount": {
+    "currency": "USD",
+    "value": 500
+  },
+  "customer_payer": {
+    "id": "cfae0941-7234-427a-a739-ef4fce966c79"
+  },
+  "checkout": {
+    "session": "<checkout session>"
+  },
+  "workflow": "SDK_CHECKOUT",
+  "payment_method": {
+    "type":"CARD",
+    "token": "2cd31999-e44e-4de3-bbe4-179981ff4295"
+  }
+}
+```
+
+Endpoint yanıtı, ödemeyi tamamlamak için ek işlemlerin gerekip gerekmediğini belirten `sdk_action_required` parametresini içerir:
+
+* Senkron ödeme yöntemlerinde ödeme anında tamamlanır. Bu durumda API yanıtında `sdk_action_required` değeri `false` olur ve ödeme süreci sona erer
+* Ek SDK etkileşimi gerektiren ödeme akışlarında `sdk_action_required` değeri `true` olur. Bu durumda sonraki adımlar için Adım 8 ile devam edin
+
+## Adım 8: Ödemeye devam edin (gerekirse) {#step-8-continue-the-payment-if-required}
+
+Backend’inizden oluşturulan bir ödeme, 3DS doğrulaması gibi ek bir adım gerektirdiğinde Create Payment endpoint yanıtı şunları içerir:
+
+* Durum `PENDING` ve alt durum `WAITING_ADDITIONAL_STEP`
+* `sdk_action_required = true`
+
+SDK’nın ödemeye devam etmesini sağlamak için `continueCardPayment` fonksiyonunu çağırın. SDK, 3DS doğrulamasının gösterilmesi dahil bekleyen işlemi dahili olarak yürütür, sonucu bekler ve nihai ödeme durumunu callback’inize iletir.
+
+### Fonksiyon imzası {#function-signature}
+
+```kotlin
+fun ApiClientPayment.continueCardPayment(
+    activity: ComponentActivity,
+    showPaymentStatus: Boolean = true,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+)
+```
+
+### Parametreler {#parameters}
+
+| Parameter | Type | Description |
+| :--- | :--- | :--- |
+| `activity` | `ComponentActivity` | SDK’nın bekleyen işlemi göstermek için kullandığı activity. |
+| `showPaymentStatus` | `Boolean` | `true` ise SDK, akış bittiğinde kendi ödeme durumu ekranını gösterir. Yalnızca callback’i kullanmak için `false` olarak ayarlayın. |
+| `callbackPaymentState` | `((String?, String?, StatusMessage?) -> Unit)?` | Ana iş parçacığında, nihai ödeme durumu, alt durumu ve hata sonuçlarında bir [`StatusMessage?`](/tr/docs/sdks/resources/references/android#statusmessage-error-details) ile çağrılır. Üçüncü parametre SDK `2.22.0` sürümünde eklendi. |
+
+### Kullanım {#usage}
+
+```kotlin
+Yuno.apiClientPayment(
+    checkoutSession = checkoutSession,
+    countryCode = countryCode,
+    context = this,
+).continueCardPayment(
+    activity = this,
+    showPaymentStatus = false,
+) { paymentState, paymentSubState, message ->
+    when (paymentState) {
+        "SUCCEEDED" -> { }
+        "PROCESSING" -> { }
+        "REJECT", "FAIL" -> {
+            // message is present when the backend returned a response_code
+            val declineCode = message?.code
+        }
+        "CANCELED_BY_USER" -> { }
+        "INTERNAL_ERROR" -> {
+            // message is always present: source "sdk" or "backend", code, reason, context
+            val failure = message
+        }
+        else -> { }
+    }
+}
+```
+
+### Ödeme durumları {#payment-states}
+
+| State | Meaning |
+| :--- | :--- |
+| `SUCCEEDED` | Ödeme başarıyla tamamlandı. |
+| `PROCESSING` | Ödeme hâlâ işleniyor. |
+| `REJECT` | Ödeme sağlayıcı tarafından reddedildi. |
+| `FAIL` | Ödeme başarısız oldu. |
+| `CANCELED_BY_USER` | Müşteri ek adımdan vazgeçti. |
+| `INTERNAL_ERROR` | Ödemeye devam edilirken beklenmeyen bir hata oluştu. |
+
+`continueCardPayment` yalnızca `CARD` ödemelerini destekler.
+
+## Tamamlayıcı özellikler {#complementary-features}
+
+Yuno Android SDK, müşteri deneyimini iyileştirmek için kullanabileceğiniz ek hizmetler ve yapılandırmalar sunar. SDK görünümünü markanıza uyacak şekilde değiştirmek veya loader’ı yapılandırmak için [SDK özelleştirme](/tr/docs/sdks/customization/android) sayfasını kullanın.
+
+### Loader {#loader}
+
+Loader işlevi, önceki SDK yapılandırma bölümünde satır içi olarak belgelenen `YunoConfig` veri sınıfındaki `keepLoader` parametresiyle kontrol edilir.
+
+### SDK özelleştirme {#sdk-customization}
+
+SDK görünümünü markanıza uyacak şekilde değiştirebilirsiniz. Daha fazla bilgi için [SDK özelleştirme](/tr/docs/sdks/customization/android) sayfasına bakın.
+
+<Info>
+**Demo uygulamasına erişim**
+
+Sağlanan kod örneklerine ek olarak, Yuno Android SDK’larının uygulamasını tamamlamak için [Yuno deposuna](https://github.com/yuno-payments/yuno-sdk-android/tree/master) bakabilirsiniz.
+</Info>
+
+## Adım 9: Ödemeye devam edin (desteklenmiyor) {#step-9-continue-payment-not-supported}
+
+<Warning>
+**Mobil destek eksik**
+
+`getContinuePaymentAction` yöntemi ve "Continue Payment" ayarları (Passkey SCOF gibi özellikler için gereklidir) Headless Android SDK’sında şu anda **desteklenmiyor**. 
+
+Entegrasyonunuz bu özellikleri gerektiriyorsa alternatif olarak [Full Checkout SDK](/docs/sdks/full-checkout/android-payments) veya [Web Headless SDK](/tr/docs/sdks/headless-web/payment) çözümünü kullanmayı düşünün.
+</Warning>
+
+## Hata yönetimi {#error-handling}
+
+SDK tarafından döndürülen hataları, örneğin başarısız ödemeleri veya doğrulama hatalarını, uygulamanızda ele alın. HTTP durum ve yanıt kodları için API referansındaki [Status and response codes](/reference/payments/status-and-response-codes/payment) sayfasına bakın.

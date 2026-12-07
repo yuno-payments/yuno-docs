@@ -1,0 +1,375 @@
+---
+title: "Doğrulayıcı: Web SDK v1 checkout akışları"
+sidebarTitle: "Web SDK v1: checkout akışları"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno Web SDK 1.11 entegrasyonunun Full, Lite, Seamless, harici düğmeler, kayıt ve durum akışlarını denetleyen, yapay zeka kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı projenizin köküne bırakın ve kodlama ajanınıza şunu söyleyin:
+
+> Bu dosyayı izleyerek Yuno Web SDK entegrasyonumu doğrula.
+
+Bu dosya, herhangi bir kodlama ajanıyla (Claude Code, Cursor, Codex,
+Copilot) bir `CLAUDE.md`, bir `AGENTS.md` veya yapıştırılmış bir prompt olarak çalışır. Web uygulamanızın Yuno Web SDK v1’i (1.11 hattı)
+arayüz akışlarında nasıl kullandığını denetler: Full checkout, Lite,
+Seamless, harici (cüzdan) düğmeleri, Enrollment Lite, durum ekranları, 3DS veya yönlendirme sonrası devam
+ve framework yaşam döngüsü (React, Next.js, Vue, Angular, SPA yönlendiricileri, SSR). Neyin yanlış olduğunu dosya
+ve satır belirterek raporlar. Yalnızca kodu okur, siz istemedikçe hiçbir şeyi değiştirmez. Headless, Secure Fields, VTEX ve mobil SDK’lar kapsam dışıdır.
+
+## Nasıl kullanılır {#how-to-use}
+
+Önce deponun hangi akışları kullandığını tespit edin, ardından Grup A’yı ve geçerli olan grupları çalıştırın, diğerlerini
+N/A olarak işaretleyin:
+
+`grep -rnE "loadScript|sdk-payments-script|SdkPayments|window\.Yuno|sdk-payments-ready|yuno-sdk-ready|\.initialize\(|startCheckout|mountCheckout|mountCheckoutLite|startSeamlessCheckout|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|mountEnrollmentLite|mountStatusPayment|paymentResult|continuePayment|startPayment|updateCheckoutSession|unmountSdk|unmountAllExternalButtons" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+Kodun “doğru göründüğü” gerekçesiyle bir kontrolü geçirmeyin: bunu kanıtlayan satırı alıntılayın.
+
+## Doğrulanan akışlar {#the-flows-being-validated}
+
+SDK bir kez yüklenir: ya `@yuno-payments/sdk-web` paketinden `const Yuno = await loadScript()` ile ya da
+`https://sdk-web.y.uno/v1.11/main.js` için bir script etiketiyle. Yükleyici etiketi `sdk-payments-script` kimliğiyle ekler.
+Paket `window.SdkPayments` değerini (ve takma ad olarak `window.Yuno` değerini) ayarlar ve `sdk-payments-ready` olayını (ve
+takma ad olarak `yuno-sdk-ready` olayını) bir kez tetikler. Sayfadaki her akışa tek bir `yuno` örneği hizmet eder:
+`const yuno = await Yuno.initialize(PUBLIC_API_KEY)`.
+
+```
+Full:      backend creates checkout session -> await yuno.startCheckout({ checkoutSession, elementSelector,
+           countryCode, language, createPayment, ... }) -> await yuno.mountCheckout()
+           -> shopper pays (SDK button, or your button calling await yuno.startPayment())
+           -> createPayment(oneTimeToken) -> your backend POST /payments with checkout.session
+           -> await yuno.continuePayment() (declined card retry, sdk_action_required) or await yuno.unmountSdk()
+           -> paymentResult(status, subStatus) callback; webhook is the final truth
+Lite:      same startCheckout (all five fields) -> await yuno.mountCheckoutLite({ paymentMethodType, vaultedToken? })
+           -> createPayment -> backend -> continuePayment / unmountSdk; wallets via mountExternalButtons
+Seamless:  await yuno.startSeamlessCheckout({ checkoutSession, elementSelector, countryCode, language, ... })
+           (no createPayment) -> mountSeamlessCheckout() | mountSeamlessCheckoutLite({ paymentMethodType })
+           | mountSeamlessExternalButtons([...]) -> the SDK creates the payment -> paymentResult + webhook
+External:  startCheckout (with createPayment) -> await yuno.mountExternalButtons([{ paymentMethodType,
+           elementSelector }, ...]) once -> OTT to createPayment -> continuePayment
+           -> teardown unmountExternalButton(type) / unmountAllExternalButtons()
+Enrollment: backend creates customer + a new customer session -> await yuno.mountEnrollmentLite({ customerSession,
+           countryCode, language, renderMode?, enrollmentStatus, error }) (no startCheckout)
+           -> enrollmentStatus({ vaultedToken, status }) -> unmountSdk()
+Status:    after a redirect or 3DS return: await yuno.mountStatusPayment({ checkoutSession, countryCode, language })
+           or const status = await yuno.paymentResult(checkoutSession)   (renders nothing)
+Retry:     new checkout session -> await yuno.updateCheckoutSession(newSession), or remount
+```
+
+## Kontroller {#checks}
+
+Önem derecesi: (B) ödemeyi engeller veya bozar, (W) kaliteyi düşürür, (I) bilgilendirmedir. Her biri için PASS / FAIL / N/A raporlayın.
+SDK doğrulama hataları fırlatılır (promise reddedilir); `error` callback’ine iletilmezler, istisna olarak
+`Element <sel> doesn't exist in the DOM` hem fırlatılır hem de `ELEMENT_NOT_FOUND` olarak `error` callback’ine gönderilir.
+
+### Grup A. Herhangi bir akış {#group-a-any-flow}
+
+#### 1. Script tek bir yolla yüklenir, beklenir ve dönen global kullanılır (A1, B) {#1-the-script-is-loaded-one-way-awaited-and-the-returned-global-is-used-a1-b}
+- `loadScript(`, `sdk-web.*y.uno/v1` içeren script etiketleri, `id="sdk-payments-script"`, `window.Yuno`,
+  `window.SdkPayments` ve `sdk-payments-ready` / `yuno-sdk-ready` dinleyicilerine bakın.
+- Şu durumlarda FAIL: hazır olayı olmadan bir `async`/`defer` scriptinin en üst düzeyinde `Yuno.initialize`; `loadScript()` yanında
+  elle yazılmış bir `<script id="sdk-payments-script">`; script etiketinden sonra kaydedilen bir hazır dinleyicisi;
+  farklı seçeneklerle (`env`, `region`, `sri`) birkaç modülde çağrılan `loadScript`.
+- Neden: global tanımsız kalır (`Cannot read properties of undefined (reading 'initialize')`) veya yükleyici bu kimliğe sahip
+  herhangi bir etiketi URL’sini kontrol etmeden yeniden kullanır, böylece ilk etiket kazanır ve sonraki seçenekler sessizce yok sayılır.
+
+#### 2. `initialize` beklenir ve doğru argümanlarla çağrılır (A2, B) {#2-initialize-is-awaited-and-called-with-the-right-arguments-a2-b}
+- `.initialize(` çağrılarına bakın. İmza `initialize(publicApiKey, applicationSession?, options = {})` biçimindedir ve
+  bir Promise döndürür.
+- Şu durumlarda FAIL: sonucun `await`/`.then` olmadan kullanılması; seçeneklerin ikinci parametreye verilmesi (`initialize(KEY, { apiUrl })`);
+  tarayıcıda tanımsız olan bir ortam değişkeninden gelen anahtar (`NEXT_PUBLIC_` olmayan bir Next.js değişkeni).
+- Neden: bir Promise üzerinde `yuno.startCheckout is not a function` veya `publicApiKey=undefined is not valid`.
+
+#### 3. Sayfa başına tek `initialize`, her akış tarafından paylaşılır (A3, B) {#3-one-initialize-per-page-shared-by-every-flow-a3-b}
+- `.initialize(` çağrı noktalarını ve nerede durduklarını (bileşen gövdesi, effect, route handler, akış başına yardımcı) sayın.
+- PASS: modül düzeyinde tek bir promise, singleton, context provider veya korumalı bir `useRef`.
+- Şu durumlarda FAIL: bir bileşen gövdesinde veya korumasız bir effect içinde `initialize`; durum, kayıt,
+  hızlı düğmeler veya ikinci bir ödeme bölümü için ikinci bir örnek.
+- Neden: SDK’nın tek bir global olay veriyolu vardır ve her `start*` / `mount*` aboneliği önceki
+  örneğin callback’lerini kaldırır; tek kullanımlık token bu durumda `createPayment` olmayan bir örneğe ulaşır ve hiçbir şey olmaz,
+  hata da yoktur. Çalışma zamanı işareti: konsolda birden fazla `sdk-session:` satırı, birden fazla `initialize` çağrısı demektir.
+
+#### 4. Genel anahtar ve script ortamı uyumludur (A4, W) {#4-public-key-and-script-environment-agree-a4-w}
+- Anahtar değerlerine ve ortam değişkenlerine (`prod_`, `sandbox_`, `prod_eu_...`) ve `loadScript({ env, region })` çağrısına bakın.
+- Şu durumlarda FAIL: anahtar öneki ile `env`/`region` değerlerinin uyuşmaması; tarayıcı kodunda veya bir `NEXT_PUBLIC_`
+  değişkeninde özel ya da gizli bir anahtar.
+- Neden: API ana makinesi anahtarı, paket ana makinesi ise `loadScript` çağrısını izler. Kodda uyuşmazlık için kesin bir hata
+  bulunmadı, bu yüzden çalışma zamanında doğrulayın; sızdırılmış özel anahtar her zaman FAIL’dir.
+
+#### 5. Çağrı sırası, bekleme ve akış ailesi (A5, B) {#5-call-order-awaiting-and-flow-family-a5-b}
+- Dosya başına `startCheckout` veya `startSeamlessCheckout`, herhangi bir `mount*` çağrısından önce beklenmelidir.
+- Şu durumlarda FAIL: start ve mount çağrılarının beklenmeden tetiklenmesi (ikisi de tembel parçalar yükler, sıra garanti değildir); `startCheckout` olmadan `mountCheckout`;
+  `startSeamlessCheckout` + `mountCheckout` / `mountCheckoutLite` / `mountExternalButtons`;
+  `startCheckout` + `mountSeamlessCheckout`.
+- Neden: gerçek nedeni gizleyen `Wrong element selector` (durum hâlâ boş); veya token sessizce düşer,
+  ya da `createPayment` fonksiyonunuz hiç çağrılmaz.
+
+#### 6. `startCheckout` / `startSeamlessCheckout` için gerekli argümanlar (A6, B) {#6-required-startcheckout--startseamlesscheckout-arguments-a6-b}
+- PASS: `checkoutSession`, `elementSelector`, `language` (boş olmayan dizeler), `countryCode` (SDK enum’undan büyük harfli ISO kodu)
+  ve yalnızca `startCheckout` için bir `createPayment` fonksiyonu.
+- Şu durumlarda FAIL: herhangi birinin eksik olması, `countryCode: 'co'`, enum dışında bir kod, fonksiyon olmayan `createPayment`.
+- Neden: `<key>=<value> is not valid` olarak fırlatılır, örneğin `language=undefined is not valid` veya
+  `countryCode=co is not valid`. Birkaç dokümantasyon sayfası `language` alanını isteğe bağlı olarak adlandırsa da kodda zorunludur.
+
+#### 7. Kapsayıcılar mevcuttur, görünürdür ve çakışmaz (A7, B) {#7-containers-exist-are-visible-and-do-not-collide-a7-b}
+- Her `elementSelector` ve `renderMode.elementSelector` değerini (`apmForm`, `actionForm`) kendi öğesiyle eşleştirin.
+- Şu durumlarda FAIL: daha sonra veya koşullu olarak oluşturulan bir öğe; `display:none`, `visibility:hidden`,
+  `height:0` veya `overflow:hidden` içeren bir kapsayıcı; eşleşen öğesi olmayan bir `renderMode` seçicisi; aynı
+  kimliğe sahip iki bileşen; SDK’nın `<body>` sonuna eklediği bir kimliği kullanan kendi öğeniz (`payment-status`, `enrollment-lite`,
+  `sdk-payments-loader`).
+- Neden: `Element <sel> doesn't exist in the DOM`; var olmayan bir öğeye ayarlanmış bir `renderMode` seçicisi hata vermeden
+  hiçbir şey oluşturmaz; gizli bir kapsayıcı “form görünmüyor” izlenimi verir. Dize biçimindeki bir `renderMode.elementSelector`
+  desteklenir: yalnızca APM formunu ve eylem ekranlarını (PIX QR, kupon) yerleştirir, `actionForm` ayarlanmadığında olduğu gibi
+  bir modal içinde açılır. Yalnızca satır içi eylem ekranları bekleniyorsa bunu (I) olarak raporlayın.
+
+#### 8. Callback adları SDK ile eşleşir (A8, W) {#8-callback-names-match-the-sdk-a8-w}
+- `startCheckout`, `startSeamlessCheckout`, `mountEnrollmentLite`, `mountStatusPayment`
+  ve `continuePayment` çağrılarına verilen anahtarları kontrol edin. Gerçek adlar: `createPayment`, `paymentMethodSelected`, `paymentResult`, `error`,
+  `enrollmentStatus`, `onLoading`, `onChange`.
+- Şu durumlarda FAIL: `onPaymentMethodSelected` (dokümantasyon örnekleri gösterse de mevcut değildir), `onError`,
+  `onPaymentResult`, `onSuccess`; “form hazır” sinyali olarak kullanılan `onRendered` (dahilidir, yalnızca kart için). Kullanımdan kaldırılmış
+  `yuno*` takma adları hâlâ çalışır: bunları (I) olarak raporlayın.
+- Neden: bilinmeyen anahtarlar yok sayılır, bu yüzden callback hiç tetiklenmez ve hiçbir şey sizi uyarmaz.
+
+#### 9. Sonuç ve hata işleyicileri nihai olmayan sonuçları doğru ele alır (A9, W) {#9-result-and-error-handlers-treat-non-final-outcomes-correctly-a9-w}
+- `paymentResult`, `error` ve `enrollmentStatus` gövdelerini okuyun.
+- Şu durumlarda FAIL: yalnızca `status` değerine bakarak ödenmiş veya başarısız olarak işaretlenen bir sipariş; `error` işleyicisinin olmaması; her hata için
+  bir `error` çağrısı bekleyen kod.
+- Neden: alışveriş yapan kişinin kapattığı bir 3DS veya kupon modalı `paymentResult('PENDING', 'CANCELLED_BY_USER')` bildirir; bir PIX
+  veya yönlendirme kapatması `error('CANCELED_BY_USER')` bildirir; `error` 250 ms debounce edilir, bu yüzden bir dizi çağrı
+  tek çağrıya indirgenir. Nihai durumu webhook’tan doğrulayın.
+
+#### 10. SDK promise reddedilmeleri yakalanır (A10, W) {#10-sdk-promise-rejections-are-caught-a10-w}
+- `try`/`.catch` dışında kalan `await yuno.start*`, `yuno.mount*`, `yuno.continuePayment` çağrılarını bulun.
+- Şu durumlarda FAIL: bir olay işleyicisinde veya effect içinde, arayüzü toparlamadan (düğmenizi yeniden etkinleştirme, yükleyicinizi gizleme,
+  `yuno.hideLoader()`) çıplak `await` veya bekletmeden bırakılan çağrı.
+- Neden: doğrulama hataları, `Invalid payment: <session>` ve `Wrong status: CREATED` yakalanmamış reddedilmelere dönüşür ve
+  alışveriş yapan kişi takılı kalmış bir sayfa görür.
+
+#### 11. Ödeme oturumu yaşam döngüsü (A11, B) {#11-checkout-session-lifecycle-a11-b}
+- Oturum oluşturmayı (`/v1/checkout/sessions`) ve kimliğinin sayfaya nasıl ulaştığını bulun.
+- PASS: sunucu tarafında, her deneme için, alışveriş yapan kişi ödemeye geldiğinde oluşturulur, `countryCode` ile aynı `country` değerini taşır, yeniden oluşturmalar boyunca
+  kararlıdır; yeniden denemede `updateCheckoutSession(newSession)` veya yeniden bağlama kullanılır.
+- Şu durumlarda FAIL: derleme zamanında, bir render gövdesinde veya bağımlılıkları her renderda değişen bir effect içinde oluşturulması; ödeme almış bir oturumun
+  yeniden kullanılması; özel anahtarın tarayıcı kodunda olması.
+- Neden: yeniden bağlamada yazılan veriler kaybolur; yeniden kullanılan oturum reddedilir (yalnızca harici düğmeler `The checkout session
+  already has a payment. Create a new checkout session to pay again.` gösterir); ülke farklıysa yanlış yöntemler gelir.
+
+#### 12. Framework yaşam döngüsü: tek bağlama, temizlik, yeniden oluşturmalar (A12, B) {#12-framework-lifecycle-one-mount-cleanup-re-renders-a12-b}
+- React: örnek bir `useRef` içinde, bir context içinde veya modül kapsamında yaşar ve önbelleğe alınmış tek bir `initialize` çağrısından gelir. Tek bir effect
+  `start*` -> `if (cancelled) return` -> `mount*` sırasını çalıştırır, bağımlılıklar `[yuno, checkoutSession, countryCode]` ile sınırlıdır
+  ve callback’ler bir ref’ten okunur. Temizlik `cancelled = true` ayarlar ve `unmountSdk()` çağırır (düğmeler bağlandıysa ayrıca
+  `unmountAllExternalButtons()`). StrictMode geliştirmede effect’leri iki kez çalıştırır, bu yüzden
+  `initialize` bir koruma gerektirir (Yuno React demosu bir `useRef` bayrağı kullanır). `start*`/`mount*` çağrılarını asla
+  render sırasında veya `onChange` içinde yapmayın. Kapsayıcı kimliği, bağlanan her bileşen için benzersizdir. Yeniden oluşturmada ödeme
+  oturumunu yeniden yaratmayın.
+- Vue (rehber niteliğinde, Yuno dokümantasyonunda yer almaz): `start*`/`mount*` çağrıları `onMounted` içinde (kapsayıcı o zamana kadar vardır),
+  `unmountSdk()` `onBeforeUnmount` içinde; örneği reaktif durumun dışında tutun.
+- Angular (rehber niteliğinde, Yuno dokümantasyonunda yer almaz): `ngAfterViewInit` içinde bağlayın (`ngOnInit` değil, görünüm henüz
+  DOM’da değildir), `unmountSdk()` `ngOnDestroy` içinde; örneği bir kök serviste tutun.
+- Düz SPA yönlendiricileri: rota terk edildiğinde temizleyin (`unmountSdk()`, düğme bağlantılarını kaldırma) ve her bölüm yüklemesinde
+  `initialize` çağrısını yeniden çalıştırmayın.
+- Şu durumlarda FAIL: temizlik yok; içeride prop kullanılırken `[]` bağımlılıkları; bağımlılıklarda satır içi nesneler veya callback’ler; render gövdesinde bağlama;
+  temizlik olmadan rota değişiklikleri.
+- Neden: geliştirmede yinelenen veya titreyen formlar, her tuş vuruşunda kaybolan form, gezinmeden sonra eski bir form.
+  İki form üst üste bindiğinde taksitlerin eksik olması destek taleplerinde bildirilmiştir: çalışma zamanında doğrulayın. Aynı kapsayıcıya
+  tekrarlanan bir bağlama önceki kökü değiştirir, yani iframe’leri çoğaltmak yerine yeniden oluşturur.
+  İptal edilmiş bir StrictMode effect’inden gelen geç bir
+  `unmountSdk()` çağrısının daha yeni formu boşaltması bir varsayımdır: geliştirmede form kayboluyorsa çalışma zamanında doğrulayın.
+
+#### 13. SSR sırasında SDK çağrısı yoktur (A13, B) {#13-no-sdk-calls-during-ssr-a13-b}
+- Modül kapsamında, Next.js sunucu bileşenlerinde, `getServerSideProps` içinde, sunucu eylemlerinde veya
+  `'use client'` olmayan dosyalarda `loadScript(` veya `.initialize(` arayın.
+- PASS: çağrılar yalnızca `'use client'` bileşenlerinin effect’leri içinde, `dynamic(() => import(...), { ssr: false })` ile veya
+  tarayıcıdaki hazır olayının arkasında. `@yuno-payments/sdk-web` paketini sunucuda içe aktarmak güvenlidir.
+- Şu durumlarda FAIL: Node içinde çalışabilecek herhangi bir çağrı. Neden: `loadScript()`, derleme veya istek sırasında `ReferenceError: document is not
+  defined` hatasıyla reddedilir (doğrudan global erişimde `window is not defined`).
+
+#### 14. CSS’iniz SDK’yı gizlemez veya yeniden biçimlendirmez (A14, W) {#14-your-css-does-not-hide-or-restyle-the-sdk-a14-w}
+- CSS içinde `*`, `iframe`, `div > div`, `[class*=sdk-payments]`, `[id^=yuno]`, `font-family ... !important`,
+  kapsayıcı üst öğelerinde `display:none` ve bir düğme kapsayıcısına bağlı kuralları (`#<container> > div`) arayın.
+- Şu durumlarda FAIL: bir SDK kapsayıcısının alt öğelerini gizleyen, yeniden boyutlandıran veya yeniden biçimlendiren herhangi bir kural; 1.11.41’den eski bir SDK ile global
+  `* { font-family }`.
+- Neden: cüzdan düğmesinin “görünmemesi”, yanlış yazı tipleri, düzen kayması (kapsayıcılara bir `min-height` verin).
+
+#### 15. Ağ ve CSP, SDK ana makinelerine izin verir (A15, W) {#15-network-and-csp-allow-the-sdk-hosts-a15-w}
+- `Content-Security-Policy` başlıklarını veya meta etiketini, proxy’leri ve WAF kurallarını kontrol edin.
+- PASS: script için `sdk-web.y.uno`, `sdk-web.<env>.y.uno`, AB için `sdk-web.prod.eu.y.uno` ve `sri: true` ile
+  `https://prod.y.uno/sdk-static-bundles-ms/` (AB için `prod.eu.y.uno`, sandbox’ta `sandbox.y.uno`); frame’ler olarak
+  `sdk-web-card.<env>.y.uno` ve `sdk-3ds.<env>.y.uno`; connect için `api[-env|.region].y.uno` ve `wss://<env>.y.uno`;
+  varlıklar için `sdk.prod.y.uno`, `icons.prod.y.uno`; POST yapan sağlayıcılar için `form-action`. `apiUrl`/`assetUrl`
+  geçersiz kılmaları yalnızca her Yuno yolunu ileten bir proxy’nin arkasında.
+- Neden: kart formu hiç oluşmaz, boş 3DS doğrulaması, sessiz zaman aşımları. Yuno dokümantasyonunda henüz bir CSP bölümü yoktur.
+
+#### 16. Sürüm sabitleme, SRI ve özellik düzeyi (A16, W) {#16-version-pinning-sri-and-feature-level-a16-w}
+- `package.json`, `loadScript({ sri })`, script URL’lerini (`/v1.x/main.js`) ve `integrity=` değerlerini okuyun.
+- Şu durumlarda FAIL: `https://sdk-web.y.uno/v1.11/main.js` gibi kayan bir yolda `integrity`; eski bir sürümden kopyalanmış bir hash; 1.11 özellikleri kullanılırken
+  `/v1.10/` veya daha eskisi (`onChange` için 1.10.11, `savePaymentMethodEnabled` için
+  1.10.12, satır içi PayPal kaydı için 1.10.13 gerekir); güncel düzeltmeler beklenirken eski bir pakette `sri: true`.
+- Neden: tarayıcı, sonraki yamadan sonra scripti engeller; sabitlenmiş satıcılar düzeltmeleri yalnızca paket yükseltmesinden sonra alır.
+
+#### 17. Yalnızca bir kart formu görünür (A17, W) {#17-only-one-card-form-is-visible-a17-w}
+- Yuno kapsayıcısıyla aynı sayfada kendi kart girdilerinizi (`cardnumber`, `cc-number`, `name="card`) arayın.
+- El yapımı bir kart formu Yuno’nunkinin yanında görünebiliyorsa FAIL: alışveriş yapan kişi yanlış girdiye yazabilir (bu yüzden eksik
+  taksitler destek taleplerinde bildirilmiştir, çalışma zamanında doğrulayın).
+
+### Grup B. Full checkout {#group-b-full-checkout}
+
+#### 18. `createPayment` dallanır ve temizler (B1, B) {#18-createpayment-branches-and-cleans-up-b1-b}
+- `createPayment` gövdesini okuyun. PASS: backend’iniz yanıt verdikten sonra reddedilen veya hatalı bir kart `continuePayment()` çağırır;
+  `checkout.sdk_action_required` değeri `continuePayment({ showPaymentStatus: true })` çağırır;
+  aksi hâlde `unmountSdk()`. Tek bir koşulsuz `await yuno.continuePayment()` (hızlı başlangıç) tolere edilir.
+- Şu durumlarda FAIL: ne `continuePayment` ne de `unmountSdk`; `try/catch` olmayan ve arayüzü sıfırlamayan bir backend çağrısı.
+- Neden: reddedilen bir kart ölü bir form bırakır ve SDK yükleyicisi ekranda kalır.
+
+#### 19. `continuePayment` zamanlaması ve sonuç işleme (B2, W) {#19-continuepayment-timing-and-result-handling-b2-w}
+- PASS: beklenir, deneme başına bir kez, backend ödemeyi aynı ödeme oturumunda oluşturduktan sonra çağrılır. Bir
+  WebView içinde kod `result?.action === 'REDIRECT_URL'` ve `result.redirect_url.init_url` değerlerini okur. Bu nesne yalnızca
+  sağlayıcı yönlendirmesinde `open_external_browser` varsa döner; aksi hâlde SDK sayfada kendisi gezinir.
+- Şu durumlarda FAIL: `POST /payments` tamamlanmadan veya başka bir oturumla çağrılması; iki kez çağrılması; `result.redirect.init_url`
+  değerinin okunması (dokümantasyondaki biçim).
+- Neden: `Invalid payment: <session>`, `Wrong status: CREATED`, `Action <X> was already executed` (yalnızca günlüğe yazılır) veya
+  `TypeError: Cannot read properties of undefined (reading 'init_url')`.
+
+#### 20. Ödeme düğmeniz `showPayButton: false` ile `startPayment` değerlerini eşleştirir (B3, W) {#20-your-pay-button-pairs-showpaybutton-false-with-startpayment-b3-w}
+- PASS: `showPayButton: false` ile veya kendi düğmenizle, bir işleyici `await yuno.startPayment()` çağırır ve bu çağrı
+  `onChange({ form: { isValid } })` ile kapılanır (1.10.11+).
+- Şu durumlarda FAIL: hiçbir yerde `startPayment` olmadan `showPayButton: false`; form bağlanmadan önce `startPayment()`.
+- Neden: kimse gönderemez; başlatma olayı arabelleğe alınmaz, bu yüzden erken bir çağrı kaybolur.
+
+### Grup C. Lite {#group-c-lite}
+
+#### 21. `mountCheckoutLite` argümanları ve tekliği (C1, B) {#21-mountcheckoutlite-arguments-and-exclusivity-c1-b}
+- PASS: `paymentMethodType` boş olmayan, cüzdan olmayan bir türdür; `vaultedToken` yalnızca saklanmış bir yöntem için; örnek başına bir Lite
+  formu (ikinci bir çağrı, aynı `elementSelector` içinde ilkinin yerini alır).
+- Şu durumlarda FAIL: `vaultedToken` olmadan `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL` veya başka bir cüzdan; boş tür; aynı anda
+  iki Lite bölümü beklenmesi.
+- Neden: `paymentMethodType=<X> is not compatible with checkout lite`; `paymentMethodType=undefined is not valid`
+  (eksik) veya `paymentMethodType= is not valid` (boş dize).
+
+#### 22. Lite hâlâ tam `startCheckout` sözleşmesini gerektirir (C2, B) {#22-lite-still-needs-the-full-startcheckout-contract-c2-b}
+- Sayfa tek bir APM gösterse bile `mountCheckoutLite` öncesindeki `startCheckout` için A6’yı uygulayın.
+- Neden: `elementSelector` ve `createPayment` hâlâ doğrulanır ve Lite formu bu seçicinin içine oluşturulur.
+  Lite, bağlandığında oluşturulur; `startPayment()` yalnızca gönderir.
+
+### Grup D. Seamless {#group-d-seamless}
+
+#### 23. Seamless `createPayment` almaz ve `continuePayment` gerektirmez (D1, W) {#23-seamless-takes-no-createpayment-and-needs-no-continuepayment-d1-w}
+- Şu durumlarda FAIL: `startSeamlessCheckout` çağrısına `createPayment` verilmesi; bir Seamless bağlamasından sonra backend Create Payment çağrısı;
+  bir Seamless ödemesinden sonra koşulsuz `continuePayment()`.
+- Neden: SDK ödemeyi kendisi oluşturur ve callback’inizi hiç çağırmaz, bu yüzden ikinci bir ödeme oluşturursunuz veya beklersiniz.
+  Reddedilen kartın yeniden denemesi otomatiktir, sonuç `paymentResult` ve webhook ile gelir. Promosyonlar geçerli değildir.
+- Dokümantasyon, bir Seamless bağlamasından sonra `startPayment()` çağırmayı söyler; Seamless formunun açılması için buna ihtiyaç olup olmadığı
+  kodda doğrulanmamıştır: çalışma zamanında doğrulayın.
+
+#### 24. Seamless içindeki cüzdanlar `mountSeamlessExternalButtons` kullanır (D2, W) {#24-wallets-in-seamless-use-mountseamlessexternalbuttons-d2-w}
+- Şu durumlarda FAIL: hiçbir `mountSeamlessCheckout*` çağrısı olmadan `startSeamlessCheckout` + `mountExternalButtons`.
+- Neden: `mountExternalButtons`, token’ı satıcının `createPayment` fonksiyonuna ileten düğmeler oluşturur; Seamless’ta böyle bir fonksiyon
+  yoktur, bu yüzden alışveriş yapan kişi cüzdanı onaylar ve hiçbir şey olmaz. Herkese açık Seamless sayfası
+  `mountExternalButtons` gösterir; kod yolu Seamless varyantını işaret eder. Canlıda çalışan bir depoyu FAIL yapmadan önce
+  çalışma zamanında doğrulayın.
+
+### Grup E. Harici düğmeler {#group-e-external-buttons}
+
+#### 25. Yalnızca cüzdan türleri, bir kez, `startCheckout` sonrasında bağlanır (E1, B) {#25-only-wallet-types-mounted-once-after-startcheckout-e1-b}
+- PASS: her cüzdanı listeleyen tek bir çağrı, her biri `paymentMethodType` ve `elementSelector` ile, `createPayment` içeren `startCheckout` sonrasında.
+  İzin verilenler: `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL`, `PAYPAL_ENROLLMENT`, `PAYPAL_BA_ENROLLMENT`,
+  `REVOLUT_PAY`, `PAYPAL_BRAINTREE`, `SAMSUNG_PAY` (dokümantasyon daha azını listeler; kod bu sekizini kabul eder).
+- Şu durumlarda FAIL: yöntem başına bir çağrı; NuPay, Pix, kart veya cüzdan olmayan herhangi bir tür (bunun yerine `mountCheckoutLite` kullanın); boş
+  dizi; eksik kapsayıcı; önceden start çağrısı yok.
+- Neden: `There are not valid paymentMethods types to mount external buttons`; `External buttons has not valid
+  arguments...`; `Can't mount because SDK has not been started.  Please call startCheckout or startEnrollment
+  first`; `There are no payment methods enabled to mount external buttons`; eksik bir kapsayıcı dizinin geri kalanını
+  durdurur; her çağrı ayarları yeniden getirir (10 saniyeyi aşan oluşturma süreleri destek taleplerinde bildirilmiştir, çalışma zamanında doğrulayın).
+
+#### 26. Görünmeyen bir cüzdan hata değildir (E2, I) {#26-a-wallet-that-does-not-render-is-not-an-error-e2-i}
+- Şu durumlarda FAIL: bir cüzdanın görünmesini gerektiren düzen veya akış.
+- Destek taleplerinde bildirilenler, çalışma zamanında doğrulayın, tek başına FAIL değildir: Safari, Firefox ve
+  Samsung Internet’te gizlenen Google Pay (SDK’da filtrelenmez); `host:port` üzerinden sunulduğunda başarısız olan Apple Pay.
+
+#### 27. Düğmeler SDK ile birlikte kaldırılır (E3, W) {#27-buttons-are-torn-down-with-the-sdk-e3-w}
+- Temizlik yalnızca `unmountSdk()` çağırıyorsa FAIL. Neden: `unmountSdk()` yalnızca ana kökü kaldırır; düğmeler gezinmeden sonra
+  sayfada kalır. `unmountAllExternalButtons()` (veya `unmountSeamlessExternalButtons()`) ekleyin.
+
+### Grup F. Kayıt {#group-f-enrollment}
+
+#### 28. `mountEnrollmentLite` sözleşmesi (F1, B) {#28-mountenrollmentlite-contract-f1-b}
+- PASS: kayıt başına yeni bir `customerSession`, büyük harfli `countryCode`, `language`, `enrollmentStatus` ve `error`,
+  ve satır içi form için `renderMode: { type: 'element', elementSelector }`. `startCheckout` veya `startPayment` yoktur.
+- Şu durumlarda FAIL: eksik veya yeniden kullanılan `customerSession`; üst düzey bir `elementSelector`; `startEnrollment` veya
+  `mountEnrollment` çağrıları (bunlar mevcut değildir); `language` değerinin atlanması.
+- Neden: `customerSession=undefined is not valid`; üst düzey seçici yok sayılır ve form modal olarak açılır;
+  yeniden kullanılan oturum ikinci kayıtta başarısız olur; atlanan `language` İspanyolcaya (veya önceki
+  akışın diline) döner ve `accept-language: es` gönderir. Kayıt yalnızca `customerSession` ve
+  `countryCode` değerlerinin boş olmayan dizeler olduğunu doğrular, bu yüzden `'co'` reddedilmez: büyük/küçük harfi kendiniz kontrol edin.
+
+#### 29. PayPal kaydı satır içi düğmesi (F2, I) {#29-paypal-enrollment-inline-button-f2-i}
+- PASS: SDK 1.10.13+, `renderMode` öğesi, boş bir kapsayıcı, önde satıcıya ait bir PayPal düğmesi yok. Aksi hâlde
+  alışveriş yapan kişi iki kez tıklar veya iki PayPal düğmesi görür.
+
+### Grup G. Durum ekranları ve devam {#group-g-status-screens-and-continuation}
+
+#### 30. Yönlendirme veya 3DS sonrası dönüş sayfası (G1, B) {#30-return-page-after-a-redirect-or-3ds-g1-b}
+- PASS: oturumun `callback_url` değeri mutlak `https://` adresidir; ödeme oturumu kimliği yönlendirmeden sonra korunur (URL
+  parametresi, çerez veya sunucu); dönüş sayfası `mountStatusPayment({ checkoutSession, countryCode, language })`
+  veya `await yuno.paymentResult(checkoutSession)` çağırır; nihai durum webhook’tan gelir.
+- Şu durumlarda FAIL: hiç dönüş işleme olmaması veya özgün `paymentResult` callback’ini bekleyen bir dönüş sayfası.
+- Neden: tam sayfa yönlendirmesi sayfayı kaldırır, bu yüzden sayfa içi callback hiç tetiklenmez. Bu akış şimdilik yalnızca
+  demo README’sinde belgelenmiştir. Destek taleplerinde bildirilmiştir, çalışma zamanında doğrulayın: boş veya protokolsüz bir
+  `callback_url` dönüşü bozar veya boş bir doğrulama penceresi bırakır ve bazı akışlar dönüş URL’sine `status` ve
+  `payment_id` ekler, bu yüzden katı bir ayrıştırıcı bunları kabul etmelidir.
+
+#### 31. `mountStatusPayment` argümanları (G2, W) {#31-mountstatuspayment-arguments-g2-w}
+- PASS: `checkoutSession`, `language` ve `countryCode` (büyük harfli enum) ayarlıdır; callback’in adı `paymentResult`’tır. SDK’nın `<body>` sonuna eklediği
+  bir `<div id="payment-status">` içine oluşturulur; `elementSelector` almaz.
+- Neden: `language=undefined is not valid`, ayarlar isteği zaten çalıştıktan sonra fırlatılır.
+
+#### 32. WebView ve harici tarayıcı yönlendirmeleri (G3, W) {#32-webview-and-external-browser-redirects-g3-w}
+- PASS: bir uygulama WebView’inde kod, `REDIRECT_URL` sonucunu `redirect_url.init_url` adresini
+  harici tarayıcıda açarak ve `success_url` / `error_url` üzerinden geri dönerek işler. Nesne yalnızca `open_external_browser`
+  yönlendirmelerinde gelir; aksi hâlde SDK sayfada kendisi gezinir.
+- Şu durumlarda FAIL: dönen nesnenin yok sayılması veya yönlendirmeyi WebView içinde kendiniz yüklemeniz.
+- Neden: bir WebView içinde çalışamayan sağlayıcı sayfaları (Addi, Mercado Pago Checkout Pro) başarısız olur.
+
+## Rapor biçimi {#report-format}
+
+```
+CHECK A3   One initialize per page        FAIL  src/components/Checkout.tsx:24 Yuno.initialize in component body
+                                                (second instance in src/pages/status.tsx:11)
+CHECK A6   startCheckout arguments        FAIL  src/checkout/useYuno.ts:40 no language -> language=undefined is not valid
+CHECK C1   mountCheckoutLite arguments    PASS  src/checkout/Lite.tsx:57 paymentMethodType from props, not a wallet
+CHECK F1   mountEnrollmentLite contract   N/A   no enrollment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11
+```
+
+Başarısızlıkları etkiye göre sıralayarak bitirin (ödeme engellendi, ardından kaybolan veya yanlış sonuç, ardından kötüleşen kullanıcı deneyimi), her biri
+tek satırlık bir düzeltmeyle.
+
+## Yakalanacak tanılama bilgileri {#diagnostics-to-capture}
+
+1. SDK sürümü: script URL’si veya `@yuno-payments/sdk-web` sürümü ve `sdk-version:` konsol satırı.
+2. Ödeme oturumu kimliği (kayıt için müşteri oturumu) ve denemenin UTC saati.
+3. Tarayıcı konsol hataları, her `sdk-session:` satırı dahil (birden fazla satır, birden fazla `initialize` çağrısı demektir).
+4. Başarısız olan çağrı ve argümanları, anahtarlar veya kişisel veriler olmadan, ve `paymentResult` / `error` callback’inin ne aldığı.
+5. Başarısız olan ağ girdileri (CSP tarafından engellenen, 4xx/5xx) ve WebView’ler için cihaz, işletim sistemi ve WebView sürümü.
+
+## Dokümantasyon ile kod arasındaki farklar {#docs-versus-code}
+
+Herkese açık dokümantasyon ile kod uyuşmadığında kodu esas alın ve satıcıya dokümantasyonun düzeltildiğini söyleyin.
+
+| Konu | Dokümantasyon diyor ki | Kod ne yapıyor |
+|---|---|---|
+| `language` | isteğe bağlı, varsayılan tarayıcıdır | `startCheckout`, `startSeamlessCheckout`, `mountStatusPayment` içinde zorunlu |
+| Yöntem seçildi callback’i | `onPaymentMethodSelected` | `paymentMethodSelected` |
+| `continuePayment` dönüşü | `redirect: { init_url, ... }` | `redirect_url: { init_url, success_url, error_url }` |
+| Kayıt kapsayıcısı | üst düzey `elementSelector` (tek sayfa) | yalnızca `renderMode.elementSelector` |
+| Harici düğme türleri | iki veya dört tür | sekiz cüzdan türü |
+| `startPayment` | “gerekli, yoksa form açılmaz” | Lite bağlandığında oluşturulur; `startPayment` yalnızca gönderir |
+| `createPayment` sonrası | her zaman `continuePayment` | uyumlu: bekleyen eylem yoksa durum ekranını gösterir veya `paymentResult` çağırır; `Wrong status: CREATED` yalnızca ödeme hâlâ `CREATED` iken (backend’inizin Create Payment çağrısı döndükten sonra çağırın; bkz. B1) |
+
+Kaynaklar: Web SDK 1.11.47 kaynak kodu, npm yükleyicisi `@yuno-payments/sdk-web` 9.7.0,
+`@yuno-payments/sdk-web-types` 5.8.1, Yuno Web SDK demosu ve herkese açık Yuno dokümantasyonu.

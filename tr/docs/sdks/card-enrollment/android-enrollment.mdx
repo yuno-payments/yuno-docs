@@ -1,0 +1,200 @@
+---
+title: Android kayıt
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Hazır arayüz ve ProGuard yapılandırmasıyla full-checkout kullanarak Android’de ödeme yöntemlerini kaydedin"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Android SDK, ödeme yöntemlerini bir müşteri hesabına kaydetmeye yönelik kayıt akışlarını uygulamayı kolaylaştırır.
+
+Kitaplığı projenize [full-checkout](/docs/sdks/full-checkout/android-payments#include-the-library-in-your-project) bölümündeki adımların aynısını izleyerek ekleyin.
+
+## Ek kaynaklar {#additional-resources}
+
+- Hangi akışı izleyeceğinizden emin değilseniz [Size uygun entegrasyonu seçin](/tr/docs/sdks/overview/choose-integration) sayfasına bakın.
+- Kullanılabilir en son SDK sürümünü doğrulamak için [Sürüm notlarına](/changelog/android) veya [Yuno Android SDK deposuna](https://github.com/yuno-payments/yuno-sdk-android) erişin.
+
+- [full-checkout kayıt (Android)](#full-checkout-enrollment-android): Hazır arayüz bileşenleriyle otomatik kayıt
+
+## Gereksinimler {#requirements}
+
+* **Minimum SDK sürümü**: `minSdkVersion` 23 veya üzeri (Android 6.0). Yuno Android SDK 2.24.0 sürümünden itibaren gereklidir
+* **Java**: Java 8 etkin olmalıdır
+* **AndroidX**: Eski destek kitaplıkları yerine AndroidX kullanın
+* **Android Gradle Plugin**: 4.0.0 veya üzeri
+* **ProGuard**: 6.2.2 veya üzeri
+* **Kotlin Gradle Plugin**: 1.4.0 veya üzeri
+* **ELF sayfa boyutu desteği**: Google’ın 16 KB ELF sayfa hizalama gereksinimleriyle uyumludur (Android 15 / ARMv9 uyumlu)
+
+### ProGuard / R8 yapılandırması {#proguard--r8-configuration}
+
+Projenizde `minifyEnabled = true` ise, SDK’nın özellikle **AGP 8.x+ R8 full mode** ile doğru çalışmasını sağlamak için bu kuralları `proguard-rules.pro` dosyanıza ekleyin.
+
+<Accordion title="Resmi Yuno ProGuard / R8 kuralları">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Bu kurallar neden gerekli?
+
+  AGP 8.x+ varsayılan olarak **R8 full mode**’u etkinleştirir; bu mod jenerik tür imzalarını agresif biçimde siler. `-keepattributes Signature` olmadan Gson’un `TypeToken<T>` yapısı çalışma zamanında `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType` hatasıyla başarısız olabilir.
+</Accordion>
+
+## Parametreler {#parameters}
+
+Parametrelerin tam listesi için [Android SDK ortak referansına](/tr/docs/sdks/resources/references/android) bakın.
+
+| Parametre | Açıklama |
+|-----------|-------------|
+| `customerSession` | Create customer session API’sinden gelen müşteri oturumu kimliği. `apiClientEnroll` için zorunludur. |
+| `countryCode` | ISO ülke kodu. `apiClientEnroll` için zorunludur. |
+| `showEnrollmentStatus` | Kayıt sonucu ekranını gösterir. İsteğe bağlıdır; varsayılan değer true’dur. |
+| `callbackEnrollmentState` | Callback `(state, message)`: kayıt durumu ve `INTERNAL_ERROR` durumunda bir [`StatusMessage?`](/tr/docs/sdks/resources/references/android#statusmessage-error-details). İsteğe bağlıdır; onCreate içinde `initEnrollment` gerektirir. İkinci parametre SDK `2.22.0` sürümünde eklendi. |
+| `keepLoader` | `true` ise SDK yükleyicisi kayıt sırasında görünür kalır ve arayüzün titremesini önler. |
+
+## full-checkout kayıt (Android) {#full-checkout-enrollment-android}
+
+Android için Yuno full-checkout; hazır arayüz, kart kaydı, durum yönetimi ve temel hata yönetimi ile kayıt sunar. Önceki [Gereksinimler](#requirements) bölümüne bakın.
+
+### Adım 1: Müşteri oluşturun {#step-1-create-a-customer}
+
+Ödeme yöntemlerini kaydetmeden önce [Create customer endpoint](/reference/customers/create-customer) ile Yuno sisteminde bir müşteri oluşturun. Bu endpoint bir `customer_id` döndürür. Ardından [Create Customer Session](/reference/customer-sessions-enrollment/create-customer-session) endpoint’iyle bir müşteri oturumu oluşturun; kayıt yöntemlerini çağırırken dönen `customer_session` değerini kullanın.
+
+Sunucunuzda ayrıca, müşterinin hangi ödeme yöntemini kaydedebileceğini belirlemek için bu müşteri oturumuna yönelik bir [kayıt ödeme yöntemi nesnesi](/reference/payment-methods-checkout/enroll-payment-method-checkout) oluşturun. Özel API anahtarlarınızı sunucuda tutun.
+
+### Adım 2: Kitaplığı projenize ekleyin {#step-2-include-the-library-in-your-project}
+
+Yuno kitaplığını Android projenize ekleyin:
+
+#### Depoyu ekleyin {#add-the-repository}
+
+Yuno’nun Maven deposunu projenizin Gradle yapılandırmasına ekleyin:
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+Bağımlılığı `build.gradle` dosyasına ekleyin:
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+#### İzinler {#permissions}
+
+Yuno SDK, ağ istekleri yapmak için gerekli olan `INTERNET` iznini varsayılan olarak içerir.
+
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+### Adım 3: SDK’yı herkese açık anahtarla başlatın {#step-3-initialize-sdk-with-the-public-key}
+
+SDK’yı başlatın:
+
+1. [Yuno Dashboard](https://dashboard.y.uno/) üzerinden herkese açık API anahtarınızı alın
+2. Henüz yapmadıysanız özel bir uygulama sınıfı oluşturun
+3. Uygulama sınıfınızın `onCreate()` yönteminde API anahtarınızla `Yuno.initialize()` çağırın:
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      PUBLIC_API_KEY,
+      config = YunoConfig(
+        keepLoader = true,
+      ),
+    )
+  }
+}
+```
+
+SDK’nın davranışını özelleştirmek için `YunoConfig` veri sınıfını kullanın. Bu yapılandırmayı `Yuno.initialize()` çağırırken ekleyin. Kullanılabilir seçenekler şunlardır:
+
+```kotlin
+data class YunoConfig(
+    val saveCardEnabled: Boolean = false,
+    val keepLoader: Boolean = false,
+    val language: YunoLanguage? = null,
+    val styles: YunoStyles? = null
+)
+```
+
+<Info>
+  `keepLoader` parametresinin ayrıntılı açıklaması ve zorunlu hata yönetimi için [Android referans kılavuzuna](/tr/docs/sdks/resources/references/android#keeploader-parameter) bakın.
+</Info>
+<Warning>
+**cardFlow, YunoConfig’den kaldırıldı**
+
+**2.11.0** sürümünden itibaren `cardFlow`, `YunoConfig` içinde yer almaz. Kart akışı yapılandırması artık yalnızca **CheckoutBuilder** üzerinden yapılır.
+</Warning>
+
+### Adım 4: Yeni bir ödeme yöntemi kaydedin {#step-4-enroll-a-new-payment-method}
+
+Kayıt süreci iki adımlı bir akıştır. Önce gerekli bileşenleri hazırlamak için süreci başlatın. Ardından kullanıcının bir ödeme yöntemi kaydedebilmesi için arayüz akışını başlatın.
+
+#### 4.1 Kayıt sürecini başlatın {#41-initialize-the-enrollment-process}
+
+Uygulamanızı kayıt akışını yönetmeye hazırlamak için etkinliğinizin `onCreate` yönteminde `initEnrollment` yöntemini çağırın. Bu, SDK’nın nihai kayıt durumunu uygulamanıza geri göndermesini sağlayan sözleşmeyi kaydetmek için Android işletim sisteminin gerektirdiği zorunlu bir kurulum adımıdır.
+
+```kotlin
+fun ComponentActivity.initEnrollment(
+    callbackEnrollmentState: ((String?, StatusMessage?) -> Unit)? = null
+)
+```
+
+#### 4.2 Kayıt akışını başlatın {#42-start-the-enrollment-flow}
+
+Kullanıcı arayüzünü açmak ve yeni bir ödeme yöntemi kaydını başlatmak için `startEnrollment` yöntemini çağırın. Bu yöntemi, `initEnrollment` çalıştırıldıktan sonra herhangi bir noktada, örneğin kullanıcı bir "Yeni ödeme yöntemi kaydet" düğmesine dokunduğunda çağırabilirsiniz.
+
+```kotlin
+fun Context.startEnrollment(
+    customerSession: String,
+    countryCode: String,
+    showEnrollmentStatus: Boolean = true,
+    callbackEnrollmentState: ((String?, StatusMessage?) -> Unit)? = null
+)
+```
+
+`startEnrollment` parametreleri:
+
+| Parametre                 | Açıklama                                                                                                                                                                                                                                                                                                      |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`         | Geçerli kayıt süreciyle ilişkili müşteri oturumu.                                                                                                                                                                                                                                             |
+| `countryCode`             | Ödemenin gerçekleştirildiği ülke kodu. Desteklenen ülkelerin ve kodlarının tam listesi için [Ülke kapsamı](/tr/docs/sdks/resources/country-coverage) sayfasına bakın. |
+| `showEnrollmentStatus`    | Kayıt durumunun gösterilip gösterilmeyeceğini belirtir. Bu parametre isteğe bağlıdır ve varsayılan değer `true` olarak ayarlıdır.                                                                                                                                                                                                      |
+| `callbackEnrollmentState` | Kayıt sürecinin güncel durumunu ve `INTERNAL_ERROR` durumunda hatayı açıklayan bir [`StatusMessage?`](/tr/docs/sdks/resources/references/android#statusmessage-error-details) döndüren `(state, message)` işlevi (reddedilen kayıtlarda mesaj bulunmaz). İsteğe bağlıdır, varsayılan değer `null` olarak ayarlıdır. Bu callback’i kaydetmek için etkinliğin `onCreate` yönteminde `initEnrollment` çağırmanız gerekir. Döndürülebilecek olası durumları kontrol edin. |
+
+## Ortak referans {#common-reference}
+
+Parametrelerin ve özelleştirmenin tüm ayrıntıları için [Android SDK ortak referansına](/tr/docs/sdks/resources/references/android) bakın.
