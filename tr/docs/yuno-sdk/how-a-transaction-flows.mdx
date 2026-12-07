@@ -1,0 +1,117 @@
+---
+title: "Bir işlem nasıl ilerler"
+sidebarTitle: "Bir işlem nasıl ilerler"
+description: "Yuno SDK üzerinden bir ödeme veya kayıt çalışırken kimin neyi, hangi sırayla yaptığı."
+---
+
+Her entegrasyon aynı sırayı izler: backend’iniz bir oturum oluşturur, uygulamanız bir `Transaction` başlatır, SDK müşteriyi nihai bir duruma götürür ve bunu `onStatus`’a bildirir, Yuno ise sonucu backend’inize doğrular. Entegrasyonlar arasında değişen şey, ödemeyi kimin oluşturduğu ve hangi oturumu ilettiğinizdir. Aşağıdaki üç akış tüm durumları kapsar.
+
+## Varsayılan akış: ödemeyi SDK oluşturur {#the-default-flow-the-sdk-creates-the-payment}
+
+Ödeme oturumunu `workflow: "SDK_SEAMLESS"` ile oluşturun ve `createPayment`’ı geçersiz kılmayın. `start` ile `onStatus` arasındaki her şeyi SDK yapar.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  App->>Backend: Start checkout
+  Backend->>Yuno: POST /v1/checkout/sessions (workflow SDK_SEAMLESS)
+  Yuno-->>Backend: checkout session
+  Backend-->>App: checkout session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize (one-time token)
+  SDK->>Yuno: Create the payment
+  SDK->>Shopper: 3DS or payment action, if required
+  SDK->>Yuno: Poll the payment status
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Payment webhook
+```
+
+1. Backend’iniz ödeme oturumunu oluşturur ve kimliğini uygulamanıza iletir.
+2. Uygulamanız SDK’yı bir kez başlatır, oturumu ve controller’ınızı içeren bir `TransactionConfig` oluşturur ve müşterinin seçtiği yöntemle `start`’ı çağırır.
+3. SDK yöntemin formunu gösterir (`transactionData` ilettiğinizde formu atlar) ve bilgileri tek kullanımlık token’a dönüştürür.
+4. SDK ödemeyi bu token ile oluşturur, 3DS veya yöntemin gerektirdiği diğer işlemleri çalıştırır ve durum nihai olana kadar durumu sorgular.
+5. `onStatus` nihai durumu alır. iOS’ta asenkron yöntemler önce `PENDING` bildirir; bkz. [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). `showStatusScreen` değeri `true` ise SDK ayrıca kendi sonuç ekranını gösterir.
+6. Yuno ödeme webhook’unu backend’inize gönderir. Siparişi yerine getirmeden önce sonucu orada doğrulayın.
+
+## Ödemeyi backend’iniz oluşturduğunda {#when-your-backend-creates-the-payment}
+
+`createPayment`’ı geçersiz kılın ve varsayılan oturum workflow’unu (`SDK_CHECKOUT`) koruyun. SDK tokenizasyondan sonra duraklar, token’ı size verir ve işleyiciniz döndüğünde devam eder.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  App->>Backend: Start checkout
+  Backend->>Yuno: POST /v1/checkout/sessions (default workflow)
+  Yuno-->>Backend: checkout session
+  Backend-->>App: checkout session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize (one-time token)
+  SDK-->>App: createPayment(token)
+  App->>Backend: one-time token
+  Backend->>Yuno: POST /v1/payments
+  Backend-->>App: payment created
+  App-->>SDK: return from createPayment
+  SDK->>Shopper: 3DS or payment action, if required
+  SDK->>Yuno: Poll the payment status
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Payment webhook
+```
+
+Fark 9 ile 13 arasındaki adımlardadır: SDK tek kullanımlık token’ı `createPayment`’a iletir, backend’iniz ödemeyi oluşturur ve akışı devam ettiren şey işleyicinin geri dönmesidir. İşleyici hata fırlatırsa akış durur ve `onStatus` çağrılmaz. `autoContinuePayment` değerini yalnızca SDK’nın ödeme oluşturulduktan hemen sonra durmasını istiyorsanız `false` yapın. Web’de yalnızca `createPayment`’ı geçersiz kıldığınızda geçerlidir; iOS’ta SDK’nın kendi ödeme oluşturma işlemi için de geçerlidir. Bu durumda SDK 3DS çalıştırmaz, durumu sorgulamaz ve o deneme için `onStatus`’a hiçbir şey bildirmez. Web’de PayPal bu bayrağı yok sayar ve her zaman devam eder. Bkz. [`autoContinuePayment`](/tr/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment).
+
+<Warning>
+Oturumun `workflow` değeri, ödemeyi kimin oluşturduğuyla eşleşmelidir. `createPayment` geçersiz kılınmadan varsayılan workflow’lu bir oturum kullanılırsa sonuç `INTERNAL_ERROR` olur: backend, SDK’nın ödeme oluşturma isteğini reddeder. Bkz. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Kayıt: ücret almadan bir yöntemi kaydedin {#enrollment-save-a-method-without-charging}
+
+`checkoutSession` yerine bir `customerSession` iletin. Oluşturulacak bir ödeme olmadığından `createPayment` hiçbir zaman çağrılmaz.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Shopper
+  participant App as Your app
+  participant Backend as Your backend
+  participant SDK as Yuno SDK
+  participant Yuno as Yuno API
+  Backend->>Yuno: POST /v1/customers (once per customer)
+  Backend->>Yuno: POST /v1/customers/sessions
+  Yuno-->>Backend: customer session
+  Backend-->>App: customer session
+  App->>SDK: Transaction(config).start(paymentSelected)
+  SDK->>Shopper: Form for the selected method
+  Shopper-->>SDK: Payment details
+  SDK->>Yuno: Tokenize and enroll
+  SDK->>Shopper: 3DS, if required
+  SDK-->>App: onStatus(status)
+  Yuno-->>Backend: Enrollment webhook
+  Backend->>Yuno: List the customer's payment methods
+```
+
+Vaulted token uygulamaya hiçbir zaman iletilmez. `onStatus` başarıyı bildirdikten sonra backend’iniz kayıtlı yöntemi Yuno’dan okur ve gelecekteki ödemeler için vaulted token’ını kullanır.
+
+## Her adımın belgelendiği yer {#where-each-step-is-documented}
+
+| Adım | Sayfa |
+|---|---|
+| Oturumları ve ilk ödemeyi oluşturma | [Başlangıç](/tr/docs/yuno-sdk/get-started) |
+| Ödemeyi kimin oluşturacağını, verileri kimin toplayacağını ve formu kimin göstereceğini seçme | [Nereden başlamalıyım?](/tr/docs/yuno-sdk/where-do-i-start) |
+| `createPayment` ve oturum workflow’u | [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) |
+| Nihai durum ve sunucunuzda doğrulama | [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status) |
+| Müşteri oturumu ile kayıt | [Kayıt](/tr/docs/yuno-sdk/features/enrollment) |
+| Harici bir uygulamadan veya sayfadan dönme (iOS) | [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) |

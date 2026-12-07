@@ -1,0 +1,371 @@
+---
+title: "Forward Proxy"
+description: "Vaulted token ifadelerini kullanarak Yuno PCI Proxy üzerinden gerçek kart verileriyle üçüncü taraf API’lerini çağırmaya yönelik adım adım kılavuz."
+keywords: ["forward proxy", "yuno-proxy-destination-url", "detokenization", "vaulted_token", "expressions"]
+---
+
+Bu kılavuz, Yuno PCI Proxy üzerinden gerçek kart verileriyle bir üçüncü taraf API’sinin nasıl çağrılacağını gösterir. Henüz okumadıysanız [PCI Proxy’ye genel bakış](/tr/docs/security-and-compliance/pci-proxy/overview) sayfasıyla başlayın.
+
+## Gereksinimler {#requirements}
+
+* Yuno Dashboard’undan aldığınız `public-api-key` ve `private-secret-key` değerleriniz.
+* Yuno’da saklanan bir kart ve onun `vaulted_token` değeri. Bkz. [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api).
+* Çağırmak istediğiniz, 443 numaralı bağlantı noktasında HTTPS üzerinden erişilebilen ve [hedef izin listenize](/tr/docs/security-and-compliance/pci-proxy/allowlist) kayıtlı hedef API.
+
+<Warning>
+**Yalnızca sunucu tarafı**
+
+Proxy istekleri kart verilerinin tokenizasyonunu geri çözer ve yalnızca backend’inizden yapılmalıdır. `private-secret-key` değerinizi istemci tarafı kodunda asla açığa çıkarmayın.
+</Warning>
+
+<Steps>
+  <Step title="Hedef isteği oluşturun">
+    İsteği, hedef API’nin beklediği şekilde yazın (aynı gövde yapısı, aynı başlıklar), ancak kart verilerinin olması gereken yerlere vaulted token ifadelerini koyun:
+
+    ```json
+    {
+      "amount": 2500,
+      "currency": "USD",
+      "card": {
+        "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+        "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+        "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+        "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}"
+      }
+    }
+    ```
+
+    Başvurabileceğiniz kart alanları `number`, `expiration_month`, `expiration_year` ve `holder_name` alanlarıdır ve saklanan **kart (PAN) verilerine** çözülür. Kart bir güvenlik koduyla kaydedildiyse sınırlı bir süre içinde `security_code` alanına da başvurabilirsiniz, aşağıya bakın. Kartın bir **network token’ı** varsa `network_token_number` (DPAN), `network_token_expiration_month` ve `network_token_expiration_year` alanlarına da başvurabilirsiniz. `network_transaction_id` ise kartın NTID değerine çözülür: şemanın ilk işlemi için referansı, birçok işlemci tarafından satıcı tarafından başlatılan işlemler için gereklidir. Tüm alanlar aynı istekte birlikte kullanılabilir: işlemcinize ihtiyaç duyduğu her şeyi gönderin, PAN, DPAN + NTID veya bir kombinasyon. Sağlayıcı token’ları çözülmez, kriptogramlar da çözülmez: kriptogram işlem başına üretilir, bu nedenle hedefiniz bir kriptogram gerektiriyorsa bunu iletimden hemen önce [Generate Network Token Cryptogram](/reference/network-tokens/generate-network-token-cryptogram) ile alın ve değeri doğrudan gövdeye ekleyin. Kuruluşunuz PCI sertifikalı değilse bunu `include_network_token: false` ile isteyin: yalnızca kriptogram içeren yanıt PAN eşdeğeri veri taşımaz ve `network_token_number` ifadesi DPAN’ı iletim sırasında sizin için çözer.
+
+    İfadeler istek gövdesinde ve başlık değerlerinde çalışır. İfade olmayan her şey olduğu gibi iletilir.
+
+    <Warning>
+    **Güvenlik kodunun süresi dolar: varsayılan olarak kayıttan 3 saat sonra**
+
+    `security_code`, ömrü olan tek alandır. Güvenlik kodu asla saklanmaz: müşteriniz girdikten sonra kısa süre tutulur ve bu pencere kapandığında Yuno onu sunmayı bırakır. Ona yalnızca kayıttan kısa süre sonra gerçekleşen bir tahsilat için başvurun.
+
+    Kullanılamadığında (süresi dolmuş veya hiç alınmamış) iletim, `security_code` alanını belirten `EXPRESSION_RESOLUTION_FAILED` ile başarısız olur ve **hiçbir** kısmi değiştirme yapılmaz. PAN ifadeleriniz etkilenmez: süresi dolmuş bir güvenlik kodu size yalnızca o alanı kaybettirir.
+
+    Hedefiniz CVV’yi bu pencerenin dışında gerektiriyorsa müşterinizin bunu sağlaması ve sizin doğrudan gövdeye kendiniz eklemeniz gerekir; proxy bunu saklamadan iletir. Ham bir güvenlik kodunu iletmek o isteği PCI kapsamınızda tutar.
+    </Warning>
+
+    #### Güvenlik kodu saklama
+
+    Bir kartın enjekte edilecek güvenlik kodu yalnızca kaydedilirken sağlanmışsa vardır. Bunu [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) isteğinde `card.security_code` olarak gönderin:
+
+    ```json
+    {
+      "customer_id": "...",
+      "card": {
+        "number": "4111111111111111",
+        "expiration_month": 12,
+        "expiration_year": 2030,
+        "holder_name": "JOHN DOE",
+        "security_code": "123"
+      }
+    }
+    ```
+
+    Onsuz kaydederseniz kart diğer tüm ifadeler için yine kullanılabilir; yalnızca `security_code` kullanılamaz olur.
+
+    #### Pencerenin ne kadarının kaldığını kontrol etme
+
+    [Retrieve Enrolled Payment Method](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) yanıtından `card_data.security_code_expires_in` alanını okuyun:
+
+    | Değer | Anlamı |
+    |---|---|
+    | Pozitif bir sayı | Güvenlik kodunun kullanılamaz hale gelmesine kalan saniye |
+    | `-1` | Pencere kapandı; güvenlik kodu artık enjekte edilemez |
+    | Alan yok | Kart güvenlik kodu olmadan kaydedildi veya kuruluşunuzda proxy etkin değil |
+
+    <Note>
+    Kayıt yanıtı `security_code_expires_in` alanını **içermez**. Bir iletim oluşturmadan önce durumunuzu bilmeniz gerektiğinde bunu yukarıdaki ödeme yöntemi endpoint’inden okuyun.
+    </Note>
+  </Step>
+
+  <Step title="Proxy üzerinden gönderin">
+    İsteği `https://api.y.uno/v1/pci-proxy/forward` adresine, hedefi `yuno-proxy-destination-url` başlığında belirterek gönderin:
+
+    ```sh
+    curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+      -H "public-api-key: $PUBLIC_API_KEY" \
+      -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+      -H "yuno-proxy-destination-url: https://api.example-processor.com/charges" \
+      -H "yuno-account-id: acc_123" \
+      -H "Content-Type: application/json" \
+      -H "Authorization: Bearer $PROCESSOR_API_KEY" \
+      -d '{
+        "amount": 2500,
+        "currency": "USD",
+        "card": {
+          "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+          "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+          "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+          "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}"
+        }
+      }'
+    ```
+
+    Kullandığınız HTTP yöntemi, hedefin aldığı yöntemdir. Hedef için ayarladığınız başlıklar (yukarıdaki `Authorization` gibi) geçer; Yuno’nun kendi kimlik bilgisi başlıkları, tüm `yuno-*` başlıkları ve Yuno’nun dahili, gateway ve hop-by-hop başlıkları iletimden önce kaldırılır ([Hedefte kimlik doğrulama](#authenticating-to-the-destination) bölümüne bakın).
+
+    `yuno-account-id` başlığı isteğe bağlıdır: isteği belirli bir hesapla sınırlamanız gerektiğinde ekleyin. Tüm `yuno-*` başlıkları gibi iletimden önce kaldırılır ve hedefe asla ulaşmaz. İstek için **izin listesindeki hangi hedeflere** izin verileceğini daraltır; token çözümlemesini etkilemez, vaulted token’lar her zaman kuruluşunuzla sınırlandırılır.
+
+    Bu, [hedef izin listesinde](/tr/docs/security-and-compliance/pci-proxy/allowlist#list-your-destinations) hesaba özel hedefleri yönetmek için kullandığınız `X-account-code` başlığından farklı bir başlıktır; ikisi de aynı `account_id` değerini taşır. Bir `account_id` ile kaydedilmiş hedef, iletimde de o hesabı gerektirir: `yuno-account-id` ekleyin, aksi halde kayıtlı olmayan bir host ile aynı `403 DESTINATION_NOT_ALLOWED` yanıtını alırsınız.
+
+    **Tam** hedef URL’yi (yolu ve varsa sorgu dizesi dahil) `yuno-proxy-destination-url` başlığına yazın (örneğin `https://api.example-processor.com/charges/ch_123/capture?expand=true`). `/v1/pci-proxy/forward` isteğinin kendisine yol veya sorgu dizesi eklemeyin; satıcı verilerinin asla günlüğe yazılmaması için proxy isteğindeki bir sorgu dizesi reddedilir.
+  </Step>
+
+  <Step title="Yanıtı okuyun">
+    Hedefin durum kodu ve gövdesi size değiştirilmeden döndürülür; yalnızca hedefin geri yansıttığı kart numaraları önce maskelenir (aşağıdaki [Yanıtlardaki kart verileri](#card-data-in-responses) bölümüne bakın). Hedefin başlıklarının çoğu da döndürülür, ancak çerezler ve tarayıcı güvenliği başlıkları döndürülmez (aşağıdaki [Yanıt başlıkları](#response-headers) bölümüne bakın). Yönlendirmeler **izlenmez**: hedeften gelen bir `3xx`, `Location` başlığıyla birlikte olduğu gibi size döndürülür; böylece izleyip izlemeyeceğinize siz karar verirsiniz. Proxy tanılama başlıkları ekler:
+
+    | Başlık | Anlamı |
+    |---|---|
+    | `yuno-proxy-request-id` | Bu proxy çağrısının benzersiz tanımlayıcısı. Destek taleplerine ekleyin. |
+    | `yuno-proxy-destination-status` | Hedef tarafından döndürülen HTTP durumu. **Yalnızca hedefe ulaşıldığında bulunur**: yoksa hata Yuno içinde oluşmuştur. |
+    | `yuno-proxy-replacements` | Kaç ifadenin değiştirildiği. Tokenizasyonunun geri çözülmesini beklediğiniz bir istekte `0` olması, ifadelerinizin eşleşmediği anlamına gelir. |
+    | `yuno-proxy-response-redactions` | Hedefin yanıtından kaç kart numarasının maskelendiği. Sıfırdan farklı bir değer, hedefin kart verisi döndürdüğü anlamına gelir. |
+
+    #### Yanıt başlıkları
+
+    | | Başlıklar |
+    |---|---|
+    | **Değiştirilmeden döndürülür** | `Content-Type`, `Location`, `Link`, `WWW-Authenticate` ve hedefin özel başlıkları |
+    | **İletilmez** | `Set-Cookie` / `Set-Cookie2`; tarayıcı güvenliği başlıkları: `Content-Security-Policy` (ve `-Report-Only`), `Strict-Transport-Security`, `X-Frame-Options`, `X-Content-Type-Options`, `Access-Control-*`, `Cross-Origin-*`, `Permissions-Policy`, `Refresh`, `Clear-Site-Data`; `Report-To` ve `NEL` gibi raporlama başlıkları; `Alt-Svc`; `Server-Timing`; `Vary`; önbellekleme başlıkları (`Cache-Control`, `Expires`, `Pragma`, `Age`, `ETag`, `Last-Modified`) ve hedefin gönderdiği tüm `yuno-*` başlıkları |
+    | **Yuno tarafından eklenir** | Her iletim yanıtında `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store` ve `Pragma: no-cache` |
+
+    Entegrasyonunuz hedeften bir çerez gerektiriyorsa (örneğin bir oturum çerezi), bunun proxy üzerinden döndürülmediğini unutmayın.
+  </Step>
+
+  <Step title="Hataları yönetin">
+    Proxy’nin kendisinin ürettiği hatalar standart Yuno hata biçimini kullanır ve `yuno-proxy-destination-status` başlığını asla içermez:
+
+    ```json
+    {
+      "code": "EXPRESSION_RESOLUTION_FAILED",
+      "messages": ["a vaulted_token expression could not be resolved: network_transaction_id"]
+    }
+    ```
+
+    | HTTP durumu | Kod | Anlamı |
+    |---|---|---|
+    | `401` | `NOT_AUTHENTICATED` / `AuthenticationFail` | Eksik veya geçersiz API kimlik bilgileri |
+    | `400` | `INVALID_REQUEST` | Eksik veya geçersiz `yuno-proxy-destination-url`, URL’de bir ifade veya sorgu dizesi, geçersiz bir `yuno-proxy-timeout`, tek istekte 20’den fazla farklı token ya da geçersiz bir imzalama kurulumu (bilinmeyen `yuno-proxy-auth` değeri, eksik `yuno-proxy-auth-secret-key` veya `X-Login` ya da `X-Trans-Key` başlıkları olmadan `DLOCAL_HMAC`) |
+    | `400` | `EXPRESSION_RESOLUTION_FAILED` | Bir `vaulted_token` mevcut değil, kuruluşunuza ait değil veya başvurulan bir alan kullanılamıyor (örneğin network token’ı sağlanmamış bir kartta bir network token alanı). Mesaj, çözülemeyen alanı belirtir; token değeri asla yansıtılmaz |
+    | `400` | `INVALID_ACCOUNT_ID` | `yuno-account-id` başlığı kuruluşunuz için geçerli bir hesap değil |
+    | `403` | `DESTINATION_NOT_ALLOWED` | Hedef genel bir HTTPS ana bilgisayar adı değil (IP adresleri, 443 dışındaki bağlantı noktaları, iç ağlar ve Yuno’nun kendi host’ları reddedilir) veya host [hedef izin listenizde](/tr/docs/security-and-compliance/pci-proxy/allowlist) değil |
+    | `403` | `PRODUCT_NOT_ENABLED` | PCI Proxy kuruluşunuz için etkinleştirilmemiş. Bu kontrol yalnızca **canlı ortamda** geçerlidir: etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin. Sandbox test için açıktır |
+    | `413` | `REQUEST_TOO_LARGE` | İstek gövdesi 1 MB’ı aşıyor |
+    | `429` | `TOO_MANY_REQUESTS` | Hız sınırı aşıldı |
+    | `502` | `DESTINATION_UNREACHABLE` | Hedefe ulaşılamadı veya hedef bağlantıyı kapattı |
+    | `502` | `RESPONSE_BLOCKED` | Hedefin yanıtı kart verisi içeriyordu ve Yuno hizmet genelinde bu tür yanıtları maskelemek yerine reddedecek şekilde yapılandırılmış (maskeleme varsayılandır) |
+    | `504` | `DESTINATION_TIMEOUT` | Hedef zaman aşımı süresi içinde yanıt vermedi |
+    | `500` | `PROXY_ERROR` | Proxy içinde beklenmeyen bir hata |
+
+    `401`, isteğiniz proxy’ye ulaşmadan önce döndürülür, bu nedenle `yuno-proxy-request-id` başlığını taşımaz; diğer her yanıt taşır.
+
+    `yuno-proxy-destination-status` ile birlikte gelen her `4xx`/`5xx`, hedefin kendi hatasıdır ve onu doğrudan çağırmış gibi yönetmeniz için size aktarılır.
+  </Step>
+</Steps>
+
+## İçerik türleri {#content-types}
+
+Proxy **içerik türünden bağımsızdır**. Gövdeyi ayrıştırmadan veya JSON’a dönüştürmeden olduğu gibi iletir. İfade çözümlemesi ham gövde baytları üzerinde bir metin değiştirmedir; bu nedenle bir `vaulted_token` ifadesi göründüğü her yerde (JSON, XML, SOAP veya form anahtar-değer çiftleri) değiştirilir. İfadeleri yükünüzün içine yerleştirin ve hedefinizin beklediği `Content-Type` değerini gönderin.
+
+**JSON** yukarıda gösterilmiştir. Aşağıdaki örnekler diğer yaygın biçimleri kapsar.
+
+**XML**
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/gateway" \
+  -H "Content-Type: application/xml" \
+  -d '<payment>
+        <amount>2500</amount>
+        <card>
+          <number>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}</number>
+          <holderName>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}</holderName>
+          <expiry>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}/{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}</expiry>
+          <securityCode>123</securityCode>
+        </card>
+      </payment>'
+```
+
+**SOAP**: bir XML zarfı artı hedefin kendi `SOAPAction` başlığı, değiştirilmeden iletilir:
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/soap" \
+  -H "Content-Type: text/xml; charset=utf-8" \
+  -H "SOAPAction: \"ProcessPayment\"" \
+  -d '<soapenv:Envelope xmlns:soapenv="http://schemas.xmlsoap.org/soap/envelope/" xmlns:pay="http://processor.com/pay">
+        <soapenv:Body>
+          <pay:ProcessPayment>
+            <pay:amount>2500</pay:amount>
+            <pay:card>
+              <pay:number>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}</pay:number>
+              <pay:holderName>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}</pay:holderName>
+              <pay:expiry>{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}/{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}</pay:expiry>
+              <pay:securityCode>123</pay:securityCode>
+            </pay:card>
+          </pay:ProcessPayment>
+        </soapenv:Body>
+      </soapenv:Envelope>'
+```
+
+**Form anahtar-değer çiftleri** (`application/x-www-form-urlencoded`):
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.legacy-processor.com/charge" \
+  -H "Content-Type: application/x-www-form-urlencoded" \
+  -d 'amount=2500&card_number={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}&card_holder={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}&exp_month={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}&exp_year={{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}&cvv=123'
+```
+
+<Warning>
+**`holder_name` içindeki özel karakterler**
+
+Değiştirme birebir olduğu için işaretleme veya ayırıcı karakterler içeren bir `holder_name`, hedefteki yük yapısını bozabilir:
+
+* **XML / SOAP:** `&`, `<` veya `>` içeren bir ad (örneğin `Doe & Sons`) iyi biçimlendirilmişliği bozabilir. `number`, `expiration_month` ve `expiration_year` alanları yalnızca rakamlardan oluşur, bu nedenle etkilenmez: risk yalnızca `holder_name` ile sınırlıdır.
+* **Form anahtar-değer çiftleri:** `&`, `=` veya boşluk içeren bir ad anahtar/değer yapısını bozabilir. `holder_name` değerini URL kodlamalı gönderin veya kart sahibi adı özel karakterler içerebiliyorsa JSON/XML yükü kullanın.
+</Warning>
+
+## Yanıtlardaki kart verileri {#card-data-in-responses}
+
+Bir hedef yanıtında bir kart numarasını geri yansıtırsa proxy, yanıtı size döndürmeden önce bunu maskeler ve yalnızca son dört haneyi tutar; böylece ham kart numaraları sistemlerinize asla ulaşmaz. Maskeleme sayısı `yuno-proxy-response-redactions` yanıt başlığında bildirilir:
+
+```http
+HTTP/1.1 200 OK
+yuno-proxy-request-id: 7b3f...
+yuno-proxy-destination-status: 200
+yuno-proxy-response-redactions: 1
+
+{ "status": "approved", "card": { "number": "XXXXXXXXXXXX1111" } }
+```
+
+Sıfırdan farklı bir `yuno-proxy-response-redactions`, hedefinizin almamanız gereken kart verilerini döndürdüğünün işaretidir. Maskeleme varsayılan davranıştır. Yuno, hesap bazında değil hizmet genelinde bir ayar olarak, kart verisi içeren herhangi bir yanıtı bunun yerine `502 RESPONSE_BLOCKED` ile **reddedecek** şekilde isteğe bağlı olarak yapılandırılabilir.
+
+## Hedefte kimlik doğrulama {#authenticating-to-the-destination}
+
+Bir proxy isteği birbirinden bağımsız iki kimlik bilgisi kümesi taşır:
+
+* **Yuno kimlik bilgileriniz** (`public-api-key` / `private-secret-key`), proxy’de kimliğinizi doğrular. Yuno tarafından tüketilir ve asla iletilmez.
+* **Hedefin kendi kimlik bilgileri**, o üçüncü taraf API’sinin beklediği her neyse odur. Bunları isteğe ekleyin, değiştirilmeden iletilirler: Yuno yalnızca kendi başlıklarını kaldırır.
+
+Hedefinizin gerektirdiği kimlik doğrulama başlığını gönderin: bu **`Authorization` ile sınırlı değildir**. Başlık adı Yuno tarafından değil, hedef sağlayıcının API’si tarafından tanımlanır; onu o sağlayıcının kendi dokümantasyonundan alın.
+
+**Yuno’nun neleri ilettiği ve neleri kaldırdığı:**
+
+| Başlık | Hedefe iletilir mi? |
+|---|---|
+| `Authorization` (ve aşağıda listelenmeyen diğer tüm hedef başlıkları) | Evet, değiştirilmeden |
+| `Content-Type` | Evet |
+| `public-api-key`, `private-secret-key` | Yuno tarafından kaldırılır |
+| Tüm `yuno-*` başlıkları (örneğin `yuno-proxy-destination-url`, `yuno-account-id`) | Yuno tarafından kaldırılır |
+| Dahili izleme/altyapı başlıkları (`traceparent`, `tracestate`, `x-datadog-*`, `x-b3-*`, `X-Request-Id`, `X-Envoy-*`, `X-Forwarded-*`, `Forwarded`, `X-Real-IP`, `X-IP-Address`, …) | Yuno tarafından kaldırılır |
+| `X-Idempotency-Key` ve tüm `x-user-*` başlıkları | Yuno tarafından kaldırılır |
+| `Accept-Encoding` | Yuno tarafından kaldırılır |
+| Yuno dahili başlıkları (`x-organization-code`, `x-account-code`, `X-Trace-Id`, `x-timer`, `x-origin-request`, Yuno’nun provider-mock başlıkları, …) | Yuno tarafından kaldırılır |
+| Hop-by-hop başlıkları (`Connection`, `Keep-Alive`, `Upgrade`, `TE`, `Trailer`, `Proxy-Authorization`, `Proxy-Connection`) | Yuno tarafından kaldırılır |
+
+Kaldırılan başlık adlarından herhangi birini hedefinize göndermeye güvenmeyin: hedefiniz bunları beklese bile atılırlar. `X-Provider-Api-Key` gibi sağlayıcı tanımlı başlıklar etkilenmez ve diğer hedef başlıkları gibi geçer.
+
+**Sağlayıcıya göre yaygın kimlik doğrulama başlığı adları** (örnekler, her zaman hedefin dokümantasyonunu kontrol edin):
+
+| Sağlayıcı (örnek) | Kimlik doğrulama başlığı |
+|---|---|
+| Stripe ve birçok REST API’si | `Authorization: Bearer <token>` |
+| Bazı gateway’ler | `X-Api-Key: <key>` veya `apikey: <key>` |
+| Diğerleri | `Api-Token: <token>`, `X-Auth-Token: <token>` |
+| Basic auth | `Authorization: Basic base64(user:pass)` |
+
+## İmzalı hedefler (HMAC istek imzalama) {#signed-destinations-hmac-request-signing}
+
+Bazı hedefler her isteğin **istek gövdesi üzerinden imzalanmasını (HMAC)** gerektirir. Bu imzayı önceden kendiniz hesaplayamazsınız: **çözümlenmiş** gövde, yani gerçek kart numarasını içeren gövde üzerinden hesaplanması gerekir ve bu gövde yalnızca Yuno’nun güvenli ortamında bulunur. Bunun yerine imzalama kimlik bilgilerinizi isteğin kendisinde gönderin; proxy ifadelerinizi çözümledikten sonra sizin adınıza imzalar:
+
+| Başlık | Anlamı |
+|---|---|
+| `yuno-proxy-auth` | İmzalama şeması. Desteklenen: `DLOCAL_HMAC` |
+| `yuno-proxy-auth-secret-key` | Bu istek için imzalama sırrınız. Her `yuno-*` başlığı gibi iletimden önce kaldırılır ve günlüklerin dışında tutulur; proxy onu bellekte kullanır ve atar, hiçbir şey saklanmaz |
+
+Hedefin diğer tanımlayıcıları, her zamanki gibi kendinizin gönderdiği ve birebir iletilen düz hedef başlıklarıdır. **dLocal** için (`DLOCAL_HMAC`):
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.dlocal.com/secure_payments" \
+  -H "yuno-proxy-auth: DLOCAL_HMAC" \
+  -H "yuno-proxy-auth-secret-key: $DLOCAL_SECRET_KEY" \
+  -H "X-Login: $DLOCAL_X_LOGIN" \
+  -H "X-Trans-Key: $DLOCAL_X_TRANS_KEY" \
+  -H "X-Version: 2.1" \
+  -H "Content-Type: application/json" \
+  -d '{ "amount": 100, "currency": "USD", "country": "CO", "payment_method_id": "CARD",
+        "card": { "number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}",
+                  "holder_name": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.holder_name}}",
+                  "expiration_month": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_month}}",
+                  "expiration_year": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.expiration_year}}",
+                  "cvv": "123" } }'
+```
+
+Her `yuno-proxy-auth` değeri, o hedefin resmi kimlik doğrulama spesifikasyonuyla eşleşen eksiksiz ve sabit bir imzalama şemasını tanımlar: neyin, nasıl imzalandığı ve proxy’nin hangi başlıkları ürettiği. `DLOCAL_HMAC`, [dLocal’in istek imzalama şemasını](https://docs.dlocal.com/reference/payins-security) uygular:
+
+| | `DLOCAL_HMAC` |
+|---|---|
+| Algoritma | HMAC-SHA256, çıktı küçük harfli onaltılık sistemde |
+| İmzalanacak dize | `X-Login` değeri + `X-Date` değeri + **çözümlenmiş** istek gövdesi, ayırıcı olmadan birleştirilir (gövdesi olmayan isteklerde boş gövde) |
+| Sır | `yuno-proxy-auth-secret-key` içinden dLocal sır anahtarınız |
+| `X-Login`, `X-Trans-Key` | Sizin düz hedef başlıkları olarak gönderdiğiniz ve birebir iletilen başlıklar: ikisi de zorunludur (`X-Login` aynı zamanda imzalanacak dizenin parçasıdır; `X-Trans-Key` imzalanmaz, ancak dLocal onsuz gelen istekleri reddeder) |
+| `X-Date` | Proxy tarafından gönderim anında üretilir, milisaniyeli ISO8601 UTC (örneğin `2026-07-29T21:32:48.676Z`) |
+| `Authorization` | `V2-HMAC-SHA256, Signature: <signature>` |
+
+İmza, hedefin aldığı tam gövde baytları üzerinden, yani `{{vaulted_token…}}` ifadeleriniz çözümlendikten sonra hesaplanır; proxy’nin bunu hesaplaması gerekmesinin tam nedeni budur. Hedefin aldığı:
+
+```http
+X-Login:       <your value, verbatim>
+X-Trans-Key:   <your value, verbatim>
+X-Version:     2.1                                        <- your value, verbatim
+X-Date:        2026-07-29T21:32:48.676Z                   <- generated by Yuno
+Authorization: V2-HMAC-SHA256, Signature: afcad672f89d…   <- computed by Yuno
+```
+
+İmzalı bir hedefte `X-Date` veya `Authorization` başlığını kendiniz göndermeyin: proxy’nin değerleri bunların yerini alır (hâlâ `{{vaulted_token…}}` yer tutucularını içeren bir gövde üzerinden hesapladığınız bir imza zaten hedef tarafından reddedilirdi). Diğer tüm başlıklarınız değiştirilmeden geçer.
+
+Bilinmeyen bir `yuno-proxy-auth` değeri, eksik bir `yuno-proxy-auth-secret-key` veya `X-Login` ya da `X-Trans-Key` başlıkları olmayan bir `DLOCAL_HMAC` isteği, hedefle iletişim kurulmadan önce `400 INVALID_REQUEST` ile reddedilir. Hedefin kendisinden gelen bir `401` (yanlış kimlik bilgileri), `yuno-proxy-destination-status: 401` ile birlikte bir hedef yanıtı olarak döner.
+
+<Note>
+**Mutual TLS satır içi değil, hedef bazında yapılandırılır**
+
+**Mutual TLS** (istemci sertifikası) gerektiren hedefler satır içi desteklenmez: sertifika isteğinizde gönderilmez, TLS el sıkışması sırasında Yuno tarafından sunulur. Bunun yerine sertifikayı hedefe bir kez kaydedin, bkz. [Hedef kimlik doğrulaması](/tr/docs/security-and-compliance/pci-proxy/destination-authentication).
+</Note>
+
+## Zaman aşımları {#timeouts}
+
+Proxy varsayılan olarak hedefi 30 saniyeye kadar bekler. Bunu `yuno-proxy-timeout` başlığıyla (saniye, en fazla 120) değiştirebilirsiniz:
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/forward" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "yuno-proxy-destination-url: https://api.slow-supplier.com/bookings" \
+  -H "yuno-proxy-timeout: 90" \
+  -H "Content-Type: application/json" \
+  -d '{ "card_number": "{{vaulted_token.1a2b3c4d-5678-90ab-cdef-111213141516.number}}" }'
+```
+
+## Sandbox’ta test etme {#testing-in-sandbox}
+
+Sandbox kimlik bilgilerinizle ve sandbox `vaulted_token` değerlerinizle `https://api-sandbox.y.uno/v1/pci-proxy/forward` adresini kullanın. Sandbox token’ları test kartı numaralarına çözülür, böylece proxy’yi hedefinizin kendi sandbox’ına güvenle yönlendirebilirsiniz.
+
+<Note>
+**Entegrasyonunuzu doğrulayın**
+
+Entegrasyon sırasında yanıttaki `yuno-proxy-replacements` değerini kontrol edin: proxy’nin iletmeden önce ifadelerinizi bulup değiştirdiğini doğrular.
+</Note>

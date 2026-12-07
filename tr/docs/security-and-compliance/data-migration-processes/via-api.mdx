@@ -1,0 +1,75 @@
+---
+title: "API ile"
+description: "Yuno API endpoint’leri üzerinden müşterilerin taşınmasını ve ödeme yöntemlerinin kaydedilmesini adım adım anlatır."
+---
+
+Bu kılavuz, Yuno API endpoint’lerini kullanarak token taşımaya yönelik adım adım bir süreç sunar. Belirtilen adımları izleyerek, kayıtlı ödeme yöntemleriyle birlikte bir müşteri listesi oluşturursunuz.
+
+## Gereksinimler {#requirements}
+
+Bu kılavuzdaki adımlara geçmeden önce şunlara sahip olduğunuzdan emin olun:
+
+* [Bir gateway hesabından kart aktarma](/tr/docs/security-and-compliance/data-migration-processes/token-migration-process#importing-cards-from-a-gateway-account-steps-1-and-2) süreciyle ilgili üç adımı tamamlamış olmak.
+* Yuno Dashboard’unda şunları içeren [API kimlik bilgilerinize](/tr/docs/using-yuno/settings/developers-credentials) erişmiş olmak:
+  * `public-api-key`
+  * `private-secret-key`
+  * `account_id`
+
+Kılavuza devam etmeden önce bu adımları tamamladığınızdan ve gerekli verilere sahip olduğunuzdan emin olun.
+
+## API ile token taşıma {#migrate-tokens-via-api}
+
+### 1. Adım: Müşteri oluşturun {#step-1-create-customers}
+
+Token taşıma sürecine başlamak için müşterileri Yuno sistemine eklemek üzere [Create Customer](/reference/customers/create-customer) endpoint’ini kullanırsınız. Yuno sisteminde bulunmayan müşteriler için ödeme yöntemlerinin kaydedilemeyeceğini unutmayın. Müşteriler Yuno’da zaten mevcutsa bu adımı atlayabilirsiniz.
+
+Yeni müşterileri kaydetmek için kişisel bilgilerini girin. Ayrıca, müşterinin sisteminizde kullanılan benzersiz tanımlayıcısı olan `merchant_customer_id` değerini de sağlamalısınız.
+
+<Note>
+**Müşteri tamamlayıcı bilgileri**
+
+Bir müşteri oluştururken bazı bilgiler isteğe bağlıdır ancak sağlandığında kullanıcının ödeme deneyimini iyileştirebilir. Zorunlu olmayan verilere örnek olarak telefon numarası, fatura adresi ve teslimat adresi verilebilir.
+
+İsteğe bağlı bilgi eklemeyi seçerseniz tüm zorunlu alanların da sağlandığından emin olun.
+</Note>
+
+Müşteri oluşturma sürecini tamamladığınızda, kullanıcıyı Yuno sistemi içinde tanımlayan bir `id` alırsınız. Mevcut ödeme yöntemlerini kaydetmek için bu `id` değerini kullanın.
+
+### 2. Adım: Müşteri verilerini kontrol edin (isteğe bağlı) {#step-2-check-the-customer-data-optional}
+
+Bu adımda, kayıtlı her müşterinin bilgilerini doğrulama seçeneğiniz vardır. Müşteri verilerine erişmek için [Retrieve Customer](/reference/customers/retrieve-customer) endpoint’ini kullanın. Bunun için müşteri ilk oluşturulduğunda üretilen `id` değerini girin.
+
+### 3. Adım: Bir ödeme yöntemini kaydedin {#step-3-enroll-a-payment-method}
+
+Taşıma sürecini tamamlamak için üçüncü taraf vault’u veya gateway verilerini kullanarak her müşteri için ödeme yöntemlerini kaydetmeniz gerekir.
+
+Ödeme yöntemlerini kaydetmek için [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint’ini kullanın. Bu istek için gereken `customer_id` değerinin, [1. Adım](/tr/docs/security-and-compliance/data-migration-processes/via-api#step-1-create-customers) sırasında müşteri oluşturulurken elde edilen `id` olduğunu unutmayın. Ayrıca aşağıdaki kod parçasında gösterildiği gibi, harici sağlayıcının token’ını içeren `provider_data` nesnesini ekleyin:
+
+```sh Request
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/customers/{{customer_id}}/payment-methods \
+     --header 'X-Idempotency-Key: <Your X-Idempotency-Key>' \
+     --header 'accept: application/json' \
+     --header 'charset: utf-8' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "country": "BR",
+  "type": "CARD",
+  "workflow": "DIRECT",
+  "provider_data": {
+    "id": "MERCADO_PAGO",
+    "payment_method_token": "{{provider_card_token}}"
+  },
+  "account_id": "{{account_id}}" 
+}
+'
+```
+
+Endpoint’in yanıtında, kaydedilen ödeme yöntemini tanımlayan bir `vaulted_token` alırsınız. Bu `vaulted_token`, gelecekteki ödemelerde kullanılır ve ek ödeme yöntemi ayrıntılarına duyulan ihtiyacı ortadan kaldırır.
+
+### 4. Adım: Kaydedilen ödeme yöntemini kontrol edin (isteğe bağlı) {#step-4-check-the-enrolled-payment-method-optional}
+
+Ödeme yöntemi kaydedildikten sonra, [retrieve enrolled payment methods](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) endpoint’ini kullanarak kaydın başarıyla yapıldığını doğrulayabilirsiniz. Bu istek için gereken `customer_id` değerinin, [1. Adım](/tr/docs/security-and-compliance/data-migration-processes/via-api#step-1-create-customers) sırasında müşteri oluşturulurken elde edilen `id` olduğunu unutmayın.

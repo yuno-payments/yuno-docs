@@ -1,0 +1,228 @@
+---
+title: "Secure Fields"
+description: "Kart verilerini tek tek yerleştirip biçimlendirdiğiniz PCI uyumlu alanlarda toplayın, ardından start() ile ödeme yapın veya kayıt oluşturun."
+---
+
+Secure fields, SDK’nın yalıtılmış iframe’ler içinde gösterdiği PCI uyumlu kart girişleridir (kart numarası, son kullanma tarihi, CVV). SDK’nın yerleşik formundan farklı olarak her alanı kendi düzeninizde, kendi etiketleriniz ve biçimlendirmenizle **bağımsız olarak oluşturur ve yerleştirirsiniz**. Ham kart verileri sayfanıza hiçbir zaman ulaşmaz.
+
+<Note>
+Bu, **yalnızca Web’e özgü**, alan bazlı ayrıntılı API’dir. Her girişi kendiniz yerleştirmek yerine SDK’nın hazır kart formunu göstermesini tercih ederseniz [Ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list) sayfasını kullanın: SDK formu oluşturur ve `elementSelector` öğenize yerleştirir; aynı PCI güvenceleriyle ve daha az düzen çalışmasıyla.
+</Note>
+
+Secure fields hem ödeme (`checkoutSession`) hem de kayıt (`customerSession`) için **birlikte** çalışır. Alanlar her şeyi (oturum, ülke, dil, callback’ler) onları oluşturan `Transaction`’dan devralır. İkinci bir yapılandırma yüzeyi yoktur.
+
+## Hızlı başlangıç {#quick-start}
+
+```typescript
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+payButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+`start()` bağlı alanları tokenize eder, ödemeyi oluşturur, 3DS’yi yönetir ve sonucu [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status) aracılığıyla bildirir. Kart numarasını, son kullanma tarihini ve CVV’yi alanlar sağlar. Bunlar iframe’lerden hiçbir zaman çıkmaz. PCI kapsamı dışındaki bilgiler (`holderName` ve isteğe bağlı olarak `installment`, `customer` veya `vaultOnSuccess`) `start()` ile `paymentMethod.data` üzerinden iletilir.
+
+<Note>
+Secure fields bağlıyken `paymentMethod.data.card` içinde `number`, `expirationMonth`, `expirationYear` veya `securityCode` iletmek hata fırlatır: PCI verilerinin sahibi iframe’lerdir.
+</Note>
+
+## Yönetilen ve manuel {#managed-vs-manual}
+
+Varsayılan olarak ödemeyi SDK oluşturur. Token’ı bunun yerine kendi backend’inizden göndermek için yapılandırmada [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sağlayın:
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    createPayment: async (token) => {
+        await myBackend.pay({
+            oneTimeToken: token.token,
+            checkoutSession: token.checkout_session,
+        })
+    },
+    onStatus: (result) => showResult(result),
+})
+```
+
+<Warning>
+İşlemi oluşturduğunuz oturumu yeniden kullanmak yerine `token.checkout_session` değerini her zaman token’dan okuyun. Reddedilen bir ödemeden sonra SDK oturumu otomatik olarak döndürür. Token her zaman gerçekten tokenize edildiği oturumu taşır.
+</Warning>
+
+Her iki durumda da SDK 3DS’yi yönetir ve `onStatus` aracılığıyla bildirir.
+
+## Reddedilen ödemeler ve yeniden deneme {#declined-payments-and-retry}
+
+Bir kart ödemesi **DECLINED** olduğunda veya **ERROR** ile başarısız olduğunda ve yanıt yeniden denenebilir olduğunda SDK yeniden denemeyi sizin için hazırlar:
+
+1. Ödeme oturumu sunucu tarafında klonlanır ve otomatik olarak bağlı alanlara döndürülür.
+2. Alan düzeyindeki hatalar (geçersiz kart numarası, geçersiz CVV, yetersiz bakiye) ilgili iframe’lerin içinde gösterilir.
+3. Manuel modda (yapılandırmada `createPayment`), `onStatus` `DECLINED` / `ERROR` sonucunu alır; böylece sayfanız Öde düğmesini yeniden etkinleştirebilir. Yönetilen modda SDK o deneme için `onStatus` çağırmaz. Müşteri alan hatalarını görür ve yeniden gönderebilir.
+
+Yeniden denenemeyen bir ret her iki modda da `onStatus`’a ulaşır ve ödeme oturumunu kapatır.
+
+Alanlar, kullanıcının yazdıklarıyla bağlı kalır. Yeniden denemek için `start()` işlevini tekrar çağırmanız yeterlidir: secure fields bağlıyken **tekrarlanabilirdir** ve yeni deneme döndürülen oturum üzerinde tokenize eder. Oturum yönetimiyle uğraşmazsınız.
+
+Ödeme nihai olduğunda (onaylandığında veya yeniden deneme olmadan reddedildiğinde) ödeme oturumu kapanır ve `start()` hata fırlatır. Başka bir ödeme almak için backend’inizde yeni bir ödeme oturumu oluşturun ve `transaction.updateCheckoutSession(newSession)` çağırın. Bağlı alanlar bunu alır ve `start()` yeniden çalışır.
+
+Öde düğmenizi `start()` promise’i sonuçlandığında yeniden etkinleştirin. Bu, her iki modda da çalışır:
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+payButton.addEventListener('click', async () => {
+    payButton.disabled = true
+    try {
+        await transaction.start({
+            paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+        })
+    } finally {
+        payButton.disabled = false
+    }
+})
+```
+
+<Note>
+Bir `start()` sürerken Öde düğmenizi devre dışı bırakın. Önceki deneme bitmeden `start()` işlevini yeniden çağırmak hata fırlatır: iki tokenizasyon iki ödeme anlamına gelirdi.
+</Note>
+
+## Kayıt {#enrollment}
+
+Bir `customerSession` ile secure fields, bir kartı ücret almak yerine kasaya kaydeder. Akış aynıdır: `create`, `mount`, `start()`.
+
+```typescript
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+const secureFields = await transaction.secureFields()
+
+secureFields.create({ name: 'pan', options: { label: 'Card number' } }).mount('#pan')
+secureFields.create({ name: 'expiration', options: { label: 'Expiry' } }).mount('#expiration')
+secureFields.create({ name: 'cvv', options: { label: 'CVV' } }).mount('#cvv')
+
+saveButton.addEventListener('click', () => {
+    transaction.start({
+        paymentMethod: { type: 'CARD', data: { card: { holderName: nameInput.value } } },
+    })
+})
+```
+
+## Taksitler {#installments}
+
+Alanları oluştururken taksitleri etkinleştirin:
+
+```typescript
+const secureFields = await transaction.secureFields({ installmentEnable: true })
+```
+
+Seçeneği ilk `secureFields()` çağrısında iletin. İşlem tek bir secure fields örneği tutar. Sonraki çağrılar onu döndürür ve farklı bir `installmentEnable` ile yapılan çağrı hata fırlatır. Seçeneği değiştirmek için `transaction.unmount()` çağırın ve alanları yeniden oluşturun.
+
+Kullanılabilir planlar, kullanıcı yazarken `pan` alanının `onChange` olayında gelir: `data.installments`, `data.fullInstallmentsInfo` ve `data.isInstallmentLoading`. Kendi seçicinizi bu verilerden oluşturun ve seçilen planı `start()` ile iletin:
+
+```typescript
+transaction.start({
+    paymentMethod: {
+        type: 'CARD',
+        data: {
+            card: { holderName: nameInput.value },
+            installment: { id: selected.id, value: selected.value },
+        },
+    },
+})
+```
+
+## Alanlar {#fields}
+
+Her alanı adıyla oluşturun, ardından düzeninizdeki herhangi bir öğeye bağlayın.
+
+| Ad | Ne |
+|---|---|
+| `pan` | Kart numarası. Marka, IIN ve taksit verilerini `onChange` ile iletir. |
+| `expiration` | Son kullanma tarihi. |
+| `cvv` | Güvenlik kodu. |
+| `cardLoadPreview` | İsteğe bağlı animasyonlu kart önizlemesi. |
+| `cardPin` | Gerektiren pazarlar için PIN girişi. |
+
+## Alan seçenekleri {#field-options}
+
+Bir alanı etiketlemek, biçimlendirmek ve izlemek için `create` işlevine `options` iletin.
+
+| Seçenek | Tür | Amaç |
+|---|---|---|
+| `label` | string | Erişilebilir etiket. |
+| `placeholder` | string | Yer tutucu metin. |
+| `styles` | string | Alanın iframe’inin içine eklenen ve sayfanızın CSS’inin ulaşamadığı CSS. |
+| `externalFonts` | array | Alanın iframe’inin içine yüklenecek yazı tipleri: `[{ family_name, files: [{ weight, url }] }]`. `styles` içindeki `font-family` ile `family_name` değerine başvurun. Yazı tipi sunucusu çapraz kaynak isteklerine izin vermelidir. Bkz. [Biçimlendirme](/tr/docs/yuno-sdk/features/styling#secure-fields-styling). |
+| `designType` | string | Etiket düzeni: `float-label`, `float-label-static` veya `label-placeholder`. |
+| `showError` | boolean | Doğrulama hatalarını alanın altında gösterir. |
+| `errorMessage` | string | Değer geçersiz olduğunda gösterilen mesaj. |
+| `requiredErrorMessage` | string | Alan zorunlu ve boş olduğunda gösterilen mesaj. |
+| `validationType` | string | Ne zaman doğrulanacağı (ör. `on_blur_full`). |
+| `inputMode` | string | Giriş için sanal klavye ipucu, `inputmode` özniteliğindeki gibi. |
+| `onRenderedSecureField` | function | Alanın iframe’i gösterildiğinde bir kez tetiklenir. |
+| `onChange` | function | `({ error, errorMessage, data, isDirty, isFieldComplete })`. `pan` için `data` marka, IIN ve taksitleri taşır. |
+| `onBlur` / `onFocus` | function | Odak yaşam döngüsü (ör. bir kart önizlemesini çevirmek için). |
+
+## Alan yöntemleri {#field-methods}
+
+`create` ile döndürülen (veya daha sonra `getElement({ name })` ile alınan) her alan şunları sunar:
+
+| Yöntem | Amaç |
+|---|---|
+| `mount('#sel')` | Alanın iframe’ini bir öğeye bağlar. |
+| `focus()` | Alana odaklanır. |
+| `validate()` | İsteğe bağlı doğrular; bir boolean ile tamamlanır. |
+| `clearValue()` | Girişi temizler. |
+| `setError(message)` / `clearError()` | Alanın altında özel bir hata gösterir veya temizler. |
+| `hide()` / `show()` | Bağlantıyı kaldırmadan görünürlüğü değiştirir. |
+| `updateProps(props)` | Etiketi, yer tutucuyu veya stilleri yerinde günceller. |
+| `setCardType(type)` | Çift markalı kartlarda kredi veya banka kartını zorlar. |
+| `setCardHolderName(name)` | Kart önizlemesinde kart sahibi adını ayarlar. |
+| `toggleFrontCardVisibility(visible)` | Kart önizlemesini çevirir. |
+| `unmountSync()` | Alanın iframe’ini kaldırır. |
+
+## Örnek üyeleri {#instance-members}
+
+| Üye | Amaç |
+|---|---|
+| `create({ name, options })` | Bir alan oluşturur. |
+| `getElement({ name })` | Daha önce oluşturulmuş bir alanı getirir. |
+| `unmountSync()` | Tüm alan iframe’lerini kaldırır. `transaction.unmount()` bunu sizin için çağırır. |
+
+<Note>
+İşlemi yeni bir ödeme oturumuna yöneltmek için `transaction.updateCheckoutSession()` çağırın: bağlı alanlar bunu otomatik olarak alır.
+</Note>
+
+## Notlar {#notes}
+
+- **Tek tamamlama yolu.** Tokenizasyon, ödeme oluşturma, 3DS ve durum, `start()` içinde yer alır: sıralamanız gereken bir `generateToken` veya `continuePayment()` yoktur. Ödemeyi kendi backend’inizden oluşturmak için manuel modu ([`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment)) kullanın. 3DS ve sonuç yine SDK’dadır.
+- **PCI kapsamı değişmez.** Ham kart verileri SDK’nın iframe’leri içinde kalır; kodunuz onları hiçbir zaman okumaz.
+- **Sayfa başına tek kart yüzeyi.** Secure fields’ı aynı anda tek bir işlemde oluşturun. [`getPaymentMethodsViews`](/tr/docs/yuno-sdk/features/payment-methods-list) içindeki cüzdan düğmeleri ve ödeme yöntemleri listesi sayfayı ve işlemi paylaşabilir: bir `CARD` `start()` işlemi alanlarınıza yönlenir, cüzdan düğmeleri kendi kendini yönetir.
+
+## İlgili sayfalar {#related}
+
+- [Geçiş: Secure Fields](/docs/yuno-sdk/migration/web/secure-fields). v1 `yuno.secureFields` kullanıyorsanız.
+- [Ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list). Hazır bileşenler: cüzdanlar ve yöntem listesi.
+- [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment). Ödeme oluşturmayı devralın (manuel mod).
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). Nihai sonucu alın.

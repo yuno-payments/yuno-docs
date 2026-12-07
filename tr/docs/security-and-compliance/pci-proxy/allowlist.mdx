@@ -1,0 +1,183 @@
+---
+title: "Hedef izin listesi"
+description: "PCI Proxy’nizin çağırmasına izin verilen üçüncü taraf host’ları kaydedin. Proxy kart verilerini göndermeden önce her hedef izin listenizde olmalıdır."
+keywords: ["pci proxy", "allowlist", "destination", "security"]
+---
+
+PCI Proxy, kart verilerini yalnızca açıkça kaydettiğiniz host’lara gönderir. Bu kasıtlı bir
+güvenlik kontrolüdür: API kimlik bilgileriniz çalınsa bile bir saldırgan saklanan kartlarınızı
+sizin hiç onaylamadığınız bir sunucuya iletemez. "Herhangi bir host" modu yoktur.
+
+İzin listenizi yönetmek self servistir: eklediğiniz bir ana bilgisayar adı dakikalar içinde
+kullanılabilir, destek talebi gerekmez.
+
+<Warning>
+**İzin listenizde olmayan bir hedef reddedilir**
+
+Kayıtlı olmayan bir host’a yapılan proxy isteği `403 DESTINATION_NOT_ALLOWED` döndürür. Önce
+host’u aşağıdaki endpoint’lerle kaydedin.
+</Warning>
+
+## Eşleştirme nasıl çalışır {#how-matching-works}
+
+Proxy yalnızca izin listenizde kayıtlı **ve etkin** host’lara iletir.
+Eşleştirme ana bilgisayar adında birebirdir:
+
+* **Büyük/küçük harfe duyarsız:** `API.Stripe.com` ve `api.stripe.com` aynı host’tur.
+* **Joker karakter yok:** `api.example.com`, `sandbox.example.com` için yetki vermez.
+* **Alt alan adları ayrı ayrı kaydedilir.**
+
+Kayıtlı olmayan veya kayıtlı ancak `DISABLED` olan bir host’a yapılan istek, herhangi bir kart verisi
+okunmadan önce `403 DESTINATION_NOT_ALLOWED` ile reddedilir.
+
+## Hedef kaydetme {#register-a-destination}
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hostname": "api.example-processor.com",
+    "purpose": "Direct acquiring — Processor X",
+    "account_id": null
+  }'
+```
+
+`ENABLED` durumunda başlayan oluşturulmuş girdiyle birlikte `201` döndürür. Zaten kayıtlı
+bir ana bilgisayar adı `409 DESTINATION_EXISTS` döndürür; yalnızca genel bir ana bilgisayar adı olmayan bir değer
+(bir URL, bağlantı noktası veya yol içeren bir host, bir IP adresi ya da bir joker karakter) veya bir Yuno host’u (`y.uno` veya herhangi bir
+`*.y.uno` alt alan adı) `422 INVALID_HOSTNAME` döndürür;
+kuruluşunuz için geçerli bir hesap olmayan bir `account_id` `400 INVALID_ACCOUNT_ID` döndürür.
+
+`account_id` isteğe bağlıdır. `null` bırakılırsa (varsayılan) hedef, kuruluşunuzdaki **tüm
+hesaplar** için izinlidir. Hedefi yalnızca o hesapla sınırlamak için belirli bir hesap kimliği verin:
+host bu durumda yalnızca o hesap altında yapılan proxy isteklerinde kullanılabilir.
+
+Hedef nesnesi `id`, `hostname`, `purpose`, `account_id`, `status`
+(`ENABLED` / `DISABLED`), `created_at` ve `updated_at` alanlarını döndürür. API üzerinden çağırdığınızda
+aktör API anahtarınızdır, bu nedenle nesne bir kullanıcı e-postası taşımaz.
+
+<Tip>
+**Bu hedefe yapılan iletimlerin kimliğini doğrulayın**
+
+Bir hedef ayrıca kalıcı kimlik doğrulama da taşıyabilir: bir dLocal HMAC imzalama profili veya
+bir mTLS istemci sertifikası. Böylece proxy her iletimin kimlik doğrulamasını sizin yerinize yapar ve
+her istekte kimlik bilgisi göndermeniz gerekmez. Kayıt sırasında bir `authentication` dizisi ekleyin veya
+sonradan yönetin. Bkz. [Hedef kimlik doğrulaması](/tr/docs/security-and-compliance/pci-proxy/destination-authentication).
+</Tip>
+
+## Hedeflerinizi listeleme {#list-your-destinations}
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+`{"destinations": [ ... ]}` döndürür. Aşağıdaki başlık olmadan bu, yalnızca kuruluş genelindeki
+hedeflerinizi (`account_id: null`) döndürür.
+
+<Warning>
+**Hesaba özel hedefler `X-account-code` başlığını gerektirir**
+
+Yukarıdaki [Hedef kaydetme](#register-a-destination) bölümünde belirtildiği gibi, `account_id` ayarlanarak kaydedilmiş
+bir hedef o hesaba özeldir. Bu çağrı onu yalnızca
+`X-account-code: {account_id}` ilettiğinizde döndürür:
+
+```sh
+curl "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "X-account-code: $ACCOUNT_ID"
+```
+
+Başlık ek niteliktedir, katı bir filtre değildir: başlıkla, o hesabın hedeflerini
+ve kuruluş genelindekileri alırsınız. Başlık olmadan yalnızca kuruluş genelindekileri
+(`account_id: null`) alırsınız. Hesaba özel bir hedef, başlıksız düz bir listede yer
+almadığında silinmiş olmaz, yalnızca dışarıda bırakılır. Başarıyla kaydedilmiş ama
+bir türlü görünmeyen bir hedefin en yaygın nedeni budur.
+</Warning>
+
+<Note>
+**İletim çağrısı farklı bir hesap başlığı kullanır**
+
+Yukarıdaki endpoint’ler (listeleme, kaydetme, kaldırma, etkinleştirme, devre dışı bırakma) `X-account-code` kullanır.
+[Forward proxy](/tr/docs/security-and-compliance/pci-proxy/forward-proxy) çağrısının kendisi ise
+farklı bir başlık olan `yuno-account-id` kullanır; ikisi de aynı `account_id` değerini taşır. Hesaba özel bir hedefe iletirken
+`yuno-account-id` başlığını atlarsanız kayıtlı olmayan bir host ile aynı
+`403 DESTINATION_NOT_ALLOWED` yanıtını alırsınız.
+</Note>
+
+## Hedefi kaldırma {#remove-a-destination}
+
+```sh
+curl -X DELETE "https://api.y.uno/v1/pci-proxy/destinations/{id}" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+`204` döndürür. Bir hedefi kaldırmak hemen geçerli olur: o host’a yapılan bir sonraki proxy isteği
+reddedilir.
+
+Hedef `account_id` ayarlanarak kaydedildiyse bu çağrıda da, [hedeflerinizi listelerken](#list-your-destinations)
+olduğu gibi `X-account-code: {account_id}` ileterek çağırın,
+aksi halde hedef bulunamadı olarak değerlendirilir.
+
+## Hedefi etkinleştirme veya devre dışı bırakma {#enable-or-disable-a-destination}
+
+Bir host’u kaldırmak yerine onu **devre dışı bırakabilirsiniz**: kayıt (ve denetim geçmişi) korunur,
+ancak iletim yolu onu kullanmayı bırakır. Yeniden açmak için tekrar **etkinleştirin**. Bu, bir hedefi
+yapılandırmasını kaybetmeden geçici olarak askıya almak için kullanışlıdır.
+
+```sh
+# Turn a destination off (keeps the record)
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/disable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+
+# Re-enable a disabled destination
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations/{id}/enable" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+Her biri, güncellenmiş hedef nesnesiyle (`status` değeri `DISABLED` veya
+`ENABLED` olarak ayarlanmış) `200` döndürür. İletim yolu yalnızca `ENABLED` hedefleri
+kullanır; `DISABLED` bir host’a yapılan istek `403 DESTINATION_NOT_ALLOWED` döndürür.
+
+Aynı `X-account-code: {account_id}` başlığı burada da geçerlidir: hedef
+`account_id` ayarlanarak kaydedildiyse başlığı ekleyin, aksi halde çağrı hedefi bulunamadı olarak değerlendirir.
+
+Bir hedef üç durum arasında geçiş yapar:
+
+```text
+      create
+        │
+        ▼
+   ┌───────────┐   disable    ┌────────────┐
+   │  ENABLED  │ ───────────► │  DISABLED  │
+   │ (usable)  │ ◄─────────── │ (blocked)  │
+   └───────────┘    enable    └────────────┘
+        │                           │
+        └──────────── delete ───────┘
+                       │
+                       ▼
+                   (removed)
+```
+
+## Denetim izi {#audit-trail}
+
+Her izin listesi değişikliği (**ekleme, kaldırma, etkinleştirme ve devre dışı bırakma**), değişikliği kimin yaptığını, ne zaman yaptığını ve hangi ana bilgisayar adını
+kapsadığını kaydeden yalnızca eklemeli bir denetim günlüğüne yazılır. Denetim kaydı, bir hedef kaldırıldıktan sonra bile
+kalıcıdır; böylece bir silme asla görünmez olmaz: bir host’u kimin ve ne zaman kaldırdığını her zaman görebilirsiniz.
+Bu denetim kayıtlarını API üzerinden değiştirmenin veya silmenin bir yolu yoktur.
+
+<Note>
+**Yeni hedef ve silme uyarılarını ciddiye alın**
+
+Bir hedef eklemek veya kaldırmak hassas bir işlemdir: kartlarınızın nereye gönderilebileceğini değiştirir.
+Yuno, izin listesini kimlerin yönetebileceğini kısıtlamanızı, izin listesi
+değişiklikleri için bildirimleri etkinleştirmenizi ve beklenmeyen eklemeleri veya silmeleri incelemenizi önerir: bunlar,
+ele geçirilmiş bir Dashboard hesabının uyarı işaretidir.
+</Note>

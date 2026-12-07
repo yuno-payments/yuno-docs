@@ -1,0 +1,146 @@
+---
+title: "Hedef kimlik doğrulaması"
+description: "Bir hedefin kimlik doğrulamasını bir kez kaydedin (HMAC imzalama kimlik bilgileri veya bir mTLS istemci sertifikası) ve PCI Proxy’nin her iletimin kimliğini sizin adınıza doğrulamasını sağlayın. Sırlar yalnızca yazılabilir ve bekleme halinde şifrelenir."
+keywords: ["pci proxy", "authentication", "mtls", "hmac", "signing", "client certificate", "rotation"]
+---
+
+Her iletimde imzalama kimlik bilgilerini göndermek yerine, izin listesindeki bir hedefe kimlik
+doğrulamasını bir kez ekleyebilirsiniz. Bundan sonra o host’a yapılan her iletimin kimliği proxy
+tarafından otomatik olarak doğrulanır: HMAC ile imzalanır, mTLS istemci sertifikanızla sunulur veya her ikisi birden.
+
+Bugün iki kimlik doğrulama türü desteklenir ve bir hedefte birleştirilebilir:
+
+| Tür | Proxy her iletimde ne yapar |
+|---|---|
+| `DLOCAL_HMAC` | Giden isteği dLocal kimlik bilgilerinizle imzalar: `X-Login`, `X-Trans-Key`, `X-Date` ve `Authorization` HMAC imzasını ayarlar |
+| `MTLS` | Hedefle TLS el sıkışması sırasında istemci sertifikanızı sunar |
+
+<Info>
+**Sırlarınız yalnızca yazılabilir**
+
+Gizli materyal (imzalama anahtarları ve özel anahtarlar) kayıt sırasında kabul edilir ve hiçbir endpoint tarafından
+asla döndürülmez. Saklanmadan önce özel bir KMS anahtarıyla şifrelenir;
+düz metin yalnızca bir istek imzalanırken bellekte bulunur. Okumalar yalnızca
+gizli olmayan materyali yansıtır: `x_login` tanımlayıcısı veya sertifikanın fingerprint’i ve son kullanma tarihi.
+</Info>
+
+## Öncelik: istek başına başlıklar her zaman kazanır {#precedence-per-request-headers-always-win}
+
+[İstek başına imzalama başlıkları](/tr/docs/security-and-compliance/pci-proxy/forward-proxy#signed-destinations-hmac-request-signing)
+(`yuno-proxy-auth` + `yuno-proxy-auth-secret-key`) öncekiyle aynı şekilde çalışmaya devam eder. Her
+iletimde:
+
+1. İstek `yuno-proxy-auth*` başlıkları taşıyorsa bu kimlik bilgileri kullanılır.
+2. Aksi halde hedefin kalıcı bir profili varsa proxy onu kullanır.
+3. Aksi halde istek, düz bir izin listesi girdisi olarak kimlik doğrulaması yapılmadan iletilir.
+
+Kalıcı bir `DLOCAL_HMAC` profili uygulandığında proxy dört başlığın tümünü
+(`X-Login`, `X-Trans-Key`, `X-Date`, `Authorization`) profilden ayarlar: o istekte
+bu başlıklar için gönderdiğiniz değerler değiştirilir. Hedefin bir `MTLS` profili
+olduğunda, istek nasıl imzalanırsa imzalansın bir mTLS sertifikası sunulur.
+
+Aynı ana bilgisayar adı hem kuruluş genelinde hem de belirli bir hesap için kayıtlıysa,
+hesaba özel hedef ve onun kimlik doğrulaması, o
+`yuno-account-id` değerini taşıyan isteklerde kazanır.
+
+## Kimlik doğrulamalı hedef kaydetme {#register-a-destination-with-authentication}
+
+[Hedef kaydına](/tr/docs/security-and-compliance/pci-proxy/allowlist#register-a-destination) bir `authentication` dizisi ekleyin,
+tür başına en fazla bir girdi:
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hostname": "api.dlocal.com",
+    "purpose": "Direct payins - dLocal",
+    "authentication": [
+      {
+        "type": "DLOCAL_HMAC",
+        "x_login": "sak_live_...",
+        "x_trans_key": "...",
+        "secret_key": "..."
+      }
+    ]
+  }'
+```
+
+Bir mTLS girdisi sertifikayı ve özel anahtarını PEM biçiminde taşır. Sertifika ara sertifikalar
+içerebilir; özel anahtar yalnızca yazılabilir:
+
+```json
+{
+  "type": "MTLS",
+  "certificate": "-----BEGIN CERTIFICATE-----\n...",
+  "private_key": "<your PEM private key>"
+}
+```
+
+Yanıt, hedefin her okuması gibi yalnızca gizli olmayan materyali yansıtır:
+
+```json
+{
+  "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+  "hostname": "api.dlocal.com",
+  "status": "ENABLED",
+  "authentication": [
+    { "type": "DLOCAL_HMAC", "x_login": "sak_live_..." },
+    {
+      "type": "MTLS",
+      "certificate_fingerprint": "sha256:9f86d081...",
+      "certificate_expires_at": "2027-01-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+Geçersiz bir yapılandırma `422 INVALID_AUTHENTICATION` döndürür: bilinmeyen bir `type`, yinelenen bir
+`type`, eksik veya boş bir zorunlu alan, beklenmeyen bir alan, ayrıştırılamayan bir sertifika veya anahtar,
+sertifikayla eşleşmeyen bir anahtar ya da süresi dolmuş bir sertifika.
+
+## Kimlik bilgilerini döndürme {#rotate-credentials}
+
+Döndürme, hedefin kimlik doğrulamasının tamamen değiştirilmesidir: yeni yapılandırmanın tamamını gönderin;
+kısmi güncelleme yoktur:
+
+```sh
+curl -X PUT "https://api.y.uno/v1/pci-proxy/destinations/{id}/authentication" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "authentication": [
+      { "type": "DLOCAL_HMAC", "x_login": "sak_live_new", "x_trans_key": "...", "secret_key": "..." }
+    ]
+  }'
+```
+
+Hedefi ve yeni kimlik doğrulama özetini içeren `200` döndürür. Üzerine yazma
+idempotenttir ve hemen geçerli olur: bir sonraki iletim zaten yeni kimlik bilgilerini kullanır.
+Sertifika döndürmeyi son kullanma tarihinden önce planlamak için `certificate_expires_at` alanını kullanın.
+
+## Kimlik doğrulamayı kaldırma {#remove-authentication}
+
+```sh
+curl -X DELETE "https://api.y.uno/v1/pci-proxy/destinations/{id}/authentication" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+`200` döndürür. Hedef düz bir izin listesi girdisi olarak çalışmaya devam eder; ona yapılan
+iletimlerin kimliği artık proxy tarafından doğrulanmaz. Hedefin kendisini silmek de
+kimlik doğrulamasını kaldırır.
+
+Her kimlik doğrulama değişikliği, hedef denetim izine `AUTH_SET` veya
+`AUTH_REMOVED` olarak kaydedilir.
+
+## Hatalar {#errors}
+
+| Durum | Kod | Ne zaman |
+|---|---|---|
+| `400` | `INVALID_PARAMETERS` | Hatalı biçimlendirilmiş gövde, `PUT` isteğinde boş bir `authentication` dizisi veya geçersiz bir hedef kimliği |
+| `404` | `NOT_FOUND` | Hedef mevcut değil veya hesap kapsamınızda görünmüyor |
+| `422` | `INVALID_AUTHENTICATION` | Kimlik doğrulama yapılandırması geçersiz (sabit mesaj; belirli neden açıklanmaz) |
+| `502` | `DESTINATION_UNREACHABLE` | İletimlerde: hedef TLS el sıkışmasını reddetti. İstemci sertifikanızın hedefin beklediği sertifika olduğunu ve süresinin dolmadığını kontrol edin |

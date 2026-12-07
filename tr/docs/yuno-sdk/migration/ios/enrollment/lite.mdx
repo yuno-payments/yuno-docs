@@ -1,0 +1,110 @@
+---
+title: "Lite kayıt"
+description: "iOS Lite kaydını (Yuno.enrollPayment) birleşik Transaction API’sine taşıyın."
+---
+
+`Yuno.enrollPayment`, kayıt akışını baştan sona çalıştırıyordu: SDK, kaydedilecek yöntemi müşteri oturumundan okuyor, formu ve sonuç ekranını oluşturuyordu. Birleşik karşılığı, `Transaction.start(paymentSelected:)` çağrısının varsayılan davranışıdır. `onStatus` dışında controller geçersiz kılmaya gerek yoktur.
+
+## Başlamadan önce {#before-you-start}
+
+- `import YunoSDK` satırını `import SdkPayments` ile değiştirin. Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Oluşturulacak bir ödeme yoktur: `createPayment` kayıt sırasında çağrılmaz, bu nedenle onu geçersiz kılmanın etkisi yoktur.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```swift Before. Lite enrollment
+import YunoSDK
+
+Yuno.initialize(apiKey: "your-public-api-key")
+
+final class EnrollmentModel: YunoEnrollmentDelegate {
+    var customerSession: String = "session-from-backend"
+    var countryCode: String = "CO"
+    var language: String? = "en"
+    var viewController: UIViewController?
+
+    func yunoEnrollmentResult(_ result: Yuno.Result) {
+        // result.status: .succeeded / .reject / .fail / etc.
+    }
+
+    func enroll() {
+        Yuno.enrollPayment(with: self, showPaymentStatus: true)
+    }
+}
+```
+
+```swift After. Unified Transaction
+import SdkPayments
+
+SdkPayments.initialize(apiKey: "your-public-api-key")
+
+final class EnrollmentModel: SdkPayments.TransactionController {
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        // status.status comes from the backend. See /reference/status.
+    }
+
+    func enroll() {
+        let config = SdkPayments.TransactionConfig(
+            customerSession: "session-from-backend",
+            countryCode: "CO",
+            language: "en",
+            controller: self,
+            showStatusScreen: true
+        )
+
+        let paymentSelected = SdkPayments.PaymentMethodSelected(
+            paymentMethodType: "CARD"
+        )
+
+        SdkPayments.Transaction(config: config)
+            .start(paymentSelected: paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import YunoSDK` | `import SdkPayments` | Yeniden adlandırıldı | |
+| `Yuno.initialize(apiKey:)` | `SdkPayments.initialize(apiKey:)` | Yeniden adlandırıldı | `callback:` parametresi kalktı; beklemeniz gerekiyorsa `async` aşırı yüklemesini kullanın. |
+| `YunoConfig.appearance` içinde iletilen `Yuno.Appearance` | `SdkPayments.TransactionConfig.appearance` içinde `SdkPayments.Appearance` | Yeniden adlandırıldı | Aynı başlatıcı; `Yuno.` önekini kaldırın ve başlangıçta bir kez değil, işlem başına iletin. |
+| `YunoEnrollmentDelegate.customerSession` | `SdkPayments.TransactionConfig.customerSession` | Taşındı | Delegate özelliği bir yapılandırma alanı olur. `checkoutSession` ile birlikte kullanılamaz. |
+| `YunoEnrollmentDelegate.countryCode`, `.language`, `.viewController` | `SdkPayments.TransactionConfig` üzerindeki aynı alanlar | Taşındı | Delegate özellikleri yapılandırma alanları olur. `viewController` yalnızca iOS’a özgü kalır ve SwiftUI’da isteğe bağlıdır. |
+| `enrollPayment` çağrısının `showPaymentStatus:` argümanı | `SdkPayments.TransactionConfig.showStatusScreen` | Taşındı | Aşağıdaki nota bakın. |
+| *(yok)* | `SdkPayments.PaymentMethodSelected` | Yeni | `start` bunu gerektirir. Müşteri oturumunun oluşturulduğu `paymentMethodType` değerini iletin: eskiden olduğu gibi, gerçekte kaydedilen yöntemi oturum belirler. |
+
+<Note>
+**SDK sonuç ekranı artık varsayılan olarak kapalıdır.** Onu korumak için `showStatusScreen: true` ayarlayın.
+</Note>
+
+### Controller {#controller}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoEnrollmentDelegate` | `SdkPayments.TransactionController` | Yeniden adlandırıldı | Aynı sınıfı uyumlu hale getirin ve `TransactionConfig.controller` olarak iletin. Eskiden olduğu gibi SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `yunoEnrollmentResult(_:)` | `onStatus(status:)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez, SDK sonuç ekranını gösterdiğinde de. `status` ve `substatus` backend’den gelir; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `onLoading(isLoading:)` | `showLoading(isLoading:)` | Yeniden adlandırıldı | Her ikisinde de isteğe bağlı. Lite kayıt bunu hiç çağırmıyordu: SDK her zaman kendi yükleyicisini gösteriyordu. `showLoading` geçersiz kılmadığınız sürece hâlâ öyle yapar; geçersiz kılındığında SDK kendi yükleyicisini gizler ve durumu size bildirir. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `Yuno.enrollPayment(with:showPaymentStatus:)` | `SdkPayments.Transaction(config:).start(paymentSelected:)` | Yeniden adlandırıldı | Yapılandırmayı ve `PaymentMethodSelected` nesnesini oluşturun, ardından `start` çağırın. SDK hâlâ kaydedilebilir yöntemlerin bir listesini oluşturmaz. |
+| `Yuno.receiveDeeplink(_:)` | `SdkPayments.handleDeeplink(_:)` | Yeniden adlandırıldı | Aynı rol: uygulamanızın harici bir yönlendirmeden sonra aldığı URL’yi iletin. [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+
+## İlgili {#related}
+
+- [Kayıt özelliği](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt anlatımı.
+- [Render kayıt](/tr/docs/yuno-sdk/migration/ios/enrollment/render). Formu kendiniz yerleştirin.
+- [Headless kayıt](/tr/docs/yuno-sdk/migration/ios/enrollment/headless). Verileri kendi arayüzünüzde toplayın.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan referansı (`customerSession` dahil).

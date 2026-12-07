@@ -1,0 +1,300 @@
+---
+title: "Headless SDK entegrasyonu"
+description: "VTEX için SDK Web’i kullanarak Yuno ödeme deneyimini, headless ve mobil WebView kurulumları dahil, doğrudan kendi ön yüzünüzde oluşturun."
+---
+
+Çoğu mağaza Yuno’yu [VTEX’te Yuno’yu kurun](/tr/docs/plugins/vtex/set-up-yuno-on-vtex) sayfasında anlatılan standart eklenti akışıyla entegre eder. Yuno ödeme deneyimini bunun yerine doğrudan kendi ön yüzünde oluşturması gereken mağazalar için Yuno, **Yuno SDK Web for VTEX** npm paketini sunar.
+
+## Ne zaman geçerlidir {#when-this-applies}
+
+Mağazanızın standart gereksinimleri varsa bu sayfaya ihtiyacınız yoktur. Standart eklenti akışı her şeyi zaten halleder. Headless SDK entegrasyonunu yalnızca mağazanızın, Yuno ödeme deneyiminin doğrudan ön yüzünüz tarafından oluşturulmasını gerektiren özel ihtiyaçları olduğunda kullanın. Bu, örneğin headless veya yüksek derecede özelleştirilmiş ödeme sayfaları için geçerlidir.
+
+VTEX’te **headless** mağaza, satıcının kendi ön yüzünü VTEX’in yerel storefront’unun dışında çalıştırdığı mağazadır. Yine de VTEX’in ticaret yeteneklerini (katalog, sepet, ödeme sayfası, siparişler) API’ler aracılığıyla kullanır. Ön yüz tamamen sizin kontrolünüzde olduğundan Yuno ödeme deneyimi artık standart eklenti tarafından sizin için oluşturulmaz. Bunun yerine ön yüzünüz **Yuno SDK Web for VTEX**’i kendisi bağlar. Bu mimariyle ilgili arka plan için VTEX’in [Headless commerce kılavuzuna](https://developers.vtex.com/docs/guides/headless-commerce) bakın.
+
+## Aynı kalanlar {#what-stays-the-same}
+
+**VTEX dashboard**’unuzdaki ve **Yuno Dashboard**’unuzdaki kurulum değişmez:
+
+*   Yuno’yu VTEX’te hâlâ bir ödeme sağlayıcısı olarak yapılandırırsınız.
+*   Webhook’u hâlâ Yuno Dashboard’unuzda yapılandırırsınız.
+*   **Yuno Payment Connector** entegrasyonun omurgası olmaya devam eder. Her ödeme onun üzerinden akmaya devam eder.
+*   [Geri dönen alıcılar için network token’lar](/tr/docs/plugins/vtex/advanced-features#network-tokens-repeat-card-purchases) burada da aynı şekilde çalışır: `Enable Network Tokens` ve `Create Customer` alanları aynı sağlayıcı yapılandırmasında bulunur ve ödeme sayfasını hangi akışın oluşturduğundan bağımsız olarak Connector üzerinden işlenen her kart ödemesi uygundur.
+
+## Farklı olanlar {#whats-different}
+
+Yuno ödeme sayfasını standart akışın sizin için oluşturmasına izin vermek yerine ön yüzünüz **Yuno SDK Web for VTEX**’i doğrudan bağlar ve ona, mevcut alıcı için ödeme deneyimini oluşturması gereken yapılandırmayı sağlar.
+
+## Bağlamadan önce: önce yetkilendirmeyi çalıştırın {#before-you-mount-run-the-authorization-first}
+
+SDK kendi ödeme bağlamını oluşturmaz. Ödeme sayfasını **Yuno Payment Connector** tarafından üretilen bir `payload` değerinden oluşturur. Bu `payload` yalnızca işlemin **yetkilendirme adımı** çalıştıktan sonra mevcut olur.
+
+Yetkilendirme, VTEX [ödeme işlemi akışının](https://help.vtex.com/docs/tutorials/transaction-flow-in-payments) **1. adımıdır**. Alıcı siparişi verdiğinde VTEX, Payment Connector’ı sipariş ayrıntılarıyla (ürünler, tutarlar, alıcı, kargo) çağırır. Connector bu isteği işler ve `payload` değerini içeren bir yanıt döndürür. SDK’nın o sipariş için kendini yapılandırıp bağlayabilmesi için bu payload’a ihtiyacı vardır.
+
+<Warning>
+  Yetkilendirme adımını SDK’yı bağlamadan **önce** her zaman tetikleyin. Connector’ın döndürdüğü `payload` olmadan bağlarsanız SDK’nın oluşturacağı bir ödeme bağlamı olmaz ve ödeme sayfası yüklenmez.
+</Warning>
+
+---
+
+## Entegrasyon adımları {#integration-steps}
+
+<Steps>
+  <Step title="SDK’yı yükleyin">
+    Yuno SDK Web for VTEX, npm’de `@yuno-payments/sdk-web-vtex` olarak yayınlanır. Tercih ettiğiniz paket yöneticisiyle projenize yükleyin:
+
+    <CodeGroup>
+    ```bash npm
+    npm install @yuno-payments/sdk-web-vtex
+    ```
+
+    ```bash yarn
+    yarn add @yuno-payments/sdk-web-vtex
+    ```
+    </CodeGroup>
+  </Step>
+
+  <Step title="SDK’yı bağlayın">
+    SDK’yı alıcının ödemeyi tamamladığı sayfada bağlayın. Bir yapılandırma nesnesiyle `mount` yöntemini çağırarak başlatın:
+
+    ```javascript
+    import { loadScript } from '@yuno-payments/sdk-web-vtex'
+    import type { YunoVTEXInterface, MountProps, OnPaymentDoneParams } from '@yuno-payments/sdk-web-vtex'
+
+    // Load the SDK
+    const yunoVTEX: YunoVTEXInterface = await loadScript()
+
+    // Example of payload received from the connector 
+    const payload = "{\"isVTEXCard\":true,\"checkoutSessions\":[\"bd0c0a6e\"],\"paymentIds\":[\"ABC\"],\"orderId\":\"123\"}"
+
+    // SDK Props
+    const mountProps: MountProps = {
+      // Required properties
+      elementRoot: 'yuno-sdk-root',
+      payload,
+      language: 'en',
+
+      // Optional VTEX configuration (Recommended)
+      domainVTEX: 'https://mystore.myvtex.com',
+      proxyUrlVTEX: 'https://proxy.mystore.com',
+      
+      // Event handlers
+      onPaymentDone: (paymentData: OnPaymentDoneParams) => {
+        // Continue to your order confirmation flow.
+        console.log('Payment completed:', paymentData)
+        if (paymentData.success) {
+          // Handle successful payment
+          paymentData.payments?.forEach(payment => {
+            console.log(`Order ${payment.orderId}: ${payment.status}`)
+          })
+        }
+      },
+      onError: (message: string, error?: any) => {
+        // Handle and surface the error to the shopper.
+        console.error('Payment error:', message, error)
+      },
+      onLoading: (loading: boolean) => {
+        // Show or hide a loading indicator.
+        console.log('Loading state:', loading)
+      },
+
+      // Device fingerprinting for fraud prevention
+      deviceFingerprints: [
+        {
+          provider_id: 'RISKIFIED',
+          session_id: 'riskified-session-123'
+        }
+      ]
+    }
+    
+    // Mount the payment interface
+    await yunoVTEX.mount(mountProps);
+    ```
+
+    <Note>
+      Alıcı ödeme yaparken SDK’yı bağlı tutun. `unmount` yöntemini **yalnızca ödeme sayfasını kaldırdığınızda** çağırın, örneğin bileşen yok edildiğinde veya alıcı sayfadan ayrıldığında:
+
+      ```javascript
+      // Later, when the checkout is no longer needed:
+      await yunoVTEX.unmount()
+      ```
+    </Note>
+
+    <Accordion title="Yapılandırma referansı">
+      | Alan | Açıklama |
+      | :--- | :--- |
+      | `elementRoot` | **Gerekli.** SDK’nın ödeme arayüzünü oluşturduğu DOM öğesinin kimliği (örneğin `yuno-sdk-root`). |
+      | `payload` | **Gerekli.** Yetkilendirme sırasında Yuno Payment Connector tarafından döndürülen, mevcut alıcının ödeme bağlamı. Serileştirilmiş bir JSON dizesidir. Ayrıştırmadan, alındığı gibi iletin. |
+      | `language` | **Gerekli.** SDK’nın görüntülendiği dil (örneğin `en`, `es`, `pt-BR`). |
+      | `domainVTEX` | İsteğe bağlı (önerilir). VTEX mağaza alan adınız (örneğin `https://mystore.myvtex.com`). |
+      | `proxyUrlVTEX` | İsteğe bağlı. Kurulumunuz VTEX çağrılarını bir proxy üzerinden yönlendiriyorsa VTEX’e giden proxy’nin URL’si. |
+      | `onPaymentDone` | İsteğe bağlı. Ödeme tamamlandığında çağrılan callback. `success` ve bir `payments` dizisi içeren bir sonuç nesnesi alır. |
+      | `onError` | İsteğe bağlı. Ödeme sırasında bir hata oluştuğunda çağrılan callback. |
+      | `onLoading` | İsteğe bağlı. SDK yükleme durumunu değiştirdiğinde çağrılan callback. |
+      | `deviceFingerprints` | İsteğe bağlı. Sağlayıcı başına bildirilecek dolandırıcılık önleme oturum kimlikleri; her biri bir `provider_id` (Yuno Dashboard’unuzda yapılandırıldığı gibi, örneğin `RISKIFIED`, `SIGNIFYD`, `CYBERSOURCE`, `CIELO_CYBERSOURCE_FRAUD`) ve bir `session_id` içerir. Sağlanan `session_id`, sağlayıcının betiğinin oluşturduğu kimliğin yerini alır; yapılandırmadığınız sağlayıcılar için girişler yok sayılır. Yuno Payment Connector ile tek bir dolandırıcılık önleme oturumunu paylaşmak için (bölünmüş siparişler için gereklidir) `session_id` olarak VTEX `orderFormId` değerini kullanın. [Dolandırıcılık önleme oturumu](/tr/docs/plugins/vtex/advanced-features#antifraud-session-device-fingerprints) bölümüne bakın. |
+    </Accordion>
+  </Step>
+</Steps>
+
+---
+
+## Headless SDK’yı bir mobil uygulama içinde kullanma {#using-the-headless-sdk-inside-a-mobile-app}
+
+Yuno SDK Web for VTEX bir **web** kütüphanesidir. Bir mobil uygulama içinde kullanmak için ön yüz sayfanızı (SDK’yı bağlayan sayfa) bir **WebView** içinde yüklersiniz. SDK’nın çalışması için ihtiyaç duyduğu tarayıcı ortamını WebView sağlar.
+
+### WebView nedir ve neden ihtiyacınız var {#what-a-webview-is-and-why-you-need-one}
+
+**WebView**, web içeriğini yerel bir uygulamanın içinde oluşturan gömülebilir bir tarayıcı bileşenidir (Android’de `WebView`, iOS’ta `WKWebView` ve `react-native-webview` gibi sarmalayıcılar). SDK tarayıcıda çalıştığı için ona bu tarayıcı ortamını WebView sağlar. Uygulamanız SDK’yı bağlayan URL’yi yükler ve SDK ödeme sayfasını WebView içinde oluşturur.
+
+Aşağıdaki uygulama ayrıntıları **önerilerdir**. WebView’ı ve köprüyü nasıl oluşturacağınız tamamen size bağlıdır. Amaç yalnızca SDK’nın çalışması için nelerin yerinde olması gerektiğini göstermektir.
+
+### Uygulamanız ile WebView arasındaki köprü {#the-bridge-between-your-app-and-the-webview}
+
+Uygulamanızın ve WebView içindeki sayfanın her iki yönde iletişim kurması gerekir:
+
+*   **Web → Uygulama:** sayfa, sonuçları (örneğin ödeme tamamlandı, hata veya yükleme durumu) yerel uygulamaya bildirir. Her WebView platformu bunun için bir mesaj kanalı sunar: `window.ReactNativeWebView.postMessage(...)`, Android’de bir JavaScript arayüzü veya iOS’ta bir `WKScriptMessageHandler`.
+*   **Uygulama → Web:** uygulama sayfaya JavaScript enjekte eder/çalıştırır (örneğin sayfa yüklendikten sonra `payload` değerini iletmek için).
+
+Sayfanın ilettiği ve uygulamanın dinlediği küçük bir **mesaj sözleşmesi** tanımlamanızı öneririz. Örneğin:
+
+```json
+{ "type": "paymentDone", "paymentData": { "success": true, "payments": [] } }
+{ "type": "error", "message": "..." }
+{ "type": "loading", "loading": true }
+```
+
+SDK `onPaymentDone`, `onError` veya `onLoading` işlevini çağırdığında sayfanız köprü üzerinden bu biçimde bir mesaj iletir. Uygulama da WebView’ı kapatarak, sonucu göstererek veya bir yükleme göstergesini açıp kapatarak tepki verir. Alan adlarını siz belirlersiniz.
+
+### Teknik hususlar {#technical-considerations}
+
+SDK’nın bir WebView içinde çalışması için WebView’da şunların olduğundan emin olun:
+
+*   **JavaScript etkin.**
+*   **DOM depolaması etkin** (SDK tarayıcı depolamasını kullanır).
+*   **Üçüncü taraf / paylaşılan çerezler etkin**, böylece ödeme oturumu SDK’nın yaptığı istekler boyunca korunur.
+*   Sonuçların uygulamaya geri akabilmesi için kurulmuş bir köprü (yukarıya bakın).
+
+### Cüzdanlar: Apple Pay ve Google Pay {#wallets-apple-pay-and-google-pay}
+
+Cihazın yerel ödeme yüzeyi işin içinde olduğundan cüzdanların genel kurulumun üzerine ek gereksinimleri vardır.
+
+#### Google Pay (Android WebView) {#google-pay-android-webview}
+
+Android WebView içindeki Google Pay, Chromium **Payment Request API**’sine ve Google Pay ekranının açılmasına dayanır. Çalışması için:
+
+*   WebView’da **Payment Request API’yi etkinleştirin**. Android’de bu, özellik destekleniyorsa `androidx.webkit` (`WebSettingsCompat.setPaymentRequestEnabled(...)`) üzerinden yapılır.
+*   **Cüzdan ekranının açılmasına izin verin.** Google Pay ekranını `window.open()` ile açar. Varsayılan bir WebView bunu engelleyebilir (`OR_BIBED_15` / "pop-ups turned off" hatası görebilirsiniz). WebView’ı, engellenen bir açılır pencere gerektirmek yerine yeni pencerenin aynı WebView’da yüklenmesi için yapılandırın.
+*   WebView’ın Google Pay servisine ulaşabilmesi için uygulamanızın sorgulayabileceği **Google Pay intent’lerini** Android manifest’inde bildirin:
+
+    ```xml
+    <queries>
+      <intent>
+        <action android:name="org.chromium.intent.action.PAY" />
+      </intent>
+      <intent>
+        <action android:name="org.chromium.intent.action.IS_READY_TO_PAY" />
+      </intent>
+      <intent>
+        <action android:name="org.chromium.intent.action.UPDATE_PAYMENT_DETAILS" />
+      </intent>
+    </queries>
+    ```
+
+Bazı koşullar uygulamanızın koduyla değil, **ödemenin yapıldığı cihazla** ilgilidir. Hem alıcının cihazı hem de akışı test etmek için kullandığınız her cihaz için geçerlidir. Cihazda güncel bir **Android System WebView** ve **Google Play services** ile **geçerli bir ödeme yöntemi eklenmiş bir Google hesabı** bulunmalıdır. Tüm ayrıntılar için Google’ın [Using Google Pay with an Android WebView](https://developers.google.com/pay/api/android/guides/recipes/using-android-webview) kılavuzuna bakın.
+
+#### Apple Pay (iOS WebView) {#apple-pay-ios-webview}
+
+Apple Pay’in **sayfanın nereden sunulduğu** konusunda kesin bir gereksinimi vardır: WebView’a yüklenen **statik yerel bir HTML dosyasından** çalışamaz. SDK’yı bağlayan sayfa, **alan adı Apple Developer hesabınızda kayıtlı ve doğrulanmış, barındırılan bir URL’den** sunulmalıdır. Bu alan adı, ilgili tüm alan adlarının eşleşmesi için **Yuno Dashboard**’unuzda da yapılandırılmalıdır. Alan adları eşleşmezse Apple Pay kullanılabilir hale gelmez.
+
+### Örnekler {#examples}
+
+Aşağıdaki kod parçaları yalnızca **referans örnekleridir**. Her teknoloji yığınında WebView’ı ve köprüyü bağlamanın olası bir yolunu gösterir. Zorunlu veya önerilen bir teknoloji tercihi değildir; uygulamanıza uyanı kullanın.
+
+<AccordionGroup>
+  <Accordion title="React Native (react-native-webview)">
+    Barındırılan sayfayı bir `WebView` içinde yükleyin, cüzdan dostu ayarları etkinleştirin ve sayfadan gelen mesajları dinleyin. `payload` değerinin sayfaya iletilmesi (yetkilendirme adımından sonra) ve mesaj sözleşmesi size bağlıdır.
+
+    ```jsx
+    import { WebView } from 'react-native-webview'
+
+    function CheckoutWebView({ uri, onResult }) {
+      return (
+        <WebView
+          source={{ uri }}
+          javaScriptEnabled
+          domStorageEnabled
+          // Google Pay opens its sheet with window.open(); letting the new window
+          // load in the same WebView avoids the pop-up being blocked.
+          javaScriptCanOpenWindowsAutomatically
+          setSupportMultipleWindows={false}
+          thirdPartyCookiesEnabled
+          sharedCookiesEnabled
+          onMessage={(event) => {
+            const data = JSON.parse(event.nativeEvent.data)
+            // { type: 'paymentDone' | 'error' | 'loading', ... }
+            onResult(data)
+          }}
+        />
+      )
+    }
+    ```
+
+    > Android Payment Request API’yi etkinleştirmek (`setPaymentRequestEnabled`) `react-native-webview` tarafından kutudan çıktığı gibi sunulmaz; WebView ayarlarında küçük bir yerel düzenleme gerektirir.
+  </Accordion>
+
+  <Accordion title="Android (yerel WebView)">
+    JavaScript’i etkinleştirin, Web → Uygulama kanalı için bir JavaScript arayüzü kaydedin ve sayfa yüklendikten sonra `payload` değerini enjekte edin.
+
+    ```kotlin
+    WebView(context).apply {
+        settings.javaScriptEnabled = true
+
+        // Web -> App: the page calls Android.receiveMessageFromJS("...")
+        addJavascriptInterface(object {
+            @JavascriptInterface
+            fun receiveMessageFromJS(message: String) {
+                // Parse the message contract and react (e.g. paymentDone / error).
+            }
+        }, "Android")
+
+        webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                // App -> Web: deliver the payload returned by the connector.
+                evaluateJavascript("window.postMessage('$payloadJson', '*');", null)
+            }
+        }
+
+        loadUrl(hostedUrl)
+    }
+    ```
+
+    > Google Pay için ayrıca `settings` üzerinde `WebSettingsCompat.setPaymentRequestEnabled(...)` ile Payment Request API’yi etkinleştirin ve yukarıda gösterilen `<queries>` intent’lerini manifest’inize ekleyin.
+  </Accordion>
+
+  <Accordion title="iOS (WKWebView)">
+    Web → Uygulama kanalı için bir `WKScriptMessageHandler` kaydedin ve sayfa yüklemeyi bitirdiğinde `payload` değerini enjekte edin. Apple Pay’in yerel bir dosya değil, barındırılan ve doğrulanmış bir URL gerektirdiğini unutmayın.
+
+    ```swift
+    let contentController = WKUserContentController()
+    contentController.add(coordinator, name: "iosListener") // Web -> App
+
+    let config = WKWebViewConfiguration()
+    config.userContentController = contentController
+
+    let webView = WKWebView(frame: .zero, configuration: config)
+    webView.navigationDelegate = coordinator
+    webView.load(URLRequest(url: hostedURL))
+
+    // In the navigation delegate, after the page loads:
+    // App -> Web: deliver the payload returned by the connector.
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webView.evaluateJavaScript("window.postMessage(\(payloadJson), '*');")
+    }
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+**Kaynaklar**
+
+*   [NPM paketi: @yuno-payments/sdk-web-vtex](https://www.npmjs.com/package/@yuno-payments/sdk-web-vtex)
