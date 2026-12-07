@@ -1,0 +1,221 @@
+---
+title: "Ters ibraz yönetimi"
+description: "Sağlayıcılar genelinde ters ibraz ve uyuşmazlık durumlarını, kanıt göndermeyi ve ön uyuşmazlık (deflection) işlemlerini açıklar"
+---
+
+Yuno, uyuşmazlıkları yönetmek için birleşik ve otomatik bir çözüm sunar; tüm sağlayıcılardaki ters ibraz işlemlerini tek bir dashboard’dan yönetmenizi sağlar. Yuno’nun platformu iş akışlarını otomatikleştirir, geliri geri kazanmanıza yardımcı olur ve sizi denetime hazır tutar.
+
+## Ters ibraz nedir? {#what-is-a-chargeback}
+
+Ters ibraz, bir müşterinin sorunlu bulduğu bir işlem nedeniyle kartı çıkaran banka aracılığıyla başlattığı bir talepdir. Yaygın nedenler arasında yetkisiz ödemeler, hatalı tutarlar veya satıcı uyuşmazlıkları bulunur.
+
+Yuno’da bir **ters ibraz** ile bir **uyuşmazlık** teknik olarak aynıdır: ikisi de itiraz edilen bir işlemi temsil eder.\
+Kavramsal fark satıcının yanıtında yatar: bir satıcı ters ibraza itiraz etmek için belge sunduğunda, bu **aktif bir uyuşmazlığa** dönüşür. Ancak işlem aynı kalır, yalnızca durumu yapılan eylemlere göre gelişir.
+
+## Ters ibraz iş akışı {#chargeback-workflow}
+
+<iframe
+  src="https://yuno-diagrams-public.pages.dev/diagrams/payouts-and-disputes/chargeback-management/chargeback-workflow.html"
+  style={{ width: "100%", aspectRatio: "1540 / 874" }}
+  frameBorder="0"
+  allow="fullscreen"
+  allowFullScreen
+/>
+
+1. **Ters ibraz oluşturma**
+   * Müşteri, kartı çıkaran bankaya bir talep iletir
+   * Banka, ödeme sağlayıcısını bilgilendirir
+   * Sağlayıcı, talep hakkında Yuno’yu bilgilendirir
+   * Yuno ters ibrazı kaydeder ve ilk işlem durumu `CREATED` olur
+
+2. **Satıcı bildirimi**
+   * Yuno, satıcıyı ters ibraz hakkında bilgilendirir ve ödemenin durumunu günceller
+
+3. **Satıcı eylemleri**
+   * Satıcı şunları yapabilir:
+     * **Kanıt gönderme**: İşlemin geçerliliğini destekleyen belgeler sunun; bu, ters ibrazı aktif bir uyuşmazlığa dönüştürür
+     * **Ters ibrazı kabul etme**: Talebe itiraz etmeden kabul edin ve fonları kaybedin (`LOST`)
+
+4. **Kanıt incelemesi**
+   * Kanıt gönderilirse, kartı çıkaran banka belgeleri inceler ve nihai bir karar verir (`PENDING_REVIEW`)
+
+5. **Ters ibraz/uyuşmazlık çözümü**
+   * **Uyuşmazlık kazanıldı** (`WON`): Müşterinin talebi reddedilir ve işlem geçerli kalır
+   * **Uyuşmazlık kaybedildi** (`LOST`): Müşterinin talebi kabul edilir ve müşteriye iade yapılır
+
+## Ters ibraz durumları {#chargeback-states}
+
+Yuno’daki ters ibraz durumları sürecin çeşitli aşamalarını temsil eder:
+
+<Frame><img src="/images/reference/chargeback-management/image2.png" /></Frame>
+
+| **Durum**        | **Açıklama**                                                                                              |
+| ---------------- | ------------------------------------------------------------------------------------------------------------ |
+| `CREATED`        | Bir ters ibraz alındı; sağlayıcı destekliyorsa satıcı işlem yapabilir veya kanıt gönderebilir. |
+| `PENDING_REVIEW` | Kanıt gönderildi ve kartı çıkaran banka tarafından inceleniyor.                                         |
+| `WON`            | Uyuşmazlık satıcı lehine sonuçlandı.                                                           |
+| `LOST`           | Talep kabul edildi ve müşteriye iade yapıldı.                                                      |
+
+<br />
+
+<div className="code-nowrap-table dense-table">
+
+| **Ödeme durumu** | **Ödeme alt durumu** | **İşlem türü** | **İşlem durumu** | **Açıklama**                                                                                            |
+| ------------------ | --------------------- | -------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | APPROVED              | Chargeback           | Won                    | Ters ibraz uyuşmazlığı kazanıldı                                                                                     |
+| `IN_DISPUTE`       | RECEIVED              | Chargeback           | Created                | Ters ibraz veya sorgu alındı. Bir uyuşmazlık başlatmak için karar veya belge sunulmalıdır. |
+|                    | PENDING\_REVIEW       | Chargeback           | Pending\_review        | Uyuşmazlık sağlayıcı tarafından inceleniyor                                                                          |
+| `CHARGEBACK`       | LOST                  | Chargeback           | Lost                   | Expired/Closed/Review\_lost                                                                                |
+
+</div>
+
+## Ön uyuşmazlıklar (deflection) {#predisputes-deflections}
+
+Bir sağlayıcı/ağ bir ön uyuşmazlık deflection’ını açıkça bildirdiğinde Yuno şunları yapar:
+
+* Bir ters ibrazın önlendiğini denetleyebilmeniz için `status = PREVENTED` olan bir `CHARGEBACK` işlemi oluşturur
+* Finansal sonucu yansıtmak için ödemeyi `status = CHARGEBACK` ve `sub_status = LOST` olarak ayarlar
+* Yalnızca `CHARGEBACK / PREVENTED` işlemi için ters ibraz webhook’unu gönderir (ayrı bir iade webhook’u yoktur)
+* Yinelenen işlemleri ve bildirimleri önlemek için idempotency uygular
+
+Ek ayrıntılar:
+
+* Kanıt gerekmez: ön uyuşmazlık deflection’ları kanıt gönderilmesini gerektirmez
+* Dispute ID eşlemesi: Dispute ID, ters ibraz işlem ID’sine eşittir
+* İsteğe bağlı alanlar: ters ibraz webhook’ları, ön uyuşmazlık kaynaklı durumları belirtmek için `provider_dispute_id` ve `is_pre_dispute` alanlarını içerebilir
+
+Bir `CHARGEBACK` işleminde `PREVENTED` nihai bir durum değildir: kartı çıkaran banka sonucu daha sonra tersine çevirirse ve sağlayıcı uyuşmazlığı kazanılmış olarak bildirirse işlem `WON` durumuna geçer ve ödeme `status = SUCCEEDED` durumuna döner.
+
+### Örnek ön uyuşmazlık {#example-predispute}
+
+```json
+{
+  "transaction": {
+    "id": "tx_cb_001",
+    "type": "CHARGEBACK",
+    "status": "PREVENTED",
+    "category": "CARD",
+    "amount": 19700,
+    "provider_id": "STRIPE",
+    "provider_dispute_id": "du_1S2umUCXdfp1jQhWSW3lALH2"
+  },
+  "payment": {
+    "id": "pay_123",
+    "status": "CHARGEBACK",
+    "sub_status": "LOST",
+    "amount": { "currency": "USD", "value": 19700, "refunded": 0, "captured": 19700 }
+  }
+}
+```
+
+## Ters ibraz öncesi uyarılar (Ethoca ve Verifi) {#pre-chargeback-alerts-ethoca-and-verifi}
+
+Ethoca (Mastercard) ve Verifi (Visa), bir kart sahibi bir ödemeye bankasında itiraz ettiğinde, bu ters ibraza dönüşmeden önce sizi uyarır. Zamanında, genellikle bir iadeyle yanıt verirseniz uyuşmazlık orada sona erer ve ters ibraz olarak sayılmaz.
+
+Bir uyarı size şöyle ulaşır:
+
+1. Yuno uyarıyı ödemenizle eşleştirir ve `PENDING_REVIEW` durumunda `PRE_CHARGEBACK` türünde bir işlem ekler.
+2. `payment.pre_chargeback` webhook’unu alırsınız. Bu işlemlerde webhook, `alert_source` (`ETHOCA` veya `VERIFI`) ve `deadline` (ISO 8601, ağın yanıtınızı beklemeyi bıraktığı zaman) alanlarını taşır.
+3. Son tarihten önce, iki yoldan biriyle yanıt verirsiniz:
+   * [İade endpoint’i](/reference/payments/refund-payment) üzerinden iade yapın. Uyarıya konu tutarı kapsayan bir iade, uyarıyı `REFUNDED` olarak kapatır ve Yuno ağa sizin yerinize yanıt verir. İkisini açıkça ilişkilendirmek için iadede `pre_chargeback_id` alanında uyarının işlem ID’sini gönderebilirsiniz.
+   * Sonucunuzla birlikte [Ters ibraz öncesi uyarıyı sonuçlandırma](/reference/payments/settle-pre-chargeback) endpoint’ini çağırın. `REFUNDED` ile Yuno eksik iadeyi kendisi yapar, dolayısıyla tek bir çağrı yeterlidir.
+
+| Ağ | Yanıt süresi | Yuno sizin yerinize şu zamanda yanıt verir |
+| --- | --- | --- |
+| Ethoca | 24 saat | Uyarı Yuno’ya ulaştıktan 23 saat sonra |
+| Verifi | 72 saat | Verifi vakayı aldıktan 66 saat sonra |
+
+Uyarı kendi son tarihini taşıyorsa ve bu tarih daha yakınsa Yuno daha erken yanıt verir: Ethoca için 23 saatte veya son tarihten 1 saat önce, Verifi için 66 saatte veya son tarihten 6 saat önce, hangisi önce gelirse. O zamana kadar kimse yanıt vermediyse:
+
+* Onaylanmış bir iade uyarıyı kapsıyorsa Yuno `REFUNDED` yanıtını verir ve işlem `SUCCEEDED` durumuna geçer.
+* İade hâlâ beklemedeyse Yuno bekler ve son tarihe kadar yeniden dener. Son tarihte hâlâ beklemedeyse Yuno hiçbir şey göndermez ve uyarı `PENDING_REVIEW` durumunda kalır.
+* Aksi halde, başarısız veya kısmi bir iade dahil, Yuno `MISSED` yanıtını verir ve işlem `EXPIRED` durumuna geçer.
+
+Uyarı geldiğinde zaten tamamen iade edilmiş bir ödeme hemen kapatılır.
+
+### Kartı çıkaran banka tarafından zaten çözülmüş Verifi RDR uyarıları {#verifi-rdr-alerts-already-resolved-by-the-issuer}
+
+Bazı Verifi uyarıları zaten çözülmüş olarak gelir: bir Rapid Dispute Resolution (RDR) kuralı kapsamında, kartı çıkaran banka siz haberdar olmadan önce kart sahibine ödeme yapmıştır. Bunlar için Yuno, `PRE_CHARGEBACK` işlemini `PREVENTED` durumunda, `resolution` değeri `ISSUER_CREDITED` ve `is_pre_dispute` değeri `true` olarak ekler. Son tarih yoktur ve yanıtlanacak bir şey de yoktur: sonuçlandırma endpoint’i bunu `INVALID_STATUS` ile reddeder. Ödemenin kendi durumu değişmez.
+
+Ters ibraz öncesi uyarılar yalnızca canlı ortamda bulunur. Bugün için bunları tetikleyen bir sandbox yöntemi yoktur.
+
+## Yuno ile ters ibraz yönetmenin temel faydaları {#key-benefits-of-managing-chargebacks-with-yuno}
+
+Yuno, ters ibraz yönetiminizi birkaç temel avantajla basitleştirir ve optimize eder:
+
+### Tüm uyuşmazlıklarınız tek bir entegre iş akışında {#all-your-disputes-in-one-integrated-workflow}
+
+Tüm ödeme sağlayıcılarınızdan gelen ters ibraz verilerini tek bir dashboard’da birleştirin. İster Visa, ister Mastercard, ister yerel bir acquirer olsun, uyuşmazlıkları merkezi olarak takip edebilir, yanıtlayabilir ve yönetebilirsiniz.
+
+### Kolaylaştırılmış ters ibraz yanıtı {#streamlined-chargeback-response}
+
+Her uyuşmazlığın hızlı ve verimli biçimde ele alınmasını sağlamak için ters ibraz yanıtlarını doğru destekleyici belgelerle otomatikleştirin.
+
+### Uyumluluğu sağlayın {#ensure-compliance}
+
+Her ters ibraz, her yanıt, her güncelleme kaydedilir ve erişilebilir. Yerleşik denetim izleri ve dışa aktarılabilir kayıtlarla uyumluluk ve iç incelemeler daha hızlı ve kolaydır.
+
+## Neden kodunu anlayın {#understand-the-reason-code}
+
+Her ters ibrazın arkasındaki neden kodunu anlamak çok önemlidir, çünkü müşterinin uyuşmazlığı neden başlattığını açıklar. Bu kodlara aşina olmak, yanıtınızı daha etkili biçimde uyarlamanızı ve her vaka için gerekli bilgileri toplamanızı sağlar. [Ters ibraz yanıt kodları bölümünde](/tr/docs/payouts-and-disputes/reason-codes), acquirer’lar tarafından sağlanan olası tüm kodların kapsamlı bir listesini bulabilirsiniz. Her ters ibraz işleminde neden kodunu `response_code` alanında bulabilirsiniz.
+
+## Kanıt yönetimi {#evidence-management}
+
+Bir ters ibraza itiraz etmek için satıcının durumunu destekleyen kanıt göndermesi gerekir. Uyuşmazlık çözüm hizmetleri bağlamında kanıt, bir anlaşmazlıkta veya talepte pozisyonunuzu doğrulayan her türlü bilgi veya belgeyi ifade eder. Güçlü kanıt sunmak, olumlu bir sonuç elde etmek için çok önemlidir. Bu tür kanıtlara örnekler şunlardır:
+
+* *Teslimat kanıtı*: Bir ürünün gönderildiğini ve müşteri tarafından teslim alındığını doğrulayan belgeler, örneğin takip numaraları veya teslimat onayları
+* *Müşteri yazışmaları*: Müşteriyle yapılan anlaşmaları veya açıklamaları gösteren email’lerin, kısa mesajların veya herhangi bir yazışmanın kayıtları
+* *İade ve geri gönderim politikaları*: Müşterinin satın alma sırasında kabul ettiği, iade veya geri gönderim koşullarını açıklayan politikaların kopyaları
+* *Gerçeklik kanıtı*: İmzalı makbuzlar veya kimlik doğrulama kayıtları gibi bir işlemin meşruiyetini doğrulayan belgeler
+
+Sunulan kanıtın net, ilgili ve doğrudan söz konusu meseleyle alakalı olması esastır. Ayrıca kanıtı profesyonel ve özlü biçimde düzenleyip sunmak, uyuşmazlığın çözümünde yer alan taraflarca değerlendirilmesine yardımcı olur.
+
+<Note>
+**Kanıt gereksinimleri**
+
+Yüklenen dosyalar aşağıdaki ölçütleri karşılamalıdır:
+
+* *Biçim*: Dosya PDF biçiminde olmalı ve base64 olarak kodlanmalıdır
+* *Boyut*: Dosya 1 MB’tan büyük olmamalıdır
+* *Dil*: Uyuşmazlık İngilizce veya ülkenin yerel dilinde yazılmalıdır
+</Note>
+
+### Kanıt göndermek için örnek istek {#example-request-to-submit-evidence}
+
+```json
+POST https://api-sandbox.y.uno/v1/payments/:payment_id/transactions/:transaction_id/dispute
+
+Headers:
+  X-Idempotency-Key: <unique-key>
+  X-Public-Api-Key: <api-key>
+  X-Private-Secret-Key: <secret-key>
+
+Body:
+{
+  "account_id":"<Your Yuno account_id>",
+  "evidence": [
+    {
+      "file_name": "signed_receipt.pdf",
+      "content_type": "application/pdf",
+      "content_category": "RECEIPT",
+      "content": "JVBERi0xLjMKJcTl8uXrp/Og0MT..."
+    }
+  ]
+}
+```
+
+Endpoint, ters ibraz/uyuşmazlık durumu da dahil olmak üzere güncellenmiş ödeme bilgilerini içeren standart bir ödeme yanıtı yapısı döndürür.
+
+### Uyuşmazlık kanıtını güncelleme {#updating-dispute-evidence}
+
+Mevcut bir uyuşmazlığa ek kanıt eklemeniz gerekiyorsa [Uyuşmazlığı güncelleme](/reference/payments/update-dispute) endpoint’ini kullanabilirsiniz. Bu, ilk uyuşmazlık gönderildikten sonra tamamlayıcı belgeler sunmanızı sağlar.
+
+<Info>
+**Önemli notlar**
+
+* **Durum değişmez**: Ek kanıt eklemek ters ibraz durumunu değiştirmez. Güncellemelerden bağımsız olarak durum aynı kalır.
+* **Sağlayıcı desteği**: Tüm sağlayıcılar uyuşmazlık güncellemeyi desteklemez. Bir sağlayıcı güncellemeleri desteklemiyorsa kontrollü bir hata yanıtı alırsınız ve ters ibraz durumu değişmeden kalır.
+* **Uyuşmazlık bilgilerini getirme**: Bir ters ibraz/uyuşmazlığın güncel durumunu kontrol etmek için [ID ile ödeme getirme](/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın. Yanıt, ters ibraz bilgileriyle birlikte işlem ayrıntılarını içerir.
+</Info>
+
+Daha fazla bilgi için [Uyuşmazlıklar API’si](/reference/payments/disputes) ve [Uyuşmazlığı güncelleme API’si](/reference/payments/update-dispute) referans bölümlerine bakın.

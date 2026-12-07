@@ -1,0 +1,111 @@
+---
+title: "Direct Flow entegrasyonu"
+description: "DIRECT ve REDIRECT workflow’larını kullanan, PCI uyumlu satıcılar için sunucudan sunucuya Direct Flow entegrasyonunu açıklar."
+---
+
+## Nasıl çalışır? {#how-it-works}
+
+Geliştiriciyseniz, kendi checkout’unuzu kullanmaya devam etmek ve hizmetlerimize yalnızca sunucudan sunucuya bir bağlantı ile bağlanmak için Direct Flow’u kullanabilirsiniz.
+
+Sunucudan sunucuya kartlı ödeme hizmetimizi kullanabilmek için şirketinizin PCI sertifikalı olması gerekir. Lütfen uygulamaya başlamadan önce AOC sertifikanızı hesap yöneticinize iletin.
+
+<Danger>
+Direct Flow entegrasyonları yerine her zaman Yuno’nun SDK’larını kullanmanızı öneririz. Yuno’nun SDK’ları PCI uyumludur ve dolandırıcılık önleme, 3DS ve ödeme sağlayıcısına özgü gereksinimler dahil tüm karmaşıklıkları yöneterek ödeme sürecini basitleştirir. Direct Flow ise satıcıların bu unsurları manuel olarak yönetmesini gerektirir, bu da karmaşıklığı ve riski artırır.
+</Danger>
+
+Her uygulama için, [ödemenin durumu](/reference/payments/status-and-response-codes/payment) bakımından ana referans olarak ödemenin `status` ve `sub_status` değerlerini almanızı öneririz. Bir ödemeyle farklı [işlemler](/reference/payments/status-and-response-codes/transaction) ilişkilendirilebilir. Bu nedenle ödemenin **status/sub\_status** değerine odaklanarak, kaç işlem yapıldığından bağımsız olarak en güncel duruma sahip olabilir ve karar verme için net bir girdi elde edebilirsiniz. Bu entegrasyonla ayrıca gelecekteki alışverişler için [kredi kartlarını kaydedebilirsiniz](/tr/docs/direct-integration-use-cases/direct-flow#enrollment) (bu da yalnızca PCI uyumlu satıcılar için kullanılabilir).
+
+## Ödeme {#payment}
+
+<Frame><img src="/images/reference/direct-flow/image1.png" /></Frame>
+
+<Steps>
+  <Step title="Müşteri oluşturun">
+    **[İsteğe bağlı]**: İlk adım, ödeme yöntemlerini ilişkilendirmek için bir müşteri oluşturmaktır. Benzersiz bir ID almak için [Create Customer](/reference/customers/create-customer) endpoint’ini kullanın.
+    * Müşteri zaten mevcutsa bu adımı atlayabilirsiniz.
+    * Müşteri bilgilerini bir nesne oluşturmadan doğrudan ödemede de gönderebilirsiniz.
+    <Warning>
+      `vaulted_token` oluşturmak için müşteri oluşturma zorunludur.
+    </Warning>
+  </Step>
+
+  <Step title="Ödemeyi oluşturun">
+    Yuno hesabınızda etkinleştirilmiş ödeme yöntemlerini gösterin. Biri seçildikten sonra, [Create Payment](/tr/reference/payments/create-payment) endpoint’ini kullanarak sipariş ayrıntılarını, müşteri bilgilerini, tutarı ve daha fazlasını içeren bir ödeme oluşturun.
+    * Uygulama ayrıntıları için [örnekler bölümüne](/reference/payments/payment-examples) bakın.
+    * Daha önce kaydedilmiş yöntemler için bir `vaulted_token` kullanın.
+    
+    Entegrasyon sırasında, ödeme durumu için ana referans olarak ödemenin **status** ve **sub_status** değerlerini kullanın.
+  </Step>
+</Steps>
+
+### DIRECT ve REDIRECT workflow’u {#direct-vs-redirect-workflow}
+
+Yuno’da Direct entegrasyonunu kullanırken iki `workflow` seçeneğiniz vardır:
+
+* **DIRECT**: Sağlayıcılardan gelen ham yanıtı döndürürüz, böylece filtrelenmemiş verilerle deneyimi dilediğiniz gibi oluşturabilirsiniz.
+* **REDIRECT**: Sağlayıcılardan gelen doğrudan yanıtı da döndürmekle birlikte, satıcılara ayrıca yalnızca o ödeme için ödeme deneyimini bizim yönettiğimiz, Yuno tarafından sağlanan bir yönlendirme bağlantısını kullanma imkânı sunarız. Böyle bir URL’yi ödemenin yanıtındaki `payment_method.payment_method_detail.<type>.redirect_url` alanında bulabilirsiniz. Burada `<type>`, ödeme yöntemi kategorisidir: `ticket`, `bank_transfer`, `wallet` veya `bnpl`.
+
+Her iki workflow de Kartları (3DS’li Kartlar dahil) ve Alternatif Ödeme Yöntemlerini (PSE, Nequi, MercadoPago, PIX vb.) destekler. 3DS’li kartlar için her iki workflow da PCI sertifikasyonu gerektirir.
+
+<Note>
+  **PIX ödeme verileri**
+
+  PIX için ödemenin yanıtı, ödeyene gösterilecek verileri `payment_method.payment_method_detail.bank_transfer` nesnesinde döndürür. [PIX örneği](/reference/payments/payment-examples/bank-transfer#pix) `REDIRECT` workflow’unu kullanır ve şu alanları döndürür:
+
+  * `provider_image`: Sağlayıcı tarafından sağlanan URL. Örnekte QR code’a işaret eder.
+  * `beneficiary_name`, `beneficiary_document_type`, `beneficiary_document`, `bank_name`, `bank_account`: Ödemeyi alan hesap sahibinin ayrıntıları. Bu alanlar PIX örneğinde olduğu gibi `null` olabilir.
+  * `payment_instruction`: Ödemeyle ilgili ödeme talimatları.
+  * `redirect_url`: `REDIRECT` workflow’u ile kullanılan, Yuno tarafından barındırılan ödeme sayfası.
+
+  `DIRECT` workflow’unda, sağlayıcının filtrelenmemiş yanıtı da `provider_data.raw_response` içinde döndürülür. Alanların tam açıklamaları için [Payment object](/reference/payments/the-payment-object) sayfasına bakın.
+</Note>
+
+### Önemli eklentiler {#important-add-ons}
+
+* **Webhooks**: Yuno Dashboard’unuzda [Webhooks](/docs/webhooks) yapılandırmanızı öneririz. Webhooks, sisteminizin ödeme ilerlemesi ve durumuyla güncel kalmasını sağlamanın en iyi yoludur. Olay bildirimleri otomatik olarak tetiklendiğinden, sisteminizin Yuno’ya tekrarlanan istekler göndermesi gerekmez.
+
+* **Device Fingerprints**: Müşterinin cihaz parmak izleri dolandırıcılık önleme amacıyla kullanılır. Genellikle checkout’ta üçüncü taraf JavaScript kullanılarak oluşturulur. **Direct integration** kullanıyorsanız ve [ödeme akışında](/tr/reference/payments/create-payment) dolandırıcılık sağlayıcılarını desteklemek istiyorsanız, gerekli bilgileri belirtmek için bu nesneyi kullanabilirsiniz. Yuno checkout kullanan entegrasyonlarda değer otomatik olarak alınır, bu nedenle bu alanı göndermeyin.
+
+  * Aşağıda, `device_fingerprints` nesnesine odaklanan, istek gövdesinin kısmi bir alıntısı yer almaktadır:
+
+    ```json
+    [...]
+    "customer_payer": {
+        "merchant_customer_id": "1690161049",
+        "first_name": "Giovanna",
+        "last_name": "Bartell",
+        "email": "Lisandro_Leannon58@hotmail.com",
+         "device_fingerprints": [
+            {
+                "provider_id": "MERCADO_PAGO",
+                "id": "20a6c463-dd0c-4323-9115-03668d178856"
+            },
+            {
+                "provider_id": "CLEARSALE",
+                "id": "92d2ea4b-4bf7-494b-aaea-c48276135941"
+            }     
+      }, 
+    [...]
+    ```
+    <br />
+
+* **three\_d\_secure\_setup\_id**: JS’imizi yalnızca `three_d_secure_setup_id` değerini almak için kullanın, ardından ödemeyi yalnızca API entegrasyonu olarak yönetin. Direct workflow yalnızca PCI uyumlu satıcılar için kullanılabilir. Ödeme oluşturmanın ve kullanıcı bilgilerini doğrulamanın basit bir yolunu sunar ve satıcının ödemeyi oluşturmak için yalnızca bir istek göndermesini gerektirir. Direct entegrasyonunu başarıyla uygulamak için yukarıdaki [Ödeme](#payment) bölümünde açıklanan adımları izleyin ve gerekli bilgileri talimatlara uygun şekilde sağlayın. Bu hizmet, Yuno’nun SDK’sını kullanan 3DS uygulaması için gerekli değildir.
+
+## Kayıt {#enrollment}
+
+<Frame><img src="/images/reference/direct-flow/image2.png" /></Frame>
+
+<Steps>
+  <Step title="Müşteri oluşturun">
+    [Create Customer](/reference/customers/create-customer) endpoint’ini kullanarak bir müşteri oluşturup (henüz mevcut değilse) ödeme yöntemlerini ilişkilendirin.
+  </Step>
+
+  <Step title="Ödeme yöntemini kaydedin">
+    <Note>
+      **Direct Flow entegrasyonu**
+      
+      Bu özellik yalnızca PCI uyumlu satıcılar için Kartların kaydedilmesinde kullanılabilir.
+    </Note>
+    [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint’i aracılığıyla ödeme yöntemini kaydedin. Gelecekteki alışverişler için bir `vaulted_token` alırsınız.
+  </Step>
+</Steps>
