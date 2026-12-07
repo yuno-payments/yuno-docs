@@ -1,0 +1,466 @@
+---
+title: "Yönlendirme kaynak yapısı"
+description: "Her yönlendirme, public API üzerinde tek bir atomik kaynaktır: tek bir HTTP çağrısı yapılandırmanın tamamını oluşturur veya değiştirir."
+---
+
+Bir yönlendirme, bir hesaptaki tek bir `payment_method` için Yuno’ya hangi bağlantıların kullanılacağını söyler: ödeme sağlayıcıları, dolandırıcılık taraması, 3DS ve kimlik doğrulama adımları veya ödeme başına sağlayıcıyı seçen bir smart routing adımı. Ayrıca alıcı özelliklerine göre dallanmanıza (ülke, para birimi, tutar, kart markası, özel metadata, zaman çizelgeleri, hacim limitleri, …), her sonuca tepki vermenize (onay, ret, ret grubu, Merchant Advice Code, beklemede, hata) ve yönlendirmeyi bir eylemle sonlandırmanıza (iptal, tahsilat, inceleme için bekletme, geri alma) olanak tanır.
+
+### Kaynak yapısı {#resource-shape}
+
+```json
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "acc-uuid",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "US & Canada — high value",
+      "description": "Route US/CA credit card transactions over $500",
+      "conditions": [
+        { "condition_type": "COUNTRY", "conditional": "ONE_OF",       "values": ["US", "CA"] },
+        { "condition_type": "AMOUNT",  "conditional": "GREATER_THAN", "values": ["500"], "currency": "USD" }
+      ],
+      "route": {
+        "steps": [
+          { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+            "output": [
+              { "status": "APPROVED",      "next": 3 },
+              { "status": "DECLINE_GROUP", "group_id": 1044, "next": 2, "retry": true },
+              { "status": "DECLINED",      "next": 2 }
+            ] },
+          { "index": 2, "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…",
+            "output": [
+              { "status": "APPROVED", "next": 3 }
+            ] },
+          { "index": 3, "action": "CAPTURE", "action_delay": "PT5M" }
+        ]
+      }
+    },
+    {
+      "sort_number": 2,
+      "name": "Brazil — split between three providers",
+      "conditions": [
+        { "condition_type": "COUNTRY", "conditional": "EQUAL", "values": ["BR"] }
+      ],
+      "route": {
+        "start_split": [
+          { "index": 1, "percentage": 45 },
+          { "index": 2, "percentage": 45 },
+          { "index": 3, "percentage": 10 }
+        ],
+        "steps": [
+          { "index": 1, "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…",
+            "output": [{ "status": "DECLINED",
+                         "next_split": [{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }] }] },
+          { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" },
+          { "index": 3, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-…" }
+        ]
+      }
+    }
+  ],
+  "created_at": "2026-05-12T12:00:00Z",
+  "updated_at": "2026-05-12T12:00:00Z"
+}
+```
+
+**Üst düzey alanlar**
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Notlar |
+|---|---|---|
+| `id` | UUID | Sunucu tarafından atanır. Aynı değer, URL yollarında `routing_id` olarak kullanılır. |
+| `account_id` | string | Yönlendirmenin ait olduğu hesap. `POST` ve `PATCH` gövdelerinde **zorunludur**; `PATCH` isteğinde yönlendirmenin kendi hesabı olmalıdır. |
+| `payment_method` | enum | Örneğin `CARD`, `PIX`, `WALLET`. Yönlendirme başına değiştirilemez: farklı bir yöntemi yönlendirmek için yeni bir yönlendirme oluşturun. |
+| `name` | string | Serbest biçimli etiket. |
+| `default_route` | object | Hiçbir `condition_sets[]` eşleşmediğinde kullanılan yönlendirme. **Zorunludur.** |
+| `condition_sets[]` | object[] | İsteğe bağlı. `sort_number` değerine göre sıralanır: eşleşen ilk küme geçerli olur. Her birinin bir `route` değeri vardır. |
+| `created_at`, `updated_at` | ISO-8601 zaman damgaları | Sunucu tarafından yönetilir. |
+
+</div>
+
+**`route` nesnesi**
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Notlar |
+|---|---|---|---|
+| `steps[]` | object[] | evet | Sağlayıcı denemeleri ve eylem adımları, aşağıya bakın. |
+| `start_split[]` | object[] | hayır | Yönlendirmenin girişini yüzdeye göre birkaç adım arasında böler. Her ödemeyi `index: 1` üzerinden başlatmak için atlayın. Bkz. [Percentage splits](#percentage-splits). |
+
+</div>
+
+**`route.steps[]`**
+
+Her adım bir **sağlayıcı adımıdır** (`provider_id` + `connection_id`: bir ödeme, dolandırıcılık, 3DS veya kimlik doğrulama sağlayıcısı, bkz. [Provider step kinds](#provider-step-kinds)), bir **smart routing adımıdır** (`provider_id: "SMART_ROUTING"` + `smart_routing`, bkz. [Smart routing steps](#smart-routing-steps)) veya bir **eylem adımıdır** (`action`). `index` değerleri, her türü sayarak 1’den başlayıp ardışık olmalıdır.
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Notlar |
+|---|---|---|---|
+| `index` | int | evet | Yönlendirme içindeki adım sırası. Döngüler yasaktır: `output[].next` daha yüksek bir index’e işaret etmelidir. |
+| `provider_id` | string | sağlayıcı ve smart routing adımları | Başvurulan bağlantının `provider_id` değeriyle eşleşmelidir; smart routing adımında `SMART_ROUTING`. Eylem adımında atlayın. |
+| `connection_id` | UUID | sağlayıcı adımları | `ACTIVE` olmalı, aynı hesapta bulunmalı ve yönlendirmenin `payment_method` değerini desteklemelidir. Eylem ve smart routing adımlarında atlayın. |
+| `provider_type` | enum | yalnızca yanıtta | Sağlayıcının çözümlendiği tür: `PAYMENT`, `FRAUD`, `THREE_D_SECURE`, `AUTHENTICATION`. Yazma işleminde yok sayılır. |
+| `fraud` | object | hayır | Bir dolandırıcılık sağlayıcısı adımının yapılandırması: `rules`, `blocklists`, `allowlists`, `reviewlists`, `preset` (dashboard’dan alınan opak kodlar) ve `report_only`. Yalnızca `FRAUD` sağlayıcılarında. Bkz. [Provider step kinds](#provider-step-kinds). |
+| `network_token_on` | boolean | hayır | Yalnızca bir `CARD` yönlendirmesinin ödeme sağlayıcısı adımlarında. `true`, kartın network token’ı varsa onunla ödeme yapar. Organizasyonun network token’lara kaydolmuş olması ve sağlayıcının bunları desteklemesi gerekir, aksi halde `400`. Bkz. [Provider step settings](#provider-step-settings). |
+| `three_d_secure_exemptions` | string[] | hayır | Yalnızca 3DS sağlayıcısı adımlarında. Bu adımın uygulayabileceği [SCA exemptions](/tr/docs/payment-features/sca-exemptions#allowed-values). Bkz. [Provider step settings](#provider-step-settings). |
+| `timeout` | int | yalnızca yanıtta | Sağlayıcı adımları. Yuno’nun sağlayıcı kataloğundan alınan, sağlayıcının saniye cinsinden zaman aşımı. Yazma işleminde yok sayılır. |
+| `network_token_enable` | boolean | yalnızca yanıtta | Ödeme sağlayıcısı adımları. `network_token_on` değerinin bu adımda `true` olup olamayacağı: organizasyon network token’lara kayıtlıdır ve sağlayıcı bunları destekler. Yazma işleminde yok sayılır. |
+| `smart_routing` | object | smart routing adımları | `type`, `providers[]`, `no_retry_decline_types[]`, `no_retry_decline_group_ids[]` ve `no_retry_failure_causes[]`. Bkz. [Smart routing steps](#smart-routing-steps). |
+| `action` | enum | eylem adımları | `CANCEL`, `CAPTURE`, `HOLD_FOR_REVIEW` veya `REVERT`. Bkz. [Action steps](#action-steps). Sağlayıcı adımlarında atlayın. |
+| `action_delay` | string | hayır | ISO-8601 süresi, yalnızca `action = CAPTURE` ile. Yuno’nun onaydan ne kadar sonra tahsilat yapacağı. Bkz. [Action steps](#action-steps). |
+| `output[]` | object[] | hayır | Bir sağlayıcı adımının sonuç başına işleyicileri. **Zincirleme veya ret başına özelleştirme olmayan son adımlar için atlayın**: yönlendirme adımı yalnızca çalıştırır ve sağlayıcının döndürdüğü sonuçla sona erer. Bir eylem adımında kullanılamaz; yanıtlar orada bunu boş bir dizi olarak döndürür. |
+
+</div>
+
+**`output[]` girişleri**
+
+<div className="dense-table">
+
+| Alan | Tür | Zorunlu | Notlar |
+|---|---|---|---|
+| `status` | enum | evet | Bu girişin hangi sonuca tepki verdiği. Aşağıdaki enum’a bakın. |
+| `decline_types[]` | string[] | bkz. [Outcome groups](#outcome-groups) | Girişin tepki verdiği ret alt durumları veya `ISO_CODE_GROUP` üzerinde ISO 8583 yanıt kodları. `DECLINE_GROUP` ve `ISO_CODE_GROUP` üzerinde, `group_id` gönderilmedikçe zorunludur. Yanıtlar bunu `DECLINE_GROUP`, `MAC_CODE_GROUP` ve `ISO_CODE_GROUP` girişlerinde döndürür. |
+| `group_id` | int | bkz. [Outcome groups](#outcome-groups) | Hesabın bir ret grubunun, Merchant Advice Code grubunun, ISO kod grubunun veya başarılı sonuç grubunun kimliği. `MAC_CODE_GROUP` ve `SUCCEEDED_GROUP` üzerinde zorunludur; `DECLINE_GROUP` ve `ISO_CODE_GROUP` üzerinde isteğe bağlıdır. Diğer durumlarda kullanılamaz. |
+| `group_name` | string | yalnızca yanıtta | `group_id` değerinin arkasındaki grubun, dashboard’da gösterildiği şekliyle adı. Yazma işleminde yok sayılır. |
+| `retry` | boolean | hayır | `true`, bu girişin hedefi uygulanmadan önce aynı sağlayıcıyı bir kez daha çalıştırır. Yalnızca `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` ve `ISO_CODE_GROUP` üzerinde. Yanıtlar bunu her zaman döndürür. Bkz. [Retry](#retry). |
+| `next` | int \| null | hayır | Atlanacak adımın index’i veya sonlandırmak için `null`. `next_split` ayarlandığında Yuno `next` değerini onun ilk girişi olarak döndürür ve yalnızca bu değerle kabul eder. |
+| `next_split[]` | object[] | hayır | Atlamayı tek bir `next` yerine yüzdeye göre birkaç adım arasında böler. Bkz. [Percentage splits](#percentage-splits). |
+
+</div>
+
+**`status` enum’u**
+
+<div className="code-nowrap-table dense-table">
+
+| Değer | Tetiklenme koşulu | Eşlik eden alan |
+|---|---|---|
+| `APPROVED` | Sağlayıcı başarı döndürdü. Varsayılan olarak örtüktür; yalnızca [`CAPTURE` veya `HOLD_FOR_REVIEW` adımı](#action-steps) gibi onay sonrası yönlendirme için açıkça listeleyin. | Yok |
+| `DECLINED` | Herhangi bir ret (genel). Dizide en sona koyun. | Yok |
+| `DECLINE_GROUP` | Normalleştirilmiş alt durumu veya normalleştirilmiş [Merchant Advice Code](/tr/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) değeri grupta olan ret. | `group_id` ve/veya `decline_types[]` |
+| `MAC_CODE_GROUP` | Normalleştirilmiş [Merchant Advice Code](/tr/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) değeri grupta olan ret. Alt durum karşılaştırılmaz. | `group_id` |
+| `ISO_CODE_GROUP` | Kartı çıkaran bankanın ISO 8583 yanıt kodu grupta olan kart reddi. Ne alt durum ne de Merchant Advice Code karşılaştırılır. Yalnızca kartlı ödemeler. Bkz. [ISO code groups](#iso-code-groups). | `group_id` ve/veya `decline_types[]` |
+| `SUCCEEDED_GROUP` | Alt durumu grupta olan başarı: bugün bu, sağlayıcının manuel inceleme için beklettiği bir yetkilendirme olan `PENDING_IN_REVIEW` değeridir. | `group_id` |
+| `PENDING` | Bir dolandırıcılık, 3DS veya kimlik doğrulama sağlayıcısı ödemeyi beklemede bıraktı (çözülmesi gereken bir inceleme, tamamlanması gereken bir doğrulama). Yalnızca bu adımlarda. Bkz. [Provider step kinds](#provider-step-kinds). | Yok |
+| `INTERNAL_ERROR` | Sağlayıcı, kartı çıkaran bankaya ulaşmadan önce bir hata döndürdü (5xx, bağlantı hatası, zaman aşımı). | Yok |
+| `LIABILITY_SHIFTED` | Bir 3DS sağlayıcısı adımı başarılı oldu ve kimlik doğrulama `liability_shift: true` bildiriyor. `APPROVED` değerini ayrıntılandırır. Yalnızca 3DS sağlayıcısı adımlarında. Bkz. [Liability shift outputs](#liability-shift-outputs). | Yok |
+| `LIABILITY_NOT_SHIFTED` | Bir 3DS sağlayıcısı adımı başarılı oldu ve kimlik doğrulama `liability_shift: false` bildiriyor. `APPROVED` değerini ayrıntılandırır. Yalnızca 3DS sağlayıcısı adımlarında. Bkz. [Liability shift outputs](#liability-shift-outputs). | Yok |
+| `LIABILITY_NOT_REPORTED` | Bir 3DS sağlayıcısı adımı başarılı oldu ve kimlik doğrulama hiçbir `liability_shift` değeri bildirmiyor. `APPROVED` değerini ayrıntılandırır. Yalnızca 3DS sağlayıcısı adımlarında. Bkz. [Liability shift outputs](#liability-shift-outputs). | Yok |
+
+</div>
+
+<Warning>
+`TIMEOUT` ve `ERROR_RATE`, bu sayfanın önceki sürümlerinde yer alıyordu. Bunlar `status` enum’unun üyesi değildir: ikisinden birini göndermek tüm yönlendirmeyi `400` ile reddeder ve `messages` izin verilen değerleri listeler. Bir sağlayıcı zaman aşımı `INTERNAL_ERROR` ile işlenir.
+</Warning>
+
+### Sağlayıcı adımı türleri {#provider-step-kinds}
+
+Bir sağlayıcı adımının türü `provider_id` değerinden türetilir ve `provider_type` olarak döndürülür. Dashboard’da olduğu gibi, adımın hangi sonuçlara sahip olabileceğini ve ardından neyin gelebileceğini belirler.
+
+<div className="dense-table">
+
+| `provider_type` | Sağlayıcılar | Sonuçlar | Notlar |
+|---|---|---|---|
+| `PAYMENT` | Acquirer’lar ve PSP’ler (`STRIPE`, `ADYEN`, `DLOCAL`, …) | `APPROVED`, `DECLINED`, `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP`, `SUCCEEDED_GROUP`, `INTERNAL_ERROR` | Ödeme denemesi. Onaylar bir `CAPTURE` / `HOLD_FOR_REVIEW` adımına veya ödemeden sonra çalışan bir dolandırıcılık adımına devam edebilir. |
+| `FRAUD` | Dolandırıcılık taraması (`CYBERSOURCE`, `SIGNIFYD`, `FORTER`, `CLEAR_SALE`, `RISKIFIED`, `YUNO_FRAUD_SCREENING`, …) | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR` | **Ödemeden önce** (yönlendirme buradan girer veya başka bir dolandırıcılık, 3DS ya da kimlik doğrulama adımını izler): `PENDING` başka bir adıma devam edebilir. **Ödemeden sonra** (bir ödeme veya smart routing adımının bir çıktısından ulaşılır): `PENDING` sonlandırıcıdır ve adım bir `REVERT` eylemine devam edebilir. |
+| `THREE_D_SECURE` | 3DS sunucuları (`NETCETERA_3DS`, `CHECKOUT_3DS`, `CYBERSOURCE_3DS`, …) | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR`, `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED`, `LIABILITY_NOT_REPORTED` | `PENDING`, sonucu bekleyen doğrulamadır ve başka bir adıma devam edebilir. Üç liability shift durumu `APPROVED` değerini ayrıntılandırır, bkz. [Liability shift outputs](#liability-shift-outputs). |
+| `AUTHENTICATION` | `NETWORK_TOKEN_AUTHENTICATION` | `APPROVED`, `DECLINED`, `PENDING`, `INTERNAL_ERROR` | 3DS ile aynı kurallar. |
+
+</div>
+
+Bir `PAYMENT` veya smart routing adımında `PENDING`, `400 INVALID_ROUTE_CONFIGURATION` (`output PENDING is only supported on fraud, 3DS and authentication provider steps`) ile reddedilir; ödemeden sonra çalışan bir dolandırıcılık adımında başka bir adıma devam eden bir `PENDING` de aynı şekilde reddedilir.
+
+### Liability shift çıktıları {#liability-shift-outputs}
+
+Bir 3DS sağlayıcısı adımı, başarılı olduğunda kimlik doğrulamanın [liability shift](/tr/docs/security-and-compliance/3d-secure) durumuna göre dallanabilir. Üç durum `APPROVED` değerini ayrıntılandırır:
+
+<div className="code-nowrap-table dense-table">
+
+| `status` | Kimlik doğrulamanın `liability_shift` değeri |
+|---|---|
+| `LIABILITY_SHIFTED` | `true` |
+| `LIABILITY_NOT_SHIFTED` | `false` |
+| `LIABILITY_NOT_REPORTED` | Değer yok |
+
+</div>
+
+Kurallar:
+
+- Yalnızca 3DS sağlayıcısı adımlarında (`provider_type: THREE_D_SECURE`) izin verilir. Bir ödeme, dolandırıcılık, kimlik doğrulama veya smart routing adımında istek `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir ve `messages` adımı ve durumu belirtir.
+- `group_id`, `decline_types[]` ve `retry: true` bunlarda kullanılamaz: her biri `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. `retry: false` kabul edilir.
+- Üçünün herhangi bir alt kümesi geçerlidir. Sonuçla eşleşen çıktı adımda yoksa yönlendirme bugün olduğu gibi `APPROVED` değerini izler. Eksik bir değer asla shifted olmadı olarak değerlendirilmez: `LIABILITY_NOT_SHIFTED` var ve `LIABILITY_NOT_REPORTED` yoksa, değer bildirmeyen bir kimlik doğrulama `APPROVED` değerini izler.
+- `next` olmayan bir çıktı yönlendirmeyi sonlandırır ve hiçbir ödeme sağlayıcısı çağrılmaz.
+- 3DS adımı atlandığında (bir SCA exemption, yinelenen bir ödeme), hiçbir kimlik doğrulama çalışmaz; bu yüzden liability shift çıktıları uygulanmaz: yönlendirme bugün olduğu gibi `APPROVED` değerini izler. `LIABILITY_NOT_REPORTED` yalnızca çalışmış ve değer bildirmemiş bir kimlik doğrulama için geçerlidir.
+- Reddedilen, başarısız olan veya beklemede olan bir 3DS adımı, liability shift değeri ne olursa olsun `DECLINED`, gruplarını, `INTERNAL_ERROR` veya `PENDING` değerini izlemeye devam eder.
+
+Örnek: yalnızca sorumluluk kartı çıkaran bankaya geçtiğinde yetkilendirin, aksi halde yönlendirmeyi sonlandırın.
+
+```json
+{
+  "account_id": "acc-uuid",
+  "payment_method": "CARD",
+  "name": "Card routing - liability shift only",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "NETCETERA_3DS", "connection_id": "a9b8c7d6-…",
+        "output": [
+          { "status": "APPROVED",               "next": 2 },
+          { "status": "LIABILITY_SHIFTED",      "next": 2 },
+          { "status": "LIABILITY_NOT_SHIFTED",  "next": null },
+          { "status": "LIABILITY_NOT_REPORTED", "next": null }
+        ] },
+      { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ]
+  }
+}
+```
+
+`LIABILITY_NOT_REPORTED` bu adımdan çıkarılsaydı, değer bildirmeyen bir kimlik doğrulama `APPROVED` değerini izler ve `STRIPE` adımına devam ederdi.
+
+**Dolandırıcılık yapılandırması.** Bir `FRAUD` adımı, dashboard’un düzenlediği aynı yapılandırmayı `fraud` nesnesinde taşır:
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Notlar |
+|---|---|---|
+| `rules`, `blocklists`, `allowlists`, `reviewlists`, `preset` | string | Adımın uyguladığı kuralların, listelerin ve preset’in kodları; dashboard’un sakladığı şekliyle birebir (birden fazla olduğunda virgülle ayrılmış kodlar). Yuno bunları verildiği gibi saklar ve dolandırıcılık sağlayıcısına karşı asla doğrulamaz; bir listeleme endpoint’i olana kadar bunları dashboard’daki adım yapılandırmasından kopyalayın. |
+| `report_only` | boolean | Adım, sonuca göre işlem yapmadan ödemeyi puanlar. Yalnızca yönlendirme girişi olmayan ve yalnızca bir ödeme adımının `DECLINED`, `DECLINE_GROUP` veya `MAC_CODE_GROUP` çıktılarından ulaşılan bir dolandırıcılık adımında; başka her durum `400 INVALID_ROUTE_CONFIGURATION` olur. |
+
+</div>
+
+Yanıtlar `fraud` değerini her `FRAUD` adımında döndürür (değeri olmayan alanlar çıkarılır, `report_only` her zaman döner). [Update a Routing](/reference/organizations/routing/update-routing) isteğinde `fraud` **olmadan** gönderilen bir dolandırıcılık adımı kayıtlı yapılandırmasını korur; **onunla** gönderilen bir adım altı alanın hepsini değiştirir. Dolandırıcılık sağlayıcısı olmayan bir adımdaki `fraud` reddedilir.
+
+**Sağlayıcı adımı ayarları.** Dashboard’un sağlayıcı adımının iki ayarı daha API’de bulunur ve her biri geçerli olduğu sağlayıcı türünde kullanılır:
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Şurada | Notlar |
+|---|---|---|
+| `network_token_on` | Bir `CARD` yönlendirmesinin `PAYMENT` adımları | `true`, kart numarası yerine kartın network token’ı varsa onunla ödeme yapar. Organizasyonun network token’lara kaydolmuş olması ve sağlayıcının bunları desteklemesi gerekir; yanıtta `network_token_enable` bunu bildirir. Aksi halde istek `400 NETWORK_TOKEN_NOT_ONBOARDED` veya `400 NETWORK_TOKEN_NOT_SUPPORTED` ile reddedilir. Başka herhangi bir adım türünde gönderilirse veya `CARD` olmayan bir yönlendirmede `true` ise `400 INVALID_ROUTE_CONFIGURATION` olur. Bu kontroller yalnızca adımda saklanan değerden farklı bir değerde çalışır; bu yüzden kendi `GET` yanıtından güncellenen bir yönlendirme, isteğin değiştirmediği bir `network_token_on` için asla reddedilmez. |
+| `three_d_secure_exemptions` | `THREE_D_SECURE` adımları | Adımın uygulamaya istekli olduğu SCA exemption’ları, [SCA exemptions](/tr/docs/payment-features/sca-exemptions#allowed-values) sayfasındaki değerlerin bir dizisi olarak: `LOW_VALUE`, `TRANSACTION_RISK_ANALYSIS`, `SECURE_CORPORATE`, `TRUSTED_BENEFICIARY`, `RECURRING_PAYMENT`, `STRONG_CUSTOMER_AUTHENTICATION`, `OUT_OF_SCOPE`. Ödeme sırasında Yuno yalnızca bu listedeki exemption’lardan dolandırıcılık taramasının veya ödeme akışının onayladıklarını uygular ve onaylananlar `OUT_OF_SCOPE` veya `RECURRING_PAYMENT` içerdiğinde 3DS adımını atlar. Bilinmeyen bir değer veya 3DS sağlayıcısı olmayan bir adımdaki bu alan `400 INVALID_ROUTE_CONFIGURATION` olur. |
+
+</div>
+
+Yanıtlar `timeout` değerini her sağlayıcı adımında, `network_token_enable` ve `network_token_on` değerlerini her `PAYMENT` adımında ve `three_d_secure_exemptions` değerini her `THREE_D_SECURE` adımında döndürür (hiç yoksa boş bir dizi). `timeout` ve `network_token_enable` bilgilendiricidir: Yuno bunları yönlendirme kaydedildiğinde sağlayıcı kataloğundan ve organizasyonun network token kaydından çözümler ve yazma işleminde yok sayar.
+
+Bir ayarı atlamak onu temizlemekle aynı şey değildir. [Update a Routing](/reference/organizations/routing/update-routing) isteğinde `network_token_on` veya `three_d_secure_exemptions` **olmadan** gönderilen bir sağlayıcı adımı, aynı `provider_id` ve `connection_id` değerlerine sahip adımın saklanan değerini korur; bunları temizlemek için `network_token_on: false` veya `three_d_secure_exemptions: []` gönderin. Yeni bir adım veya bağlantısı değişen bir adım `false` ve `[]` ile başlar.
+
+**Değerlendirme kuralları**
+
+1. Yönlendirme `index: 1` üzerinden girer; `start_split` ayarlanmışsa Yuno yüzdelere göre ödeme başına bir giriş adımı seçer. Giriş adımı bir `CANCEL` adımıysa ödeme reddedilir ve yönlendirme sona erer.
+2. Sağlayıcı çağrısı çalışır.
+3. Yuno `output[]` dizisini yukarıdan aşağıya gezer; `status` değeri (ve `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP` ve `SUCCEEDED_GROUP` üzerindeki grup koşulu) sonuçla eşleşen ilk giriş geçerli olur. `retry: true` olan bir giriş önce aynı sağlayıcıyı bir kez daha çalıştırır; bu ikinci denemenin sonucu belirleyicidir.
+4. Eşleşen girişte `next` varsa o adıma atlanır. `next_split` varsa Yuno ödeme başına adımlarından birini yüzdelere göre seçer ve oraya atlar. İkisi de ayarlı değilse veya hiçbir giriş eşleşmezse yönlendirme, sağlayıcının gerçek sonucuyla sona erer.
+5. Bir eylem adımına atlamak eylemi gerçekleştirir (`CANCEL`, `CAPTURE`, `HOLD_FOR_REVIEW`) ve yönlendirmeyi sonlandırır.
+
+### Sonuç grupları {#outcome-groups}
+
+Grup, hesapta tuttuğunuz adlandırılmış bir sonuç kümesidir; böylece birden fazla yönlendirme aynı listeyi tekrarlamadan ona tepki verebilir. Dashboard bunları yönlendirme ayarları altında gösterir; API bunları [List Decline Groups](/reference/organizations/routing/list-decline-groups) ve [List Succeeded Groups](/reference/organizations/routing/list-succeeded-groups) ile okur ve `group_id` ile başvurur.
+
+<div className="code-nowrap-table dense-table">
+
+| `status` | Grup türü | Üyeler | Nasıl başvurulur |
+|---|---|---|---|
+| `DECLINE_GROUP` | Ret grubu | `DECLINED_BY_BANK` veya `INSUFFICIENT_FUNDS` gibi ret alt durumları. Tam liste [Declined status](/tr/reference/payments/status-and-response-codes/transaction#declined-status) altında. | Mevcut bir grubun `group_id` değeri veya Yuno’nun bir tane oluşturması için tek başına `decline_types[]`. |
+| `MAC_CODE_GROUP` | Merchant Advice Code grubu | `NO_RETRY_POLICY` veya `RETRY_AFTER_24_H` gibi normalleştirilmiş MAC değerleri. Tam liste [Merchant Advice Codes](/tr/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) altında. | Mevcut bir grubun `group_id` değeri. |
+| `ISO_CODE_GROUP` | ISO kod grubu | `51`, `05` veya `9G` gibi kartı çıkaran bankanın ISO 8583 yanıt kodları. Yalnızca kartlı ödemeler. Bkz. [ISO code groups](#iso-code-groups). | Mevcut bir grubun `group_id` değeri veya Yuno’nun bir tane oluşturması için tek başına `decline_types[]`. |
+| `SUCCEEDED_GROUP` | Başarılı sonuç grubu | Başarı alt durumları. Bugün tek üye `PENDING_IN_REVIEW` değeridir. | Mevcut bir grubun `group_id` değeri. |
+
+</div>
+
+Kurallar:
+
+- `group_id`, yönlendirmenin hesabına ait bir grup olmalıdır. `MAC_CODE_GROUP` bir Merchant Advice Code grubu alır; `DECLINE_GROUP` bir ret grubu veya bir Merchant Advice Code grubu alır; `ISO_CODE_GROUP` yalnızca bir ISO kod grubu alır ve bir ISO kod grubu yalnızca `ISO_CODE_GROUP` altında kabul edilir. Bilinmeyen bir kimlik, başka bir hesabın kimliği, `MAC_CODE_GROUP` olarak gönderilen bir ret grubu veya kendi türünü almayan bir durum altında gönderilen bir grup `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir; `messages` `group_id` değerini ve grubun gerçekte hangi tür olduğunu belirtir.
+- Bir Merchant Advice Code grubu her durumun altında farklı davranır ve durum gönderdiğiniz gibi saklanır. `MAC_CODE_GROUP` olarak giriş, yalnızca Merchant Advice Code değeri grupta olduğunda bir reddi eşleştirir. `DECLINE_GROUP` olarak, alt durumu grubun değerlerinden biri olan bir reddi de eşleştirir; bunlara Merchant Advice Code taşımayan retler dahildir. Dashboard, Merchant Advice Code gruplarını `DECLINE_GROUP` olarak kaydeder ve alınan bir yönlendirme bunları bu şekilde döndürür; bu yüzden nasıl yönlendirdiklerini korumak için bunları değiştirmeden geri gönderin. Durumu değiştirmek, girişin hangi retleri yakaladığını değiştirir.
+- `decline_types[]` içeren ve `group_id` olmayan `DECLINE_GROUP` eskisi gibi çalışmaya devam eder: Yuno her kayıtta bu alt durumlarla `auto_…` adlı bir ret grubu oluşturur. Grup zaten varsa `group_id` tercih edin; böylece hesapta otomatik gruplar birikmez.
+- Hem `group_id` hem de `decline_types[]` içeren `DECLINE_GROUP` yalnızca liste, grubun üyeleriyle bir küme olarak eşit olduğunda kabul edilir (sıra önemli değildir). Yanıtlar ikisini de döndürdüğü için, alınan bir yönlendirmeyi değiştirmeden geri göndermenizi sağlayan budur. Farklı bir liste reddedilir: bunun yerine grubu dashboard’da düzenleyin.
+- `MAC_CODE_GROUP` ve `SUCCEEDED_GROUP` için `group_id` zorunludur; `SUCCEEDED_GROUP` `decline_types[]` kabul etmez. Bu grupları önce dashboard’da oluşturun.
+- Aynı `group_id`, tek bir adımın `output[]` dizisinde iki kez bulunamaz.
+- Yanıtlar `group_id` ve `group_name` değerlerini her grup girişinde, `decline_types[]` değerini ise `DECLINE_GROUP`, `MAC_CODE_GROUP` ve `ISO_CODE_GROUP` girişlerinde, listeleme endpoint’lerinin kullandığı aynı sözlükle döndürür.
+
+### ISO kod grupları {#iso-code-groups}
+
+Bir ISO kod grubu, ISO 8583 standardındaki (alan 39) kartı çıkaran banka yanıt kodlarını tutar; örneğin `51` (yetersiz bakiye) veya `05` (işlem onaylanmadı). Bir `ISO_CODE_GROUP` çıktısı, bağlantının onu hangi Yuno alt durumuna eşlediğinden bağımsız olarak, yönlendirmenin kartı çıkaran bankanın döndürdüğü koda tepki vermesini sağlar; böylece kartı çıkaran bankanın tek bir reddi her acquirer’da aynı şekilde davranır.
+
+`ISO_CODE_GROUP` yalnızca kartlı ödemeler için geçerlidir. Yalnızca bir ödeme adımı `DECLINED` olduğunda ve bağlantı kartı çıkaran bankanın ISO kodunu döndürdüğünde değerlendirilir. ISO kodu olmayan veya grupta olmayan bir kodu olan bir ret girişi atlar ve `output[]` içinde aşağı doğru devam eder; böylece adımın `DECLINED` girişi eskisi gibi uygulanır.
+
+- **Neyi eşleştirir.** Yalnızca retin ISO 8583 yanıt kodunu. Alt durum ve Merchant Advice Code karşılaştırılmaz; ret grupları (`DECLINE_GROUP` olarak başvurulan) ve Merchant Advice Code grupları (`MAC_CODE_GROUP` olarak başvurulan) ISO koduna göre asla eşleşmez.
+- **Kod biçimi.** Bir kod, kırpıldıktan sonra 1 ila 30 karakterlik serbest bir string’dir ve karakterler üzerinde kısıtlama yoktur: `51`, `100`, `9G` ve `R1` geçerlidir. Çevresindeki boşluklar kaldırılır. Boş bir kod, yalnızca boşluklardan oluşan bir kod veya 30 karakterden uzun bir kod `400` ile reddedilir.
+- **Büyük/küçük harf.** Kodlar büyük/küçük harf ayrımı olmadan karşılaştırılır: `9G` içeren bir grup, `9g` içeren bir reddi eşleştirir.
+- **Bir adımın Declined çıktısında nasıl seçilir.** Ödeme adımının `output[]` dizisine, adımın genel `DECLINED` girişinden önce bir `ISO_CODE_GROUP` girişi ekleyin. Kayıtlı bir gruba `group_id` ile başvurun veya Yuno’nun bunlarla bir `auto_…` ISO kod grubu oluşturması için kodları `group_id` olmadan `decline_types[]` içinde gönderin; `DECLINE_GROUP` ile aynı şekilde.
+- **Retry.** `retry: true`, `DECLINE_GROUP` gibi bir `ISO_CODE_GROUP` girişinde de kullanılabilir: girişin `next` değeri uygulanmadan önce aynı sağlayıcı bir kez daha çalışır. `MAC_CODE_GROUP` mevcut kuralını korur. Bkz. [Retry](#retry).
+- **Öncelik.** Bir adımın birden fazla grup girişi olduğunda ret grupları (`DECLINE_GROUP` olarak başvurulan), Merchant Advice Code grupları (`MAC_CODE_GROUP` olarak başvurulan) ve ISO kod grupları (`ISO_CODE_GROUP` olarak başvurulan) `output[]` sırasına göre karşılaştırılır ve eşleşen ilki, türü ne olursa olsun geçerli olur. ISO kodunun önce karar vermesi için `ISO_CODE_GROUP` girişini bir `DECLINE_GROUP` veya `MAC_CODE_GROUP` girişinin üstüne, alt durumun veya Merchant Advice Code’un önce karar vermesi için altına yerleştirin.
+- **Kayıtlı gruplar.** Kayıtlı ISO kod grupları public API üzerinden değil, dashboard’da oluşturulur; bir yönlendirme isteğinin oluşturduğu tek ISO kod grupları, `group_id` olmadan gönderilen `decline_types[]` için oluşan `auto_…` gruplarıdır. Bunları, `type: "ISO_CODE_GROUP"` değerine sahip oldukları [List Decline Groups](/reference/organizations/routing/list-decline-groups) ile listeleyin.
+- Adımın `sub_status` değeri, bir ISO eşleşmesinden sonra da bağlantının ret alt durumunu bildirmeye devam eder; ISO kodu alt durum olarak saklanmaz.
+
+Kodlarını `decline_types[]` içinde taşıyan bir çıktı, [Create a Routing](/reference/organizations/routing/create-routing) veya [Update a Routing](/reference/organizations/routing/update-routing) üzerinde:
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "decline_types": ["51", "9G"], "retry": true, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+Kayıtlı bir ISO kod grubuna `group_id` ile başvuran aynı çıktı:
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "group_id": 5120, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+Alınan bir yönlendirme, girişi grubun adı ve kodlarıyla döndürür ve değiştirilmeden geri gönderilebilir:
+
+```json
+{ "status": "ISO_CODE_GROUP", "group_id": 5120, "group_name": "Insufficient funds (ISO)",
+  "decline_types": ["51", "9G"], "retry": false, "next": 2 }
+```
+
+### Retry {#retry}
+
+Bir `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` veya `ISO_CODE_GROUP` girişindeki `retry: true`, o sonuç gerçekleştiğinde, girişin `next` / `next_split` değerini izlemeden önce Yuno’ya **aynı sağlayıcıyı bir kez daha denemesini** söyler. İkinci deneme adımın diğer çıktılarını her zamanki gibi kullanır: onaylanırsa `APPROVED` yolu uygulanır; yeniden başarısız olursa girişin özgün hedefi uygulanır. Ödeme başına giriş başına en fazla bir yeniden deneme vardır.
+
+- `APPROVED`, `MAC_CODE_GROUP` veya `SUCCEEDED_GROUP` üzerinde `retry: true`, `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir; `MAC_CODE_GROUP` bu kuralı korur, `ISO_CODE_GROUP` ise `DECLINE_GROUP` gibi `retry: true` kabul eder; `retry: false` her yerde kabul edilir ve alınan bir yönlendirmeyi değiştirmeden geri göndermenizi sağlayan budur.
+- Bir Merchant Advice Code grubuna başvuran bir `DECLINE_GROUP` girişinde `retry: true`, yalnızca kayıtlı yönlendirme o grubu aynı adımda zaten yeniden deniyorsa kabul edilir; böylece alınan bir yönlendirme gidip gelebilir, ancak bir güncelleme Merchant Advice Code’lar üzerinde yeniden denemeyi başlatamaz. Aksi halde `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. Bu, istek `retry` değerini atladığı için yeniden deneme kayıtlı girişten korunacağında da geçerlidir: `retry: false` gönderin.
+- Yanıtlar `retry` değerini her girişte her zaman döndürür (ayarlanmamışsa `false`); böylece hangi dalların yeniden denediğini görebilirsiniz.
+- [Update a Routing](/reference/organizations/routing/update-routing) isteğinde `retry` **olmadan** gönderilen bir giriş, o konum için zaten saklanan değeri korur; bir yeniden denemeyi kapatmak için açıkça `retry: false` gönderin.
+
+### Eylem adımları {#action-steps}
+
+Bir eylem adımı, sağlayıcı çağırmak yerine yönlendirmeyi bir eylemle sonlandırır. `index` ve `action` değerlerine sahiptir; `provider_id`, `connection_id` veya `output` değerleri yoktur ve bitişik `index` dizisinde sayılır.
+
+```json
+{ "index": 3, "action": "CAPTURE", "action_delay": "PT5M" }
+```
+
+<div className="code-nowrap-table dense-table">
+
+| `action` | Ödeme sırasında ne olur | Nerede bulunabilir |
+|---|---|---|
+| `CANCEL` | Ödeme, başka (ek) hiçbir sağlayıcı çağrılmadan reddedilir. Ödeme, bir `YUNO_ROUTING` işlemi ve `YUNO_ROUTING_REJECTED` yanıt koduyla `REJECTED` olarak sona erir. | Bir yönlendirmenin tek adımı olarak (üzerine düşen her ödemeyi reddeder) veya bir `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP`, `MAC_CODE_GROUP` ya da `PENDING` girişinin hedefi olarak. Bir ödeme adımının `APPROVED` veya `SUCCEEDED_GROUP` çıktısından sonra asla: sağlayıcı zaten onayladı, bu yüzden ödemeyi Yuno’da reddetmek ikisinin senkronizasyonunu bozar. |
+| `CAPTURE` | Yetkilendirmeyi `action_delay` sonrasında tahsil eder. Yetkilendirme olarak oluşturulan ödemeler (`capture: false`) için geçerlidir; zaten tahsil edilmiş bir ödemeye dokunulmaz. | Yalnızca bir ödeme veya smart routing adımının `APPROVED` ya da `SUCCEEDED_GROUP` girişlerinin hedefi olarak. Yönlendirme girişi olarak değil, başka hiçbir durumdan veya adım türünden değil. |
+| `HOLD_FOR_REVIEW` | Yetkilendirmeyi dashboard’da manuel incelemeyi bekleyen durumda bırakır; Yuno bunu otomatik olarak tahsil etmez. Sağlayıcının inceleme için beklettiği bir yetkilendirme için anlamlıdır (`PENDING_IN_REVIEW`, bir `SUCCEEDED_GROUP`). | `CAPTURE` ile aynı yerleşim. |
+| `REVERT` | Ödemeden sonra çalışan bir dolandırıcılık taramasından (dashboard’un yetkilendirme sonrası dolandırıcılık adımı) sonra yetkilendirmeyi geri alır. | Yalnızca ödemeden sonra çalışan bir dolandırıcılık adımının `APPROVED`, `DECLINED` veya `INTERNAL_ERROR` girişlerinin hedefi olarak. |
+
+</div>
+
+`action_delay` kuralları:
+
+- Yalnızca `action = CAPTURE` ile; başka herhangi bir adımda reddedilir.
+- ISO-8601 süresi (`PT5M`, `PT3H`, `P2D`, `P1W`), en az **1 dakika** (`PT1M`) ve en fazla **7 gün** (`P7D`).
+- Onay işlenir işlenmez (yaklaşık bir dakika) tahsilat yapmak için atlayın.
+
+Bu yerleşim kurallarını ihlal eden bir adım `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir; `messages` adımı ve kuralı belirtir (`step index=N with action=CAPTURE must be reached only from an APPROVED or SUCCEEDED_GROUP output of a payment step`, `... action=REVERT must be reached only from an output of a fraud step that runs after the payment`, `... action=CANCEL must not be reached from an APPROVED or SUCCEEDED_GROUP output of a payment step`). Yönlendirme girişi olarak veya bir `start_split` içine yerleştirilen bir `CAPTURE`, `HOLD_FOR_REVIEW` veya `REVERT` adımı da reddedilir.
+
+[Update a Routing](/reference/organizations/routing/update-routing) isteğinde, istek kaydedilmiş bir `CAPTURE` veya `HOLD_FOR_REVIEW` adımını dışarıda bıraktığında ve bağlı olduğu çıktı `next` olmadan gönderildiğinde bu adım korunur; `action_delay` olmadan gönderilen bir `CAPTURE` adımı kayıtlı gecikmeyi korur, `retry` ile aynı "saklanan kazanır" kuralı. Tahsilatı değiştirmek için adımı yeni `action_delay` değeriyle gönderin; kaldırmak için o çıktıyı başka bir adıma yönlendirin. Adımı istekte dışarıda bırakmak onu kaldırmaz.
+
+### Smart routing adımları {#smart-routing-steps}
+
+Bir smart routing adımı, Yuno’nun tek bir bağlantı sabitlemek yerine, ödeme başına sağlayıcıyı maliyete veya gecikmeye göre bir bağlantı kümesi arasından seçmesini sağlar. Dashboard’un Smart Routing kutusunun API karşılığıdır. `CAPTURE` ve `HOLD_FOR_REVIEW` adımlarından farklı olarak bu adım isteğe aittir: onu taşımayan bir güncelleme adımı kaldırır; bu yüzden başka bir şeyi değiştirirken önce yönlendirmeyi alın ve adımı geri gönderin. Bkz. [Update a Routing](/reference/organizations/routing/update-routing).
+
+```json
+{
+  "index": 2,
+  "provider_id": "SMART_ROUTING",
+  "smart_routing": {
+    "type": "LATENCY",
+    "providers": [
+      { "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…", "network_token_on": true },
+      { "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ],
+    "no_retry_decline_types": ["DO_NOT_HONOR"]
+  },
+  "output": [{ "status": "APPROVED", "next": 3 }]
+}
+```
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Notlar |
+|---|---|---|---|
+| `type` | enum | evet | `COSTS` (önce en ucuz bağlantı) veya `LATENCY` (önce en hızlı). `COSTS`, listelenen her bağlantının aktif olmasını ve maliyetlerinin, "All other payments" maliyeti dahil, yapılandırılmış olmasını gerektirir. |
+| `providers[]` | object[] | evet | Her biri `{ provider_id, connection_id, network_token_on }` olan iki ila dört ödeme sağlayıcısı, farklı bağlantılarla. Dolandırıcılık, 3DS ve kimlik doğrulama sağlayıcılarına burada izin verilmez. `network_token_on`, organizasyonun network token’lara kayıtlı olmasını ve sağlayıcının bunları desteklemesini gerektirir. |
+| `no_retry_decline_types[]` | string[] | hayır | Sonrasında Yuno’nun kümedeki bir sonraki sağlayıcıyı denemediği ret alt durumları. Dashboard’da seçilen bir ret grubu, alt durumlarına genişletilmiş olarak döndürülür ve bir güncelleme listeyi gönderildiği gibi saklar. |
+| `no_retry_decline_group_ids[]` | int[] | hayır | Hesabın, retlerini Yuno’nun kümedeki bir sonraki sağlayıcıda yeniden denemediği ret gruplarının kimlikleri, [List Decline Groups](/reference/organizations/routing/list-decline-groups) üzerinden. ISO kod grupları kabul edilir: ISO 8583 yanıt kodu bu gruplardan birinde olan bir ret, bir sonraki Smart Routing sağlayıcısında yeniden denenmez. Güncellemede alanı atlamak kayıtlı grupları korur, `[]` ise temizler. |
+| `no_retry_failure_causes[]` | string[] | hayır | Sonrasında Yuno’nun kümedeki bir sonraki sağlayıcıyı denemediği hata nedenleri (örneğin `PROVIDER_TIMEOUT`). |
+
+</div>
+
+Dashboard’un uyguladığı aynı kurallar:
+
+- Yalnızca `payment_method = "CARD"` olan yönlendirmelerde ve yönlendirme başına en fazla bir smart routing adımı.
+- Adımın `connection_id` ve `action` değeri yoktur ve `output[]` dizisi en fazla bir `APPROVED` girişidir. Bu giriş, ödemeden sonra çalışan bir dolandırıcılık adımına (daha ileri yönlendirmemelidir) veya bir `CAPTURE` / `HOLD_FOR_REVIEW` adımına devam edebilir; retler ve hatalar adımın içinde işlenir.
+- 1. adımdan ulaşılabilir olmalıdır. Yalnızca dolandırıcılık, 3DS veya kimlik doğrulama adımları ona yönlendirebilir; her biri `APPROVED` veya `DECLINED` çıktıları üzerinden ve sahip olduğu her `next` değerini aynı adıma yönlendirerek.
+- Bir kural ihlali `400 INVALID_ROUTE_CONFIGURATION` olur; eksik bir maliyet yapılandırması veya desteklenmeyen bir network token `NETWORK_TOKEN_NOT_ONBOARDED` / `NETWORK_TOKEN_NOT_SUPPORTED` ile `400` olur.
+
+Yanıtlar adımı aynı yapıda döndürür. Güncellemede istek adımı değiştirir; dışarıda bırakılırsa korunmaz.
+
+### Yüzdeli bölmeler {#percentage-splits}
+
+Hem `start_split` hem de `output[].next_split`, `{ "index", "percentage" }` girişlerinin listeleridir:
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Notlar |
+|---|---|---|
+| `index` | int | Trafiğin gönderileceği `steps[].index`. Aynı yönlendirmede bulunmalı ve `next_split` için çıktının sahibi olan adımdan büyük olmalıdır (yönlendirmeler yalnızca ileri gider). |
+| `percentage` | int | `0` ile `100` arasında tam sayı. Bir bölmenin girişlerinin toplamı tam olarak `100` olmalıdır. |
+
+</div>
+
+Bir bölme nasıl çözümlenir: bölme, adım çalışmadan önce **ödeme başına bir kez** değerlendirilir. `[{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }]` değerine sahip bir `next_split` için, o çıktıya ulaşan ödemelerin yaklaşık %70’i 2. adımdan, %30’u 3. adımdan devam eder; her ödeme tam olarak bir dalı izler. Çok sayıda ödemede trafik, yapılandırılan yüzdelere yakınsar.
+
+Kurallar:
+
+- `start_split` en az bir giriş gerektirir. `percentage: 100` içeren tek bir giriş, tüm trafiği tek bir adıma göndermenin açık yoludur; `start_split` değerini atlamak `index: 1` üzerinde %100 anlamına gelir.
+- `next_split` en az iki giriş gerektirir. Tek bir hedef için `next` kullanın. `next`, `next_split` ile birlikte isteğe bağlıdır; ikisini de gönderirseniz `next`, `next_split` değerinin ilk girişi olmalıdır. Yanıtlar `next_split` ile birlikte her zaman `next` = ilk girişi içerir; böylece yalnızca `next` okuyan istemciler bir yedeğe sahip olur.
+- Her adıma girişten, `start_split`, `next` veya `next_split` üzerinden ulaşılabilir olmalıdır.
+- `0` değerinde bir `percentage` kullanılabilir; böylece bir adım trafik almazken yapılandırmada tutulabilir.
+- Yüzdeler tam sayıdır. Ondalıklar reddedilir.
+- Bu kurallardan birini ihlal eden bir bölme `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir; `messages` bölmeyi ve kuralı belirtir. Yanlış bir yapı (ondalık bir yüzde, eksik bir `percentage`, tek girişli bir `next_split`) bundan önce `400 INVALID_PARAMETERS` / `BAD_REQUEST` ile reddedilir.
+
+<Note>
+Update a Routing, bölmeler dahil yapılandırmanın tamamını değiştirir. `start_split` olmadan gönderilen bir koşul kümesi 1. adımda tek bir girişe geri döner ve `next_split` olmadan gönderilen bir çıktı yalnızca bildirdiği `next` değerini korur; yani bir bölmeyi atlamak onu kaldırmanın yoludur. Retrieve a Routing her zaman geçerli `start_split` ve `next_split` değerlerini döndürür; böylece oku-değiştir-yaz akışı, bilerek çıkarmadığınız sürece bunları korur.
+</Note>
+
+### API’nin göstermedikleri {#what-the-api-does-not-show}
+
+Dashboard’un yapılandırabildiği birkaç şeyin burada karşılığı yoktur: `REFUND`, `DECLINE` ve `END` eylemleri (bunlar dashboard’da da adım eylemleri değildir), monitor’lar ve [placement rules](#action-steps) kurallarının izin vermediği bir yere yerleştirilmiş bir eylem adımı.
+
+- [Retrieve a Routing](/reference/organizations/routing/retrieve-routing) bu adımları ve dalları yanıttan çıkarır.
+- [Update a Routing](/reference/organizations/routing/update-routing) bunları **silmez**: yanıtın gösteremediği şey tam olarak saklandığı gibi, bağlı olduğu adıma aşılanmış halde tutulur; böylece bir retrieve → update gidiş dönüşü yönlendirmeyi olduğu gibi korur. Dashboard’da tutar olmadan oluşturulan bir para birimi koşulu `CURRENCY` olarak (veya tek bir para biriminde `EQUAL` olduğunda yalnızca para birimine ait `AMOUNT` olarak) geri okunur ve API üzerinden güncellenebilir; bkz. [Routing Conditions](/tr/reference/organizations/routing/routing-conditions#special-cases). Bir istisna: `EQUAL` olmayan bir para birimi operatörünü bir tutar aralığıyla birleştiren bir dashboard koşulunun API karşılığı yoktur; ham `CURRENCY_AND_AMOUNT` satırları olarak geri okunur ve bunları geri gönderen bir güncelleme `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. Bu koşulu dashboard’da düzenleyin. İstekte dışarıda bırakılan [provider step settings](#provider-step-settings), aynı `provider_id` ve `connection_id` değerlerine sahip sağlayıcı adımını izler; bu bağlantıyı değiştirirseniz onunla birlikte gider. Birleştirmenin güvenli şekilde yeniden bağlayamadığı kayıtlı bir yerleşim (yönlendirme gizli bir adımdan girer, bir çıktı trafiği gizli ve görünür bir adım arasında böler veya gizli bir adım görünür bir sağlayıcıya devam eder) `400 INVALID_ROUTE_CONFIGURATION` ve "Edit this routing in the dashboard" ile biten bir mesajla reddedilir.
+- Bu parçalardan herhangi birini değiştirmek için dashboard’u kullanın.
