@@ -1,0 +1,492 @@
+---
+title: "İptal ve tahsilat akışı"
+description: "Yetkilendirilmiş kart ödemeleri için gerçek zamanlı, manuel veya gecikmeli tahsilat ve iptal ayarlarını yapılandırın"
+---
+
+Bu kılavuz, tahsilat ve iptal işlemleri için kullanılabilen tüm yaklaşımları özetler ve her senaryo için API’lerimizle nasıl etkileşim kuracağınızı açıklar.
+
+## Bu kılavuzda {#in-this-guide}
+
+* [**Tahsilat modları**](#capture-modes)
+  * [Gerçek zamanlı tahsilat](#real-time-capture)
+  * [Manuel tahsilat](#manual-capture)
+  * [Gecikmeli tahsilat](#delayed-capture)
+  * [Apple Pay ve Google Pay](#apple-pay-and-google-pay)
+* [**İptal modları**](#cancel-modes)
+  * [Manuel iptal](#manual-cancel)
+  * [Gecikmeli iptal](#delayed-cancel)
+* [**Yapılandırma gereksinimleri**](#configuration-requirements)
+* [**Örnek istekler**](#example-requests)
+  * [Örnek 1: Gerçek zamanlı tahsilat](#example-1-real-time-capture)
+  * [Örnek 2: Yalnızca manuel tahsilat](#example-2-manual-capture-only)
+  * [Örnek 3: Gecikmeli tahsilat](#example-3-delayed-capture)
+  * [Örnek 4: Gecikmeli iptal](#example-4-delayed-cancel)
+  * [Örnek 5: Gelişmiş doğrulamayla birleşik gecikmeli tahsilat ve iptal](#example-5-combined-delayed-capture-and-cancel-with-enhanced-validation)
+* [**Her mod ne zaman kullanılmalı**](#when-to-use-each-mode)
+* [**Alan referansı**](#field-reference)
+
+## Tahsilat modları {#capture-modes}
+
+Yuno, ödemeleri tahsil etmek için üç seçenek sunar. Bu seçenekler, [ödeme oluşturma API’sindeki](/tr/reference/payments/create-payment) `capture` alanı ve isteğe bağlı `delayed_capture_settings` yapılandırması ile belirlenir. Özelliğin fiilen kullanılabilirliği veya belirli uygulama ayrıntıları, ödemelerinizi hangi ödeme sağlayıcısı üzerinden yönlendirdiğinize bağlı olarak değişebilir.
+
+### Gerçek zamanlı tahsilat {#real-time-capture}
+
+Bu mod, ödemeyi işler ve fonları hiçbir gecikme olmadan aktarır; böylece yetkilendirme ve tahsilat tek bir **satın alma** işleminde birleşir. `payment_method.detail.card.capture` değeri `true` olarak ayarlandığında işlem satın alma olarak yürütülür, yani yetkilendirme ve tahsilat aynı anda gerçekleşir.
+
+Ödeme sağlayıcısının API’sine bağlı olarak Yuno bunu tek bir doğrudan satın alma işlemi olarak veya hemen ardından bir tahsilat çağrısı yapılan bir yetkilendirme olarak yürütebilir.
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": true,
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+### Manuel tahsilat {#manual-capture}
+
+Bu yapılandırmada Yuno, siz [tahsilat API’sini](/reference/payments/capture-authorization) çağırana veya [Yuno dashboard’unuzda](https://dashboard.y.uno/) ödemeyi manuel olarak tahsil edene kadar ödemeyi tahsil etmez. Ödemeyi tahsil etmeden yetkilendirmek için `capture: false` ayarlayın.
+
+Manuel tahsilat, tahsilatın ne zaman yapılacağı üzerinde tam kontrol sağladığı için azami esneklik sunar. Ancak ödeme sağlayıcıları yetkilendirmelerin tahsil edilmeden ne kadar süre kalabileceğine dair zaman sınırları uyguladığından ve bu sınırlar sağlayıcıya ve bölgeye göre değiştiğinden mümkün olan en kısa sürede tahsilat yapmanız önemlidir.
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+<Warning>
+**Farklı tutarların tahsil edilmesi**
+
+İlk yetkilendirilen tutardan farklı bir tutar tahsil etmeniz gerekiyorsa manuel tahsilat kullanmalısınız. Gerçek zamanlı ve gecikmeli tahsilat modları her zaman ilk yetkilendirilen tutarı tahsil eder.
+</Warning>
+
+### Ön yetkilendirme blokajları (`authorization_type`) {#pre-authorization-holds-authorizationtype}
+
+Bir ödemeyi `capture: false` ile yetkilendirdiğinizde, istediğiniz blokaj türünü belirtmek için `payment_method.detail.card.authorization_type` alanını ayarlayabilirsiniz. `STANDARD` (varsayılan değerdir ve alan atlandığında da kullanılır) normal bir yetkilendirme oluşturur. `PRE_AUTHORIZATION` ise genişletilmiş bir ön yetkilendirme blokajı ister; bazı sağlayıcılar, bloke edilen tutarı daha sonra [artımlı yetkilendirmelerle](/reference/payments/increment-authorization) yükseltebilmeniz için bunu zorunlu tutar.
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "capture": false,
+        "authorization_type": "PRE_AUTHORIZATION"
+      }
+    }
+  }
+}
+```
+
+- `authorization_type` yalnızca `capture` değeri `false` olduğunda geçerlidir. `PRE_AUTHORIZATION` değerini `capture: true` ile veya `capture` atlanarak (varsayılan değeri `true` olduğundan) göndermek, `INVALID_PARAMETERS` koduyla bir `400` hatası döndürür.
+- Ön yetkilendirme karşılığı olmayan sağlayıcılar ödemeyi standart yetkilendirme olarak işler (en iyi çaba esasıyla).
+- Alanı gönderdiğinizde değeri, ödeme sorgulama yanıtlarında işlemin `payment_method.detail.card.authorization_type` alanı altında geri döndürülür. Alanı atlarsanız ödeme `STANDARD` olarak işlenir ancak hiçbir değer saklanmaz, bu nedenle alan sorgulama yanıtlarında görünmez.
+
+### Gecikmeli tahsilat {#delayed-capture}
+
+Ödemenin tahsilatını, `delay` alanında belirtilen daha sonraki bir zamana planlamak için `capture: false` ile birlikte `delayed_capture_settings` yapılandırın.
+
+<Warning>
+**Yalnızca tam tutar tahsilatı**
+
+Gecikmeli tahsilat yalnızca yetkilendirmenin **tam tutarı** tahsil edilirken geçerlidir. Kısmi bir tutar tahsil etmeniz gerekiyorsa bunun yerine [manuel tahsilat](/tr/docs/direct-integration-use-cases/capture-payments) kullanmalısınız. `partial_approval: true` ile gönderilen ve istenenden daha düşük bir tutar için onaylanan bir kart ödemesinde, yetkilendirmenin tam tutarı `amount.authorized` değeridir.
+</Warning>
+
+<Note>
+**`simplified_mode`**
+
+`simplified_mode` değerini `true` olarak ayarlamak, planlanan tahsilat denemesi sırasında bir hata oluşursa Yuno’nun tahsilat işlemini yeniden denemesini sağlar.
+</Note>
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P7D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+`delay` alanı, gecikmeli tahsilat işlemleri kullanılırken zorunludur ve <a label="ISO 8601 standard" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 standardına</a> uymalıdır. Örneğin:
+
+* 3 saat için `"PT3H"`
+* 7 gün için `"P7D"`
+* 1 ay için `"P1M"`
+
+Planlanan zamandan önce [tahsilat API’sini](/reference/payments/capture-authorization) çağırırsanız çağrınız gecikmeyi geçersiz kılar ve tahsilatı hemen yürütür. **Bu işlem, planlanan Yuno tetikleyicisini otomatik olarak iptal eder**. Alternatif olarak ödemeyi [Yuno dashboard’unuz](https://dashboard.y.uno/) üzerinden manuel olarak da tahsil edebilirsiniz.
+
+### Apple Pay ve Google Pay {#apple-pay-and-google-pay}
+
+Yukarıdaki tahsilat modları, Yuno’nun şifresini çözüp kart ödemesi olarak işlediği Apple Pay ve Google Pay ödemeleri için de geçerlidir. [Apple Pay](/tr/docs/wallets/apple-pay/apple-pay-direct-integration) ve [Google Pay](/tr/docs/wallets/google-pay/google-pay-direct-integration) doğrudan entegrasyonları ile her iki cüzdanın SDK entegrasyonları bu şekilde çalışır. `capture` alanını nereye göndereceğiniz, ödemeyi nasıl oluşturduğunuza bağlıdır:
+
+* **Doğrudan API entegrasyonu** (cüzdan token’ı `payment_method.detail.wallet.payment_token` içinde olan `workflow: "DIRECT"`): `capture` alanını `payment_method.detail.wallet` içinde, token’ın yanında gönderin.
+* **SDK entegrasyonu** (SDK’nın `payment_method.token` içinde döndürdüğü tek kullanımlık token ile oluşturulan ödeme): `capture` alanını, tıpkı bir kart ödemesinde olduğu gibi `payment_method.detail.card` içinde gönderin. Bu akışta `payment_method.detail.card.capture`, cüzdan düzeyinde gönderilen `capture` değerinden önceliklidir.
+
+```json
+{
+  "workflow": "DIRECT",
+  "payment_method": {
+    "type": "APPLE_PAY",
+    "detail": {
+      "wallet": {
+        "payment_token": "{...}",
+        "capture": false
+      }
+    }
+  }
+}
+```
+
+Yetkilendirme daha sonra, bir kart yetkilendirmesiyle aynı endpoint’ler ve dashboard işlemleri kullanılarak tahsil edilir veya iptal edilir. Kartlarda olduğu gibi, sağlayıcının cüzdan ödemeleri için yetkilendirmeleri destekleyip desteklemediği ve bunun ne kadar süreyle desteklendiği sağlayıcıya bağlıdır.
+
+## İptal modları {#cancel-modes}
+
+Bir ödemeyi hemen tahsil etmeden yetkilendirdiğinizde, bu fonlar müşterinin ödeme yönteminde geçici olarak bloke edilir. Ödemeyi tahsil etmemeye karar verirseniz bloke edilen fonları serbest bırakmak ve daha iyi bir müşteri deneyimi sunmak için yetkilendirmeyi iptal etmeniz önemlidir. İptal modları, bu yetkilendirmelerin ne zaman ve nasıl geçersiz kılınacağı üzerinde kontrol sağlar.
+
+### Manuel iptal {#manual-cancel}
+
+Manuel iptal modunda yetkilendirilmiş ödemeler, siz açıkça iptal edene kadar etkin kalır. Yuno bu yetkilendirmeleri otomatik olarak geçersiz kılmaz; fonların ne zaman serbest bırakılacağı üzerinde tam kontrol size aittir. Yetkilendirmeleri [iptal API’sini](/reference/payments/cancel-or-refund-a-payment) kullanarak veya Yuno dashboard arayüzünüz üzerinden iptal edebilirsiniz.
+
+Tahsil etmeyeceğiniz yetkilendirmeleri, bloke edilen fonları serbest bırakmak için mümkün olan en kısa sürede iptal etmeniz çok önemlidir. Yetkilendirmeler iptal edilmediğinde müşteri deneyimi önemli ölçüde etkilenir, çünkü fonlar müşterinin bölgesine ve kart ağına bağlı olarak değişen sürelerle rezerve kalabilir.
+
+### Gecikmeli iptal {#delayed-cancel}
+
+Tahsil edilmemiş yetkilendirmeleri iptal ederken bir gecikme belirlemek için, gecikmeli tahsilatlara benzer şekilde `delayed_cancel_settings` yapılandırın. Bu özellik, belirli bir süre içinde tahsil etmemeye karar verirseniz müşteri fonlarının serbest bırakılmasını otomatikleştirir ve müşterilerin ödeme yöntemlerindeki süresiz blokajları önleyerek müşteri deneyimini önemli ölçüde iyileştirir.
+
+`delay` alanı, gecikmeli iptal işlemleri kullanılırken zorunludur ve <a label="ISO 8601 standard" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 standardına</a> uymalıdır. Örneğin:
+
+* 3 saat için `"PT3H"`
+* 7 gün için `"P7D"`
+* 30 gün için `"P30D"`
+
+<Note>
+**`simplified_mode`**
+
+`simplified_mode` değerini `true` olarak ayarlamak, planlanan iptal denemesi sırasında bir hata oluşursa Yuno’nun iptal işlemini yeniden denemesini sağlar.
+</Note>
+
+```json
+{
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_cancel_settings": {
+          "delay": "P30D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          // card details
+        }
+      }
+    }
+  }
+}
+```
+
+Planlanan zamandan önce [tahsilat API’sini](/reference/payments/capture-authorization) veya [iptal API’sini](/reference/payments/cancel-or-refund-a-payment) çağırırsanız çağrınız gecikmeyi geçersiz kılar ve işlemi hemen yürütür. **Bu işlem, planlanan Yuno tetikleyicisini otomatik olarak iptal eder**. Alternatif olarak ödemeyi Yuno dashboard’unuz üzerinden manuel olarak tahsil edebilir veya iptal edebilirsiniz.
+
+<Info>
+**Gecikmeli tahsilat ve iptal ayarları**
+
+Yuno, beklenmedik davranışlardan kaçınmak için `delayed_capture_settings` ve `delayed_cancel_settings` ayarlarının **ikisini birden** aynı anda kullanmamanızı önerir. İhtiyacınıza göre aynı anda yalnızca birini kullanın.
+</Info>
+
+## Yapılandırma gereksinimleri {#configuration-requirements}
+
+* `delayed_capture_settings` ve `delayed_cancel_settings` yalnızca `capture = false` olduğunda geçerlidir
+* `capture = true` ise bu nesneler atlanmalı veya `null` olarak ayarlanmalıdır
+* Manuel işlemler API endpoint’leri üzerinden veya Yuno dashboard’unuz aracılığıyla yapılabilir
+
+## Örnek istekler {#example-requests}
+
+### Örnek 1: Gerçek zamanlı tahsilat {#example-1-real-time-capture}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": true,
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Real-time capture payment",
+  "merchant_order_id": "000023"
+}
+```
+
+### Örnek 2: Yalnızca manuel tahsilat {#example-2-manual-capture-only}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization only - manual capture",
+  "merchant_order_id": "000024"
+}
+```
+
+### Örnek 3: Gecikmeli tahsilat {#example-3-delayed-capture}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P7D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization with delayed capture",
+  "merchant_order_id": "000025"
+}
+```
+
+### Örnek 4: Gecikmeli iptal {#example-4-delayed-cancel}
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_cancel_settings": {
+          "delay": "P30D",
+          "simplified_mode": false
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Authorization with delayed cancel",
+  "merchant_order_id": "000026"
+}
+```
+
+### Örnek 5: Gelişmiş doğrulamayla birleşik gecikmeli tahsilat ve iptal {#example-5-combined-delayed-capture-and-cancel-with-enhanced-validation}
+
+Bu örnek, gelişmiş müşteri doğrulama alanlarıyla birlikte hem gecikmeli tahsilat hem de iptal ayarlarını içeren eksiksiz bir ödeme isteğini gösterir:
+
+```json
+{
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": "20000"
+  },
+  "customer_payer": {
+    "merchant_customer_validations": {
+      "account_is_verified": true,
+      "email_is_verified": true,
+      "phone_is_verified": true
+    },
+    "id": "<customer_id>",
+    "first_name": "John",
+    "last_name": "Doe",
+    "email": "johndoe@example.com"
+  },
+  "workflow": "DIRECT",
+  "payment_method": {
+    "detail": {
+      "card": {
+        "capture": false,
+        "delayed_capture_settings": {
+          "delay": "P20D",
+          "simplified_mode": true
+        },
+        "delayed_cancel_settings": {
+          "delay": "P40D",
+          "simplified_mode": true
+        },
+        "card_data": {
+          "number": "4111111111111111",
+          "expiration_month": 11,
+          "expiration_year": 28,
+          "security_code": "123",
+          "holder_name": "John Doe"
+        },
+        "verify": false
+      }
+    },
+    "type": "CARD"
+  },
+  "account_id": "<account_id>",
+  "description": "Payment with card details",
+  "merchant_order_id": "000023"
+}
+```
+
+<Info>
+**Not**
+
+Bu örnek hem `delayed_capture_settings` hem de `delayed_cancel_settings` ayarlarını birlikte yapılandırılmış olarak gösterse de Yuno, beklenmedik davranışlardan kaçınmak için aynı anda yalnızca birini kullanmanızı önerir.
+</Info>
+
+## Bir ödemeyi tahsil etmeden önce inceleme {#review-a-payment-before-you-capture-it}
+
+Manuel tahsilat, para hareket etmeden önce her ödemeyi kendiniz onaylamanın da yoludur. Yöntem:
+
+1. `capture: false` ile yetkilendirin. Müşterinin fonları rezerve edilir, tahsil edilmez.
+2. Kendi kontrollerinizi yapın: stok, teslimat adresi, kurum içi dolandırıcılık ekibi veya risk sağlayıcınıza yapılan bir çağrı. Şüpheli ödemeleri sizin yerinize Yuno’nun bekletmesini istiyorsanız yönlendirme üzerine bir [inceleme listesi veya İnceleme sonucuna sahip bir kural](/tr/docs/using-yuno/dashboard-overview/risk-conditions#review-lists) ekleyin; bu ödemeler sağlayıcıya ulaşmadan önce bekletilir ve bunları Risk Conditions içindeki **Held payments** sekmesinden onaylar veya reddedersiniz.
+3. Fonları almak için [Capture Authorization](/reference/payments/capture-authorization) veya serbest bırakmak için [Cancel](/reference/payments/cancel-payment) çağrısı yapın. Hakkında hiç karar vermediğiniz bir yetkilendirmenin otomatik olarak serbest bırakılması için ödemeye `delayed_cancel_settings` ekleyin.
+
+Müşteriden, reddettiğiniz bir ödeme için asla ücret alınmaz ve iade gerekmez.
+
+## Her mod ne zaman kullanılmalı {#when-to-use-each-mode}
+
+### Gerçek zamanlı tahsilatı şu durumlarda kullanın: {#use-real-time-capture-when}
+
+* Mal veya hizmetleri hemen sağlıyorsanız
+* Yetkilendirmeden sonra envanteri veya dolandırıcılık kontrollerini doğrulamanız gerekmiyorsa
+* En basit ödeme akışını istiyorsanız
+
+### Manuel tahsilatı şu durumlarda kullanın: {#use-manual-capture-when}
+
+* Ödemeyi sonuçlandırmadan önce envanteri doğrulamanız gerekiyorsa
+* Yetkilendirilenden farklı bir tutar tahsil etmek istiyorsanız
+* Tahsil edilip edilmeyeceğini veya iptal edilip edilmeyeceğini belirleyen karmaşık iş mantığınız varsa
+* Müşteriden ücret alınmadan önce her ödemeyi kendiniz onaylamak istiyorsanız
+* Tahsilat zamanlaması üzerinde azami kontrole ihtiyacınız varsa
+
+### Gecikmeli tahsilatı şu durumlarda kullanın: {#use-delayed-capture-when}
+
+* Belirli bir süre sonra otomatik tahsilat istiyorsanız
+* Öngörülebilir bir sipariş karşılama sürecine sahipseniz
+* Kontrolü korurken manuel müdahaleyi azaltmak istiyorsanız
+
+### Gecikmeli iptali şu durumlarda kullanın: {#use-delayed-cancel-when}
+
+* Belirli bir süre içinde tahsil etmezseniz müşteri fonlarının otomatik olarak serbest bırakılmasını istiyorsanız
+* Fonları süresiz bloke etmeyerek müşteri deneyimini iyileştirmek istiyorsanız
+* Sipariş karşılama süreciniz için azami bir zaman sınırınız varsa
+
+## Alan referansı {#field-reference}
+
+| Alan                                       | Tür       | Açıklama                                                                                                                                                                                                                                             |
+| ------------------------------------------ | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `capture`                                  | `boolean` | Kart ödemesinin hemen tahsil edilip edilmeyeceğini (`true`, satın alma) veya yalnızca yetkilendirilip yetkilendirilmeyeceğini (`false`, tahsilat veya iptal gerektirir) belirler.                                                                    |
+| `authorization_type`                       | `string`  | İsteğe bağlıdır, yalnızca `capture` değeri `false` olduğunda geçerlidir. `STANDARD` (varsayılan) normal bir yetkilendirme oluşturur; `PRE_AUTHORIZATION` daha sonraki [artımlı yetkilendirmeler](/reference/payments/increment-authorization) için genişletilmiş bir ön yetkilendirme blokajı ister. `capture: true` ile (veya varsayılan değeri `true` olan `capture` atlanarak) gönderilen `PRE_AUTHORIZATION`, bir `400` (`INVALID_PARAMETERS`) hatası döndürür. |
+| `delayed_capture_settings.delay`           | `string`  | Yuno’nun ödemeyi tahsil etmeden önceki gecikme süresi. <a label="ISO 8601 duration format" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 süre biçimine</a> uymalıdır (ör. 7 gün için "P7D", 3 saat için "PT3H"). |
+| `delayed_capture_settings.simplified_mode` | `boolean` | `true` ise Yuno, başarısız olursa tahsilatı yeniden dener.                                                                                                                                                                                           |
+| `delayed_cancel_settings.delay`            | `string`  | Yuno’nun yetkilendirmeyi iptal etmeden önceki gecikme süresi. <a label="ISO 8601 duration format" target="_blank" href="https://en.wikipedia.org/wiki/ISO_8601#Durations">ISO 8601 süre biçimine</a> uymalıdır (ör. 30 gün için "P30D").         |
+| `delayed_cancel_settings.simplified_mode`  | `boolean` | `true` ise Yuno, başarısız olursa iptali yeniden dener.                                                                                                                                                                                              |

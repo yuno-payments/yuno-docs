@@ -1,0 +1,410 @@
+---
+title: "Pix Automático"
+description: "Brezilya Pix Automático yetkisini abonelik olarak faturalandırın: ödeme yönteminin kabul ettiği periyotlar, D-4 zamanlama tarihi ve sabit Pix yeniden deneme basamakları"
+---
+
+Yuno, Brezilya Pix Automático yetkisini sıradan bir abonelik olarak faturalandırır: önce yetkiyi kaydedersiniz,
+ardından ortaya çıkan `vaulted_token` ile abonelik oluşturursunuz. Bir plan kullanıyorsanız yetkiyi ve
+aboneliği ilk ödemede birlikte kurarsınız
+([Plandan ilk ödemeyle kaydolma](#signing-up-from-a-plan-with-the-first-payment)). EBANX ile bunu `PIX`
+ödeme yöntemi üzerinden de tahsil edip ücreti kendiniz kesebilirsiniz
+([Başarıda vault ile Pix](#pix-with-vault-on-success)). Üç şey kart aboneliğinden
+farklı davranır ve üçünü de isteğiniz değil Pix altyapısı belirler: yetkinin ifade edebildiği
+faturalandırma periyotları, borç talimatının altyapıya iletildiği tarih ve bir borçlandırma reddedildiğinde
+çalışan yeniden deneme basamakları.
+
+## Pix Automático aboneliği oluşturma {#creating-a-pix-automático-subscription}
+
+`payment_method.type` değerini `PIX_AUTOMATIC` olarak ve daha önce kaydedilmiş bir yetkinin
+`vaulted_token` değeriyle gönderin, tıpkı bir kart için yaptığınız gibi:
+
+```json Create a monthly Pix Automático subscription
+{
+  "name": "Streaming BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 29.90
+  },
+  "frequency": {
+    "type": "MONTH",
+    "value": 1
+  },
+  "customer_payer": {
+    "id": "a15783f1-94e1-4ec0-ab8b-306f8517bcff"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vaulted_token": "296dff7f-a6cb-4ce2-bf42-c51f1b356a2d"
+  }
+}
+```
+
+`payment_method.type` büyük/küçük harfe duyarsız eşleştirilir, bu yüzden `pix_automatic`, `PIX_AUTOMATIC` ile
+aynı ödeme yöntemine ve aynı periyot kurallarına çözümlenir.
+
+[Başarıda vault ile Pix](#pix-with-vault-on-success) dışında, bu sayfadaki her şey
+**Yuno’nun yürüttüğü** abonelikleri anlatır: `frequency.execution` değeri `YUNO` olduğundan
+Yuno her borç talimatını takvimine göre oluşturur. Satır içi koşullarla tek çağrılık yolda
+`frequency.execution` açıkça gönderilir ve varsayılanı yoktur; `plan_id` ile varsayılanı `YUNO` olur, bkz.
+[İlk ödemeyle abonelik başlatma](/tr/docs/payment-features/subscriptions/start-with-payment#execution-decides-who-bills).
+`frequency.execution` değeri `MERCHANT` olduğunda her tahsilatı kendiniz oluşturursunuz, aşağıdaki zamanlama ve
+yeniden deneme davranışı geçerli olmaz ve abonelik
+[iptal zamanlayamaz](/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead).
+
+## Plandan ilk ödemeyle kaydolma {#signing-up-from-a-plan-with-the-first-payment}
+
+Yukarıdaki çağrı, zaten kaydedilmiş bir yetki gerektirir. Yetkiyi kurup aboneliği
+tek çağrıda oluşturmak için `payment_method.type` değeri `PIX_AUTOMATIC` ve `subscription.plan_id` ile
+[Create Payment](/tr/reference/payments/create-payment) isteği gönderin. İstek,
+[Plandan abonelik oluşturma](/tr/docs/payment-features/subscriptions/start-with-payment#create-a-subscription-from-a-plan) bölümünde açıklanır.
+Müşteri, Pix Automático talebini banka uygulamasında onaylar ve bu onay
+yetkiyi yetkilendirir.
+
+İlk ödemenin ne yaptığı plana bağlıdır:
+
+* **Deneme süresi olmayan plan:** ödeme, planın fiyatı üzerinden ilk tahsilattır. Müşteri
+  onayladığında ödeme başarılı olur ve 1. faturalandırma döngüsü sayılır. Sonraki borçlandırma bir periyot sonradır.
+  Sağlayıcı yetkiyi onaylayana kadar abonelik `CREATED` durumunda kalır, ardından etkin olur.
+  İlk ödeme reddedilirse abonelik `CREATED` durumunda kalır ve hiç faturalandırılmaz; aboneliği
+  [Cancel Subscription](/reference/subscriptions/cancel-subscription) ile iptal edin. Süresi dolarsa bankadan gelen
+  geç bir onay yine de ödemeyi tamamlayıp aboneliği etkinleştirebilir; bunu istemiyorsanız
+  aboneliği iptal edin.
+* **Ücretsiz deneme süreli plan:** normal fiyatı ödeme `amount` değeri olarak gönderin. Yetki kurulumu
+  sağlayıcıya `0.00` ile gönderilir ve aboneliğin tutarı normal fiyat olarak kalır. Abonelik
+  0. faturalandırma döngüsünde `TRIALING` durumunda başlar ve müşteri yetkiyi onaylayana kadar hiçbir şey
+  faturalandırmaz. Deneme süresi müşteri onayladığında (veya daha geçse `availability.start_at` anında) başlar
+  ve ilk ücretli borçlandırma deneme süresinden sonra gelir.
+
+Plan, bir Pix Automático yetkisinin ifade edebildiğine uymalıdır: ya deneme süresi olmamalı ya da normal aşamayla
+aynı periyotta **ücretsiz** bir deneme süresi olmalıdır. Başka her şey sağlayıcı çağrılmadan önce reddedilir:
+
+```json Priced trial, or a trial on another cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix plans support only free trials with the regular billing cadence."
+  ]
+}
+```
+
+### Ücretsiz deneme kurulumu onay beklerken {#while-a-free-trial-setup-awaits-approval}
+
+Bu kurallar yalnızca ücretsiz deneme süreli planlar için geçerlidir, çünkü müşteri onaylayana kadar hiçbir şey tahsil edilmez.
+
+* **Sağlayıcı kurulumu reddeder:** Yuno aboneliği iptal eder. Abonelik hiç faturalandırılmaz.
+* **Müşteri hiç onaylamaz:** Yuno, ödeme oluşturulduktan 31 gün sonra aboneliği iptal eder. Bundan sonra
+  yine de bir onay gelirse Yuno sağlayıcıdan yetkiyi iptal etmesini ister
+  ve bir uyarı kaydeder.
+* **Ödeme `EXPIRED` görünür:** bu tek başına aboneliği iptal etmez. Banka, QR kodunun süresi dolduktan sonra da
+  onay iletebilir, bu yüzden Yuno 31 günlük sınıra kadar bekler.
+* Duraklatma, sürdürme, yeniden etkinleştirme ve [Change Subscription Plan](/reference/subscriptions/change-subscription-plan)
+  işlemleri yetki onaylanana kadar `400 INVALID_STATE` ile reddedilir. Kurulum onay olmadan iptal edilirse
+  bu işlemler reddedilmeye devam eder.
+
+## Başarıda vault ile Pix {#pix-with-vault-on-success}
+
+EBANX ile Pix Automático’yu `PIX` ödeme yöntemi üzerinden de tahsil edebilirsiniz: ilk ödeme
+yinelenen yetkilendirmeyi oluşturur ve `vaulted_token` olarak kaydeder, sonraki tahsilatlar bu
+token’ı kullanır. `PIX_AUTOMATIC` ayrı bir ödeme yöntemi olarak kalır; ödeme akışınızda yalnızca sunmak
+istediklerinizi etkinleştirin. Burada tahsilat zamanına sisteminiz karar verir (`frequency.execution` `MERCHANT`).
+
+**1. İlk ödeme.** `payment_method.vault_on_success: true` ve müşterinin neyi yetkilendirdiğini
+açıklayan bir `subscription` bloğu gönderin:
+
+* `frequency.type` ve `frequency.value`: [Pix Automático](#accepted-billing-cadences) ile aynı periyotlar
+  (`WEEK`, `MONTH`, `QUARTER`, `HALF_YEAR` veya `YEAR`, değer `1`),
+ayrıca üç aylık, altı aylık veya yıllık için `MONTH` `3`, `6` veya `12`.
+* `frequency.execution` `MERCHANT`: tahsilat zamanına sisteminiz karar verir. Yuno
+  `YUNO` değerini reddetmez, ancak bu akış yalnızca `MERCHANT` için belgelenmiştir.
+* `availability` ve `amount`, `amount.type` ile birlikte. Bunlardan biri olmayan istek, herhangi bir tahsilattan önce
+  `HTTP 400` ile reddedilir. `amount.type` `FIXED` ise `subscription.amount.value`, ödeme
+  `amount.value` değerine eşit olmalıdır; sonraki tahsilatların ilkinden büyük olmasını yetkilendirmek için `VARIABLE` kullanın.
+
+Yuno, EBANX’e ödeme `amount` ve `subscription.amount` değerlerinin büyüğünü (ikisi de aynı
+para birimindeyse) yetkilendirmenin asgari limiti olarak gönderir. Onay sırasında müşteri banka uygulamasında tahsilat başına azami tutarı belirler
+ve bu tutar söz konusu değerden düşük olamaz.
+
+`customer_payer.id` ile başvurulan müşterinin adı ve soyadı, bir email adresi ve `document` alanında bir CPF
+veya CNPJ olmalıdır. Yuno bunları yetkilendirmeyi oluşturmak için ve sonraki her
+tahsilatta EBANX’e gönderir; önceden doğrulamaz ve eksikse EBANX ödemeyi reddeder.
+
+```json Create the first Pix payment
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0001",
+  "description": "Monthly plan",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "MERCHANT"
+    },
+    "availability": {
+      "finish_at": "2027-10-27T00:00:00Z"
+    },
+    "amount": {
+      "currency": "BRL",
+      "value": 15.00,
+      "type": "FIXED"
+    }
+  }
+}
+```
+
+`subscription` bloğu olmadan veya yukarıdakilerden farklı bir sıklıkla (örneğin
+`MONTH` `2`) ödeme `DECLINED` olarak oluşturulur ve sağlayıcı çağrılmaz.
+İşlemin `response_message` değeri
+`vault_on_success on PIX requires a subscription to enroll the recurring authorization` ile başlar ve
+kabul edilen sıklıkları listeler.
+
+Yanıt `READY_TO_PAY` (`sub_status` `CREATED`) olup bir yönlendirme içerir: müşteriyi
+`payment_method.payment_method_detail.bank_transfer.redirect_url` adresine, yani Pix QR kodunu gösteren
+EBANX sayfasına yönlendirin. Yanıtta sizin göstereceğiniz bir QR kodu alanı yoktur. Müşteri banka uygulamasında bir kez
+öder; bu, hem bu ödemeyi tamamlar hem de yinelenen yetkilendirmeyi onaylar.
+
+`subscription` bloğu ayrıca `subscription_code` olarak döndürülen bir Yuno aboneliği oluşturur. Yetkilendirmeyi
+aşağıda gösterildiği gibi vaulted token ile tahsil edin, `subscription.id` ile değil.
+
+**2. Vaulted token.** Yuno, müşterinin Pix ödeme yöntemini bu ödeme
+oluşturulduğunda, müşteri onaylamadan önce kaydeder. Token’ı hemen
+[Retrieve Enrolled Payment Methods](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)
+içinde, ödeme `SUCCEEDED` durumuna ulaştığında ise [Retrieve Payment](/reference/payments/retrieve-payment-by-id-v2)
+yanıtındaki `transactions[].payment_method.vaulted_token` alanında bulabilirsiniz. Yalnızca
+bu ödeme `SUCCEEDED` olduktan sonra tahsilat yapın: müşteri onaylayana kadar token
+ile yapılan tahsilat reddedilir.
+
+Her müşterinin kayıtlı tek bir Pix ödeme yöntemi vardır. `vault_on_success` ile yapılan yeni bir ilk ödeme,
+yetkilendirmeyi yenisiyle değiştirir ve aynı `vaulted_token` değerini korur, bu yüzden
+müşteri yeni ödemeyi onaylayana kadar bu token ile yapılan tahsilatlar reddedilir.
+
+**3. Sonraki tahsilatlar.** Saklanan yetkilendirmeyi vaulted token ile tahsil edin. QR koduna ve
+müşteri onayına gerek yoktur:
+
+```json Charge with the vaulted token
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-0002",
+  "description": "Monthly plan — November",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 15.00
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX",
+    "vaulted_token": "665dfa97-3a64-4173-8552-58fee66abf80"
+  }
+}
+```
+
+Pix Automático tahsilatı zamanlanmış bir borçlandırmadır: oluşturma yanıtı `PENDING` ve
+`sub_status` `PENDING_PROVIDER_CONFIRMATION` döndürür ve Yuno, EBANX’ten müşteriyi isteğin iki gün sonrasındaki bir
+vade tarihinde borçlandırmasını ister. Nihai durum webhook ile gelir: borçlandırma
+sonuçlanırsa `SUCCEEDED`, aksi halde `DECLINED` veya `EXPIRED`. EBANX, Yuno üzerinden
+oluşturulan yetkilendirmelerde başarısız borçlandırmayı yeniden denemez. EBANX tahsilatı oluşturulurken reddederse, örneğin
+müşteri yetkilendirmeyi onaylamadığı için, ödeme oluşturma yanıtında `DECLINED` olur ve
+para hareketi gerçekleşmez.
+
+**Ödeme akışında.** Ödeme oturumunu müşterinin `customer_id` değeriyle oluşturduğunuzda ve Pix
+ödeme akışınızda etkinse, kayıtlı Pix, müşterinin belgesinin son dört
+hanesiyle etiketlenmiş ayrı bir seçenek olarak görünür (örneğin `Pix ****6893`), yeni bir QR kodu
+gösteren normal Pix seçeneğinin yanında. Kayıtlı seçenekle ödeme QR kodu gerektirmez: SDK ödemeyi
+devam ediyor olarak gösterir ve nihai durum webhook ile gelir.
+
+**Yuno’dan önce oluşturulan yetkilendirmeler.** EBANX ile oluşturulmuş Pix Automático yetkilendirmeleriniz zaten varsa,
+bunları Yuno üzerinden tahsil etmeden önce Yuno temsilcinizle iletişime geçin.
+
+## Kabul edilen faturalandırma periyotları {#accepted-billing-cadences}
+
+Bu kurallar `PIX_AUTOMATIC` için geçerlidir. Başarıda vault ile `PIX` için bkz.
+[Başarıda vault ile Pix](#pix-with-vault-on-success).
+
+Bir Pix Automático yetkisi yalnızca Pix altyapısının
+tanımladığı periyotları ifade edebilir, bu yüzden yetkinin
+yürütemeyeceği bir periyot, ilk borçlandırmada başarısız olmak yerine abonelik oluşturulurken reddedilir.
+
+Bugün kabul edilenler: **`WEEK × 1`, `MONTH × 1`, `QUARTER × 1`, `HALF_YEAR × 1` ve `YEAR × 1`**.
+`frequency.type` bu beşinden biridir ve `frequency.value` tam olarak `1` olmalıdır. Pix Automático için günlük periyot yoktur,
+bu, altyapının kendisindeki bir BCB kısıtlamasıdır, Yuno veya Adyen sınırlaması değil.
+
+| `frequency` | Sonuç |
+|---|---|
+| `WEEK`, değer `1` | Kabul edilir |
+| `MONTH`, değer `1` | Kabul edilir |
+| `QUARTER`, değer `1` | Kabul edilir |
+| `HALF_YEAR`, değer `1` | Kabul edilir |
+| `YEAR`, değer `1` | Yalnızca plan üzerinden kabul edilir, bkz. [Yıllık için plan gerekir](#yearly-needs-a-plan) |
+| `WEEK`, `MONTH`, `QUARTER`, `HALF_YEAR` veya `YEAR`, başka herhangi bir değerle | `400 INVALID_PARAMETERS` |
+| `DAY`, herhangi bir değer | `400 INVALID_PARAMETERS` |
+
+Reddetme her yolda aynıdır, `HTTP 400`:
+
+```json Rejected cadence
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Pix Automático only supports weekly, monthly, quarterly, half-yearly or yearly frequencies with value 1."
+  ]
+}
+```
+
+`frequency` yerine `billing_date` nesnesiyle sabit bir tarihte faturalandırılan bir abonelik
+etkilenmez: kuralın değerlendireceği bir `frequency.type` yoktur, bu yüzden `PREPAID`, `POSTDATE`, `DAY` ve
+`PLAN_CREATION_DATE` Pix Automático’da kullanılabilir kalır.
+
+### Kuralın geçerli olduğu yerler {#where-the-rule-applies}
+
+Periyot, bir abonelik Pix Automático ödeme yöntemine çözümlendiğinde değerlendirilir: satır içi `frequency` için
+istenen periyot üzerinden, `plan_id` ile oluşturulan abonelikte ise
+planın periyodu üzerinden. Plan değişikliğinin hedef periyodunda
+yeniden değerlendirilir: [Change Subscription Plan](/reference/subscriptions/change-subscription-plan) üzerinde ve
+`plan_change` bloğuyla `PATCH /v1/subscriptions/{id}` üzerinde, hem `NEXT_BILLING_CYCLE` hem de
+`IMMEDIATE` için.
+
+Planların kendisi etkilenmez. Herhangi bir periyottaki plan oluşturulabilir kalır, kural planı değil
+aboneliği denetler, bu yüzden `DAY` planı yalnızca bir Pix Automático
+aboneliği ondan faturalandırmaya çalıştığı anda reddedilir.
+
+### Mevcut abonelikler yeniden değerlendirilmez {#existing-subscriptions-are-never-re-judged}
+
+Yalnızca istenen periyot değerlendirilir; süren bir abonelik asla yeniden değerlendirilmez.
+Bu kuraldan önce oluşturulmuş bir Pix Automático aboneliği özgün
+periyodunda faturalandırılmaya devam eder ve yine bir plana taşınabilir. Bu taşıma hedef planın periyoduna göre değerlendirilir, bu yüzden
+hedef kabul edilen beş periyottan biri olduğunda başarılı olur.
+
+### Yıllık için plan gerekir {#yearly-needs-a-plan}
+
+`frequency.type` değerini `YEAR` olarak satır içi göndermek, yani `plan_id` ve aşama olmadan, yalnızca Pix Automático’ya değil her ödeme yöntemine uygulanan
+ayrı ve daha eski bir kural tarafından reddedilir:
+
+```json Inline YEAR, any payment method
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "YEAR is invalid for frequency.type field"
+  ]
+}
+```
+
+Bir Pix Automático aboneliğini yıllık faturalandırmak için, periyodu `YEAR × 1` olan bir plandan oluşturun.
+Pix periyot kuralı bunu kabul eder; yalnızca satır içi yol kapalıdır. Bu durum, ödemenin
+`subscription` bloğunda `YEAR` `1` kabul eden
+[Başarıda vault ile Pix](#pix-with-vault-on-success) için geçerli değildir.
+
+## Zamanlama tarihi {#the-scheduling-date}
+
+Pix borçlandırması isteğe göre yapılmaz, talimatın borçlandırma tarihinden önce altyapıya ulaşması gerekir.
+Yuno’nun yürüttüğü bir Pix Automático aboneliği için Yuno, talimatı borçlandırma tarihinden **dört gün
+önce** zamanlar ve bu anı `billing_cycles.scheduling_date` olarak bildirir.
+
+`scheduling_date`, tam olarak `billing_cycles.next_at` eksi dört gündür:
+
+```json billing_cycles on a Pix Automático subscription
+{
+  "billing_cycles": {
+    "total": null,
+    "current": 0,
+    "paid": 0,
+    "next_at": "2026-12-01T00:00:00Z",
+    "scheduling_date": "2026-11-27T00:00:00Z"
+  }
+}
+```
+
+Diğer tüm ödeme yöntemlerinde bu anahtar **`null` değil, yoktur**: bir kart aboneliğinin
+`billing_cycles` nesnesi `total`, `current`, `paid` ve `next_at` alanlarını taşır, başka bir şey taşımaz. Bunu
+[Retrieve Subscription](/reference/subscriptions/retrieve-subscription) yanıtından, [List Subscriptions](/reference/subscriptions/list-subscriptions)
+öğelerinden ve aynı `billing_cycles` bloğunu taşıyan abonelik webhook
+payload’larından okuyun.
+
+`subscription.close_to_renewal` da onunla birlikte kayar: bu abonelikler için bildirim `next_at` yerine
+`scheduling_date` üzerinden sayılır, bu yüzden aynı `next_at` ve aynı `renewal_notification_days` değerine sahip
+bir kart aboneliğine göre dört gün erken gelir.
+
+Abonelik oluşturulduğu anda zamanlama tarihi zaten geçmişse, yani ilk
+borçlandırma dört günden daha yakınsa, beklenecek bir şey yoktur ve talimat
+hemen zamanlanır.
+
+<Note>
+**Yalnızca izin listesindeki kuruluşlar**
+
+Dört günlük zamanlama süresi ve `scheduling_date` alanı kuruluş bazında etkinleştirilir. Etkin
+olmadığı yerlerde `scheduling_date` hiçbir okumada yer almaz ve talimat
+Yuno’nun standart yenileme süresine göre zamanlanır. Etkinleştirilmesi için Yuno temsilcinizle iletişime geçin.
+</Note>
+
+## Yeniden deneme basamakları {#the-retry-ladder}
+
+Reddedilen bir Pix borçlandırması, [Smart Retries](/tr/docs/payment-features/subscriptions/retries) takvimine göre değil
+Pix altyapısının kendi koşullarına göre yeniden denenir. Yuno, uyguladığı basamakları
+aboneliğin `retries` nesnesinde bildirir:
+
+| Alan | Pix Automático aboneliğindeki değer |
+|---|---|
+| `profile` | `PIX_AUTOMATIC` |
+| `max_attempts` | `3` |
+| `min_gap_hours` | `24` |
+| `until` | `billing_cycles.next_at` artı 7 gün |
+
+`amount` bu aboneliklerde kart varsayılanı olan `6` yerine `3` değerini taşır ve
+`max_attempts` ile eşleşir. Yukarıdaki dört alan `CARD` ve
+diğer tüm ödeme yöntemlerinde **`null` değil, yoktur**.
+
+### `min_gap_hours` gönderimleri değil borçlandırma tarihlerini sayar {#mingaphours-counts-debit-dates-not-dispatches}
+
+`min_gap_hours: 24`, **borçlandırma tarihleri** arasındaki aralıktır: basamaklar **D, D+1, D+2, D+3** günlerinde çalışır,
+yani D günündeki özgün borçlandırma ve ardından gelen üç günde en fazla üç yeniden deneme. Bu, gönderim
+denemeleri arasındaki bir aralık değildir ve Yuno’nun sonraki talimatı göndermeden önce 24 saat beklediği anlamına gelmez.
+
+Sağlayıcı bir talimatı eşzamanlı olarak reddettiğinde, sonraki borçlandırma tarihinin talimatı
+saniyeler içinde gönderilebilir, bu yüzden her şeyi reddeden bir sağlayıcıya karşı tüm basamaklar neredeyse aynı anda
+gönderilebilir. Bu, basamakların belirtildiği gibi çalışmasıdır, bir hata değildir. Denemelerde yer alan **borçlandırma
+tarihlerini** kontrol edin: D, D+1, D+2, D+3. Gönderildikleri zamanlara bakmayın.
+
+### Basamaklar yapılandırılamaz {#the-ladder-is-not-configurable}
+
+`retries.retry_on_decline`, bu abonelikler kabul ettiği tek girdidir ve her iki yönde de çalışır: `false`
+basamakları tamamen devre dışı bırakır ve döngü başına tek deneme bırakır. Bir Pix Automático aboneliğinde
+`amount`, `strategy`, `schedule`, `stop_on_hard_decline` veya `cancel_on_exhausted_retries` göndermek,
+oluşturma sırasında da [Update Subscription](/reference/subscriptions/update-subscription) üzerinde de
+reddedilir:
+
+```json Configuring the Pix ladder
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "Retries for PIX_AUTOMATIC follow the Pix rail (max 3, 24 h apart, within 7 days of the debit date) and cannot be configured."
+  ]
+}
+```
+
+Kendi yeniden deneme yapılandırmasını tanımlayan bir plan da bu abonelikler için reddedilir: o plan üzerinde abonelik
+oluşturmak veya bir aboneliği o plana değiştirmek aynı `400 INVALID_PARAMETERS` hatasını döndürür. Bkz.
+[Retries](/tr/docs/payment-features/subscriptions/retries#pix-automático-subscriptions) ve
+[Plans](/tr/docs/payment-features/subscriptions/plans).
+
+## Yuno’nun hesapladığı alanlar {#fields-yuno-computes}
+
+`billing_cycles.scheduling_date` ile `retries.stopped`, `retries.attempts_made`,
+`retries.outcome` ve `retries.next_retry_at` anlık görüntüsü, aboneliğin kendi
+durumundan Yuno tarafından hesaplanır ve oluşturma ile güncellemede
+yok sayılır, bunları göndermek hiçbir şeyi değiştirmez ve
+geri okuduğunuz değerler her zaman Yuno’nundur. Tam alan başvurusu için bkz.
+[The Subscription Object](/reference/subscriptions/the-subscription-object).

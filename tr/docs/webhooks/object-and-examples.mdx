@@ -1,0 +1,3463 @@
+---
+title: "Payload’lar ve örnekler"
+description: "Ödemeler, ters ibraz işlemleri, kayıtlar, payout’lar ve abonelikler için örnek JSON ile webhook payload özniteliklerini belgeler"
+---
+
+## Webhook öznitelikleri {#webhook-attributes}
+
+Yuno webhook’larının JSON öznitelikleri aşağıda listelenmiştir. Her olayı seçen tetikleyici alanı için bkz. [Olaylar ve tetikleyiciler](/tr/docs/webhooks/events).
+
+<ParamField body="account_id" type="string">
+   Yuno’daki hesabın benzersiz tanımlayıcısı (MAX 64, MIN 36).
+</ParamField>
+
+<ParamField body="type" type="string">
+  Bildirim türünü belirtir.
+</ParamField>
+
+<ParamField body="type_event" type="string">
+  Olay bildirim türünü belirtir.
+</ParamField>
+
+<ParamField body="version" type="string">
+  Gönderilen webhook’un sürümünü belirtir. Şu anda 2.
+</ParamField>
+
+<ParamField body="retry" type="string">
+  O bildirim için yeniden deneme sayısını belirtir.
+</ParamField>
+
+<ParamField body="data" type="object">
+  [Ödemeyi](/reference/payments/the-payment-object) (ödeme türü için) veya [ödeme yöntemi nesnesini](/reference/payment-methods-direct-workflow/the-payment-method-object-api) (kayıt ve diğer nesneler için) belirtir.
+
+  <Expandable title="özellikler">
+    <ParamField body="idempotency_key" type="string">
+      Yinelenen teslimatları atlamak için kullanılan tanımlayıcı. Aynı olayın her yeniden denemesinde sabit kalır. Konumu olaya bağlıdır: sıradan ödeme olayları (iade ve ters ibraz dahil) bunu `data.payment.idempotency_key` altında taşır, `payment.split_update` bunu `data.split_update.idempotency_key` altında taşır ve abonelik olayları bunu `data.idempotency_key` altında taşır. `subscription.*` olaylarında olayı değil aboneliği tanımlar, bu yüzden bunları `type_event` artı bu anahtar ile tekilleştirin. Kapsam ayrıntıları için bkz. [Tekilleştirme](/docs/webhooks#de-duplication).
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="x-hmac-signature" type="string">
+  İsteğe bağlı. HMAC kimlik doğrulaması etkin olduğunda webhook doğrulaması için HTTP başlığında gönderilen HMAC-SHA256 imzası.
+</ParamField>
+
+## Split update webhook’ları {#split-update-webhooks}
+
+Bu kısaltılmış örnekler yalnızca `payment.split_update` olayını yorumlamak için gereken alanları gösterir; normal ödeme alanları da dahildir. Bu olay açık abonelik gerektirir ve canlı ortam kataloğunda kullanıma sunulmayı bekler.
+
+v2’de zarf `type_event: "payment.split_update"` değerini belirtir ve işlem bloğu `data.split_update` olur:
+
+```json
+{
+  "type": "payment",
+  "type_event": "payment.split_update",
+  "version": 2,
+  "retry": 0,
+  "data": {
+    "split_update": {
+      "idempotency_key": "4a518553-a6e7-4717-a415-06084ea85c99",
+      "updated_at": "2026-09-22T04:20:00Z"
+    },
+    "payment": {
+      "transactions": {
+        "split_marketplace": []
+      }
+    }
+  }
+}
+```
+
+Bu örnek bölmeyi temizler, bu yüzden işlemin `split_marketplace` değeri `[]` olur. Uygulanmış bir değiştirme bunun yerine o işlemin bölme girdilerini taşır. `transactions` bir dizi değil, tek bir nesnedir.
+
+Eski v1, ödeme gövdesini v2 zarfı veya `type_event` olmadan gönderir. Bu olayı `payment` yanındaki `split_update` bloğundan tanıyın:
+
+```json
+{
+  "split_update": {
+    "idempotency_key": "4a518553-a6e7-4717-a415-06084ea85c99",
+    "updated_at": "2026-09-22T04:20:00Z"
+  },
+  "payment": {
+    "transactions": {
+      "split_marketplace": []
+    }
+  }
+}
+```
+
+| Alan | Anlamı |
+| --- | --- |
+| `split_update.idempotency_key` | Özgün bölme güncelleme isteği anahtarı. İşlemleri ayırt etmek ve teslimatı tekilleştirmek için kullanın, hesap ve olay türü kapsamındadır. |
+| `split_update.updated_at` | İşlemin kaydedilen tamamlanma zamanı, tekrarlanan çözümlemede ve gecikmeli bildirimde korunur. |
+| `payment.transactions.split_marketplace` | Seçilen işlemin bölme anlık görüntüsü, temizleme için `[]` dahil. |
+
+`transactions_history` etkinse, etkilenen işlem için girdisi aynı işlem bölmesini taşır. Olay geçmişi etkinleştirmez ve ödeme düzeyindeki `payment.split_marketplace` alanının yerini tutmaz; bu ödeme düzeyindeki alanı bu işlemin anlık görüntüsü olarak kullanmayın. Diğer alanlar bildirim hazırlanırken okunan ödemeyi yansıtır ve sonraki değişiklikleri içerebilir. En güncel ödeme durumu için `GET /v1/payments/{payment_id}` kullanın.
+
+İşlem anlık görüntüsünün, sonraki bir ödeme okumasıyla aynı şekilde serileştirilmesi garanti edilmez. Sayısal ölçek farklı olabilir (örneğin `5` ile `5.0`) ve yalnızca `chargebacks` içeren bir liability nesnesi canlı ödeme eşlemesinde farklı temsil edilebilir. Baytı baytına JSON eşitliği aramak yerine değerleri ve anlamlarını karşılaştırın. Bu temsil farkları yeni bir bölme işlemini göstermez.
+
+`split_update` alanını yalnızca bu olay ekler; satın alma ve iade payload’ları bu bloğu edinmez. Abonelik, yayma, sıralama ve teslimat davranışı için bkz. [Split update bildirimleri](/docs/webhooks#split-update-notifications).
+
+## Örnekler {#examples}
+
+Yuno, kayıt ve ödeme bildirimleriyle ilgili birkaç webhook sunar. Burada her olayla ilgili bazı veri yapısı örneklerini bulabilirsiniz.
+
+<Columns cols={4}>
+  <Card title="Ödeme webhook’u V2" href="#payment-webhook-v2" arrow/>
+
+  <Card title="Ödeme webhook’u V1" href="#payment-webhook-v1" arrow/>
+
+  <Card title="Ters ibraz webhook’u V2" href="#chargeback-webhook-v2" arrow/>
+
+  <Card title="Ters ibraz webhook’u V1" href="#chargeback-webhook-v1" arrow/>
+
+  <Card title="Kayıt" href="#enrollment" arrow/>
+
+  <Card title="Payout’lar" href="#payouts" arrow/>
+
+  <Card title="Abonelikler" href="#subscriptions" arrow/>
+
+  <Card title="Onboarding’ler" href="#onboardings" arrow/>
+
+  <Card title="İadeler" href="#refunds" arrow/>
+
+  <Card title="Marketplace split transferleri" href="#marketplace-split-transfers" arrow/>
+
+  <Card title="HMAC ile yetkilendirme" href="#hmac---authorization" arrow/>
+</Columns>
+
+## Ödeme {#payment}
+
+### Ödeme webhook’u V2 {#payment-webhook-v2}
+
+Örnek payload:
+
+<Info>
+  Banka havalesi ödeme yöntemine karşılık gelen olayların webhook payload’ları `payment.payment_method.payment_method_detail.bank_transfer.bank_id` alanını içerir. Alan, özgün ödeme isteğinde gönderilen `bank_id` değerini yansıtır ve banka seçilmediğinde atlanır.
+</Info>
+
+<Info>
+  Ödeme bir gönderim seçimi taşıdığında, örneğin [Fast Checkout gönderimi](/tr/docs/payment-features/fast-checkout-shipping) ile bir cüzdan widget’ı içinde seçildiğinde, payload hem V1 hem V2 sürümlerinde üst düzey bir `payment.shipping` düğümü içerir ([ödeme nesnesindekiyle](/reference/payments/the-payment-object) aynı yapı) ve ödeyenin adresi yoksa `payment.customer_payer.shipping_address` bundan doldurulur. Ödemede seçim yoksa `shipping` anahtarı atlanır.
+</Info>
+
+<Info>
+  Her işlem, onu işleyen sağlayıcı bağlantısını tanımlayan `connection_data` içerir. Aynı sağlayıcı için birden fazla bağlantı işlettiğinizde işlemleri belirli bir bağlantıya atfetmek için kararlı tanımlayıcı olarak `connection_data.id` kullanın. `connection_data.name`, Yuno Dashboard’unda yapılandırılan görünen addır ve takip işlemleri gibi bazı olaylarda `null` olabilir.
+</Info>
+
+<Info>
+  `transactions` alanı her yüzeyde farklı bir anlam taşır. Webhook payload’larında `data.payment.transactions` **tek bir nesnedir**, yani olayı tetikleyen işlemdir ve `transactions_history`, ödeme için etkinleştirildiğinde ödemenin tüm işlemlerinin listesini taşır (aşağıdaki nota bakın). Ödeme alma endpoint’lerinde (`GET /payments/{payment_id}` ve `GET /payments?merchant_order_id=`) `transactions`, ödemenin her işlemini içeren bir **dizidir**.
+</Info>
+
+<Info>
+  `transactions_history` **isteğe bağlı olarak etkinleştirilir**: yalnızca ödeme, [Create Payment](/tr/reference/payments/create-payment) isteğinde `response_additional_data.transactions_history: true` ile oluşturulduğunda doldurulur. Aksi halde webhook’lar onu boş bir dizi `[]` olarak teslim eder, bu varsayılandır ve payload boyutlarını küçük tutar. Bu, yönlendirmenizin sağlayıcılar arasında yeniden denediği ödemeler için önemlidir: bayrak olmadan son webhook yalnızca son işlemi gösterir ve önceki denemeler yalnızca `GET /payments/{payment_id}` ile görülebilir. Bayrağı ayarlamayan, Yuno tarafından yönetilen akışlarla oluşturulan ödemeler de (örneğin abonelik yenilemeleri) `[]` teslim eder. Ters ibraz olayları her zaman tam geçmişi içerir.
+</Info>
+
+<Info>
+  Alan adlandırması: müşteri coğrafi konumu webhook payload’larında `geo_location`, ödeme alma endpoint’lerinde `geolocation` olarak serileştirilir. Her yüzeyi buna göre ayrıştırın.
+</Info>
+
+<Info>
+  `payment.amount.authorized`, [ödeme nesnesindeki](/reference/payments/the-payment-object) gibi, sağlayıcının onayladığı tutardır ve Yuno promosyonları düşülmüştür. `partial_approval: true` ile gönderilen bir kart ödemesi kısmi onaydan sonra tam onayın durumunu korur, bu yüzden `payment.amount.authorized`, `payment.amount.value` eksi `payment.discount_amount` değerinden düşük olduğunda (promosyon yoksa `payment.amount.value` değerinden düşük olduğunda) kısmen onaylanmıştır. Alan, onaylanmamış ödemelerde veya alan getirilmeden önce oluşturulan ödemelerde atlanır. Her iki webhook sürümü de alanı taşır.
+</Info>
+
+```json
+{
+    "type": "payment",
+    "type_event": "payment.purchase",
+    "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+    "retry": 0,
+    "version": 2,
+    "data": {
+        "payment": {
+            "id": "a546c566-1703-4fba-b334-c46e89bc97f7",
+            "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+            "description": "Testing Yuno",
+            "country": "UY",
+            "status": "SUCCEEDED",
+            "sub_status": "APPROVED",
+            "order_id": "Order1234",
+            "merchant_order_id": "Test1234",
+            "created_at": "2024-07-19T16:31:59.528561Z",
+            "updated_at": "2024-07-19T16:32:02.203776Z",
+            "idempotency_key": "9e2aba6a-1234-1234-1234-03a0a67ee15f",
+            "amount": {
+                "currency": "UYU",
+                "value": 1458,
+                "refunded": 0,
+                "captured": 0,
+                "authorized": 1458
+            },
+            "checkout": {
+                "session": "2f3423dd-1234-1234-1234-2c7da5ad1caf",
+                "sdk_action_required": false
+            },
+            "customer_payer": {
+                "id": "96bf8513-1234-1234-1234-0087b2a60535",
+                "merchant_customer_id": "user1234",
+                "first_name": "harry ",
+                "last_name": "potter ",
+                "gender": "",
+                "date_of_birth": null,
+                "email": "testing6@y.uno",
+                "nationality": null,
+                "ip_address": "123.123.123.27",
+                "device_fingerprint": null,
+                "third_party_session_id": "third_party_session_id",
+                "merchant_customer_created_at": "2019-01-08T18:38:55.617Z",
+                "browser_info": {
+                    "user_agent": "Yuno's/20979 CFNetwork/1496.0.7 Darwin/23.5.0",
+                    "accept_header": "*/*",
+                    "color_depth": null,
+                    "screen_height": "844.0",
+                    "screen_width": "390.0",
+                    "javascript_enabled": null,
+                    "language": "es-UY",
+                    "accept_content": null,
+                    "accept_browser": null,
+                    "java_enabled": null,
+                    "browser_time_difference": null
+                },
+                "document": {
+                    "document_number": "99999999",
+                    "document_type": "CI"
+                },
+                "billing_address": {
+                    "address_line_1": "GEANT - Av. A la Playa y calle de 17",
+                    "address_line_2": "",
+                    "city": "Canelones",
+                    "country": "UY",
+                    "state": "Canelones",
+                    "zip_code": "-",
+                    "neighborhood": null
+                },
+                "shipping_address": {
+                    "address_line_1": "GEANT - Av. A la Playa y calle de 17",
+                    "address_line_2": "",
+                    "city": "Canelones",
+                    "country": "UY",
+                    "state": "Canelones",
+                    "zip_code": "-",
+                    "neighborhood": null
+                },
+                "phone": {
+                    "country_code": "598",
+                    "number": "12345678"
+                }
+            },
+            "shipping": {
+                "method": {
+                    "id": "express",
+                    "label": "Express shipping",
+                    "amount": {
+                        "currency": "GBP",
+                        "value": 5.00
+                    }
+                },
+                "address": {
+                    "address_line_1": "221B Baker Street",
+                    "address_line_2": "Flat 2",
+                    "city": "London",
+                    "state": "England",
+                    "zip_code": "NW1 6XE",
+                    "country": "GB"
+                }
+            },
+            "additional_data": {
+                "order": {
+                    "shipping_amount": 0,
+                    "fee_amount": null,
+                    "tip_amount": null,
+                    "items": [
+                        {
+                            "id": "item123",
+                            "name": "Yuno Testing",
+                            "quantity": 1,
+                            "unit_amount": 1458,
+                            "category": "services",
+                            "brand": null,
+                            "sku_code": null,
+                            "manufacture_part_number": null,
+                            "image_url": null
+                        }
+                    ],
+                    "taxes": [],
+                    "discounts": []
+                },
+                "airline": null,
+                "seller_details": null
+            },
+            "transactions": {
+                "id": "3a35add9-89d6-4b11-9f17-24a76f4d046e",
+                "type": "PURCHASE",
+                "status": "SUCCEEDED",
+                "category": "CARD",
+                "amount": 1458,
+                "provider_id": "YUNO_TEST_PAYMENT_GW",
+                "response_code": "SUCCEEDED",
+                "merchant_reference": "Test1234",
+                "response_message": "Transaction successful",
+                "reason": null,
+                "description": "Testing Yuno",
+                "created_at": "2024-07-19T16:31:59.617130Z",
+                "updated_at": "2024-07-19T16:32:02.138835Z",
+                "payment_method": {
+                    "token": "902f17f9-1234-1234-1234-3322f5ebdbb5",
+                    "type": "CARD",
+                    "vaulted_token": "795b4f2e-1234-1234-1234-fcc1930d5d4c",
+                    "vault_on_success": false,
+                    "payment_method_detail": {
+                        "card": {
+                            "verify": null,
+                            "capture": true,
+                            "installments": 1,
+                            "installments_plan_id": null,
+                            "first_installment_deferral": null,
+                            "installments_amount": null,
+                            "installments_type": null,
+                            "soft_descriptor": "",
+                            "authorization_code": "123456",
+                            "retrieval_reference_number": "",
+                            "acquirer_reference_number": "",
+                            "voucher": null,
+                            "card_data": {
+                                "holder_name": "HARRY POTTER",
+                                "iin": "51584511",
+                                "lfd": "1234",
+                                "number_length": 16,
+                                "security_code_length": 3,
+                                "brand": "MASTERCARD",
+                                "issuer_name": "ECONSTAR SA",
+                                "issuer_code": null,
+                                "category": "MRG - Prepaid MasterCard Card",
+                                "type": "CREDIT",
+                                "three_d_secure": {
+                                    "version": null,
+                                    "electronic_commerce_indicator": null,
+                                    "cryptogram": null,
+                                    "transaction_id": null,
+                                    "directory_server_transaction_id": null,
+                                    "pares_status": null,
+                                    "acs_id": null
+                                },
+                                "network_token": null,
+                                "fingerprint": null
+                            },
+                            "stored_credentials": {
+                                "reason": null,
+                                "usage": null
+                            }
+                        },
+                        "wallet": null,
+                        "bnpl": null,
+                        "bank_transfer": null,
+                        "ticket": null,
+                        "payment_link": null
+                    }
+                },
+                "provider": {
+                    "provider_transaction_id": "YUNO-51056-b673b951-aaa-aaa-aaa-123489aee2e0"
+                },
+                "provider_data": {
+                    "raw_response": {
+                        "value": "provider raw response"
+                    },
+                    "id": "DLOCAL",
+                    "transaction_id": "YUNO-51056-b673b951-aaa-aaa-aaa-123489aee2e0",
+                    "account_id": "699ec8d444",
+                    "status": "PAID",
+                    "status_detail": null,
+                    "response_message": "The payment was paid.",
+                    "response_code": "200",
+                    "third_party_transaction_id": "",
+                    "third_party_account_id": ""
+                },
+                "connection_data": {
+                    "id": "88292fd3-bf5b-4b23-bb95-7186ba4e7f88",
+                    "name": "dLocal US"
+                },
+                "simplified_mode": false,
+                "third_party_session_id": "third_party_session_id"
+            },
+            "transactions_history": [
+                {
+                    "id": "3a35add9-89d6-4b11-9f17-24a76f4d046e",
+                    "type": "PURCHASE",
+                    "status": "SUCCEEDED",
+                    "category": "CARD",
+                    "amount": 1458,
+                    "provider_id": "YUNO_TEST_PAYMENT_GW",
+                    "response_code": "SUCCEEDED",
+                    "merchant_reference": "Test1234",
+                    "response_message": "Transaction successful",
+                    "reason": null,
+                    "description": "Testing Yuno",
+                    "created_at": "2024-07-19T16:31:59.617130Z",
+                    "updated_at": "2024-07-19T16:32:02.138835Z",
+                    "payment_method": {
+                        "token": "902f17f9-1234-1234-1234-3322f5ebdbb5",
+                        "type": "CARD",
+                        "vaulted_token": "795b4f2e-1234-1234-1234-fcc1930d5d4c",
+                        "vault_on_success": false,
+                        "payment_method_detail": {
+                            "card": {
+                                "verify": null,
+                                "capture": true,
+                                "installments": 1,
+                                "installments_plan_id": null,
+                                "first_installment_deferral": null,
+                                "installments_amount": null,
+                                "installments_type": null,
+                                "soft_descriptor": "",
+                                "authorization_code": "123456",
+                                "retrieval_reference_number": "",
+                                "acquirer_reference_number": "",
+                                "voucher": null,
+                                "card_data": {
+                                    "holder_name": "HARRY POTTER",
+                                    "iin": "51584511",
+                                    "lfd": "1234",
+                                    "number_length": 16,
+                                    "security_code_length": 3,
+                                    "brand": "MASTERCARD",
+                                    "issuer_name": "ECONSTAR SA",
+                                    "issuer_code": null,
+                                    "category": "MRG - Prepaid MasterCard Card",
+                                    "type": "CREDIT",
+                                    "three_d_secure": {
+                                        "version": null,
+                                        "electronic_commerce_indicator": null,
+                                        "cryptogram": null,
+                                        "transaction_id": null,
+                                        "directory_server_transaction_id": null,
+                                        "pares_status": null,
+                                        "acs_id": null
+                                    },
+                                    "network_token": null,
+                                    "fingerprint": null
+                                },
+                                "stored_credentials": {
+                                    "reason": null,
+                                    "usage": null
+                                }
+                            },
+                            "wallet": null,
+                            "bnpl": null,
+                            "bank_transfer": null,
+                            "ticket": null,
+                            "payment_link": null
+                        }
+                    },
+                    "provider": {
+                        "provider_transaction_id": "YUNO-51056-b673b951-aaa-aaa-aaa-123489aee2e0"
+                    },
+                    "provider_data": {
+                        "raw_response": {
+                            "value": "raw_response"
+                        },
+                        "id": "DLOCAL",
+                        "transaction_id": "YUNO-51056-b673b951-aaa-aaa-aaa-123489aee2e0",
+                        "account_id": "699ec8d444",
+                        "status": "PAID",
+                        "status_detail": null,
+                        "response_message": "The payment was paid.",
+                        "response_code": "200",
+                        "third_party_transaction_id": "",
+                        "third_party_account_id": ""
+                    },
+                    "connection_data": {
+                        "id": "88292fd3-bf5b-4b23-bb95-7186ba4e7f88",
+                        "name": "dLocal US"
+                    },
+                    "simplified_mode": false,
+                    "third_party_session_id": "json object"
+                }
+            ],
+            "callback_url": null,
+            "workflow": "SDK_CHECKOUT",
+            "split": [],
+            "payment_link_code": "",
+            "subscription_id": null,
+            "fraud_screening": null,
+            "metadata": [],
+            "routing_rules": {
+                "condition": {
+                    "id": 222770,
+                    "name": null,
+                    "description": null
+                }
+            }
+        }
+    }
+}
+```
+
+<Info>
+  `external_subscription` nesnesiyle oluşturulan ödemeler (bkz. [Create payment](/tr/reference/payments/create-payment)) bunu webhook payload’ında ödeme nesnesinin içinde (v2 payload’ında `data.payment`), `id` ve `customer_id` içeren bir `external_subscription` anahtarı olarak taşır. Anahtar, ödeme onsuz oluşturulduğunda **atlanır** (`null` olarak gönderilmez), bu yüzden yukarıdaki örnek onu göstermez. Her iki webhook sürümü de alanı taşır.
+
+  `external_invoice` nesnesiyle oluşturulan ödemeler (bkz. [Stripe faturası ödeme (bakiye yükleme)](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups)) bunu ödeme webhook’larında, örneğin `payment.purchase` olayında, `id` ve `customer_id` içeren bir `external_invoice` anahtarı olarak taşır. Yukarıdaki v2 payload’ında anahtar `data.payment` içinde yer alır. Ödeme onsuz oluşturulduğunda **atlanır**.
+</Info>
+
+<Info>
+  Ödeme bir [Yuno promosyonu](/docs/payment-features/promotions) taşıdığında payload ayrıca `payment.discount_amount` (`currency` ve `value`, toplam indirim) içerir ve `amount` alanının hemen ardına yerleştirilir. Yuno indirim satırı `payment.additional_data.order.discounts` içinde ilk sırada gelir (`type: YUNO_PROMOTION`, `quote_id`, `id`, `unit_amount` ve Yuno’da varsa `name`) ve kendi indirim satırlarınız `type: MERCHANT` ile onu izler. `payment.amount.value` sizin gönderdiğiniz tutar olarak kalır ve `payment.transactions.amount` tahsil edilen tutardır. Promosyon yoksa `discount_amount` atlanır ve indirim satırları tam olarak gönderdiğiniz gibidir. Her iki webhook sürümü de alanı taşır. Aşağıdaki alıntı yalnızca değişen alanları gösterir.
+</Info>
+
+```json Payment with a Yuno promotion (excerpt)
+{
+    "type": "payment",
+    "type_event": "payment.purchase",
+    "version": 2,
+    "data": {
+        "payment": {
+            "status": "SUCCEEDED",
+            "sub_status": "APPROVED",
+            "amount": {
+                "currency": "USD",
+                "value": 250.0,
+                "refunded": 0.0,
+                "captured": 0.0,
+                "authorized": 225.0
+            },
+            "discount_amount": {
+                "currency": "USD",
+                "value": 25.0
+            },
+            "additional_data": {
+                "order": {
+                    "discounts": [
+                        {
+                            "type": "YUNO_PROMOTION",
+                            "id": "b7c1a4f2-6e0d-4a3b-9c55-1f2e7d8a0b31",
+                            "name": "10% off with credit cards - Mother's Day",
+                            "unit_amount": 25.0,
+                            "quote_id": "qte_…",
+                            "discount_indicator": null,
+                            "discount_rate": null
+                        },
+                        {
+                            "type": "MERCHANT",
+                            "id": "LOYALTY-5",
+                            "name": "Loyalty 5%",
+                            "unit_amount": 12.5,
+                            "discount_indicator": null,
+                            "discount_rate": null
+                        }
+                    ]
+                }
+            },
+            "transactions": {
+                "type": "PURCHASE",
+                "status": "SUCCEEDED",
+                "amount": 225.0
+            }
+        }
+    }
+}
+```
+
+### Ödeme webhook’u V1 {#payment-webhook-v1}
+
+Örnek payload:
+
+```json JSON
+{
+   "payment":{
+      "code":"b3da6717-7949-454e-8699-e449bfaccb69",
+      "id":"b3da6717-7949-454e-8699-e449bfaccb69",
+      "idempotency_key":"28f14927-421b-4424-b4d2-5de4d83ca138",
+      "organization_code":"9c99108c-7681-4d48-acca-bce037685e99",
+      "account_code":"c004cfd7-0c65-4add-b9b3-3d7e3949c9f1",
+      "account_id":"c004cfd7-0c65-4add-b9b3-3d7e3949c9f1",
+      "description":"test description",
+      "country":"CO",
+      "status":"SUCCEEDED",
+      "sub_status":"APPROVED",
+      "order_id":"1679531154456",
+      "merchant_order_id":"1679531154456",
+      "created_at":"2023-03-23T00:26:38.093810Z",
+      "updated_at":"2023-03-23T00:26:51.285333Z",
+      "amount":{
+         "currency":"COP",
+         "value":2000.0,
+         "refunded":0.0,
+         "captured":0.0,
+         "authorized":2000.0
+      },
+      "checkout":{
+         "session":"fb98b19d-39c0-42d2-bed6-438605458964",
+         "sdk_action_required":false
+      },
+      "customer_payer":{
+         "code":"8122d1f5-c07d-4d88-9dfe-a09ccdaeda0b",
+         "id":"8122d1f5-c07d-4d88-9dfe-a09ccdaeda0b",
+         "organization_customer_external_id":"1679531154456",
+         "merchant_customer_id":"1679531154456",
+         "first_name":"Aaron",
+         "last_name":"Hegmann",
+         "gender":"F",
+         "date_of_birth":"1990-02-28",
+         "email":"andrea@y.uno",
+         "nationality":"CO",
+         "ip_address":"192.168.123.167",
+         "device_fingerprint":"278994bb-9ece-5c63-8c44-c03481851625",
+         "browser_info":null,
+         "document":{
+            "document_number":"1032765432",
+            "document_type":"CC"
+         },
+         "billing_address":{
+            "address_line_1":"Calle 34 # 56 - 78",
+            "address_line_2":"Apartamento 502, Torre I",
+            "city":"Bogotá",
+            "country":"CO",
+            "state":"Cundinamarca",
+            "zip_code":"111111"
+         },
+         "shipping_address":{
+            "address_line_1":"Calle 34 # 56 - 78",
+            "address_line_2":"Apartamento 502, Torre I",
+            "city":"Bogotá",
+            "country":"CO",
+            "state":"Cundinamarca",
+            "zip_code":"111111"
+         },
+         "phone":{
+            "country_code":"57",
+            "number":"3991111111"
+         }
+      },
+      "shipping":{
+         "method":{
+            "id":"express",
+            "label":"Express shipping",
+            "amount":{
+               "currency":"GBP",
+               "value":5.00
+            }
+         },
+         "address":{
+            "address_line_1":"221B Baker Street",
+            "address_line_2":"Flat 2",
+            "city":"London",
+            "state":"England",
+            "zip_code":"NW1 6XE",
+            "country":"GB"
+         }
+      },
+      "additional_data":{
+         "order":{
+            "shipping_amount":0.0,
+            "fee_amount":0.0,
+            "items":[
+               {
+                  "id":"123AD",
+                  "name":"Skirt",
+                  "quantity":1,
+                  "unit_amount":2000.0,
+                  "category":"Clothes",
+                  "brand":"XYZ",
+                  "sku_code":"8765432109",
+                  "manufacture_part_number":"XYZ123456",
+                  "image_url":null
+               }
+            ],
+            "discounts":[]
+         },
+         "airline":null
+      },
+      "transactions":{
+         "code":"98c80022-fe05-4b9b-b478-2e102fc72cc3",
+         "id":"98c80022-fe05-4b9b-b478-2e102fc72cc3",
+         "type":"PURCHASE",
+         "status":"SUCCEEDED",
+         "category":"CARD",
+         "amount":2000.0,
+         "provider_id":"KUSHKI",
+         "response_code":"SUCCEEDED",
+         "merchant_reference":null,
+         "response_message":"Transaction successful",
+         "reason":null,
+         "description":"test description",
+         "created_at":"2023-03-23T00:26:38.290239Z",
+         "updated_at":"2023-03-23T00:26:51.258039Z",
+         "payment_method":{
+            "token":"e12440ca-920c-4aab-b656-6ed63f9ed5ac",
+            "type":"CARD",
+            "vaulted_token":null,
+            "vault_on_success":false,
+            "payment_method_detail":{
+               "card":{
+                  "verify":null,
+                  "capture":false,
+                  "installments":1,
+                  "first_installment_deferral":null,
+                  "installments_amount":null,
+                  "installments_type":null,
+                  "soft_descriptor":"",
+                  "authorization_code":"",
+                  "retrieval_reference_number":"",
+                  "acquirer_reference_number":"",
+                  "voucher":null,
+                  "card_data":{
+                     "holder_name":"APROBADO",
+                     "iin":"54519515",
+                     "lfd":"5480",
+                     "number_length":16,
+                     "security_code_length":3,
+                     "brand":"MASTERCARD",
+                     "issuer_name":"BANCO DE LA PRODUCCION S.A. (PRODUBANCO)",
+                     "issuer_code":null,
+                     "category":"BLACK",
+                     "type":"CREDIT"
+                  }
+               },
+               "wallet":null,
+               "bnpl":null,
+               "bank_transfer":null,
+               "payment_link":null
+            }
+         },
+         "provider":{
+            "provider_transaction_id":"488990863216107201"
+         },
+         "provider_data":{
+            "raw_response":{
+               "details":{
+                  "amount":{
+                     "currency":"COP",
+                     "ice":0,
+                     "iva":0,
+                     "subtotalIva":0,
+                     "subtotalIva0":2000
+                  },
+                  "approvalCode":"000000",
+                  "approvedTransactionAmount":2000,
+                  "binInfo":{
+                     "bank":"Banco de la Produccion S.A. (PRODUBANCO)",
+                     "bindCard":"545195",
+                     "cardCountry":"Ecuador",
+                     "lastFourDigits":"5480",
+                     "type":"credit"
+                  },
+                  "cardHolderName":"APROBADO",
+                  "created":1679531210000,
+                  "merchantId":"20000000107058310000",
+                  "merchantName":"kushkiCOSBX Colombia",
+                  "paymentBrand":"Mastercard",
+                  "processorBankName":"0032~BANCO INTERNACIONAL",
+                  "requestAmount":2000,
+                  "responseCode":"000",
+                  "responseText":"Transacción aprobada",
+                  "transactionId":"091607275430589119",
+                  "transactionReference":"eb6eb9e1-68d3-46be-8a0b-41ec8ff3ad73",
+                  "transactionStatus":"APPROVAL",
+                  "transactionType":"SALE"
+               },
+               "ticketNumber":"488990863216107201",
+               "transactionReference":"eb6eb9e1-68d3-46be-8a0b-41ec8ff3ad73"
+            },
+            "id":"KUSHKI",
+            "transaction_id":"488990863216107201",
+            "account_id":null,
+            "status":"APPROVAL",
+            "status_detail":"Transacción aprobada",
+            "response_message":"Transacción aprobada"
+         },
+         "connection_data":{
+            "id":"88292fd3-bf5b-4b23-bb95-7186ba4e7f88",
+            "name":"Kushki Colombia"
+         }
+      },
+      "callback_url":null,
+      "workflow":"CHECKOUT",
+      "split":[ 
+      ],
+     "subscription_id":null,
+     "payment_link_id":null
+   }
+}
+```
+
+### Ters ibraz webhook’u V2 {#chargeback-webhook-v2}
+
+Örnek payload:
+
+```json
+{
+   "type":"payment",
+   "type_event":"payment.chargeback",
+   "account_id":"a4441009-df56-4a59-a515-ca9b949c4ce3",
+   "retry":0,
+   "version":2,
+   "data":{
+      "payment":{
+         "id":"ae70d7f9-e0a2-4e37-a12f-765e8af87924",
+         "account_id":"a4441009-df56-4a59-a515-ca9b949c4ce3",
+         "description":"test Ecommerce",
+         "country":"MX",
+         "status":"IN_DISPUTE",
+         "sub_status":"RECEIVED",
+         "order_id":"584-67f854a2eb05a22320e86071",
+         "merchant_order_id":"584-67f854a2eb05a22320e86071",
+         "created_at":"2025-04-10T23:30:53.210656Z",
+         "updated_at":"2025-04-17T04:46:49.640765Z",
+         "idempotency_key":"485d3965-6deb-4fc5-81de-4a7211c835bc",
+         "amount":{
+            "currency":"MXN",
+            "value":418.0,
+            "refunded":0.0,
+            "captured":0.0,
+            "authorized":418.0,
+            "currency_conversion": {
+               "code": "ccv_01HVK3Z9M2...",
+               "cardholder_currency": "QAR",
+               "cardholder_amount": 3640.00,
+               "cardholder_accepted": true,
+               "rate": 3.6400,
+               "rate_margin_percentage": 3.75,
+               "rate_source": "ECB",
+               "provider": "FEXCO",
+               "description": "You have chosen to pay in QAR. Amount: 3640.00 QAR. Rate: 3.6400.",
+               "created_at": "2026-04-24T14:30:00Z",
+               "expires_at": "2026-04-24T15:30:00Z",
+               "status": "APPLIED",
+               "error_reason": null,
+               "provider_data": {
+                 "acquirer_id": "MPGS_01"
+               }
+            }
+         },
+         "checkout":{
+            "session":"4f335b32-79de-41a7-b30b-f478620bc7a8",
+            "sdk_action_required":false
+         },
+         "customer_payer":{
+            "id":"4476c479-9a32-4910-83d8-b74b7b8eb86f",
+            "merchant_customer_id":"67f854536e2a02461a1a8f5f",
+            "first_name":"merit",
+            "last_name":"amador",
+            "gender":"",
+            "date_of_birth":null,
+            "email":"bolitas.nuca9b@icloud.com",
+            "nationality":null,
+            "ip_address":"200.68.159.190",
+            "device_fingerprint":null,
+            "third_party_session_id":null,
+            "device_fingerprints":[
+               
+            ],
+            "merchant_customer_created_at":"2025-04-10T23:23:46.357Z",
+            "browser_info":{
+               "user_agent":"Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+               "accept_header":"*/*",
+               "color_depth":"24",
+               "screen_height":"852",
+               "screen_width":"393",
+               "javascript_enabled":true,
+               "language":"es",
+               "accept_content":"*/*",
+               "accept_browser":"*/*",
+               "java_enabled":false,
+               "browser_time_difference":"360"
+            },
+            "document":null,
+            "billing_address":{
+               "address_line_1":"Av. test test No. 193 Local C-1-2-3 Plaza Galerias Col. test test C.P11300 test D.F",
+               "address_line_2":"",
+               "city":"test",
+               "country":"MX",
+               "state":"-",
+               "zip_code":"-",
+               "neighborhood":null
+            },
+            "shipping_address":{
+               "address_line_1":"Av. test test No. 193 Local C-1-2-3 test test Col. test test C.P11300 test D.F",
+               "address_line_2":"",
+               "city":"CDMX",
+               "country":"MX",
+               "state":"-",
+               "zip_code":"-",
+               "neighborhood":null
+            },
+            "phone":{
+               "country_code":"52",
+               "number":"5659708369"
+            }
+         },
+         "additional_data":{
+            "order":{
+               "shipping_amount":0.0,
+               "fee_amount":0.0,
+               "tip_amount":null,
+               "items":[
+                  {
+                     "id":"26609",
+                     "name":"McTrío Grande Signature BBQ Crispy Onion",
+                     "quantity":2,
+                     "unit_amount":193.0,
+                     "category":"others",
+                     "brand":null,
+                     "sku_code":"26609",
+                     "manufacture_part_number":null,
+                     "image_url":null
+                  }
+               ],
+               "taxes":[
+                  
+               ],
+               "shipping":null,
+               "account_funding":null,
+               "tickets":[
+                  
+               ],
+               "fulfillment":null,
+               "discounts":[
+                  
+               ]
+            },
+            "airline":null,
+            "seller_details":null
+         },
+         "transactions":{
+            "id":"5f354190-ffe8-4b25-a73d-55fe25821067",
+            "type":"CHARGEBACK",
+            "status":"CREATED",
+            "category":"CARD",
+            "amount":418.0,
+            "provider_id":"ADYEN",
+            "response_code":"ACTION_REQUIRED",
+            "merchant_reference":"YU00000058467f854a2eb05a22320e86071",
+            "response_message":"Chargeback or Inquiry received. Decision or documentation must be provided",
+            "reason":"REQUESTED_BY_CUSTOMER",
+            "description":"webhook transaction",
+            "created_at":"2025-04-17T04:46:49.591869Z",
+            "updated_at":"2025-04-17T04:46:49.616143Z",
+            "payment_method":{
+               "token":"592c7a1c-e34c-4dc1-851f-5bd41bc32c68",
+               "type":"CARD",
+               "vaulted_token":"2146a9c4-56c9-43a5-a35b-916bf15f7772",
+               "vault_on_success":false,
+               "parent_payment_method_type":null,
+               "payment_method_detail":{
+                  "card":{
+                     "verify":false,
+                     "capture":false,
+                     "installments":1,
+                     "installments_plan_id":null,
+                     "first_installment_deferral":null,
+                     "installments_amount":null,
+                     "installments_type":null,
+                     "soft_descriptor":"",
+                     "authorization_code":"373761",
+                     "retrieval_reference_number":"",
+                     "acquirer_reference_number":"",
+                     "voucher":null,
+                     "card_data":{
+                        "holder_name":"YOANA CALAM",
+                        "iin":"55123824",
+                        "lfd":"2451",
+                        "number_length":16,
+                        "security_code_length":3,
+                        "brand":"MASTERCARD",
+                        "issuer_name":"BANCO AZTECA INSTITUCION BANCA MULTIPLE",
+                        "issuer_code":null,
+                        "country_code":"MX",
+                        "category":"DEBIT MASTERCARD",
+                        "type":"DEBIT",
+                        "three_d_secure":{
+                           "version":null,
+                           "electronic_commerce_indicator":null,
+                           "cryptogram":null,
+                           "transaction_id":null,
+                           "directory_server_transaction_id":null,
+                           "pares_status":null,
+                           "acs_id":null
+                        },
+                        "network_token":null,
+                        "fingerprint":"355e7384-7e75-4a32-94b9-26031a4faab5",
+                        "expiration_month":12,
+                        "expiration_year":26
+                     },
+                     "stored_credentials":{
+                        "reason":null,
+                        "usage":null,
+                        "subscription_agreement_id":null,
+                        "network_transaction_id":null
+                     }
+                  },
+                  "wallet":null,
+                  "bnpl":null,
+                  "bank_transfer":null,
+                  "ticket":null,
+                  "payment_link":null
+               }
+            },
+            "provider":{
+               "provider_transaction_id":"L2JC9B5K995BJDF6"
+            },
+            "provider_data":{
+               "raw_response":null,
+               "id":"ADYEN",
+               "transaction_id":"L2JC9B5K995BJDF6",
+               "account_id":null,
+               "status":"NOTIFICATION_OF_CHARGEBACK",
+               "status_detail":null,
+               "response_message":null,
+               "response_code":null,
+               "third_party_transaction_id":null,
+               "third_party_account_id":null,
+               "iso8583_response_code":null,
+               "iso8583_response_message":null
+            },
+            "connection_data":{
+               "id":null,
+               "name":null
+            },
+            "device_fingerprint":null,
+            "simplified_mode":false,
+            "third_party_session_id":null
+         },
+         "transactions_history":[
+            {
+               "id":"5f354190-ffe8-4b25-a73d-55fe25821067",
+               "type":"CHARGEBACK",
+               "status":"CREATED",
+               "category":"CARD",
+               "amount":418.0,
+               "provider_id":"ADYEN",
+               "response_code":"ACTION_REQUIRED",
+               "merchant_reference":"YU00000058467f854a2eb05a22320e86071",
+               "response_message":"Chargeback or Inquiry received. Decision or documentation must be provided",
+               "reason":"REQUESTED_BY_CUSTOMER",
+               "description":"webhook transaction",
+               "created_at":"2025-04-17T04:46:49.591869Z",
+               "updated_at":"2025-04-17T04:46:49.616143Z",
+               "payment_method":{
+                  "token":"592c7a1c-e34c-4dc1-851f-5bd41bc32c68",
+                  "type":"CARD",
+                  "vaulted_token":"2146a9c4-56c9-43a5-a35b-916bf15f7772",
+                  "vault_on_success":false,
+                  "parent_payment_method_type":null,
+                  "payment_method_detail":{
+                     "card":{
+                        "verify":false,
+                        "capture":false,
+                        "installments":1,
+                        "installments_plan_id":null,
+                        "first_installment_deferral":null,
+                        "installments_amount":null,
+                        "installments_type":null,
+                        "soft_descriptor":"",
+                        "authorization_code":"373761",
+                        "retrieval_reference_number":"",
+                        "acquirer_reference_number":"",
+                        "voucher":null,
+                        "card_data":{
+                           "holder_name":"YOANA CALAM",
+                           "iin":"55123824",
+                           "lfd":"2451",
+                           "number_length":16,
+                           "security_code_length":3,
+                           "brand":"MASTERCARD",
+                           "issuer_name":"BANCO AZTECA INSTITUCION BANCA MULTIPLE",
+                           "issuer_code":null,
+                           "country_code":"MX",
+                           "category":"DEBIT MASTERCARD",
+                           "type":"DEBIT",
+                           "three_d_secure":{
+                              "version":null,
+                              "electronic_commerce_indicator":null,
+                              "cryptogram":null,
+                              "transaction_id":null,
+                              "directory_server_transaction_id":null,
+                              "pares_status":null,
+                              "acs_id":null
+                           },
+                           "network_token":null,
+                           "fingerprint":"355e7384-7e75-4a32-94b9-26031a4faab5",
+                           "expiration_month":12,
+                           "expiration_year":26
+                        },
+                        "stored_credentials":{
+                           "reason":null,
+                           "usage":null,
+                           "subscription_agreement_id":null,
+                           "network_transaction_id":null
+                        }
+                     },
+                     "wallet":null,
+                     "bnpl":null,
+                     "bank_transfer":null,
+                     "ticket":null,
+                     "payment_link":null
+                  }
+               },
+               "provider":{
+                  "provider_transaction_id":"L2JC9B5K995BJDF6"
+               },
+               "provider_data":{
+                  "raw_response":null,
+                  "id":"ADYEN",
+                  "transaction_id":"L2JC9B5K995BJDF6",
+                  "account_id":null,
+                  "status":"NOTIFICATION_OF_CHARGEBACK",
+                  "status_detail":null,
+                  "response_message":null,
+                  "response_code":null,
+                  "third_party_transaction_id":null,
+                  "third_party_account_id":null,
+                  "iso8583_response_code":null,
+                  "iso8583_response_message":null
+               },
+               "connection_data":{
+                  "id":null,
+                  "name":null
+               },
+               "device_fingerprint":null,
+               "simplified_mode":false,
+               "third_party_session_id":null
+            },
+            {
+               "id":"4d508842-5ffc-438a-a864-deeceb9935ca",
+               "type":"PURCHASE",
+               "status":"SUCCEEDED",
+               "category":"CARD",
+               "amount":418.0,
+               "provider_id":"ADYEN",
+               "response_code":"SUCCEEDED",
+               "merchant_reference":"YU00000058467f854a2eb05a22320e86071",
+               "response_message":"Transaction successful",
+               "reason":null,
+               "description":"McDonalds Ecommerce",
+               "created_at":"2025-04-10T23:30:53.319251Z",
+               "updated_at":"2025-04-10T23:30:54.496131Z",
+               "payment_method":{
+                  "token":"592c7a1c-e34c-4dc1-851f-5bd41bc32c68",
+                  "type":"CARD",
+                  "vaulted_token":"2146a9c4-56c9-43a5-a35b-916bf15f7772",
+                  "vault_on_success":false,
+                  "parent_payment_method_type":null,
+                  "payment_method_detail":{
+                     "card":{
+                        "verify":false,
+                        "capture":true,
+                        "installments":1,
+                        "installments_plan_id":null,
+                        "first_installment_deferral":null,
+                        "installments_amount":null,
+                        "installments_type":null,
+                        "soft_descriptor":"",
+                        "authorization_code":"373761",
+                        "retrieval_reference_number":"",
+                        "acquirer_reference_number":"",
+                        "voucher":null,
+                        "card_data":{
+                           "holder_name":"YOANA CALAM",
+                           "iin":"55123824",
+                           "lfd":"2451",
+                           "number_length":16,
+                           "security_code_length":3,
+                           "brand":"MASTERCARD",
+                           "issuer_name":"BANCO AZTECA INSTITUCION BANCA MULTIPLE",
+                           "issuer_code":null,
+                           "country_code":"MX",
+                           "category":"DEBIT MASTERCARD",
+                           "type":"DEBIT",
+                           "three_d_secure":{
+                              "version":null,
+                              "electronic_commerce_indicator":null,
+                              "cryptogram":null,
+                              "transaction_id":null,
+                              "directory_server_transaction_id":null,
+                              "pares_status":null,
+                              "acs_id":null
+                           },
+                           "network_token":null,
+                           "fingerprint":"355e7384-7e75-4a32-94b9-26031a4faab5",
+                           "expiration_month":12,
+                           "expiration_year":26
+                        },
+                        "stored_credentials":{
+                           "reason":null,
+                           "usage":null,
+                           "subscription_agreement_id":null,
+                           "network_transaction_id":null
+                        }
+                     },
+                     "wallet":null,
+                     "bnpl":null,
+                     "bank_transfer":null,
+                     "ticket":null,
+                     "payment_link":null
+                  }
+               },
+               "provider":{
+                  "provider_transaction_id":"L2JC9B5K995BJDF6"
+               },
+               "provider_data":{
+                  "raw_response":{
+                     "additionalData":{
+                        "acquirerAccountCode":"AdyenProsa_ArcosDouradosPlataforma-MX_Cvv",
+                        "acquirerCode":"AdyenProsa",
+                        "acquirerReference":"373761",
+                        "authCode":"373761",
+                        "authorisationMid":"9024452",
+                        "avsResult":"0 Unknown",
+                        "cardFunction":"Consumer",
+                        "cavv":"N/A",
+                        "cavvAlgorithm":"N/A",
+                        "cvcResult":"1 Matches",
+                        "cvcResultRaw":"1 Matches",
+                        "eci":"N/A",
+                        "liabilityShift":"false",
+                        "paymentMethod":"mc",
+                        "paymentMethodVariant":"mcstandarddebit",
+                        "refusalReasonRaw":"00 : Approved or completed successfully",
+                        "threeDAuthenticated":"false",
+                        "threeDAuthenticatedResponse":"N/A",
+                        "threeDOffered":"false",
+                        "threeDOfferedResponse":"N/A",
+                        "threeds2.cardEnrolled":"true",
+                        "xid":"N/A"
+                     },
+                     "amount":{
+                        "currency":"MXN",
+                        "value":41800
+                     },
+                     "merchantReference":"584-67f854a2eb05a22320e86071",
+                     "paymentMethod":{
+                        "brand":"mc",
+                        "type":"scheme"
+                     },
+                     "pspReference":"L2JC9B5K995BJDF6",
+                     "resultCode":"Authorised"
+                  },
+                  "id":"ADYEN",
+                  "transaction_id":"L2JC9B5K995BJDF6",
+                  "account_id":"test-account",
+                  "status":"Authorised",
+                  "status_detail":"Authorised",
+                  "response_message":null,
+                  "response_code":null,
+                  "third_party_transaction_id":"L2JC9B5K995BJDF6",
+                  "third_party_account_id":"",
+                  "iso8583_response_code":"00 ",
+                  "iso8583_response_message":null
+               },
+               "connection_data":{
+                  "id":"72f2adb3-ed95-4bca-be01-20bbe4d5a1cb",
+                  "name":null
+               },
+               "device_fingerprint":null,
+               "simplified_mode":false,
+               "third_party_session_id":null
+            }
+         ],
+         "callback_url":"https://test.com.mx/api/callback/my-orders?path=%2Fmi-cuenta%2Fmis-pedidos%2F67f854a2eb05a22320e86071&checkoutSession=5f446b32-79de-41a7-b30b-f478620bc7a8",
+         "workflow":"SDK_CHECKOUT",
+         "split_marketplace":[
+            
+         ],
+         "payment_link_code":"",
+         "subscription_id":null,
+         "fraud_screening":null,
+         "metadata":[
+            {
+               "key":"riskdata.deliveryMethod",
+               "value":"MOP"
+            },
+            {
+               "key":"riskdata.storeId",
+               "value":"584"
+            },
+            {
+               "key":"riskdata.basket.item1.amountPerItem",
+               "value":"41800"
+            },
+            {
+               "key":"riskdata.basket.item1.itemID",
+               "value":"26609"
+            },
+            {
+               "key":"riskdata.basket.item1.category",
+               "value":"test value"
+            },
+            {
+               "key":"riskdata.basket.item1.currency",
+               "value":"MXN"
+            },
+            {
+               "key":"riskdata.basket.item1.quantity",
+               "value":"2"
+            },
+            {
+               "key":"riskdata.basket.item1.productTitle",
+               "value":"test value"
+            }
+         ],
+         "routing_rules":{
+            "smart_routing":false,
+            "monitors":false,
+            "condition":{
+               "id":537769,
+               "name":null,
+               "description":null
+            }
+         }
+      }
+   }
+}
+```
+
+### Ters ibraz webhook’u V1 {#chargeback-webhook-v1}
+
+Örnek payload:
+
+```json JSON
+{
+   "payment":{
+      "code":"b3da6717-7949-454e-8699-e449bfaccb69",
+      "id":"b3da6717-7949-454e-8699-e449bfaccb69",
+      "idempotency_key":"28f14927-421b-4424-b4d2-5de4d83ca138",
+      "organization_code":"9c99108c-7681-4d48-acca-bce037685e99",
+      "account_code":"c004cfd7-0c65-4add-b9b3-3d7e3949c9f1",
+      "account_id":"c004cfd7-0c65-4add-b9b3-3d7e3949c9f1",
+      "description":"test description",
+      "country":"CO",
+      "status":"CHARGEBACK",
+      "sub_status":"LOST",
+      "order_id":"1679531154456",
+      "merchant_order_id":"1679531154456",
+      "created_at":"2023-03-23T00:26:38.093810Z",
+      "updated_at":"2023-03-23T00:26:51.285333Z",
+      "amount":{
+         "currency":"COP",
+         "value":2000.0,
+         "refunded":0.0,
+         "captured":0.0,
+         "authorized":2000.0
+      },
+      "checkout":{
+         "session":"fb98b19d-39c0-42d2-bed6-438605458964",
+         "sdk_action_required":false
+      },
+      "customer_payer":{
+         "code":"8122d1f5-c07d-4d88-9dfe-a09ccdaeda0b",
+         "id":"8122d1f5-c07d-4d88-9dfe-a09ccdaeda0b",
+         "organization_customer_external_id":"1679531154456",
+         "merchant_customer_id":"1679531154456",
+         "first_name":"Aaron",
+         "last_name":"Hegmann",
+         "gender":"F",
+         "date_of_birth":"1990-02-28",
+         "email":"andrea@y.uno",
+         "nationality":"CO",
+         "ip_address":"192.168.123.167",
+         "device_fingerprint":"278994bb-9ece-5c63-8c44-c03481851625",
+         "browser_info":null,
+         "document":{
+            "document_number":"1032765432",
+            "document_type":"CC"
+         },
+         "billing_address":{
+            "address_line_1":"Calle 34 # 56 - 78",
+            "address_line_2":"Apartamento 502, Torre I",
+            "city":"Bogotá",
+            "country":"CO",
+            "state":"Cundinamarca",
+            "zip_code":"111111"
+         },
+         "shipping_address":{
+            "address_line_1":"Calle 34 # 56 - 78",
+            "address_line_2":"Apartamento 502, Torre I",
+            "city":"Bogotá",
+            "country":"CO",
+            "state":"Cundinamarca",
+            "zip_code":"111111"
+         },
+         "phone":{
+            "country_code":"57",
+            "number":"3991111111"
+         }
+      },
+      "additional_data":{
+         "order":{
+            "shipping_amount":0.0,
+            "fee_amount":0.0,
+            "items":[
+               {
+                  "id":"123AD",
+                  "name":"Skirt",
+                  "quantity":1,
+                  "unit_amount":2000.0,
+                  "category":"Clothes",
+                  "brand":"XYZ",
+                  "sku_code":"8765432109",
+                  "manufacture_part_number":"XYZ123456",
+                  "image_url":null
+               }
+            ]
+         },
+         "airline":null
+      },
+      "transactions":{
+         "code":"98c80022-fe05-4b9b-b478-2e102fc72cc3",
+         "id":"98c80022-fe05-4b9b-b478-2e102fc72cc3",
+         "type":"CHARGEBACK",
+         "status":"LOST",
+         "category":"CARD",
+         "amount":2000.0,
+         "provider_id":"KUSHKI",
+         "response_code":"CHARGEBACK",
+         "merchant_reference":null,
+         "response_message":"Transaction successful",
+         "reason":null,
+         "description":"test description",
+         "created_at":"2023-03-23T00:26:38.290239Z",
+         "updated_at":"2023-03-23T00:26:51.258039Z",
+         "payment_method":{
+            "token":"e12440ca-920c-4aab-b656-6ed63f9ed5ac",
+            "type":"CARD",
+            "vaulted_token":null,
+            "vault_on_success":false,
+            "payment_method_detail":{
+               "card":{
+                  "verify":null,
+                  "capture":false,
+                  "installments":1,
+                  "first_installment_deferral":null,
+                  "installments_amount":null,
+                  "installments_type":null,
+                  "soft_descriptor":"",
+                  "authorization_code":"",
+                  "retrieval_reference_number":"",
+                  "acquirer_reference_number":"",
+                  "voucher":null,
+                  "card_data":{
+                     "holder_name":"APROBADO",
+                     "iin":"54519515",
+                     "lfd":"5480",
+                     "number_length":16,
+                     "security_code_length":3,
+                     "brand":"MASTERCARD",
+                     "issuer_name":"BANCO DE LA PRODUCCION S.A. (PRODUBANCO)",
+                     "issuer_code":null,
+                     "category":"BLACK",
+                     "type":"CREDIT"
+                  }
+               },
+               "wallet":null,
+               "bnpl":null,
+               "bank_transfer":null,
+               "payment_link":null
+            }
+         },
+         "provider":{
+            "provider_transaction_id":"488990863216107201"
+         },
+         "provider_data":{
+            "raw_response":{
+               },
+            "id":"KUSHKI",
+            "transaction_id":"488990863216107201",
+            "account_id":null,
+            "status":"CHARGEBACK",
+            "status_detail":"",
+            "response_message":""
+         }
+      },
+      "callback_url":null,
+      "workflow":"SDK_CHECKOUT",
+      "split":[
+         
+      ]
+   }
+}
+```
+
+### payment.pre_chargeback {#paymentprechargeback}
+
+Bir ödeme için tam bir ters ibrazdan önce ters ibraz öncesi bildirim veya dolandırıcılık uyarısı alındığında gönderilir. Şu anda `PRECHARGEBACK` seçilmiş olsun veya olmasın, en az bir `payment_triggers` değeri olan her webhook’a gönderilir; ayrı bir tetikleyici kapısı gelecek bir sürüm için planlanmaktadır.
+
+```json
+{
+  "type": "payment",
+  "type_event": "payment.pre_chargeback",
+  "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "8f3a1b6c-4d2e-4f8a-9b1c-7e5d3a2f6b04",
+      "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+      "description": "Order 12578185913914",
+      "country": "BR",
+      "status": "SUCCEEDED",
+      "sub_status": "APPROVED",
+      "order_id": "ORDER-12578185913914",
+      "merchant_order_id": "ORDER-12578185913914",
+      "created_at": "2026-07-11T05:04:49.855791Z",
+      "updated_at": "2026-08-17T16:32:03.145543Z",
+      "idempotency_key": "4a6f2d18-9b73-4c51-a2e9-6d3b8f1c07a4",
+      "amount": {
+        "currency": "BRL",
+        "value": 24.9,
+        "refunded": 0.0,
+        "captured": 0.0,
+        "authorized": 24.9,
+        "currency_conversion": null
+      },
+      "workflow": "DIRECT",
+      "fraud_screening": null,
+      "transactions": {
+        "id": "3d5e8c92-1f47-4a63-b8d0-5c2a9e7f14b6",
+        "type": "PRE_CHARGEBACK",
+        "status": "CREATED",
+        "category": "CARD",
+        "amount": 24.9,
+        "provider_id": "ADYEN",
+        "response_code": "ACTION_REQUIRED",
+        "merchant_reference": "ORDER-12578185913914",
+        "response_message": "Chargeback or Inquiry received. Decision or documentation must be provided",
+        "reason": "FRAUDULENT",
+        "description": "webhook transaction",
+        "created_at": "2026-08-17T16:32:03.075632Z",
+        "updated_at": "2026-08-17T16:32:03.103778Z",
+        "provider": { "provider_transaction_id": "PROVIDER_CASE_ID" },
+        "provider_data": {
+          "id": "ADYEN",
+          "transaction_id": "PROVIDER_CASE_ID",
+          "account_id": "merchant_account_name",
+          "status": "NOTIFICATION_OF_FRAUD",
+          "raw_response": null,
+          "status_detail": null,
+          "response_message": null,
+          "response_code": null,
+          "reason_code": null,
+          "reason_description": null
+        },
+        "connection_data": { "id": "6c4b2f79-8e13-4d5a-9f27-0a3e6b8d51c9", "name": "connection_name" }
+      }
+    }
+  }
+}
+```
+
+## Kayıt {#enrollment}
+
+Sonraki JSON nesnesi, bir kayıt olayıyla ilgili bir veri yapısı örneği sunar.
+
+```json
+{
+  "type": "enrollment",
+  "type_event": "enrollment.enroll",
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment_method": {
+      "id": "03c3aae1-ed42-4be6-bc24-de5487f58491",
+      "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+      "name": "VISA ****1111",
+      "description": "VISA ****1111",
+      "type": "CARD",
+      "category": "CARD",
+      "country": "CO",
+      "status": "ENROLLED",
+      "customer_id": "2f38972e-2427-43b7-95be-ee4cf21cef1b",
+      "created_at": "2024-09-10T15:04:10.453741Z",
+      "updated_at": "2024-09-10T15:04:10.453745Z",
+      "enrollment": {
+        "session": null,
+        "sdk_action_required": false
+      },
+      "verify": {
+        "vault_on_success": false,
+        "currency": null,
+        "payment": null
+      },
+      "metadata": [
+        {
+          "key": "on_behalf_of",
+          "value": "acct_1A2b3C4d5E6f7G8h"
+        },
+        {
+          "key": "order_ref",
+          "value": "ABC-123"
+        }
+      ],
+      "detail": {
+        "card": {
+          "holder_name": "Pepito Perez",
+          "expiration_month": 3,
+          "expiration_year": 26,
+          "iin": "41111111",
+          "lfd": "1111",
+          "security_code_length": 3,
+          "number_length": 16,
+          "brand": "VISA",
+          "issuer_name": "JPMORGAN CHASE BANK N A",
+          "issuer_code": null,
+          "type": "CREDIT",
+          "category": "CREDIT",
+          "country_code": "US",
+          "country_name": "United States of America",
+          "fingerprint_code": "d244e20d-43a1-43f7-9b48-0a76423be35e",
+          "created_at": "2024-09-10T15:04:10.453799Z",
+          "updated_at": "2024-09-10T15:04:10.453800Z"
+        }
+      }
+    }
+  }
+}
+
+```
+
+<Info>
+  Bir kayıt `verify.external_subscription` ile oluşturulduğunda (bkz. [Enroll payment method](/reference/payment-methods-direct-workflow/enroll-payment-method-api)), nesne **kayıt yanıtında** geri döndürülür ve **doğrulama ödemesinde** kalıcı olarak saklanır, kayıt webhook payload’ının parçası değildir. Daha sonra ilişkilendirmek için doğrulama ödemesini kullanın: kimliği kayıt yanıtında geri gelir (`verify.payment.id`) ve nesne [Retrieve payment](/reference/payments/retrieve-payment-by-id) ile ödeme webhook’larında döndürülür.
+</Info>
+
+## Payout’lar {#payouts}
+
+Sonraki JSON nesnesi, bir payout olayıyla ilgili bir veri yapısı örneği sunar.
+
+```json JSON
+{
+  "type": "payout",
+  "type_event": "payout.payout",
+  "account_id": "f7c5fe77-721b-49c2-84d3-957748df3c2c",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "id": "0cbc7bd4-04f3-4897-b3c6-4d5f36a6b9a7",
+    "status": "SUCCEEDED",
+    "merchant_reference": "MR-12345",
+    "description": null,
+    "country": "BR",
+    "account_code": "f7c5fe77-721b-49c2-84d3-957748df3c2c",
+    "organization_code": "6c6a6b2c-c9c0-4104-9dd0-4237e6f00047",
+    "purpose": null,
+    "amount": {
+      "currency": "BRL",
+      "value": 100
+    },
+    "beneficiary": {
+      "merchant_beneficiary_id": "test_merchant_deposit_id",
+      "national_entity": null,
+      "first_name": null,
+      "last_name": null,
+      "legal_name": null,
+      "email": null,
+      "country": "BR",
+      "date_of_birth": null,
+      "document": null,
+      "phone": null,
+      "address": null
+    },
+    "transactions": [
+      {
+        "id": "2be03290-70a9-414a-a285-8c573d26de5a",
+        "status": "SUCCEEDED",
+        "type": "ASTROPAY_PAYOUT",
+        "response_code": "SUCCEEDED",
+        "purpose": null,
+        "description": null,
+        "amount": {
+          "currency": "BRL",
+          "value": 100
+        },
+        "withdrawal_method": {
+          "type": "ASTROPAY_PAYOUT",
+          "provider_id": null,
+          "detail": {
+            "bank_transfer": null,
+            "wallet": {
+              "code": "h15sg84U6rCl",
+              "email": null,
+              "country": null,
+              "document": null,
+              "phone": null
+            }
+          }
+        },
+        "provider_data": {
+          "id": "ASTROPAY",
+          "transaction_id": "32389",
+          "account_id": "",
+          "beneficiary_id": "test_merchant_deposit_id",
+          "raw_response": "\"{\\n  \\\"cashout_id\\\" : 32389,\\n  \\\"merchant_cashout_id\\\" : \\\"2be03290-70a9-414a-a285-8c573d26de5a\\\",\\n  \\\"status\\\" : \\\"APPROVED\\\",\\n  \\\"user_id\\\" : \\\"h15sg84U6rCl\\\"\\n}\"",
+          "status_detail": "APPROVED",
+          "provider_status": null
+        },
+        "created_at": "2024-05-27T19:10:32.723578Z",
+        "updated_at": "2024-05-27T19:10:33.757137Z"
+      }
+    ],
+    "metadata": [],
+    "created_at": "2024-05-27T19:10:32.494514Z",
+    "updated_at": "2024-05-27T19:10:33.757143Z"
+  }
+}
+```
+
+## Raporlar {#reports}
+
+`report_triggers`, rapor yaşam döngüsü olaylarına abone olur. Şu anda yalnızca `report.update` herhangi bir hizmet tarafından yayılır; `report.create` olayına abone olunabilir ancak henüz bir yayıcısı yoktur.
+
+```json JSON
+{
+  "type": "report",
+  "type_event": "report.update",
+  "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "report_id": "7b1c9d3e-5a24-4f68-9c02-3e8d1f6a4b57",
+    "organization_code": "9f2e1a44-3c7b-4d15-8e60-1b4a7c9d2f88",
+    "account_code": "2c05976d-1234-1234-1234-6421883de48d",
+    "type": "TRANSACTIONS",
+    "s3_link": "reports/ON_DEMAND/TRANSACTIONS/date=2026-08-17/organization_code=9f2e1a44-3c7b-4d15-8e60-1b4a7c9d2f88/report=7b1c9d3e-5a24-4f68-9c02-3e8d1f6a4b57/7b1c9d3e-5a24-4f68-9c02-3e8d1f6a4b57.csv",
+    "merchant_reference_id": "",
+    "start_date": "2026-08-01T03:00:00Z",
+    "end_date": "2026-08-17T07:30:00Z",
+    "created_at": "2026-08-17T07:33:04.372231Z",
+    "updated_at": "2026-08-17T07:35:18.49869Z",
+    "status": "SUCCEEDED",
+    "user_code": ""
+  }
+}
+```
+
+## Abonelikler {#subscriptions}
+
+Sonraki JSON nesnesi, bir `subscription.create` olayıyla ilgili bir veri yapısı örneği sunar.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.create",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "8fc8a985-bc18-4f9a-9403-d0cf6fc64e94",
+      "name": "Subscription",
+      "description": "retries activos",
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "CREATED",
+      "amount": {
+        "currency": "COP",
+        "value": 36000
+      },
+      "frequency": null,
+      "billing_date": {
+        "type": "DAY",
+        "day": 30
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 1,
+        "next_at": "2026-02-28T18:25:49.995376Z"
+      },
+      "current_period_start": "2026-01-28T18:25:49.995376Z",
+      "current_period_end": "2026-02-28T18:25:49.995376Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "7eeb8d32-d5c3-45a8-955b-30accc625d1f"
+      },
+      "availability": {
+        "start_at": "2026-02-01T18:25:49.995376Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": false,
+        "amount": 6
+      },
+      "metadata": [
+        {
+          "key": "Canal 1",
+          "value": "Soccer"
+        }
+      ],
+      "additional_data": null,
+      "payments": [],
+      "trial_period": {
+        "billing_cycles": 1,
+        "amount": {
+          "currency": null,
+          "value": null
+        }
+      },
+      "initial_payment_validation": true,
+      "subscription_agreement_id": null,
+      "created_at": "2025-05-21T15:33:16.662026Z",
+      "updated_at": "2025-05-21T15:33:16.662026Z"
+    }
+  }
+}
+```
+
+### subscription.active {#subscriptionactive}
+
+Bir abonelik başka herhangi bir geçerli durumdan `ACTIVE` durumuna geçtiğinde gönderilir. Yoklama yapmadan etkinleştirme sonrası süreçleri tetiklemek için bu olayı kullanın.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.active",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "description": "retries activos",
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "frequency": {
+        "type": "MINUTES",
+        "value": 3,
+        "monthly_billing_day": null,
+        "execution": "YUNO"
+      },
+      "billing_date": null,
+      "billing_cycles": {
+        "total": 5,
+        "current": 2,
+        "next_at": "2025-12-04T00:32:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:29:25.485281Z",
+      "current_period_end": "2025-12-04T00:32:25.485281Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "7eeb8d32-d5c3-45a8-955b-30accc625d1f",
+        "card": {
+          "installments": null,
+          "network_transaction_id": "651161211088410"
+        }
+      },
+      "availability": {
+        "start_at": "2025-12-04T00:29:25.485281Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": true,
+        "amount": 6
+      },
+      "metadata": [
+        {
+          "key": "Canal 1",
+          "value": "Soccer"
+        }
+      ],
+      "additional_data": null,
+      "payments": [],
+      "trial_period": {
+        "billing_cycles": 1,
+        "amount": {
+          "currency": null,
+          "value": null
+        }
+      },
+      "initial_payment_validation": true,
+      "provider_subscription_id": null,
+      "subscription_agreement_id": null,
+      "created_at": "2025-12-04T00:29:25.485281Z",
+      "updated_at": "2025-12-04T00:29:59.216998Z"
+    }
+  }
+}
+```
+
+### subscription.trialing {#subscriptiontrialing}
+
+Bir abonelik başka bir durumdan bir planın deneme aşamasına girdiğinde gönderilir. Oluşturma anında denemeye girmek `subscription.create` olarak, bir duraklatmadan denemeye geçmek ise `subscription.resume` olarak bildirilir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.trialing",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "TRIALING",
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "current_phase": "TRIAL",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 2,
+        "next_at": "2025-12-04T00:32:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:29:25.485281Z",
+      "current_period_end": "2025-12-04T00:32:25.485281Z",
+      "current_phase_end": "2025-12-04T00:32:25.485281Z",
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payments": [],
+      "created_at": "2025-12-04T00:29:25.485281Z",
+      "updated_at": "2025-12-04T00:29:59.216998Z"
+    }
+  }
+}
+```
+
+### subscription.past_due {#subscriptionpastdue}
+
+Yinelenen bir tahsilat başarısız olduğunda ve abonelik `PAST_DUE` durumuna girdiğinde gönderilir. Abonelik, yeniden denemeler sürerken faturalandırmaya devam eder ve yine de iptal edilebilir. Sonraki bir tahsilat başarılı olduğunda `ACTIVE` durumuna döner, deneme aşaması hâlâ sürüyorsa `TRIALING` durumuna döner ve ilgili `subscription.active` veya `subscription.trialing` olayı gönderilir.
+
+Bu olay yalnızca `PAST_DUE` durumunun etkin olduğu hesaplar için yayılır. Etkin olmadığı yerlerde başarısız bir tahsilat aboneliği `ACTIVE` durumunda bırakır ve reddi yalnızca `payment.purchase` webhook’u bildirir. Bkz. [Abonelik durumu](/reference/subscriptions/status-subscriptions).
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.past_due",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "PAST_DUE",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 3,
+        "next_at": "2025-12-04T00:35:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:32:25.485281Z",
+      "current_period_end": "2025-12-04T00:35:25.485281Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "retries": {
+        "retry_on_decline": true,
+        "amount": 6
+      },
+      "payments": [],
+      "created_at": "2025-12-04T00:29:25.485281Z",
+      "updated_at": "2025-12-04T00:35:25.485281Z"
+    }
+  }
+}
+```
+
+### subscription.pause {#subscriptionpause}
+
+Bir abonelik duraklatıldığında gönderilir. Sisteminizdeki durumu güncellemek ve ilgili hizmetleri duraklatmak için bu olayı kullanın.
+
+<Note>
+**Duraklatılmış bir aboneliğin penceresi ileri taşınmaz, olduğu yerde dondurulur.** `current_period_start`/`current_period_end` (ve abonelik bir aşamanın içindeyse `current_phase_end`) duraklatma anında geçerli olan pencereyi korur: faturalandırma askıdayken Yuno bunları ilerletmez. Bir abonelik ne kadar uzun süre duraklatılmış kalırsa `current_period_end` o kadar geçmişe kayar; canlı ortamda şu anda duraklatılmış aboneliklerin büyük çoğunluğu zaten süresi geçmiş bir pencere gösterir. `current_period_end` alanını, `status` değerine de bakmadan "bir sonraki tahsilat tarihi" olarak ele almayın: duraklatılmış bir abonelik için öyle değildir.
+</Note>
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.pause",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "PAUSED",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 3,
+        "next_at": "2025-12-04T00:35:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:32:25.485281Z",
+      "current_period_end": "2025-12-04T00:35:25.485281Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    }
+  }
+}
+```
+
+### subscription.resume {#subscriptionresume}
+
+Duraklatılmış bir abonelik sürdürüldüğünde ve faturalandırıldığı duruma geri döndüğünde gönderilir: `ACTIVE`, veya hâlâ bir deneme aşamasının içindeyse `TRIALING`.
+
+Payload, yalnızca bu olayda bulunan `resume_reason` alanını taşır: [Resume Subscription](/reference/subscriptions/resume-subscription) çağrıldığında `MERCHANT`, duraklatma `pause_until` değerine ulaştığında ve abonelik kendiliğinden geri döndüğünde `SCHEDULED`. Olay ayrıca ortaya çıkan `billing_cycles.next_at` değerini de taşır.
+
+Abonelik payload’ları, abonelik nesnesi taşıdığında her zaman `refund_rule` ve `pause_until` alanlarını taşır, bkz. [Abonelik nesnesi](/reference/subscriptions/the-subscription-object).
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.resume",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "description": "Monthly subscription",
+      "country": "US",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 42.46
+      },
+      "frequency": {
+        "type": "MONTH",
+        "value": 1,
+        "monthly_billing_day": null,
+        "execution": "YUNO"
+      },
+      "billing_date": null,
+      "billing_cycles": {
+        "total": null,
+        "current": 2,
+        "next_at": "2026-07-14T19:19:31.914Z"
+      },
+      "current_period_start": "2026-06-14T19:19:31.914Z",
+      "current_period_end": "2026-07-14T19:19:31.914Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "4ba74a56-14d4-4161-a0ba-8036e9b8abf6",
+        "card": {
+          "installments": null,
+          "network_transaction_id": "000000000000000",
+          "usage": "USED"
+        }
+      },
+      "availability": {
+        "start_at": "2026-06-14T19:19:31.914Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": true,
+        "amount": 4,
+        "strategy": "DEFAULT",
+        "schedule": null,
+        "stop_on_hard_decline": null,
+        "cancel_on_exhausted_retries": null
+      },
+      "metadata": [
+        {
+          "key": "plan_id",
+          "value": "monthly_plan"
+        }
+      ],
+      "additional_data": null,
+      "payments": [],
+      "trial_period": {
+        "billing_cycles": 1,
+        "amount": {
+          "currency": null,
+          "value": null
+        }
+      },
+      "initial_payment_validation": false,
+      "provider_subscription_id": null,
+      "reason": null,
+      "resume_reason": "MERCHANT",
+      "subscription_agreement_id": null,
+      "soft_descriptor": null,
+      "renewal_notification_days": null,
+      "cancellation_time": null,
+      "cancellation_source": null,
+      "ending_time": null,
+      "created_at": "2026-05-14T19:19:32.117629Z",
+      "updated_at": "2026-06-15T07:11:52.504031Z",
+      "history": null
+    }
+  }
+}
+```
+
+Zamanlanmış bir sürdürme, yani duraklatmanın kendiliğinden `pause_until` değerine ulaşması, aynı olayı bunun yerine `"resume_reason": "SCHEDULED"` ile gönderir ve payload’da başka bir yapısal fark yoktur (`SCHEDULED` varyantı, yakalanmış bir teslimattan değil hizmetin olay tanımından açıklanmıştır).
+
+### subscription.reactivate {#subscriptionreactivate}
+
+`CANCELED` veya `COMPLETED` bir abonelik [Reactivate Subscription](/reference/subscriptions/reactivate-subscription) ile `ACTIVE` durumuna döndüğünde, veya yeniden etkinleştirilen döngüyü bir deneme aşaması kapsıyorsa `TRIALING` durumuna döndüğünde gönderilir. Payload, abonelik nesnesidir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.reactivate",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "SUB-111 win-back subject",
+      "description": null,
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "sub111a-1789487996637-802344",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 45000
+      },
+      "frequency": {
+        "type": "MONTH",
+        "value": 1,
+        "monthly_billing_day": null,
+        "execution": "YUNO"
+      },
+      "billing_date": null,
+      "billing_cycles": {
+        "total": 12,
+        "current": 2,
+        "next_at": "2026-10-15T15:59:57.366916Z"
+      },
+      "current_period_start": "2026-09-15T15:59:57.366916Z",
+      "current_period_end": "2026-10-15T15:59:57.366916Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "96a73f83-8039-455c-97c6-7757d036450a",
+        "card": {
+          "installments": null,
+          "network_transaction_id": null,
+          "usage": "USED"
+        }
+      },
+      "availability": {
+        "start_at": "2026-09-15T15:59:57.366916Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": false,
+        "amount": 6,
+        "strategy": "DEFAULT",
+        "schedule": null,
+        "stop_on_hard_decline": null,
+        "cancel_on_exhausted_retries": null
+      },
+      "metadata": null,
+      "additional_data": null,
+      "payments": [],
+      "trial_period": {
+        "billing_cycles": 1,
+        "amount": {
+          "currency": null,
+          "value": null
+        }
+      },
+      "initial_payment_validation": false,
+      "provider_subscription_id": null,
+      "reason": null,
+      "subscription_agreement_id": null,
+      "soft_descriptor": null,
+      "renewal_notification_days": null,
+      "cancellation_time": null,
+      "cancellation_source": null,
+      "ending_time": null,
+      "created_at": "2026-09-15T15:59:57.366916Z",
+      "updated_at": "2026-09-15T15:59:58.65775Z",
+      "history": null
+    }
+  }
+}
+```
+
+### subscription.auto_resume_failed {#subscriptionautoresumefailed}
+
+Duraklatılmış bir aboneliğin otomatik sürdürülmesi yeniden denemelerinden sonra tamamlanamadığında gönderilir; abonelik `PAUSED` durumunda kalır. Payload, abonelik nesnesidir. Bunun için etkinleştirilmiş kuruluşlarda kullanılabilir; Yuno ile iletişime geçin.
+
+<Note>
+Bu olayın henüz canlı bir yakalaması yoktur. Aşağıdaki örnek, yakalanmış bir `PAUSED` abonelik gövdesini yeniden kullanır ([`subscription.pause`](#subscription-pause) olayının gösterdiği aynı yapı, süre tabanlı bir duraklatmadan gelen `pause_until` ile), tanımlayıcılar bu sayfanın örnek aboneliğiyle değiştirilmiştir.
+</Note>
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.auto_resume_failed",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "SUB-112 passthrough subject",
+      "description": null,
+      "country": "CO",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "pa-sub112pt-1789487657670-794215",
+      "status": "PAUSED",
+      "amount": {
+        "currency": "COP",
+        "value": 45000
+      },
+      "frequency": {
+        "type": "MONTH",
+        "value": 1
+      },
+      "billing_cycles": {
+        "total": null,
+        "current": 2,
+        "paid": 1,
+        "next_at": "2026-10-15T15:54:18.312843Z"
+      },
+      "current_period_start": "2026-09-15T15:54:18.312843Z",
+      "current_period_end": "2026-10-15T15:54:18.312843Z",
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "589c51a6-050d-4b9b-a00c-856e064e5f50",
+        "card": {
+          "installments": null,
+          "network_transaction_id": "615803391389209",
+          "usage": "USED"
+        }
+      },
+      "availability": {
+        "start_at": "2026-09-15T15:54:18.312843Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": false,
+        "amount": 6,
+        "strategy": "SMART",
+        "schedule": null,
+        "stop_on_hard_decline": null,
+        "cancel_on_exhausted_retries": null
+      },
+      "metadata": null,
+      "additional_data": null,
+      "initial_payment_validation": false,
+      "reason": null,
+      "subscription_agreement_id": null,
+      "created_at": "2026-09-15T15:54:18.312843Z",
+      "updated_at": "2026-09-15T15:54:22.783678Z",
+      "pause_until": "2026-10-15T15:54:22.780166Z"
+    }
+  }
+}
+```
+
+`auto_resume_failed` kendisi bir durum değildir: abonelik `PAUSED` durumundadır ve öyle kalır. Bu olay geldiğinde duraklatmayı elle bitirmek için [Resume Subscription](/reference/subscriptions/resume-subscription) çağrısı yapın.
+
+### subscription.creation_failed {#subscriptioncreationfailed}
+
+`external_subscription` taşıyan `SUCCEEDED` bir ödeme Stripe aboneliğini oluşturamadığında [Stripe Billing](/tr/docs/payment-features/subscriptions/stripe-billing) ödemeleri için gönderilir. Para tahsil edilmiştir ve hiçbir Stripe aboneliği oluşturulmamış veya etkinleştirilmemiştir. Başarısızlık başına bir kez gönderilir. Ödeme zaten iade edilmişse veya kısmen iade edilmişse gönderilmez. `subscription_triggers` içindeki `CREATION_FAILED` değeriyle abone olun.
+
+Diğer abonelik olaylarından farklı olarak `data`, bir Yuno abonelik nesnesi taşımaz, çünkü böyle bir nesne yoktur:
+
+| Alan | Tür | Açıklama |
+| :---- | :--- | :---------- |
+| `payment_id` | string (UUID) | Tahsil edilen Yuno ödemesi. |
+| `external_subscription` | object | Ödemede gönderdiğiniz haliyle `external_subscription` nesnesi. |
+| `dead_letter_kind` | string | Aboneliğin neden oluşturulmadığı, örneğin `incomplete_payload`, `tax_quote_expired`, `tax_not_calculated` veya `stripe_resource_missing`. Açık uçlu kabul edin: yeni değerler eklenebilir. |
+| `reason` | string | `dead_letter_kind` için kısa, okunabilir bir açıklama. Ayrıştırmayın. |
+| `occurred_at` | string (ISO 8601, UTC) | Yuno’nun aboneliği oluşturmaktan vazgeçtiği zaman. |
+
+<Note>
+Bu olayın henüz canlı bir yakalaması yoktur. Aşağıdaki örnek olayın sözleşmesinden oluşturulmuştur; tanımlayıcılar açıklayıcıdır.
+</Note>
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.creation_failed",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment_id": "4f2b8a3e-6d1c-4b7a-9e2f-8c5d3a1b7e60",
+    "external_subscription": {
+      "id": "sub_1QwZzz",
+      "customer_id": "cus_RplXYZ"
+    },
+    "dead_letter_kind": "tax_quote_expired",
+    "reason": "The tax quote expired",
+    "occurred_at": "2026-11-05T14:32:07.512Z"
+  }
+}
+```
+
+Ödeme `SUCCEEDED` olarak kalır: Yuno onu iade etmez. Nedeni düzeltin ve kaydı yeni bir ödemeyle yeniden deneyin, özgün ödemeyi iade edin, veya iade edin. Bkz. [Abonelik oluşturulamazsa](/tr/docs/payment-features/subscriptions/stripe-billing#if-the-subscription-cannot-be-created).
+
+### subscription.cancel {#subscriptioncancel}
+
+Bir abonelik iptal edildiğinde gönderilir. İptal edilmiş bir abonelik, aynı aboneliği ve ödeme geçmişini koruyan [Reactivate Subscription](/reference/subscriptions/reactivate-subscription) ile geri getirilebilir.
+
+Abonelik nesnesi, iptali neyin tetiklediğini açıklayan bir `cancellation_source` alanı taşır: `MERCHANT`, `SYSTEM`, `PLAN_CHANGE` veya `RETRIES_EXHAUSTED`. Her değerin ne anlama geldiği için bkz. [abonelik nesnesi](/reference/subscriptions/the-subscription-object).
+
+<Note>
+`cancellation_source` alanını açık uçlu kabul edin. Yuno yeni iptal davranışları getirdikçe yeni değerler eklenebilir, bu yüzden güncel liste üzerinde kapsamlı bir switch yazmak yerine tanınmayan bir değeri sorunsuz biçimde yönetin. `RETRIES_EXHAUSTED` en son eklenen değerdir: `retries.cancel_on_exhausted_retries` değeri `true` ayarlanarak oluşturulmuş bir abonelikte, bir faturalandırma döngüsünün yeniden denemeleri başarılı bir ödeme olmadan bittiğinde gönderilir.
+</Note>
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.cancel",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "CANCELED",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 5,
+        "next_at": "2026-01-04T00:35:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:35:25.485281Z",
+      "current_period_end": "2026-01-04T00:35:25.485281Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    }
+  }
+}
+```
+
+Sonlanmış bir abonelik boş bir dönem yerine son faturalandırma dönemini bildirir: yukarıdaki çift, abonelik `CANCELED` durumuna ulaştığında geçerli olan pencerede dondurulmuştur, tıpkı `PAUSED` bir aboneliğin penceresini dondurması gibi (bkz. [`subscription.pause`](#subscription-pause) notu).
+
+### subscription.complete {#subscriptioncomplete}
+
+Bir abonelik bitiş tarihine veya toplam faturalandırma döngüsüne ulaştığında ve `COMPLETED` durumuna geçtiğinde gönderilir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.complete",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "COMPLETED",
+      "amount": {
+        "currency": "COP",
+        "type": "FIXED",
+        "value": 36000
+      },
+      "billing_cycles": {
+        "total": 5,
+        "current": 5,
+        "next_at": "2026-01-04T00:35:25.485281Z"
+      },
+      "current_period_start": "2025-12-04T00:35:25.485281Z",
+      "current_period_end": "2026-01-04T00:35:25.485281Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    }
+  }
+}
+```
+
+### subscription.close_to_renewal {#subscriptionclosetorenewal}
+
+Yaklaşan bir yenilemeden önce gönderilir. Zamanlama, aboneliğin `renewal_notification_days` değeriyle kontrol edilir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.close_to_renewal",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "description": "Monthly subscription",
+      "country": "US",
+      "account_code": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+      "merchant_reference": "subscription-ref-merchant-002",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 42.46
+      },
+      "frequency": {
+        "type": "MONTH",
+        "value": 1,
+        "monthly_billing_day": null,
+        "execution": "YUNO"
+      },
+      "billing_date": null,
+      "billing_cycles": {
+        "total": null,
+        "current": 2,
+        "next_at": "2026-07-14T19:19:31.914Z"
+      },
+      "current_period_start": "2026-06-14T19:19:31.914Z",
+      "current_period_end": "2026-07-14T19:19:31.914Z",
+      "current_phase_end": null,
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "payment_method": {
+        "type": "CARD",
+        "vaulted_token": "4ba74a56-14d4-4161-a0ba-8036e9b8abf6",
+        "card": {
+          "installments": null,
+          "network_transaction_id": "000000000000000",
+          "usage": "USED"
+        }
+      },
+      "availability": {
+        "start_at": "2026-06-14T19:19:31.914Z",
+        "finish_at": null
+      },
+      "retries": {
+        "retry_on_decline": true,
+        "amount": 4,
+        "strategy": "DEFAULT",
+        "schedule": null,
+        "stop_on_hard_decline": null,
+        "cancel_on_exhausted_retries": null
+      },
+      "metadata": [
+        {
+          "key": "plan_id",
+          "value": "monthly_plan"
+        }
+      ],
+      "additional_data": null,
+      "payments": [],
+      "trial_period": {
+        "billing_cycles": 1,
+        "amount": {
+          "currency": null,
+          "value": null
+        }
+      },
+      "initial_payment_validation": false,
+      "provider_subscription_id": null,
+      "reason": null,
+      "subscription_agreement_id": null,
+      "soft_descriptor": null,
+      "renewal_notification_days": 3,
+      "cancellation_time": null,
+      "cancellation_source": null,
+      "ending_time": null,
+      "created_at": "2026-05-14T19:19:32.117629Z",
+      "updated_at": "2026-06-15T07:11:52.504031Z",
+      "history": null
+    }
+  }
+}
+```
+
+### subscription.cycle_executed {#subscriptioncycleexecuted}
+
+Plan tabanlı aboneliklerde bir `$0` döngüsü yürütüldüğünde gönderilir, yani bir deneme döngüsü veya tam indirimli bir döngü. Bu döngüler `payment.purchase` webhook’u üretmez, bu yüzden bu olay onlar için tek makbuzdur. `reason`, `TRIAL` veya `FULL_DISCOUNT` olur, `phase` döngünün ait olduğu aşamadır ve `breakdown`, ücretli bir döngüyle aynı kalem ayrıntısını sıfır toplamla taşır.
+
+Etkin bir [promosyonu](/tr/docs/payment-features/subscriptions/promotions) olan bir aboneliğin indirimli bir döngüsünde olay ayrıca `data` içinde bir `promotion` nesnesi içerir. Promosyon `id` değerini, o tahsilattan düşülen `discount_amount` değerini ve bu döngüden sonra kalan indirimli döngü sayısı olan `cycles_remaining` değerini taşır. Promosyonsuz tam fiyatlı bir tahsilat bu olayı göndermez. Tahsil edilen indirimli bir döngü `reason` taşımaz. `reason`, yalnızca döngünün tahsilatı 0 olduğunda `FULL_DISCOUNT` olur.
+
+| Döngü | Gönderilir mi? |
+| :---- | :---- |
+| İndirimli onaylanmış tahsilat | Evet. `promotion` nesnesini içerir ve döngü sayıldıktan sonra gönderilir. |
+| Onaylanmış otomatik veya zorunlu yeniden deneme | Evet, döngü için bir kez, `promotion` nesnesiyle. |
+| Onaylanmış geç sonuç | Evet, sonuç geldiğinde bir kez. |
+| Reddedilen tahsilat | Hayır. |
+| Deneme döngüsü | Yalnızca aşamalı bir plandaki abonelikler için, bugünkü gibi gönderilir (reason `TRIAL`). Deneme döngüsü bir promosyona sayıldığında olay, `discount_amount` 0 olan promosyon nesnesini içerir. |
+| Aşamalı bir planın aşama $0 döngüsü, promosyon yok | Evet, `TRIAL` veya `FULL_DISCOUNT` reason ile. Değişmez. |
+| 100% döngü (`FULL_DISCOUNT`) | Evet, `FULL_DISCOUNT` reason ile. `promotion` nesnesi okunabildiğinde dahil edilir. |
+| Promosyonsuz tam fiyatlı tahsilat | Hayır. |
+
+```json
+"promotion": {
+  "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+  "discount_amount": 50,
+  "cycles_remaining": 2
+}
+```
+
+<Note>
+**Tutarlar JSON sayılarıdır**
+
+Webhook payload’larındaki tutarlar JSON sayılarıdır, bu yüzden sondaki sıfır korunmayabilir: 50.00 tutarı 50.0 olarak gelebilir. Tutarları metin olarak değil sayı olarak karşılaştırın.
+</Note>
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.cycle_executed",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "status": "TRIALING",
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "current_phase": "TRIAL",
+      "billing_cycles": {
+        "total": null,
+        "current": 2,
+        "next_at": "2026-07-14T19:19:31.914Z"
+      },
+      "current_period_start": "2026-06-14T19:19:31.914Z",
+      "current_period_end": "2026-07-14T19:19:31.914Z",
+      "current_phase_end": "2026-07-14T19:19:31.914Z",
+      "payments": []
+    },
+    "cycle": 1,
+    "reason": "TRIAL",
+    "phase": "TRIAL",
+    "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+    "phase_payment": 1,
+    "billing_cycle": 1,
+    "breakdown": {
+      "currency": "USD",
+      "subtotal": 0,
+      "total": 0,
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "line_items": [
+        {
+          "type": "PLAN",
+          "label": "Trial",
+          "service_period": {
+            "start": "2026-06-14T19:19:31.914Z",
+            "end": "2026-07-14T19:19:31.914Z"
+          },
+          "amount": {
+            "currency": "USD",
+            "value": 0
+          }
+        }
+      ]
+    }
+  }
+}
+```
+
+### subscription.promotion_applied {#subscriptionpromotionapplied}
+
+Bir aboneliğe promosyon uygulandığında gönderilir: oluşturma sırasında, bir ödeme bağlantısı aboneliği oluşturduğunda, [Update Subscription](/reference/subscriptions/update-subscription) ile (mevcut promosyonu değiştiren yeniden uygulama dahil) ve yeni planın promosyonunu uygulayan bir plan değişikliğinde. `PROMOTION_APPLIED` tetikleyicisi olan webhook’lara gönderilir. `data.promotion`, [abonelik promosyon nesnesidir](/reference/subscriptions/the-subscription-promotion-object) ve gömülü abonelik aynı nesneyi taşır. Bir promosyon bittiğinde olay gönderilmez; durumunu görmek için aboneliği okuyun.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.promotion_applied",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+  "status": "ACTIVE",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "promotion": {
+      "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+      "name": "Welcome 50% x3",
+      "status": "ACTIVE",
+      "discount": {
+        "type": "PERCENTAGE",
+        "value": 50
+      },
+      "cycles": {
+        "total": 3,
+        "used": 0,
+        "remaining": 3
+      },
+      "on_pause": "KEEP",
+      "applied_at": "2026-06-14T19:19:32.117629Z",
+      "ended_at": null,
+      "end_reason": null
+    },
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "status": "ACTIVE",
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 100
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      },
+      "promotion": {
+        "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+        "name": "Welcome 50% x3",
+        "status": "ACTIVE",
+        "discount": {
+          "type": "PERCENTAGE",
+          "value": 50
+        },
+        "cycles": {
+          "total": 3,
+          "used": 0,
+          "remaining": 3
+        },
+        "on_pause": "KEEP",
+        "applied_at": "2026-06-14T19:19:32.117629Z",
+        "ended_at": null,
+        "end_reason": null
+      }
+    }
+  }
+}
+```
+
+### subscription.phase_completed {#subscriptionphasecompleted}
+
+Plan tabanlı aboneliklerde bir faturalandırma aşaması bittiğinde, onun yerini alan aşamanın `subscription.phase_started` olayından hemen önce gönderilir. Öncülü olmayan ilk aşama için gönderilmez. `phase`, az önce biten aşamadır.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.phase_completed",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "status": "ACTIVE",
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "current_phase": "REGULAR",
+      "payments": []
+    },
+    "phase": "TRIAL"
+  }
+}
+```
+
+### subscription.phase_started {#subscriptionphasestarted}
+
+Plan tabanlı aboneliklerde bir faturalandırma aşaması başladığında, ilki dahil, gönderilir. `phase` başlayan aşamadır ve `previous_phase` onun yerini aldığı aşamadır, ilk aşama için `null` olur.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.phase_started",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Monthly Plan",
+      "status": "ACTIVE",
+      "plan_id": "0b0a2f7a-3d19-4a52-8f0e-3f1a3d5a3f21",
+      "current_phase": "REGULAR",
+      "payments": []
+    },
+    "phase": "REGULAR",
+    "previous_phase": "TRIAL"
+  }
+}
+```
+
+### subscription.plan_change_scheduled {#subscriptionplanchangescheduled}
+
+Bir plan değişikliği bir sonraki faturalandırma döngüsü için zamanlandığında gönderilir. `plan_change` bloğu bekleyen değişikliği açıklar; `applies_at`, değişikliğin yürürlüğe gireceği bir sonraki faturalandırma tarihidir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.plan_change_scheduled",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 9.99
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    },
+    "plan_change": {
+      "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+      "plan_name": "Pro",
+      "direction": "UPGRADE",
+      "effective": "NEXT_BILLING_CYCLE",
+      "phases_behavior": "START_FROM_REGULAR",
+      "applies_at": "2026-08-15T00:00:00Z",
+      "requested_at": "2026-07-28T14:02:11Z"
+    }
+  }
+}
+```
+
+### subscription.plan_change_canceled {#subscriptionplanchangecanceled}
+
+Bekleyen bir plan değişikliği geri alındığında veya iptal edildiğinde gönderilir. `plan_change` içindeki `reason`, satıcı `"plan_change": null` gönderdiğinde `MERCHANT_UNDO`, hedef plan değişiklik uygulanmadan önce iptal edildiğinde `TARGET_PLAN_CANCELED` olur: her iki durumda da abonelik mevcut planında kalır. Abonelik kendisi iptal edilirse bekleyen değişiklik sessizce atılır ve yalnızca `subscription.cancel` gönderilir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.plan_change_canceled",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 9.99
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    },
+    "plan_change": {
+      "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+      "plan_name": "Pro",
+      "reason": "MERCHANT_UNDO"
+    }
+  }
+}
+```
+
+### subscription.plan_changed {#subscriptionplanchanged}
+
+Bir plan değişikliği yürürlüğe girdiğinde gönderilir. `previous_plan_id`, aboneliğin terk ettiği planı tanımlar; gömülü abonelik yeni planı zaten yansıtır.
+
+Zamanlanmış bir değişiklik, yeni planı ilk faturalandıran yenilemede yerinde uygulanır: gömülü abonelik aynı `code` değerini korur. Buna karşılık `POST /v1/subscriptions/{id}/plan` aboneliği değiştirir: payload, `previous_subscription_id` ayarlanmış yeni bir `code` taşır ve özgün abonelik için ayrı bir `subscription.cancel` (`cancellation_source: PLAN_CHANGE`) tetiklenir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.plan_changed",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "ACTIVE",
+      "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 29.99
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    },
+    "previous_plan_id": "0804911d-5df9-429e-8488-ad41abea1a4c"
+  }
+}
+```
+
+### subscription.cancel_scheduled {#subscriptioncancelscheduled}
+
+Bir iptal, `schedule` bloğuyla `POST /v1/subscriptions/{id}/cancel` üzerinden zamanlandığında gönderilir. `cancel_scheduled`, bekleyen zamanlamayı açıklar, bkz. [Cancel Subscription](/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead).
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.cancel_scheduled",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 9.99
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    },
+    "cancel_scheduled": {
+      "mode": "AFTER_CYCLES",
+      "after_cycles": 3,
+      "at": "<example>",
+      "requested_at": "<example>",
+      "past_due_behavior": "EXHAUST_RETRIES"
+    }
+  }
+}
+```
+
+### subscription.cancel_schedule_canceled {#subscriptioncancelschedulecanceled}
+
+Bekleyen zamanlanmış bir iptal, `POST /v1/subscriptions/{id}/cancel` üzerinde `"schedule": null` ile geri alındığında gönderilir. Zamanlama bunun yerine tetiklendiğinde gönderilmez, o zaman `subscription.cancel` tetiklenir.
+
+```json JSON
+{
+  "type": "subscription",
+  "type_event": "subscription.cancel_schedule_canceled",
+  "account_id": "c24d6c92-99a7-40bb-bc7b-efc40337f9f4",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "subscription": {
+      "code": "e98ef674-9baa-4f7a-8da4-4c812c4749a4",
+      "name": "Subscription",
+      "status": "ACTIVE",
+      "amount": {
+        "currency": "USD",
+        "type": "FIXED",
+        "value": 9.99
+      },
+      "customer_payer": {
+        "code": "a9f9140a-1216-481c-8356-1a125078f905"
+      }
+    }
+  }
+}
+```
+
+### Yenileme tahsilatları ve başarısızlıkları (`subscription.error` yok) {#renewal-charges-and-failures-no-subscriptionerror}
+
+<Warning>
+**`subscription.error` webhook’u yoktur.** Yuno, bir yenileme tahsilatı başarısız olduğunda bir abonelik olayı yaymaz. Yenileme tahsilatı sonuçları, hem başarılı yeniden faturalandırmalar hem de başarısız veya reddedilen denemeler, aboneliğe bağlı `payment.purchase` webhook’ları olarak teslim edilir ve sonuç `status`/`sub_status` alanlarında taşınır. Yenileme sonuçlarını izlemek için `payment.purchase` olayına abone olun. `$0`/deneme döngüleri ödeme webhook’u yaymaz; plan tabanlı aboneliklerde bunun yerine [`subscription.cycle_executed`](#subscription-cycle_executed) olarak bildirilir.
+</Warning>
+
+<Note>
+Yenileme **tahsilatının** kendisi her zaman bir `payment.purchase` webhook’uyla bildirilir, asla bir abonelik webhook’uyla değil. Abonelik nesnesinin içindeki `payments` dizisi webhook payload’larında şu anda her zaman boştur. `subscription.active`, abonelik ilk kez etkin olduğunda (`billing_cycles.current` = 2 iken) gönderilir, her yenilemede değil: yalnızca bir abonelik `PAST_DUE` durumundan kurtulduğunda yeniden gönderilir.
+</Note>
+
+<Note>
+Başarısız bir yenileme iki durumda bir abonelik webhook’u üretir. `PAST_DUE` durumunun hesap için etkin olduğu yerlerde, bir döngünün ilk başarısız tahsilatı aboneliği `PAST_DUE` durumuna geçirir ve [`subscription.past_due`](#subscription-past_due) yayar. Ayrıca abonelikte `retries.cancel_on_exhausted_retries` değeri `true` ise, o döngünün yeniden denemeleri başarılı bir ödeme olmadan bittiğinde abonelik iptal edilir ve `cancellation_source` değeri `RETRIES_EXHAUSTED` olan tek bir [`subscription.cancel`](#subscription-cancel) yayılır. Bu yine de bir `subscription.error` değildir: tek tek başarısız denemeler `payment.purchase` webhook’ları olarak kalır. Aboneliğe yalnızca son iptal bildirilir.
+</Note>
+
+## Onboarding’ler {#onboardings}
+
+Sonraki JSON nesnesi, bir onboarding olayıyla ilgili bir veri yapısı örneği sunar, bu durumda `onboarding.error`.
+
+```json Example
+{
+    "type": "onboarding",
+    "type_event": "onboarding.error",
+    "account_id": "c2721496-89c3-497a-8e24-0872c2e1386c",
+    "retry": 0,
+    "version": 2,
+    "data": {
+        "id": "d1fbb1d7-321d-4855-b603-135cd4f4ab82",
+        "type": "TWO_STEP_ONBOARDING",
+        "workflow": "DIRECT",
+        "description": null,
+        "status": "ERROR",
+        "response_message": null,
+        "callback_url": "https://merchant.example.com/webhook/onboarding",
+        "provider": {
+            "id": "STRIPE",
+            "connection_id": "caaeba00-05c8-4295-815f-1736c2b0b622",
+            "redirect_url": null,
+            "recipient_id": "",
+            "onboarding_url": "",
+            "legal_entity": null
+        },
+        "documentation": [],
+        "legal_representatives": [],
+        "withdrawal_methods": {
+            "bank": {
+                "code": "002",
+                "branch": "002",
+                "branch_digit": null,
+                "account": "9876543210",
+                "account_digit": null,
+                "account_type": "CHECKINGS",
+                "routing": "021000022",
+                "country": "US",
+                "currency": "USD",
+                "payout_schedule": null
+            }
+        },
+        "requirements": [
+            {
+                "field": "withdrawal_methods.bank.routing",
+                "message": "Invalid routing number",
+                "status": "REJECTED"
+            }
+        ],
+        "terms_of_service": null,
+        "metadata": [],
+        "recipient": {
+            "id": "c5e0d5d5-5346-4fea-9b3e-97e825b11b07",
+            "national_entity": "INDIVIDUAL",
+            "merchant_recipient_id": "12b2b154-3ac9-4255-848a-46c8e3a70476",
+            "entity_type": "PRIVATE",
+            "first_name": "Juan",
+            "last_name": "Pérez",
+            "legal_name": null,
+            "email": "juan.perez@example.com",
+            "date_of_birth": "1990-01-15",
+            "country": "CO",
+            "website": "https://juanperez.com",
+            "industry": "Technology",
+            "merchant_category_code": "5734",
+            "document": {
+                "document_number": "1234567890",
+                "document_type": "CC"
+            },
+            "phone": {
+                "country_code": "57",
+                "number": "3001234567"
+            },
+            "address": {
+                "address_line_1": "Carrera 7 # 32-16",
+                "address_line_2": "Oficina 201",
+                "city": "Bogotá",
+                "country": "CO",
+                "state": "Cundinamarca",
+                "zip_code": "110311",
+                "neighborhood": "Centro"
+            },
+            "withdrawal_methods": {
+                "bank": {
+                    "code": "001",
+                    "branch": "004",
+                    "branch_digit": "123",
+                    "account": "1234567890",
+                    "account_digit": "123",
+                    "account_type": "SAVINGS",
+                    "routing": "021000021",
+                    "country": "CO",
+                    "currency": "COP",
+                    "payout_schedule": null
+                }
+            },
+            "documentation": [],
+            "legal_representatives": [
+                {
+                    "merchant_reference": "REP_001",
+                    "first_name": "María",
+                    "last_name": "González",
+                    "email": "maria.gonzalez@example.com",
+                    "date_of_birth": "1985-05-20",
+                    "country": "CO",
+                    "nationality": "CO",
+                    "title": "CEO",
+                    "publicly_exposed_person": false,
+                    "ultimate_beneficial_owner": true,
+                    "document": {
+                        "document_number": "0987654321",
+                        "document_type": "CC"
+                    },
+                    "phone": {
+                        "country_code": "+57",
+                        "number": "3109876543"
+                    },
+                    "address": {
+                        "address_line_1": "Calle 26 # 13-19",
+                        "address_line_2": null,
+                        "city": "Bogotá",
+                        "country": "CO",
+                        "state": "Cundinamarca",
+                        "zip_code": "110311",
+                        "neighborhood": null
+                    }
+                }
+            ],
+            "created_at": "2025-10-21T16:29:36.997492Z",
+            "updated_at": "2025-10-21T16:29:36.997505Z"
+        },
+        "created_at": "2025-10-21T16:29:41.88055Z",
+        "updated_at": "2025-10-21T16:29:42.571531Z",
+        "expires_at": null
+    }
+}
+```
+
+## Marketplace split transferleri {#marketplace-split-transfers}
+
+Bağımsız transfer bildirimleri, kaydedilen `direction` değerini teslim edilen JSON gövdesinin üst düzeyinde içerir. Mevcut transferler `PLATFORM_TO_RECIPIENT` kullanır. Alıcıdan platforma yön desteği [oluşturma endpoint’ini](/reference/transfers/create-standalone-transfer) izler.
+
+Bir transfer, her durum değişikliği için bir kez olmak üzere birden fazla kez bildirilebilir. Örneğin bir transfer `SUCCEEDED` olarak ve sağlayıcı onu geri döndürdüğünde daha sonra `DECLINED` olarak bildirilir. Kayıtlarınızı güncellemek için transfer `id` ve `status` değerlerini kullanın. Bkz. [Transfer durumları](/tr/docs/payment-features/split-payments-marketplace#transfer-statuses).
+
+Aşağıdaki örnekler teslim edilen gövdeden seçili alanları gösterir. Başlıklar abonelik olay türleridir; teslim edilen gövde, zarf ve olay türü alanı olmadan transfer nesnesinin kendisidir. Bir geri alma bildirimini `status` değerinden (`REVERSED` veya `REVERSED_PARTIAL`) ve `SPLIT_TRANSFER_REVERSE` türünde bir işlemden tanıyın. `provider_data`, transferi işleyen sağlayıcı hesabını açıklar; her işlemin `raw_response` alanı, sağlayıcının ham yanıtını string olarak JSON serileştirilmiş biçimde taşır.
+
+<Note>
+Mühendislik ekibine göre, bu iki olayın dahili olarak kaydedildiği `type_event` değeri `transfer.transfer` olur: yukarıda belirtildiği gibi teslim edilen webhook gövdesinin kendisi `type`/`type_event` zarfı taşımaz.
+</Note>
+
+### split_transfer.succeeded {#splittransfersucceeded}
+
+Bir marketplace split transferi başarıyla tamamlandığında gönderilir.
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "recipient_id": "d246d578-266c-47c3-92b6-1748d780711b",
+  "direction": "PLATFORM_TO_RECIPIENT",
+  "amount": {
+    "currency": "USD",
+    "value": 4
+  },
+  "status": "SUCCEEDED",
+  "description": "Weekly marketplace earnings",
+  "merchant_reference": null,
+  "metadata": null,
+  "provider_data": {
+    "id": "STRIPE",
+    "recipient_id": "acct_1H2c3d4E5f6G7h8I",
+    "transfer_id": "tr_example",
+    "response_code": null,
+    "response_message": null
+  },
+  "transactions": [
+    {
+      "code": "cb5fd244-90fd-49b0-a160-a9d9f764eb9e",
+      "type": "SPLIT_TRANSFER",
+      "status": "SUCCEEDED",
+      "parent_transaction_code": null,
+      "provider_transfer_id": "tr_example",
+      "provider_response_code": null,
+      "provider_response_message": null,
+      "raw_response": "{\"id\":\"tr_example\",\"status\":\"paid\"}",
+      "reason": null,
+      "created_at": "2026-09-15T10:00:00Z",
+      "updated_at": "2026-09-15T10:00:00Z"
+    }
+  ],
+  "created_at": "2026-09-15T10:00:00Z",
+  "updated_at": "2026-09-15T10:00:00Z",
+  "completed_at": "2026-09-15T10:00:00Z"
+}
+```
+
+### split_transfer_reverse.succeeded {#splittransferreversesucceeded}
+
+Bildirim özgün transferi tanımlar, yönünü korur ve hem özgün hem geri alma işlemlerini içerir. Bu kısmi geri alma örneğinde `status` değeri `REVERSED_PARTIAL` ve `amount` değeri USD 1 geri alma tutarıdır. Geri alma işlemi, `parent_transaction_code` ile özgün işlemi gösterir. Bu bildirim, yönü içermeyen geri alma HTTP yanıtından farklıdır. Özgün transferin `id` değeri altında teslim edilir; `description` ve `merchant_reference`, geri alma isteğinde gönderilen değerleri taşır.
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "recipient_id": "d246d578-266c-47c3-92b6-1748d780711b",
+  "direction": "PLATFORM_TO_RECIPIENT",
+  "amount": {
+    "currency": "USD",
+    "value": 1
+  },
+  "status": "REVERSED_PARTIAL",
+  "description": "Reversal due to order cancelled",
+  "merchant_reference": "reverse-merchant-ref",
+  "metadata": null,
+  "provider_data": {
+    "id": "STRIPE",
+    "recipient_id": "acct_1H2c3d4E5f6G7h8I",
+    "transfer_id": "trr_example",
+    "response_code": null,
+    "response_message": null
+  },
+  "transactions": [
+    {
+      "code": "cb5fd244-90fd-49b0-a160-a9d9f764eb9e",
+      "type": "SPLIT_TRANSFER",
+      "status": "SUCCEEDED",
+      "parent_transaction_code": null,
+      "provider_transfer_id": "tr_example",
+      "provider_response_code": null,
+      "provider_response_message": null,
+      "raw_response": "{\"id\":\"tr_example\",\"status\":\"paid\"}",
+      "reason": null,
+      "created_at": "2026-09-15T10:00:00Z",
+      "updated_at": "2026-09-15T10:00:00Z"
+    },
+    {
+      "code": "0e5b4d60-4811-4a48-90c1-398d28dbce8c",
+      "type": "SPLIT_TRANSFER_REVERSE",
+      "status": "SUCCEEDED",
+      "parent_transaction_code": "cb5fd244-90fd-49b0-a160-a9d9f764eb9e",
+      "provider_transfer_id": "trr_example",
+      "provider_response_code": null,
+      "provider_response_message": null,
+      "raw_response": "{\"id\":\"trr_example\",\"status\":\"reversed\"}",
+      "reason": "ORDER_CANCELLED",
+      "created_at": "2026-09-15T10:05:00Z",
+      "updated_at": "2026-09-15T10:05:00Z"
+    }
+  ],
+  "created_at": "2026-09-15T10:00:00Z",
+  "updated_at": "2026-09-15T10:05:00Z",
+  "completed_at": "2026-09-15T10:05:00Z"
+}
+```
+
+## İadeler {#refunds}
+
+Sonraki JSON nesnesi, bir `payment.refund` olayıyla ilgili bir veri yapısı örneği sunar.
+
+```json Example
+{
+  "type": "payment",
+  "type_event": "payment.refund",
+  "account_id": "2e7bc710-32db-43b2-a7aa-21c3bd031f8f",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+    "code": "f7bcf40d-7255-4e13-9dba-df6fa09be6b2",
+    "id": "f7bcf40d-7255-4e13-9dba-df6fa09be6b2",
+    "idempotency_key": "49eda7f2-bb05-437f-9676-7c8bb6df94a9",
+    "organization_code": "c60f4657-6ec5-487c-b9d5-a5fdbc887a1f",
+    "account_code": "2e7bc710-32db-43b2-a7aa-21c3bd031f8f",
+    "account_id": "2e7bc710-32db-43b2-a7aa-21c3bd031f8f",
+    "description": "Test goold",
+    "country": "CO",
+    "status": "REFUNDED",
+    "sub_status": "REFUNDED",
+    "order_id": "0000023",
+    "merchant_order_id": "0000023",
+    "created_at": "2025-09-03T21:51:08.633533Z",
+    "updated_at": "2025-09-03T21:53:40.368707Z",
+    "amount": {
+      "currency": "COP",
+      "value": 30000,
+      "refunded": 30000,
+      "captured": 0,
+      "authorized": 30000,
+      "currency_conversion": {
+        "code": "ccv_01HVK3Z9M2...",
+        "cardholder_currency": "USD",
+        "cardholder_amount": 7.50,
+        "cardholder_accepted": true,
+        "rate": 4000.00,
+        "rate_margin_percentage": 3.0,
+        "rate_source": "BLOOMBERG",
+        "provider": "PLANET",
+        "description": "DCC quote for retail shopping.",
+        "created_at": "2026-04-24T14:30:00Z",
+        "expires_at": "2026-04-24T15:30:00Z",
+        "status": "APPLIED",
+        "error_reason": null,
+        "provider_data": {
+          "terminal_id": "TERM_99"
+        }
+      }
+    },
+    "checkout": {
+      "session": null,
+      "sdk_action_required": false
+    },
+    "customer_payer": {
+      "code": "1ca7351f-8855-4765-bbe5-bd5110809cf2",
+      "id": "1ca7351f-8855-4765-bbe5-bd5110809cf2",
+      "organization_customer_external_id": "1756936266",
+      "merchant_customer_id": "1756936266",
+      "first_name": "Willintong",
+      "last_name": "Ramirez",
+      "gender": "M",
+      "date_of_birth": "1990-02-28",
+      "email": "willintong.ramirez@y.uno",
+      "nationality": "AR",
+      "ip_address": null,
+      "device_fingerprint": null,
+      "third_party_session_id": null,
+      "device_fingerprints": [],
+      "browser_info": null,
+      "document": {
+        "document_number": "123554332",
+        "document_type": "PASS"
+      },
+      "billing_address": {
+        "address_line_1": "Calle 34 # 56 - 78",
+        "address_line_2": "Apartamento 502, Torre I",
+        "city": "Bogotá",
+        "country": "CO",
+        "state": "Cundinamarca",
+        "zip_code": "111111",
+        "neighborhood": null
+      },
+      "shipping_address": {
+        "address_line_1": "Calle 34 # 56 - 78",
+        "address_line_2": "Apartamento 502, Torre I",
+        "city": "Bogotá",
+        "country": "CO",
+        "state": "Cundinamarca",
+        "zip_code": "111111",
+        "neighborhood": null
+      },
+      "phone": {
+        "country_code": "57",
+        "number": "3132450765"
+      },
+      "merchant_customer_created_at": null,
+      "geo_location": {
+        "latitude": null,
+        "longitude": null
+      },
+      "merchant_customer_validations": {
+        "account_is_verified": true,
+        "email_is_verified": true,
+        "phone_is_verified": true
+      }
+    },
+    "additional_data": {
+      "order": {
+        "shipping_amount": 10.35,
+        "fee_amount": 40.5,
+        "tip_amount": null,
+        "items": [
+          {
+            "id": "123AD",
+            "name": "Skirt",
+            "quantity": 3,
+            "unit_amount": 20,
+            "category": "Clothes",
+            "brand": "XYZ",
+            "sku_code": "8765432109",
+            "manufacture_part_number": "XYZ123456",
+            "image_url": null
+          }
+        ],
+        "taxes": [],
+        "shipping": null,
+        "account_funding": null,
+        "tickets": [],
+        "fulfillment": null,
+        "discounts": [],
+        "sales_channel": null
+      },
+      "airline": null,
+      "transportations": null,
+      "seller_details": null
+    },
+    "transactions": {
+      "code": "14a2ca8a-07bd-47b2-9070-4868ab176ac8",
+      "id": "14a2ca8a-07bd-47b2-9070-4868ab176ac8",
+      "type": "REFUND",
+      "status": "SUCCEEDED",
+      "category": "CARD",
+      "amount": 30000,
+      "provider_id": "YUNO_TEST_PAYMENT_GW",
+      "response_code": "SUCCEEDED",
+      "merchant_reference": "REFUND_001",
+      "response_message": "Transaction successful",
+      "reason": "REQUESTED_BY_CUSTOMER",
+      "description": "Test refund",
+      "created_at": "2025-09-03T21:53:40.230290Z",
+      "updated_at": "2025-09-03T21:53:40.346884Z",
+      "payment_method": {
+        "token": null,
+        "type": "CARD",
+        "vaulted_token": null,
+        "vault_on_success": false,
+        "parent_payment_method_type": null,
+        "payment_method_detail": {
+          "card": {
+            "verify": false,
+            "capture": false,
+            "installments": 1,
+            "installments_plan_id": null,
+            "first_installment_deferral": null,
+            "installments_amount": null,
+            "installments_type": null,
+            "soft_descriptor": "",
+            "authorization_code": "658571",
+            "retrieval_reference_number": "",
+            "acquirer_reference_number": "",
+            "voucher": null,
+            "card_data": {
+              "holder_name": "Pepito Perez",
+              "iin": "41111111",
+              "lfd": "1111",
+              "number_length": 16,
+              "security_code_length": 3,
+              "brand": "VISA",
+              "issuer_name": "CONOTOXIA SP Z O O",
+              "issuer_code": null,
+              "country_code": "PL",
+              "category": "CLASSIC",
+              "type": "DEBIT",
+              "three_d_secure": {
+                "version": null,
+                "electronic_commerce_indicator": null,
+                "cryptogram": null,
+                "transaction_id": null,
+                "directory_server_transaction_id": null,
+                "pares_status": null,
+                "acs_id": null,
+                "strong_customer_authentication_exemptions": null
+              },
+              "network_token": null,
+              "fingerprint": "3d49ec9d-e941-4eaf-80eb-251469d66108",
+              "expiration_month": 3,
+              "expiration_year": 26
+            },
+            "stored_credentials": {
+              "reason": null,
+              "usage": null,
+              "subscription_agreement_id": null,
+              "network_transaction_id": null
+            }
+          },
+          "wallet": null,
+          "bnpl": null,
+          "bank_transfer": null,
+          "ticket": null,
+          "payment_link": null
+        }
+      },
+      "provider": {
+        "provider_transaction_id": "a9908f18-71ca-458b-9f94-f63e55bdc94a"
+      },
+      "provider_data": {
+        "raw_response": {
+          "message": "provider response"
+        },
+        "id": "YUNO_TEST_PAYMENT_GW",
+        "transaction_id": "a9908f18-71ca-458b-9f94-f63e55bdc94a",
+        "account_id": null,
+        "status": null,
+        "status_detail": null,
+        "response_message": null,
+        "response_code": "SUCCEEDED",
+        "third_party_transaction_id": null,
+        "third_party_account_id": null,
+        "iso8583_response_code": null,
+        "iso8583_response_message": null
+      },
+      "connection_data": {
+        "id": null,
+        "name": null
+      },
+      "simplified_mode": false,
+      "third_party_session_id": null,
+      "receipt": false,
+      "receipt_language": null,
+      "receipt_url": null,
+      "device_fingerprint": null
+    },
+    "transactions_history": [],
+    "callback_url": null,
+    "workflow": "DIRECT",
+    "split_marketplace": [],
+    "payment_link_code": "",
+    "subscription_id": null,
+    "subscription": null,
+    "fraud_screening": null,
+    "metadata": [],
+    "routing_rules": {
+      "smart_routing": false,
+      "monitors": false,
+      "condition": {
+        "id": 148781,
+        "name": null,
+        "description": null
+      }
+    }
+    }
+  }
+}
+```
+
+## HMAC ile yetkilendirme {#hmac---authorization}
+
+Sonraki örnek, HMAC kimlik doğrulaması etkin olduğunda Yuno’nun eklediği `x-hmac-signature` başlığıyla ham bir webhook isteğini gösterir.
+
+```http
+POST /your-webhook-endpoint HTTP/1.1
+Host: your-server.com
+Content-Type: application/json
+x-api-key: your-api-key
+x-secret: your-secret
+x-hmac-signature: YwPQ1b2RcBkDGo32XvDS7R+/nMDuDIRjvQlsak72EMBY=
+
+{
+  "live": "false",
+  "notificationItems": [
+    {
+      "NotificationRequestItem": {
+        "additionalData": {
+          "expiryDate": "12/2012",
+          "authCode": "1234",
+          "cardSummary": "7777",
+          "totalFraudScore": "10"
+        },
+        "amount": {
+          "currency": "EUR",
+          "value": 10100
+        },
+        "eventCode": "AUTHORISATION",
+        "eventDate": "2022-11-15T20:04:11+01:00",
+        "merchantAccountCode": "AcmeCorp",
+        "merchantReference": "2931874530016873",
+        "paymentMethod": "visa",
+        "pspReference": "CU4KVBAYAPFG0ZZKR",
+        "success": "true"
+      }
+    }
+  ]
+}
+```

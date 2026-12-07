@@ -1,0 +1,364 @@
+---
+title: "Kart fingerprint’i"
+description: "Kart verilerini saklamadan tekrarlanan kart kayıtlarını tespit etmek ve tekilleştirmek için kart fingerprint’lerini kullanın."
+---
+
+Kart fingerprint’leri, kartın PAN’inin kriptografik bir hash’idir ve belirli bir ödeme kartını benzersiz şekilde tanımlar. Yuno bu değeri [Payment Method nesnesinde](/reference/payment-methods-direct-workflow/the-payment-method-object-api) `fingerprint` olarak döndürür. Aynı kart aynı müşteri tarafından birden çok kez kaydedildiğinde Yuno, birbirinden farklı `vaulted_token` değerlerine sahip ayrı kayıtlar oluşturur ve fingerprint kopyaları tespit etmenize yardımcı olur.
+
+**Temel özellikler:**
+
+* Aynı kartın birden çok kaydında **tutarlı kalır**
+* Her farklı kart numarası için **benzersizdir**
+* Tam kart numarasını ifşa etmeyerek **PCI uyumluluğunu korur**
+* Hassas kart verilerini saklamadan veya bunlara erişmeden **tekilleştirmeyi sağlar**
+
+<Warning>
+  Müşteri kart bilgilerini girmeden önce fingerprint’leri kontrol edemezsiniz. Bu bir PCI uyumluluk gerekliliğidir.
+</Warning>
+
+**Geçici çözüm:** Müşterilerin zaten neleri kayıtlı tuttuğunu görebilmesi için mevcut kayıtlı kartları kayıt formundan önce gösterin.
+
+## Nasıl çalışır {#how-it-works}
+
+### Aynı kart, birden çok kayıt {#same-card-multiple-enrollments}
+
+```json
+// First enrollment
+{
+  "vaulted_token": "b82b7682-def1-4d46-ad51-7da446b2966c",
+  "card_data": {
+    "fingerprint": "fp_abc123xyz789",
+    "iin": "41111111",
+    "lfd": "1111"
+  }
+}
+
+// Second enrollment of the SAME card
+{
+  "vaulted_token": "7ce53292-c402-4e3d-8ddd-a49268633294",  // Different token
+  "card_data": {
+    "fingerprint": "fp_abc123xyz789",  // Same fingerprint!
+    "iin": "41111111",
+    "lfd": "1111"
+  }
+}
+```
+
+### Farklı kartlar {#different-cards}
+
+```json
+{
+  "vaulted_token": "...",
+  "card_data": {
+    "fingerprint": "fp_different456",  // Different fingerprint
+    "iin": "52222222",
+    "lfd": "2222"
+  }
+}
+```
+
+## Yinelenen kayıtlar neden oluşur {#why-duplicate-enrollments-occur}
+
+Operasyonel sorunlardan kaçınmak için Yuno, yinelenen kart kayıtlarını otomatik olarak engellemez. Bir müşteri aynı kartı birden çok kez kaydettiğinde:
+
+* Her kayıt **yeni bir `vaulted_token`** oluşturur
+* **Otomatik tekilleştirme** yapılmaz
+* Bu, son kullanma tarihi veya kart sahibi bilgilerinin değişip değişmediğinden **bağımsız olarak** geçerlidir
+
+Tekilleştirmeyi fingerprint’leri kullanarak kendi tarafınızda uygulayın.
+
+## Uygulama kılavuzu {#implementation-guide}
+
+### Adım 1: Mevcut ödeme yöntemlerini alın {#step-1-retrieve-existing-payment-methods}
+
+Müşterinin mevcut kartlarını listelemek için [Retrieve Enrolled Payment Methods](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) endpoint’ini kullanın.
+
+```bash
+GET /v1/customers/{customer_id}/payment-methods
+```
+
+**Yanıt:**
+
+```json
+{
+  "payment_methods": [
+    {
+      "vaulted_token": "token_1",
+      "card_data": {
+        "fingerprint": "fp_abc123",
+        "iin": "41111111",
+        "lfd": "1111",
+        "brand": "VISA"
+      }
+    },
+    {
+      "vaulted_token": "token_2",
+      "card_data": {
+        "fingerprint": "fp_xyz789",
+        "iin": "52222222",
+        "lfd": "2222",
+        "brand": "MASTERCARD"
+      }
+    }
+  ]
+}
+```
+
+### Adım 2: Kayıttan sonra kopyaları kontrol edin {#step-2-check-for-duplicates-after-enrollment}
+
+```javascript
+async function checkForDuplicates(customerId, newCardFingerprint) {
+  // Get existing payment methods
+  const existingMethods = await getCustomerPaymentMethods(customerId);
+  
+  // Extract fingerprints (filter out nulls)
+  const existingFingerprints = existingMethods
+    .map(method => method.card_data?.fingerprint)
+    .filter(Boolean);
+  
+  // Check for duplicates
+  const isDuplicate = existingFingerprints.includes(newCardFingerprint);
+  
+  if (isDuplicate) {
+    // Handle duplicate (see options below)
+    console.log('Duplicate card detected');
+  }
+  
+  return isDuplicate;
+}
+```
+
+### Adım 3: Kopyaları yönetin {#step-3-handle-duplicates}
+
+Bir kopya tespit edildiğinde birkaç seçeneğiniz vardır:
+
+**Önerilen:** Çoğu entegrasyon için A seçeneği (kaydı engelleme). B veya C seçeneğini yalnızca ürününüz aynı kartın birden çok kayıtlı kopyasına bilerek izin veriyorsa kullanın.
+
+#### A seçeneği: Kaydı engelleme (en iyi kullanıcı deneyimi için önerilir) {#option-a-prevent-enrollment-recommended-for-best-ux}
+
+```javascript
+// Before enrollment, fetch existing cards and display them
+// Show user: "You already have these cards saved:"
+// - VISA ending in 1111
+// - MASTERCARD ending in 2222
+//
+// This prevents the duplicate enrollment from happening
+```
+
+#### B seçeneği: Kayıttan sonra bildirme {#option-b-notify-after-enrollment}
+
+```javascript
+enrollmentStatus: async ({ status, vaultedToken }) => {
+  if (status === 'ENROLLED' && vaultedToken) {
+    const newCard = await getPaymentMethodDetails(customerId, vaultedToken);
+    const isDuplicate = await checkForDuplicates(
+      customerId, 
+      newCard.card_data?.fingerprint
+    );
+    
+    if (isDuplicate) {
+      // Notify user
+      showNotification("This card was already saved. We've removed the duplicate.");
+      
+      // Optionally remove the duplicate
+      await unenrollPaymentMethod(customerId, vaultedToken);
+    } else {
+      showNotification("Card saved successfully!");
+    }
+  }
+}
+```
+
+#### C seçeneği: Her iki kaydı da tutma {#option-c-keep-both-enrollments}
+
+```javascript
+// Allow duplicates for customer flexibility
+// Display all cards with visual indicators:
+// - VISA •••• 1111 (Primary)
+// - VISA •••• 1111 (Duplicate - added Jan 15)
+```
+
+## Eksiksiz uygulama örneği {#complete-implementation-example}
+
+```javascript
+// Enrollment flow with duplicate detection
+const enrollmentFlow = {
+  
+  // 1. Customer completes enrollment via SDK
+  enrollmentStatus: async ({ status, vaultedToken }) => {
+    if (status !== 'ENROLLED' || !vaultedToken) {
+      return;
+    }
+    
+    try {
+      // 2. Fetch the newly enrolled payment method
+      const newCard = await fetch(
+        `/api/payment-methods/${vaultedToken}`
+      ).then(r => r.json());
+      
+      const newFingerprint = newCard.card_data?.fingerprint;
+      
+      // 3. Handle cases where fingerprint is not available
+      if (!newFingerprint) {
+        console.warn('Fingerprint not available for this card');
+        showNotification("Card saved successfully!");
+        return;
+      }
+      
+      // 4. Get existing cards for this customer
+      const existingCards = await fetch(
+        `/api/customers/${customerId}/payment-methods`
+      ).then(r => r.json());
+      
+      // 5. Check for duplicates
+      const duplicates = existingCards.payment_methods.filter(card => 
+        card.card_data?.fingerprint === newFingerprint &&
+        card.vaulted_token !== vaultedToken  // Exclude the newly enrolled card
+      );
+      
+      // 6. Handle duplicate
+      if (duplicates.length > 0) {
+        const confirmRemove = await showConfirmDialog(
+          "This card is already saved to your account. " +
+          "Would you like to remove the duplicate?"
+        );
+        
+        if (confirmRemove) {
+          await fetch(
+            `/api/payment-methods/${vaultedToken}`,
+            { method: 'DELETE' }
+          );
+          showNotification("Duplicate card removed.");
+        } else {
+          showNotification("Card saved. You now have multiple copies of this card.");
+        }
+      } else {
+        showNotification("Card saved successfully!");
+      }
+      
+    } catch (error) {
+      console.error('Error checking for duplicates:', error);
+      // Fail gracefully - card is still enrolled
+      showNotification("Card saved successfully!");
+    }
+  }
+};
+```
+
+## Önemli hususlar {#important-considerations}
+
+### Fingerprint’in kullanılabilirliği {#fingerprint-availability}
+
+`fingerprint` alanı bazı ödeme yöntemleri veya sağlayıcılar için `null` olabilir. Kullanmadan önce fingerprint’in var olup olmadığını her zaman kontrol edin:
+
+```javascript
+const fingerprint = card.card_data?.fingerprint;
+
+if (!fingerprint) {
+  // Handle this case gracefully
+  // Option 1: Skip duplicate detection
+  // Option 2: Use alternative matching (IIN + LFD)
+  // Option 3: Log and notify your team
+  console.warn('Fingerprint not available');
+}
+```
+
+**Alternatif eşleştirme:**
+
+```javascript
+// Fallback: Match by IIN + LFD + expiration
+const isSameCard = (card1, card2) => {
+  return card1.card_data?.iin === card2.card_data?.iin &&
+         card1.card_data?.lfd === card2.card_data?.lfd &&
+         card1.card_data?.expiration_month === card2.card_data?.expiration_month &&
+         card1.card_data?.expiration_year === card2.card_data?.expiration_year;
+};
+```
+
+<Warning>
+  Farklı kartlar aynı IIN ve LFD değerlerini paylaşabilir.
+</Warning>
+
+### Kart güncellemeleri {#card-updates}
+
+Kart güncellemelerinde fingerprint davranışı:
+
+| Değişiklik                          | Fingerprint davranışı             |
+| ------------------------------- | -------------------------------- |
+| **Kart numarası değişir**         | ✅ **Yeni** fingerprint üretilir  |
+| **Son kullanma tarihi değişir**     | ❌ Fingerprint **aynı kalır** |
+| **Kart sahibinin adı değişir**     | ❌ Fingerprint **aynı kalır** |
+| **Kart yeniden basılır (aynı numara)** | ❌ Fingerprint **aynı kalır** |
+
+### Network token fingerprint’i {#network-token-fingerprint}
+
+Network token’lar için Yuno, kart fingerprint’i gibi çalışan ve kuruluşunuza ve PCI vault’taki network token’ın benzersiz tanımlayıcısına göre kapsamlandırılan bir `network_token_fingerprint` kullanır. Bu, aynı PAN için yinelenen kayıtların aynı network token’a eşlenebileceği anlamına gelir. Daha fazla bilgi için bkz. [Network Tokens](/docs/security-and-compliance/network-tokens).
+
+## Kullanım senaryoları {#use-cases}
+
+### 1. Cüzdan dağınıklığını önleme {#1-prevent-wallet-clutter}
+
+Kullanıcıların aynı kartı birden çok kez kaydetmesini önlemelerine yardımcı olun:
+
+```javascript
+// Show before enrollment form
+"You already have these cards saved:
+ - VISA ending in 1111
+ - MASTERCARD ending in 2222"
+```
+
+### 2. Kullanıcı deneyimini iyileştirme {#2-improve-user-experience}
+
+Kopyaları otomatik olarak temizleyin:
+
+```javascript
+if (isDuplicate) {
+  await removeOlderDuplicate(vaultedToken);
+  showMessage("We updated your saved card.");
+}
+```
+
+### 3. Veri temizliği {#3-data-cleanup}
+
+Yinelenen kayıtları toplu olarak belirleyin ve kaldırın:
+
+```javascript
+async function cleanupDuplicates(customerId) {
+  const cards = await getPaymentMethods(customerId);
+  const fingerprints = new Map();
+  
+  for (const card of cards.payment_methods) {
+    const fp = card.card_data?.fingerprint;
+    if (!fp) continue;
+    
+    if (fingerprints.has(fp)) {
+      // Keep the most recent, remove older duplicates
+      const existing = fingerprints.get(fp);
+      const newerCard = new Date(card.created_at) > new Date(existing.created_at) 
+        ? card 
+        : existing;
+      const olderCard = newerCard === card ? existing : card;
+      
+      await unenrollPaymentMethod(customerId, olderCard.vaulted_token);
+      fingerprints.set(fp, newerCard);
+    } else {
+      fingerprints.set(fp, card);
+    }
+  }
+}
+```
+
+### 4. Analitik ve izleme {#4-analytics-and-monitoring}
+
+Yinelenen kayıt oranlarını izleyin:
+
+```javascript
+// Log duplicate events for monitoring
+if (isDuplicate) {
+  analytics.track('duplicate_card_enrolled', {
+    customer_id: customerId,
+    fingerprint: fingerprint.substring(0, 10), // Partial for privacy
+    duplicate_count: duplicates.length + 1
+  });
+}
+```

@@ -1,0 +1,192 @@
+---
+title: "PagaLeve"
+description: "Yuno’nun SDK’sı veya Direct API iş akışlarını kullanarak PagaLeve ile Pix Parcelado (taksitli Pix) ve tek seferlik Pix ödemeleri kabul edin."
+---
+
+Bu kılavuz, Brezilya için Pix tabanlı bir ödeme sağlayıcısı olan PagaLeve’yi ödeme sayfanıza nasıl entegre edeceğinizi ele alır. Yuno hem **Yuno SDK** (önerilir) hem de **Direct API** iş akışlarını destekler. Şunları öğreneceksiniz:
+
+* PagaLeve ile tek seferlik Pix ödemeleri yapma
+* PagaLeve ile Pix Parcelado (taksitli Pix) ödemeleri yapma
+
+## Gereksinimler {#requirements}
+
+Başlamadan önce şunlara ihtiyacınız var:
+
+* Dashboard erişimi olan bir Yuno hesabı
+* API anahtarları ve bir `account_id` (Dashboard’da bulunur)
+* Yuno hesabınızda kurulmuş bir PagaLeve bağlantısı (bkz. [Connections](/tr/docs/using-yuno/dashboard-overview/connections))
+
+## Müşterileri oluşturma ve yönetme {#create-and-manage-customers}
+
+Müşteriyi harici `merchant_customer_id` değerinizle bir kez oluşturun, ardından gerektiğinde Yuno `id` değeriyle veya `merchant_customer_id` ile alın.
+
+1. [Create Customer](/reference/customers/create-customer) endpoint’ini kullanın ve kendi `merchant_customer_id` değerinizi (müşterinin sisteminizdeki benzersiz kimliği) sağlayın. Yanıt, Yuno müşteri kimliği olan `id` değerini döndürür.
+2. Yuno `id` değeriyle [Retrieve Customer](/reference/customers/retrieve-customer) endpoint’ini kullanın.
+3. `merchant_customer_id` sorgu parametresiyle [Retrieve Customer by External Id](/reference/customers/retrieve-customer-by-external-id) endpoint’ini kullanın.
+
+<Tip>
+Önce bir Yuno müşteri kaydı oluşturmak zorunlu değildir. PagaLeve, düz Pix’te olduğu gibi müşteri bilgilerini (CPF, email, ad, telefon, doğum tarihi, adres) doğrudan Create Payment çağrısında kabul eder. Diğer ödeme yöntemlerinizle tutarlılık için müşteriyi önceden oluşturmak yine de önerilir.
+</Tip>
+
+## Tek seferlik Pix ödemesi {#one-time-pix-payment}
+
+Standart, tek bir Pix ödemesi kabul etmek için PagaLeve’yi kullanın.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    ### Adım 1: Ödeme oturumu oluşturun
+    [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’ini kullanarak bir ödeme oturumu oluşturmakla başlayın.
+
+    ```json
+    {
+      "account_id": "{{account_id}}",
+      "country": "BR",
+      "customer_id": "{{customer_id}}",
+      "merchant_order_id": "order-0000024",
+      "payment_description": "One-time Pix Payment with PagaLeve",
+      "amount": {
+        "currency": "BRL",
+        "value": 15000
+      }
+    }
+    ```
+
+    Yanıt bir `checkout_session` kimliği döndürür.
+
+    ### Adım 2: SDK’yı başlatın
+    Yuno’nun SDK’sını (Web, Android veya iOS) `checkout_session` kimliğiyle başlatın. PagaLeve, SDK arayüzünde kullanılabilir bir ödeme seçeneği olarak görüntülenir ve tek seferlik ödeme için `"PIX"` ödeme yöntemi türünü kullanır.
+
+    <Tip>
+    Müşteri ödemeyi PagaLeve’nin barındırdığı ödeme sayfasında tamamlar. PagaLeve bağlantınızda `TRANSPARENT_CHECKOUT` etkinse müşteri bunun yerine ödemeyi bir ödeme sayfası URL’si aracılığıyla SDK içinde tamamlar. Her iki durumda da PagaLeve sonucu Yuno’ya bir webhook ile bildirir. Aşağıdaki [Durum geçişlerine](#status-transitions) bakın.
+    </Tip>
+  </Tab>
+
+  <Tab title="Direct API">
+    ### Adım 1: Ödeme oluşturun
+    Direct iş akışıyla [Create payment](/tr/reference/payments/create-payment) endpoint’ini kullanın.
+
+    ```json
+    {
+      "description": "One-time Pix Payment with PagaLeve",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "callback_url": "https://your-callback.com",
+      "workflow": "DIRECT",
+      "payment_method": {
+        "type": "PIX"
+      }
+    }
+    ```
+
+    <Tip>
+    Yanıt, ödeme yöntemi ayrıntısında ödeme sayfasının `redirect_url` değerini döndürür. Ödemeyi tamamlaması için müşteriyi oraya yönlendirin; PagaLeve sonucu Yuno’ya webhook ile bildirir. PagaLeve durumlarının Yuno durumlarıyla nasıl eşleştiği için aşağıdaki [Durum geçişlerine](#status-transitions) bakın.
+    </Tip>
+
+    ### Adım 2: Ödemeyi doğrulayın
+    Nihai durumu doğrulamak için [Retrieve payment by id](/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın.
+  </Tab>
+</Tabs>
+
+## Pix Parcelado (taksitli) ödeme {#pix-parcelado-installment-payment}
+
+PagaLeve, müşterilerin bir Pix ödemesini taksitlere bölmesini sağlayan Pix Parcelado’yu destekler. Müşteri taksit planını PagaLeve’nin kendi ödeme sayfasında seçer: Yuno kullanılabilir planları önceden döndürmez ve Create Payment çağrısında plan veya taksit verisi gönderilmez.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    ### Adım 1: Ödemeyi oluşturun
+    Ödemeyi `payment_method.type` değeri `"PIX_PARCELADO"` ile oluşturun. PagaLeve’nin taksit teklifini oluşturabilmesi için siparişin kalemlerini `additional_data.order.items` içinde iletin.
+
+    ```json
+    {
+      "description": "Pix Parcelado Payment with PagaLeve",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "PIX_PARCELADO"
+      },
+      "additional_data": {
+        "order": {
+          "items": [
+            {
+              "id": "{{sku}}",
+              "name": "{{item_name}}",
+              "quantity": 1,
+              "unit_amount": 250,
+              "category": "{{item_category}}"
+            }
+          ]
+        }
+      }
+    }
+    ```
+
+    <Tip>
+    Yanıt, yönlendirmeyi `payment_method.payment_method_detail.bank_transfer.redirect_url` içinde döndürür: Pix Parcelado dahili olarak `BANK_TRANSFER` olarak sınıflandırılır; bu nedenle diğer banka havalesi yöntemleriyle aynı ayrıntı nesnesini kullanır. `installments` ve `installments_plan_id` oluşturma anında boş döner; müşteri taksit sayısını yönlendirmeden sonra PagaLeve’nin barındırdığı ödeme sayfasında seçer. Ödeme `Created` olarak başlar ve nihai `Successful` veya reddedilmiş durumu webhook ile gelir. Aşağıdaki [Durum geçişlerine](#status-transitions) bakın.
+    </Tip>
+  </Tab>
+
+  <Tab title="Direct API">
+    ### Adım 1: Ödeme oluşturun
+    Direct iş akışı ve `payment_method.type` değeri `"PIX_PARCELADO"` ile [Create payment](/tr/reference/payments/create-payment) endpoint’ini kullanın. Siparişin kalemlerini, yukarıdaki SDK sekmesinde gösterilen yapıyla aynı şekilde `additional_data.order.items` içinde iletin.
+
+    <Tip>
+    PagaLeve’nin durum değişikliklerini nasıl bildirdiği için aşağıdaki [Durum geçişlerine](#status-transitions), yönlendirme URL’sinin yanıtta nerede döndüğü ve müşterinin taksit planını nerede seçtiği için yukarıdaki SDK sekmesine bakın.
+    </Tip>
+
+    ### Adım 2: Ödemeyi alın
+    Nihai durumu doğrulamak için [Retrieve payment by id](/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın.
+  </Tab>
+</Tabs>
+
+<Info>
+**Sınırlamalar**
+
+* Para birimi BRL ile sınırlıdır.
+* Pix ve Pix Parcelado aynı iade akışını paylaşır, her ikisi de `DUPLICATE`, `FRAUDULENT` ve `REQUESTED_BY_CUSTOMER` nedenleri dahil aynı şekilde iade edilebilir.
+* PagaLeve, NuPay’den farklı olarak bir kayıt/vault deseni kullanmaz. Her ödeme tek seferlik bir ödeme sayfasıdır.
+</Info>
+
+## Durum geçişleri {#status-transitions}
+
+PagaLeve ödeme durumunu, asenkron olarak işlenen webhook’lar aracılığıyla bildirir. `CANCELED` ve `EXPIRED` için webhook durumu doğrudan yayınlar. Diğer başarı durumları için önce ödemeyi `ProcessPayment` endpoint’i ile tahsil eder.
+
+| PagaLeve durumu | Yuno durumu |
+| --- | --- |
+| `NEW` | Oluşturuldu |
+| `ACCEPTED` | Sağlayıcı onayı bekleniyor |
+| `AUTHORIZED` | Başarılı |
+| `COMPLETED` | Başarılı |
+| `RELEASED` | Başarılı |
+| `CAPTURED` | Başarılı |
+| `CANCELED` | Kullanıcı tarafından iptal edildi |
+| `EXPIRED` | Sağlayıcı tarafından süresi doldu |
+| `PAYMENT_DECLINED` | Sağlayıcı tarafından reddedildi |
+
+## Endpoint’ler {#endpoints}
+
+* [Create customer](/reference/customers/create-customer)
+* [Retrieve customer](/reference/customers/retrieve-customer)
+* [Retrieve customer by external id](/reference/customers/retrieve-customer-by-external-id)
+* [Create checkout session](/tr/reference/checkout-sessions/create-checkout-session)
+* [Create payment](/tr/reference/payments/create-payment)
+* [Retrieve payment by id](/reference/payments/retrieve-payment-by-id)

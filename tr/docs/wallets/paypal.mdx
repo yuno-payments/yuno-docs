@@ -1,0 +1,87 @@
+---
+title: "PayPal ve Venmo"
+description: "PayPal ve Venmo’yu Yuno üzerinde Web SDK ve Checkout akışlarıyla veya bir Braintree nonce ile sunucudan sunucuya entegre edin."
+---
+
+PayPal, müşterilerin PayPal bakiyelerini, bağlı banka hesaplarını veya kayıtlı kredi ve banka kartlarını kullanarak ödeme yapmasına olanak tanıyan küresel bir dijital cüzdandır. Desteklenen bölgelerde (ör. Amerika Birleşik Devletleri) alışveriş yapan kişiler satın alma işlemlerini **Venmo** ile de tamamlayabilir.
+
+## Temel özellikler {#key-features}
+
+* **Küresel kapsam**: Dünya genelindeki milyonlarca etkin PayPal hesabından ödeme kabul edin.
+* **Venmo desteği**: PayPal bağlantınızın `ENABLE_FUNDING` parametresi `venmo` içerdiğinde, PayPal alıcının uygun olduğunu (USD ile ödeme yapan bir ABD’li alıcı) onayladıktan sonra Web SDK, PayPal düğmesinin altında bir Venmo düğmesi gösterir.
+* **Ekspres ödeme**: Bağımsız PayPal ve Venmo düğmelerini doğrudan ürün, sepet veya ödeme sayfalarında gösterin.
+* **Kayıt ve Pay Later**: Uygun olduğu yerlerde faturalandırma anlaşmalarını ve taksitleri (Pay in 4 / Pay Later) destekleyin.
+
+## SDK entegrasyonu {#sdk-integration}
+
+PayPal, Web SDK akışlarında (Full Checkout, Lite ve Seamless) ve Yuno SDK’sında bir ekspres düğme olarak kullanılabilir.
+
+### Ekspres düğme yapılandırması {#express-button-configuration}
+
+Düğme görünümünü özelleştirmek için `startCheckout()` veya `startSeamlessCheckout()` içinde `externalButtons.paypal` değerini iletin:
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession,
+  countryCode: 'US',
+  language: 'en',
+  externalButtons: {
+    paypal: {
+      color: 'gold',      // 'gold' | 'blue' | 'silver' | 'white' | 'black'
+      shape: 'rect',      // 'rect' | 'pill' | 'sharp'
+      label: 'paypal',    // 'paypal' | 'checkout' | 'buynow' | 'pay' | 'installment'
+      layout: 'vertical', // 'vertical' | 'horizontal'
+      height: 45,         // 25 to 55 px
+      borderRadius: 4,
+    },
+  },
+})
+```
+
+PayPal kullanan özel Braintree entegrasyonları için `externalButtons.paypalBraintree` değerini `onShippingAddressChange` gibi gönderim callback’leriyle yapılandırın. Tüm seçenekler için [Web SDK referansına](/docs/sdks/resources/references/web#paypal-braintree) bakın.
+
+### Kayıt akışı {#enrollment-flow}
+
+Yinelenen ödemeler veya tokenizasyon için PayPal düğmesini `mountEnrollmentLite()` ile kayıt modunda yerleştirin. Bkz. [Element render modu ile PayPal kaydı](/docs/sdks/lite-web/enrollment#paypal-enrollment-with-element-render-mode).
+
+## Braintree nonce ile doğrudan entegrasyon {#direct-integration-with-a-braintree-nonce}
+
+PayPal’ı kendi ödeme sayfanızda Braintree JS SDK’sı ile topluyor ve Yuno’yu sunucudan sunucuya çağırıyorsanız tek kullanımlık Braintree nonce’unu bir `DIRECT` ödemede gönderin. Yuno bunu, nonce’u tahsil eden ve `vault_on_success` ile PayPal hesabını saklayan Braintree bağlantısına iletir.
+
+1. PayPal onayını Braintree JS SDK’sı ile toplayın ve nonce’u alın.
+2. Ödemeyi [Create Payment](/tr/reference/payments/create-payment) ile oluşturun: `workflow` değeri `DIRECT`, `payment_method.type` değeri `PAYPAL_BRAINTREE`, nonce `payment_method.detail.wallet.provider_payment_token` içinde ve hesabı kaydetmek için `payment_method.vault_on_success` değeri `true`.
+3. Başarılı olduğunda ödeme `payment_method.vaulted_token` döndürür. Sonraki ödemeleri bu `vaulted_token` ile tahsil edin. Yuno, `vaulted_token` değerini yalnızca ödeme `customer_payer.id` taşıyorsa oluşturur.
+4. Braintree ödeme yöntemi kimliğine ihtiyaç duyduğunuzda (örneğin PayPal hesabını bir iş ortağıyla Braintree Grant API’si üzerinden paylaşmak için) bunu ödeme yanıtında `payment_method.payment_method_detail.wallet.provider_token` içinden okuyun. [Retrieve Payment](/reference/payments/retrieve-payment-by-id) aynı değeri döndürür ve [Retrieve Payment Method](/reference/payment-methods-checkout/retrieve-payment-method-by-id-checkout) bunu `vaulted_token` için `provider.token` olarak döndürür.
+
+```json
+{
+  "account_id": "<ACCOUNT_ID>",
+  "merchant_order_id": "order-1234",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 50 },
+  "workflow": "DIRECT",
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": {
+    "type": "PAYPAL_BRAINTREE",
+    "vault_on_success": true,
+    "detail": {
+      "wallet": {
+        "provider_payment_token": "<BRAINTREE_NONCE>"
+      }
+    }
+  }
+}
+```
+
+`provider_payment_token` kuralları:
+
+* Yalnızca `DIRECT` workflow’unda kabul edilir; `REDIRECT` ve `SDK_CHECKOUT` `400 INVALID_REQUEST` döndürür.
+* Boş olmamalıdır ve `wallet.payment_token`, `wallet.cryptogram`, `payment_method.token` veya `payment_method.vaulted_token` ile birlikte kullanılmamalıdır.
+* Nonce tek kullanımlıktır: onu kullanan her ödemede yeni bir tane gönderin. Yuno bunu saklamaz.
+
+## Mobil tarayıcı sunumu {#mobile-browser-presentation}
+
+Alışveriş yapan kişiler mobil cihazlarda PayPal veya Venmo ekspres ödemesini tetiklediğinde:
+* **iOS tarayıcıları (iOS’ta Safari, Chrome, Firefox, Edge), Venmo dahil**: Varsayılan olarak, açılır pencere açan mobil tarayıcılar arka plandaki tarayıcı sekmelerini dondurur ve bu, ödeme el sıkışmalarını kesintiye uğratabilir. Web SDK, PayPal ve Venmo’yu bunun yerine sayfa içi bir modal iframe katmanında göstererek sipariş devredilirken satıcı sayfasını etkin tutabilir. Katman Web SDK 1.11.40’ta yayımlandı ve varsayılan olarak kapalıdır; Yuno bunu hesap bazında etkinleştirir.
+* **Masaüstü**: Masaüstü tarayıcılar (ör. macOS Safari) her zaman bir açılır pencere kullanır.
+* **Sipariş oluşturma süresi**: SDK, siparişin oluşturulması 30 saniyeden uzun sürdüğünde bunu günlüğe kaydeder; oturumu başarısız kılmaz veya alışveriş yapan kişiye hata döndürmez.

@@ -1,0 +1,216 @@
+---
+title: "Stripe faturası ödeme (bakiye yükleme)"
+description: "Bakiye yükleme gibi belirli bir Stripe faturasının ödemesini Yuno ile tahsil edin ve sonucu Yuno’nun faturaya bildirmesini sağlayın"
+---
+
+Bazı tahsilatlar bir aboneliğin parçası değildir: bir müşteri bakiye yükler veya elle oluşturduğunuz bir faturayı öder. Faturayı Stripe’da oluşturun ve ödemeyi kendi sağlayıcılarınız ve yönlendirme kurallarınız üzerinden Yuno ile tahsil edin. Yuno sonucu faturaya bildirir ve Stripe faturayı ödenmiş olarak işaretler.
+
+Ödemeyi, [Create payment](/tr/reference/payments/create-payment) üzerindeki `external_invoice` nesnesiyle faturaya bağlarsınız. Tek seferlik faturalar ve Stripe Billing aboneliklerinin faturaları için çalışır. [Tutar kuralları](#amount-rules) ikisi arasında farklılık gösterir.
+
+<Warning>
+**Stripe faturası ödeme hesap bazında etkinleştirilir**
+
+Stripe faturası ödeme varsayılan olarak kapalıdır. Yuno bunu Stripe Billing için onboarding’i yapılmış her Yuno hesabında açar ve ödemenin `account_id` değerini kontrol eder: aynı kuruluşun başka bir hesabı, onun da onboarding’i yapılana kadar etkin değildir. Technical Account Manager’ınızdan veya Key Account Manager’ınızdan etkinleştirmesini isteyin, önce sandbox’ta, sonra canlı ortamda.
+
+`external_invoice` değerini yalnızca etkin bir hesaptan gönderin. Yuno bunu diğer hesaplardan gelirse reddetmez, ancak tahsilattan önce faturayı kontrol edemez veya ödemeyi Stripe’a bildiremez, bu yüzden müşteriden ücret alınırken fatura açık kalabilir.
+</Warning>
+
+## Nasıl çalışır {#how-it-works}
+
+1. **Faturayı Stripe’da oluşturun.** Faturayı açık olacak şekilde oluşturun ve kesinleştirin. Fatura kimliğini (`in_...`) ve müşteri kimliğini (`cus_...`) saklayın.
+2. **Ödemeyi Yuno ile tahsil edin.** Ödemeyi backend’inizden `external_invoice` nesnesiyle oluşturun (bkz. [Ödemeyi oluşturma](#create-the-payment)). Yuno tahsil etmeden önce faturayı Stripe’da kontrol eder. Ardından sağlayıcılarınız ve yönlendirmeniz üzerinden tahsil eder.
+3. **Yuno sonucu bildirir.** Ödeme başarılı olduktan kısa süre sonra Yuno bunu Stripe’daki faturaya bildirir. Ödeme kalan tutarı karşıladığında Stripe faturayı **ödenmiş** olarak işaretler. Reddedilen bir ödeme başarısız deneme olarak kaydedilir ve fatura **açık** kalır, böylece yeniden deneyebilirsiniz.
+
+## Ön koşullar {#prerequisites}
+
+* Sağlayıcılarınızın bağlı olduğu ve yönlendirmenin yayımlandığı bir Yuno hesabı.
+* [Stripe Billing abonelikleri](/tr/docs/payment-features/subscriptions/stripe-billing#prerequisites) ile aynı onboarding: Yuno, faturaları okuyabilen, ödemeleri ve iadeleri bildirebilen, ödemeleri faturalara bağlayabilen ve alacak dekontları oluşturabilen kısıtlı bir Stripe anahtarı tutar ve Yuno hesabınız bu özellik için etkindir (yukarıdaki nota bakın).
+
+## Ödemeyi oluşturma {#create-the-payment}
+
+Ödemeyi her zamanki gibi oluşturun ve `external_invoice` nesnesini ekleyin:
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "merchant_order_id": "<your_order_id>",
+  "description": "Balance top-up",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 50.00 },
+  "checkout": { "session": "<checkout_session_id>" },
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "payment_method": {
+    "type": "CARD",
+    "token": "<one_time_token_from_sdk>"
+  },
+  "external_invoice": {
+    "id": "in_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+| Alan | Zorunlu | Açıklama |
+| --- | --- | --- |
+| `external_invoice.id` | Evet, nesne gönderildiğinde | Stripe’daki fatura kimliği (`in_...`). Boşluklar kırpıldıktan sonra 3 ila 255 karakter. |
+| `external_invoice.customer_id` | Hayır | Faturanın sahibi olan Stripe müşteri kimliği (`cus_...`). Gönderdiğinizde faturanın müşterisi olmalıdır. Göndermeniz, Yuno’nun başka bir müşteri için yapılan ödemeyi tahsil etmeden önce reddetmesini sağlar. |
+
+Bilmeniz gerekenler:
+
+* Tutarı **ana birimlerle** gönderin (50.00, 5000 değil).
+* İsteğle birlikte bir `X-Idempotency-Key` gönderin. Aynı isteği aynı anahtarla yeniden denerseniz Yuno aynı ödemeyi döndürür ve iki kez tahsil etmez.
+* Bir ödeme en fazla **bir** tane `external_subscription`, `external_invoice` ve `subscription` taşıyabilir. `external_invoice` değerini diğerlerinden biriyle birlikte göndermek `400 INVALID_REQUEST` döndürür.
+* `account_id` içindeki hesap bu özellik için etkin olmalıdır (sayfanın başındaki nota bakın).
+
+Ödeme oluşturulduğunda yanıt nesneyi geri taşır:
+
+```json
+{
+  "id": "<yuno_payment_id>",
+  "account_id": "<your_account_id>",
+  "description": "Balance top-up",
+  "country": "US",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "merchant_order_id": "<your_order_id>",
+  "amount": { "currency": "USD", "value": 50 },
+  "...": "...",
+  "external_invoice": {
+    "id": "in_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+[Retrieve payment](/reference/payments/retrieve-payment-by-id) aynı nesneyi döndürür ve ödeme [webhook’ları](/tr/docs/webhooks/object-and-examples#payment-webhook-v2) da onu taşır. `external_invoice` olmadan oluşturulan bir ödemede böyle bir anahtar yoktur.
+
+## Tutar kuralları {#amount-rules}
+
+Yuno’nun neyi kabul ettiği faturaya ve gönderdiğiniz tutara bağlıdır, faturadaki **kalan tutarla** karşılaştırılır.
+
+| Fatura | Daha küçük tutar | Eşit tutar | Daha büyük tutar |
+| --- | --- | --- | --- |
+| Tek seferlik fatura veya fatura ile tahsil edilen bir aboneliğin faturası (`send_invoice`) | Kabul edilir. Fatura kalan kısım için açık kalır. | Kabul edilir. Fatura ödenir. | `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` |
+| Stripe’ın otomatik tahsil ettiği bir aboneliğin faturası (`charge_automatically`): ilk fatura, sonraki bir fatura veya yenileme faturası | `400 EXTERNAL_INVOICE_REJECTED` | Kabul edilir. Fatura ödenir. | `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` |
+
+Kalan tutardan **büyük** bir tutar, Yuno faturayı kontrol edebildiği sürece tahsilattan önce reddedilir (bkz. [Yuno tahsil etmeden önce neyi kontrol eder](#what-yuno-checks-before-it-charges)).
+
+### Tek seferlik faturalar ve fatura ile tahsil edilen faturalar {#one-off-invoices-and-invoices-collected-by-invoice}
+
+Daha küçük bir tutar kabul edilir ve fatura, kalan tutar ödenen kadar düşerek kalan kısım için açık kalır.
+
+**Kalanı siz tahsil edersiniz.** Yuno kalanı asla kendiliğinden tahsil etmez. Tahsil etmek için aynı `external_invoice` ile kalan tutar için başka bir ödeme gönderin. Fatura ödenene kadar bunu gerektiği kadar tekrarlayabilirsiniz. Her başarılı ödeme Stripe’da kendi ödeme kaydını alır ve geriye bir şey kalmadığında fatura ödenmiş olur.
+
+Geriye kalan tutar, para birimi için Stripe’ın asgari tahsilat tutarının altındaysa (ABD doları için USD 0.50), Stripe faturayı ödenmiş olarak işaretler, ödenecek tutarını düşürür ve kalanı müşterinin Stripe bakiyesine ekler, bu tutar müşterinin bir sonraki faturasıyla tahsil edilir.
+
+### Stripe’ın otomatik tahsil ettiği aboneliklerin faturaları {#invoices-of-subscriptions-that-stripe-charges-automatically}
+
+Tahsilat yöntemi `charge_automatically` olan bir aboneliğin ilk faturası, sonraki her faturası ve her yenileme faturası kalan tutarın **tam olarak** kendisini gerektirir, çünkü Stripe bu faturalarda farklı bir tutarda ödemeyi kabul etmez.
+
+* Daha küçük bir tutar `400 EXTERNAL_INVOICE_REJECTED` döndürür.
+* Daha büyük bir tutar `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` döndürür.
+* Tam tutar kabul edilir ve fatura ödenir. Bu, aboneliğin ilk faturasıysa abonelik etkin olur.
+
+Stripe’ın taslak olarak oluşturduğu bir yenileme faturası, Stripe onu kesinleştirene kadar ödenemez. O zamana kadar yanıt `EXTERNAL_INVOICE_NOT_OPEN` olur.
+
+## Yuno tahsil etmeden önce neyi kontrol eder {#what-yuno-checks-before-it-charges}
+
+Herhangi bir karta dokunulmadan önce Yuno faturayı Stripe’da kontrol eder. Kontrol ödemeyi reddettiğinde hiçbir şey tahsil edilmez ve ödeme oluşturulmaz. Yanıt, bu gövdeyle bir HTTP 400’dür:
+
+```json
+{
+  "code": "EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING",
+  "messages": [
+    "Invalid Request. The amount can not be greater than the amount remaining on the invoice (12.00 USD)."
+  ]
+}
+```
+
+| Durum ve kod | Ne zaman | Mesaj |
+| --- | --- | --- |
+| `400 EXTERNAL_INVOICE_AMOUNT_EXCEEDS_REMAINING` | Tutar faturada kalanın üzerindedir | Invalid Request. The amount can not be greater than the amount remaining on the invoice (12.00 USD). Biliniyorsa kalan tutar ve para birimi de eklenir. |
+| `400 EXTERNAL_INVOICE_NOT_OPEN` | Fatura ödenmiş, geçersiz kılınmış, taslak veya tahsil edilemez durumdadır | Invalid Request. The invoice is not open and can not be paid. |
+| `400 EXTERNAL_INVOICE_CUSTOMER_MISMATCH` | Gönderdiğiniz `customer_id` faturanın müşterisi değildir | Invalid Request. The customer of the external_invoice does not match the customer of the invoice. |
+| `400 EXTERNAL_INVOICE_CURRENCY_MISMATCH` | Ödeme para birimi fatura para birimi değildir | Invalid Request. The payment currency does not match the invoice currency. |
+| `400 EXTERNAL_INVOICE_NOT_FOUND` | Stripe’da böyle bir fatura yoktur | Invalid Request. The invoice does not exist. |
+| `400 EXTERNAL_INVOICE_REJECTED` | Diğer her ret, Stripe’ın otomatik tahsil ettiği bir aboneliğin faturasındaki daha küçük tutar dahil | Invalid Request. The invoice can not be paid with this payment. |
+
+Yuno ayrıca faturayı kontrol etmeden önce nesnenin kendisini doğrular:
+
+| Durum ve kod | Ne zaman | Mesaj |
+| --- | --- | --- |
+| `400 INVALID_REQUEST` | `external_invoice`, `external_subscription` ile birlikte gönderilir | Invalid Request. external_invoice and external_subscription can not be sent together. Please send only one of them. |
+| `400 INVALID_REQUEST` | `external_invoice`, `subscription` ile birlikte gönderilir | Invalid Request. external_invoice and subscription can not be sent together. Please send only one of them. |
+| `400 INVALID_REQUEST` | `id` eksik veya boştur ya da `id` veya `customer_id` 3 karakterden kısa veya 255 karakterden uzundur | Invalid Request. Mesaj alanı belirtir, örneğin `external_invoice.id`. |
+
+Yuno o anda faturayı kontrol edemezse, örneğin Stripe zamanında yanıt vermediği için, ödeme kontrol olmadan devam eder ve Yuno bunu sonradan faturaya bildirir. Fatura o zaman ödemeyi alamazsa, örneğin tutar kalanın üzerinde olduğu veya fatura zaten ödenmiş olduğu için, müşteriden ücret alınır ancak ödeme faturaya uygulanmaz ve Yuno bunu otomatik olarak iade etmez. Bu durumda Technical Account Manager’ınızla iletişime geçin.
+
+## Yeniden denemeler ve mükerrer kayıtlar {#retries-and-duplicates}
+
+* **Aynı isteği yeniden deneyin.** Aynı `X-Idempotency-Key` ile yapılan yeniden deneme aynı ödemeyi döndürür ve iki kez tahsil edilmez.
+* **Retten sonra yeniden deneyin.** Reddedilen bir ödeme faturayı açık bırakır. Yeniden denemek için fatura için yeni bir `X-Idempotency-Key` ile yeni bir ödeme oluşturun.
+* **Bir faturayı iki kez ödemeyin.** Stripe faturayı ödenmiş gösterdikten sonra, fatura için yeni bir ödeme `EXTERNAL_INVOICE_NOT_OPEN` ile reddedilir. Yuno bir ödemeyi başarılı olduktan kısa süre sonra Stripe’a bildirir, API yanıtı anında değil, bu yüzden o zamandan önce gönderilen ikinci bir ödeme reddedilmez. Her fatura için aynı anda tek bir ödeme gönderin ve bir başkasını göndermeden önce Stripe’ın bunu faturada göstermesini bekleyin. Bir müşteriden iki kez ücret alınırsa Technical Account Manager’ınızla iletişime geçin.
+
+## İadeler {#refunds}
+
+`external_invoice` ile yapılan bir ödemeyi, herhangi bir ödemede olduğu gibi Yuno API’si veya Dashboard üzerinden iade edin. Yuno iadeyi Stripe’a ödemenin kaydı üzerinden bildirir. Bunun dışında ne yaptığı faturaya bağlıdır:
+
+* **Fatura ödenmiştir.** Yuno iadeyi ödemenin kaydına bildirir ve faturaya iade edilen tutar için bir **alacak dekontu** ekler, böylece Stripe defterleriniz tutarlı kalır. Kısmi iadeler desteklenir, her birinin kendi alacak dekontu vardır ve bir ödemenin iadeleri toplamda ödemeyi asla aşmaz.
+* **Fatura hâlâ açıktır (kısmen ödenmiştir).** Yuno iadeyi ödemenin kaydına bildirir ve **alacak dekontu eklemez**. Stripe’da fatura o ödemeyi ödenmiş saymaya devam eder ve oraya eklediğiniz her alacak dekontu müşterinin hâlâ borçlu olduğu tutarı da azaltır, bu yüzden faturanın kalanını nasıl kapatacağınız Stripe’da sizin kararınızdır.
+
+## Ödeme bağlantısıyla Stripe faturası ödeme {#pay-a-stripe-invoice-with-a-payment-link}
+
+[`POST /v1/payment-links`](/reference/payment-links/create-payment-link) isteğe bağlı bir `external_invoice` nesnesi kabul eder. `id` zorunludur ve boşluklar kırpıldıktan sonra 3 ila 255 karakter olmalıdır. `customer_id` isteğe bağlıdır ve 3 ila 255 karakter olmalıdır. Bağlantı yanıtı nesneyi geri döndürür.
+
+* `external_invoice`, `subscription` bloğuyla veya boş olmayan bir `taxes` listesiyle birleştirilemez. İkisi de `400` döndürür.
+* Hesabınız harici faturalar için etkin olmalıdır (sayfanın başındaki nota bakın). Yuno etkin olmayan bir hesaptan gelen bağlantıyı reddetmez, ancak müşteri ödediğinde faturayı kontrol edemez veya ödemeyi Stripe’a bildiremez.
+* Bir `X-Account-Code` başlığı gönderirseniz, `account_id` içindeki hesap olmalıdır. Aksi halde API `400 INVALID_REQUEST` döndürür: "Invalid Request. The account-code header does not match account_id. With external_invoice, send the same account in both or omit the header."
+* `external_invoice`, bağlantı oluşturulduktan sonra değiştirilemez. Onu taşıyan bir güncelleme `400` döndürür.
+
+Müşteri bağlantıyı ödediğinde Yuno önce Stripe faturasını kontrol eder: fatura açık olmalı, bağlantı tutarı faturadaki kalan tutara aynı para biriminde eşit olmalı ve `customer_id` gönderdiyseniz faturanın müşterisi olmalıdır. Kontrol ödemeyi reddederse hiçbir şey tahsil edilmez, Yuno bağlantıyı iptal eder ve ödeme denemesi `400` ve şu kodlardan biriyle reddedilir. Fatura ödenebilir hale geldiğinde yeni bir bağlantı oluşturun. Bağlantı oluşturmak faturayı kontrol etmez ve müşteri ödediğinde Yuno onu kontrol edemezse (örneğin Stripe zamanında yanıt vermezse) ödeme kontrol olmadan devam eder.
+
+| Durum ve kod | Ne zaman |
+| --- | --- |
+| `400 EXTERNAL_INVOICE_AMOUNT_NOT_EQUAL` | Bağlantı tutarı faturadaki kalan tutar değildir, daha küçük veya daha büyüktür. |
+| `400 EXTERNAL_INVOICE_NOT_OPEN` | Fatura açık değildir, bu yüzden ödenemez. |
+| `400 EXTERNAL_INVOICE_CURRENCY_MISMATCH` | Ödeme para birimi fatura para birimi değildir. |
+| `400 EXTERNAL_INVOICE_CUSTOMER_MISMATCH` | Gönderdiğiniz `customer_id` faturanın müşterisi değildir. |
+| `400 EXTERNAL_INVOICE_NOT_FOUND` | Stripe’da böyle bir fatura yoktur. |
+| `400 EXTERNAL_INVOICE_REJECTED` | Fatura kontrolünün diğer her reddi. |
+
+Ödeme başarılı olduğunda Yuno bunu Stripe’daki faturaya bildirir ve ona bağlar, Stripe de faturayı ödenmiş olarak işaretler. Faturadaki önceki bir otomatik deneme başarısız olduysa ve aynı tutar ve para birimi için bir ödeme kaydı bıraktıysa, ödeme o kayda eklenir. Aksi halde Yuno yenisini oluşturur.
+
+Ödemelerini Yuno’nun yönettiği bir aboneliğe ait fatura için, bağlantıyı `vault_on_success: true` ile oluşturduysanız (bunun için `customer_payer.id` ve `one_time_use: true` gerekir) ve ödeyen kişi aboneliğin müşterisiyse, kullanılan kart sonraki yenilemeler için aboneliğin varsayılan ödeme yöntemi olur. Aksi halde ödeme yine de bildirilir ve abonelik ödeme yöntemini korur.
+
+Bir aboneliğe ait fatura için, bağlantıdaki bir ödeme sürerken Yuno, Stripe’ın faturayı otomatik olarak bir sonraki yeniden denemesini bekletir, böylece müşteriden iki kez ücret alınmaz. Bekletme, ödeme başarılı olduğunda, reddedildiğinde veya başarısız olduğunda ya da bağlantının süresi dolduğunda veya iptal edildiğinde sona erer ve her durumda 24 saat sonra biter.
+
+## Ödeme metadata’nız Stripe ödeme kaydında {#your-payment-metadata-on-the-stripe-payment-record}
+
+Yuno, bir ödemede gönderdiğiniz `metadata` değerini Stripe ödeme kaydına kopyalayabilir. Bu, kuruluş bazında, tüm hesapları için etkinleştirilir: Technical Account Manager’ınızdan veya Key Account Manager’ınızdan isteyin. Şunları kapsar:
+
+* bir aboneliğin ilk ödemesi ve o aboneliğin her yenilemesi, yeniden denemesi ve kapanışı, sonucu geç gelen bir yenileme dahil;
+* bir ödemenin iadesi ve alacak dekontu, iade edilen ödemenin `metadata` değerini taşır (bir yenileme ödemesinin kendi `metadata` değeri yoktur, bu yüzden bir yenilemenin iadesi hiçbirini taşımaz);
+* bakiye yükleme ödemeleri.
+
+Bir yenileme, aboneliği başlatan ödemenin `metadata` değerini taşır. Bu özellik kuruluşunuz için etkinleştirilmeden önce başlayan abonelikler ve ücretsiz denemeyle başlayan abonelikler (ilk ödeme yok), yenilemelerinde `metadata` taşımaz.
+
+`metadata`, `{key, value}` nesnelerinin bir listesidir. Liste yerine bir nesne `400` döndürür. Metadata, bir ödemenin ilk bildiriminde ve sonraki her denemede gönderilir, bu yüzden kayıt her zaman tam kümeyi taşır.
+
+Create payment, 120 girdiye kadar, 48 karaktere kadar anahtarlarla ve 512 karaktere kadar değerlerle kabul eder. Stripe daha azını kabul eder, bu yüzden her ödeme kaydı sizden en fazla 47 girdi alır:
+
+* 40 karaktere kadar anahtarlar ve 500 karaktere kadar değerler, karakter (Unicode kod noktası) olarak sayılır;
+* 500 karakterden uzun bir değer 500 karaktere kesilir;
+* 40 karakterden uzun anahtarlar ve `[` veya `]` içeren anahtarlar atlanır;
+* bir anahtar birden fazla kez görünürse değerlerinden yalnızca biri tutulur;
+* 47’den fazla geçerli girdi gönderirseniz ilk 47’si tutulur, kalanı atılır.
+
+Bakiye yükleme ödeme kayıtlarında Yuno her zaman `yuno_payment_id` ve `external_invoice_id` değerlerini ve ödemenin varsa `merchant_order_id` değerini ekler. Bunlar, aynı ada sahip kendi girdilerinizden önceliklidir ve 47’ye dahil edilmez.
+
+Metadata’yı Stripe’a kopyalamak bir ödemenin veya Stripe kaydının asla başarısız olmasına yol açmaz: Stripe sınırlarını aşan girdiler kesilir veya atlanır.
+
+## Desteklenmeyenler {#not-supported}
+
+* **`external_invoice` ile birlikte `external_subscription` veya `subscription`.** Bu nesnelerin her biri Yuno’ya ödemeyi nereye bildireceğini söyler: `external_invoice` tek bir Stripe faturasına, `external_subscription` bir Stripe Billing aboneliğine ve `subscription` bir Yuno aboneliğine. Bir ödeme yalnızca tek bir yere bildirilebilir, bu yüzden Yuno bu birleşimi `400 INVALID_REQUEST` ile reddeder. Bir Stripe aboneliğinin faturasını ödemek için yalnızca `external_invoice` gönderin: Stripe faturayı aboneliğine zaten bağlar.
+* **`POST /v2/payments` üzerinde `external_invoice` (çoklu yöntemli ödemeler).** `external_invoice` değerini yalnızca `POST /v1/payments` okur. Çoklu yöntem yolunda böyle bir alan yoktur ve hata vermeden yok sayılır: ödeme tahsil edilir ancak faturaya bağlanmaz ve Stripe güncellenmez. `POST /v1/payments` kullanın.
+* **`external_invoice` içeren bir ödemede Yuno promosyon teklifi.** Promosyonlar bir Stripe faturasının ödemesine uygulanmaz. O ödemenin tutarını Stripe’daki fatura belirler, bu yüzden Yuno, faturanın beklemediği indirimli bir tutarı tahsil etmek yerine teklifi `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED` ile reddeder. İndirim vermek için ödemeyi tahsil etmeden önce indirimi Stripe’daki faturaya uygulayın.
+* **Yalnızca yetkilendirilmiş veya kısmen tahsil edilmiş ödemeler.** Yuno bir ödemeyi faturaya yalnızca tamamı tahsil edildiğinde bildirir, çünkü tutarı ancak o zaman kesinleşir. Bir yetkilendirme yine de serbest bırakılabilir veya daha düşük tutarda tahsil edilebilir, bu yüzden bildirmek, hiç toplanmayan parayla faturayı ödenmiş işaretleyebilir. Tutarın tamamını tahsil edin.
