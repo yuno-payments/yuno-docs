@@ -1,0 +1,154 @@
+---
+title: "showView"
+sidebarTitle: "Kendi görünümleriniz (showView)"
+description: "SDK sunulacak bir görünüme (form veya eylem) sahip olduğunda çağrılır."
+---
+
+`showView`, SDK sunulmaya hazır bir görünüme sahip olduğunda çağrılır. Bu görünüm, kullanıcıdan veri toplamak için bir form ya da QR kodu gibi bir eylem görünümü olabilir. Görünümü SDK’nın tam ekran sunmasına izin vermek yerine kendi düzeninize yerleştirmek için bu controller’ı geçersiz kılın.
+
+<Note>
+WebView’lar, örneğin 3DS doğrulamaları veya bazı ödeme yöntemlerinin gerektirdiği yönlendirmeler, her zaman SDK tarafından tam ekran sunulur. Bunlar `showView` üzerinden gelmez, bu nedenle onu geçersiz kılmak bu davranışı değiştirmez. iOS 3.x sürümünde yerel 3DS henüz kullanılamaz, bu yüzden tüm 3DS doğrulamaları bir WebView içinde çalışır.
+</Note>
+
+`showView`, iOS, Android ve React Native’de kullanılabilir. Web’de SDK, formu `elementSelector` olarak ilettiğiniz öğenin içinde oluşturur, bu nedenle devredilecek bir görünüm yoktur. Bu formu kendi butonunuzdan göndermek için [Web: kendi butonunuzdan gönderme](#web-submit-from-your-own-button) bölümüne bakın.
+
+## Davranış {#behavior}
+
+Bu controller’ı geçersiz kılmazsanız SDK, görünümü kendi başlığı ve gönder butonuyla tam ekran sunar.
+
+Geçersiz kıldığınızda SDK, görünümü bir `TransactionProcess` kontrol nesnesiyle birlikte işleyicinize iletir. Görünümü düzeninizde istediğiniz yere yerleştirirsiniz ve kullanıcının gönderimi başlattığını SDK’ya bildirmek için `process.onSubmit()` çağırırsınız.
+
+İşlem o adımı geçtikten sonra görünümü düzeninizden kaldırmak sizin sorumluluğunuzdadır.
+
+Controller, işlem başına birden fazla kez çağrılabilir. `step` parametresi, görünümün hangi adıma ait olduğunu belirtir. Örneğin veri toplama formu için `FORM`, QR kodu gibi bir eylem görünümü için `ACTION` kullanılır. Gerekirse her görünümü nasıl yerleştireceğinizi ayırt etmek için bunu kullanın.
+
+iOS’ta `FORM`, ödeme veya kayıt formunu taşır; `ACTION` ise SDK’nın bir yöntem için formdan sonra oluşturduğu ekranları taşır: QR veya ödeme kodu gibi ödeme talimatları ve OTP girişi. SDK bir `ACTION` ekranı oluşturamadığında `view` değeri `nil` olur; bu durumda yerleştirilecek bir şey yoktur ve işlem sonucunu `onStatus` üzerinden bildirir.
+
+Bir adımı geçersiz kılmanızdan SDK’ya geri vermek için `SdkPayments.defaultShowView(view:process:step:)` çağırın. Örneğin formu yerleştirin ve eylem görünümlerini SDK’nın sunmasına izin verin:
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep) {
+    guard step == .FORM, let view else {
+        SdkPayments.defaultShowView(view: view, process: process, step: step)
+        return
+    }
+    // Place `view` in your layout and call process.onSubmit() from your own button.
+}
+```
+
+React Native’de geçersiz kılmanızdan, aldığı argümanlarla `SdkPayments.defaultShowView(view, process, step)` çağırın:
+
+```tsx
+showView: (view, process, step) => {
+  if (step !== 'FORM' || !view) {
+    SdkPayments.defaultShowView(view, process, step);
+    return;
+  }
+  setEmbeddedForm({ view, process }); // render <YunoView view={view} /> and call process.onSubmit() from your own button
+},
+```
+
+React Native’de aldığınız adımlar, altta yatan yerel SDK’yı izler: iOS’ta hem `FORM` hem de `ACTION` görünümleri `showView`’a ulaşır; Android’de yalnızca `FORM` ulaşır, çünkü Android SDK eylem görünümlerini kendisi sunar.
+
+## İmza {#signature}
+
+<Tabs>
+  <Tab title="iOS">
+
+```swift
+func showView(view: AnyView?, process: SdkPayments.TransactionProcess, step: SdkPayments.TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+showView?(view: YunoViewHandle | null, process: TransactionProcess, step: TransactionViewStep): void
+```
+
+`@yuno-payments/yuno-sdk-react-native` paketinden `<YunoView view={view} />` ile görünümü oluşturun. Kendini yerel içeriğe göre boyutlandırır.
+
+  </Tab>
+</Tabs>
+
+## TransactionProcess {#transactionprocess}
+
+`TransactionProcess`, SDK’nın görünümle birlikte ilettiği kontrol nesnesidir. Tek bir metot sunar:
+
+```
+onSubmit()
+```
+
+Kullanıcı gönderimi kendi arayüzünüzden başlattığında (örneğin özel gönder butonunuza dokunduğunda) `process.onSubmit()` çağırın. SDK formu doğrular ve geçerliyse işleme devam eder.
+
+Burada başarı veya hatayı ele almanız gerekmez. Gönderimin sonucu [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) (geçersiz kılındıysa) ve [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status) üzerinden akar.
+
+## TransactionViewStep {#transactionviewstep}
+
+`TransactionViewStep`, görünümün hangi adıma karşılık geldiğini belirtir.
+
+| Değer | Anlamı |
+|---|---|
+| `FORM` | Veri toplama formu (kart formu, APM verileri vb.). |
+| `ACTION` | QR kodu gibi ek eylem görünümü. |
+
+## Threading {#threading}
+
+iOS ve Android’de `showView` ana thread üzerinde çağrılır. Bu işleyicinin içinden arayüzü doğrudan güncelleyebilirsiniz. React Native’de JavaScript thread’i üzerinde çalışır: bileşen durumunuzu buradan güncelleyin.
+
+## Web: kendi butonunuzdan gönderme {#web-submit-from-your-own-button}
+
+Web’de, [`showPayButton: false`](/tr/docs/yuno-sdk/reference/objects-you-pass#showpaybutton-web-only) ile SDK’nın Öde butonunu gizleyin ve kendi butonunuzdan `transaction.submit()` çağırın. Bu, `process.onSubmit()` çağrısının Web karşılığıdır.
+
+```javascript
+const transaction = sdkPayments.transaction({
+    checkoutSession,
+    countryCode: 'CO',
+    elementSelector: '#payment-form',
+    showPayButton: false,
+    onStatus: (result) => {
+        if (result.message?.code === 'FORM_INVALID') {
+            // Not final: the form stays mounted with its field errors. The user can try again.
+            return
+        }
+        // Final status of the transaction.
+    },
+})
+
+await transaction.start({ paymentMethod: { type: 'CARD' } })
+
+document.querySelector('#my-pay-button').addEventListener('click', () => {
+    transaction.submit()
+})
+```
+
+`submit()` formu doğrular ve geçerliyse işleme devam eder. Form geçerli değilse `onStatus`, `FORM_INVALID` koduyla `INTERNAL_ERROR` alır. Bu durum nihai değildir: form takılı kalmaya devam eder. Geçerli bir gönderimin sonucu, kullanıcı SDK’nın Öde butonuna tıkladığındaki gibi [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) (geçersiz kılındıysa) ve [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status) üzerinden akar.
+
+| `submit()` çağırdığınızda | Ne olur |
+|---|---|
+| Form geçerli | Form gönderilir. |
+| Form geçersiz | Form alan hatalarını gösterir ve `onStatus`, `FORM_INVALID` koduyla `INTERNAL_ERROR` alır. Kullanıcı formu düzeltebilir ve `submit()` tekrar çağrılabilir. |
+| Bir ödeme zaten devam ediyor | Hiçbir şey olmaz. Çağrı yok sayılır, bu yüzden çift tıklama ikinci bir ödeme oluşturmaz. |
+| Formun yüklenmesi henüz bitmedi | `onStatus`, geçersiz bir formda olduğu gibi `FORM_INVALID` koduyla `INTERNAL_ERROR` alır. Kullanıcı butonunuza tekrar basabilir. |
+| `start()` çağrılmadan önce veya `unmount()` sonrasında | Hata fırlatır. Önce `start()` çağırın. |
+| `start()` ile takılan form artık sayfada değil, çünkü SDK onu hata ekranıyla değiştirdi veya kaldırdı | Hata fırlatır. Yeni bir form takmak için `start({ paymentMethod })` tekrar çağırın. |
+| Bu ödeme oturumundaki ödeme zaten tamamlandı | Hata fırlatır. Tekrar ödeme yapmak için yeni bir ödeme oturumu ve yeni bir işlem oluşturun. |
+| Headless bir `start()` sonrasında (`data` ileten bir çağrı) | Hata fırlatır. Headless bir `start()` form takmaz. |
+| Ödeme yöntemi bir cüzdan | Hata fırlatır. Kullanıcı cüzdan butonuna dokunarak öder. |
+| SDK’nın [ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list) takılı ve `start()` bir form takmadı | Hata fırlatır. Listede butonunuz, seçilen yöntemle `transaction.start({ paymentMethod })` çağırır. |
+| İşlem bir kayıt işlemi | Hata fırlatır. `submit()` yalnızca ödeme işlemleri için kullanılabilir. |
+
+## İlgili {#related}
+
+- [İşlemler](/tr/docs/basic-concepts/transactions). Bir ödemenin Yuno’da nasıl aktığı.
+- [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment). Gönderimden sonra token’ı alır.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). Nihai durumu alır.

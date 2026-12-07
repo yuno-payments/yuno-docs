@@ -1,0 +1,238 @@
+---
+title: "Doğrulayıcı: VTEX headless cüzdanlar (backend)"
+sidebarTitle: "Headless cüzdanlar (backend)"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Bir uygulama veya web sitesi adına Google Pay, Apple Pay, Samsung Pay ve Click to Pay için VTEX konnektörü preflight rotalarını çağıran bir backend servisini denetleyen, AI kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı backend servisinizin kök dizinine bırakın ve Claude Code’dan şunu isteyin:
+
+> Yuno VTEX headless cüzdan backend’imi CLAUDE.md dosyasını izleyerek doğrula.
+
+Sunucu kodunu, aşağıdaki akışta açıklanan VTEX konnektörünün ertelenmiş preflight sözleşmesine göre denetler
+ve neyin yanlış olduğunu dosya ve satırla bildirir. Yalnızca kodu okur: siz istemedikçe hiçbir şeyi değiştirmez.
+
+## Bu doğrulayıcı ne zaman kullanılır {#when-to-use-this-validator}
+
+Sunucunuz bir mobil uygulama veya web sitesi adına iki preflight rotasını çağırıyorsa kullanın: bir backend
+servisi veya bu rotaları `https://<store-host>` üzerinde çağıran bir Node, Python ya da Java istemcisi:
+
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight`
+- `POST /_v/yunopartnerbr.yuno/v4/session/preflight/payments`
+
+Backend’iniz cüzdan token’ını uygulamadan alır ve konnektöre devreder. Uygulama veya storefront
+konnektörü asla kendisi çağırmaz.
+
+Uygulama bu rotaları doğrudan çağırıyorsa bunun yerine [Flutter](/tr/docs/plugins/vtex/validators/headless-wallets-flutter)
+veya [React Native](/tr/docs/plugins/vtex/validators/headless-wallets-react-native) doğrulayıcısını kullanın. Backend’iniz yalnızca aktarım yapıyorsa o doğrulayıcıyı
+uygulamada da çalıştırın: SDK başlatma ve token dinleyicisi uygulamada bulunur.
+
+## Doğrulanan akış {#the-flow-being-validated}
+
+```
+App: VTEX cart (Steps 1–5, total final)
+Backend → POST /session/preflight          { orderFormId, amount, currency, country, affiliationName }
+                                           → { checkoutSession, publicApiKey }
+Backend → App: checkoutSession, publicApiKey
+App: SDK initialized with publicApiKey → wallet sheet → one-time token
+App → Backend: token
+Backend → POST /session/preflight/payments { orderFormId, payment (with the token), affiliationName,
+                                             createPaymentInAuth: true }
+                                           → { deferred: true }
+VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+VTEX siparişi (6 ile 8 arasındaki adımlar) **yalnızca** `/session/preflight/payments`
+`{ deferred: true }` yanıtını verdikten sonra verilir. Ödeme 8. Adıma kadar Yuno’da var olmaz. Sonuç VTEX’ten gelir (11. kontrol).
+
+Her iki rota da mağazanın herkese açık rotalarıdır: VTEX app key veya token almazlar. Aşağıdaki davranış,
+VTEX konnektörü 4.2.378 davranışıdır.
+
+## Kontroller {#checks}
+
+Her birini kanıtla (dosya:satır) birlikte PASS / FAIL / N/A olarak bildirin. Kod "doğru görünüyor" diye bir kontrolün
+geçtiğini varsaymayın: bunu kanıtlayan satırı alıntılayın.
+
+### 1. Oturum preflight’ı cüzdandan önce, tüm alanlarla çalışır {#1-session-preflight-runs-before-the-wallet-with-every-field}
+
+- Gövde `orderFormId`, `amount`, `currency`, `country` ve `affiliationName` içerir (2. kontrol).
+- `orderFormId`, siparişin verildiği VTEX order form’udur. Yetkilendirmede konnektör, saklanan
+  oturumu VTEX siparişinin order form’una göre bulur; bu yüzden farklı bir kimlik, saklanan ödemeyi kullanılmamış bırakır.
+- `amount`, kuruş (`84590`) veya dize değil, **ondalık birimlerde** bir JSON **sayısıdır** (`845.90`). Eksik bir
+  alan veya `0` tutarı
+  `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}` yanıtını verir. Dize tutar
+  bu kontrolü geçer ve daha sonra `500 {"error":"Failed to create preflight session"}` ile başarısız olur.
+- `country`, alpha-2 (`BR`) veya alpha-3 (`BRA`) koddur; konnektör ikisini de alpha-2’ye normalleştirir.
+- Yanıt `200 { checkoutSession, publicApiKey }` olur.
+- Herhangi bir alan eksik olabiliyorsa, tutar dize veya kuruş cinsindense ya da preflight, kargo,
+  kuponlar ve taksitler kesinleşmeden önce çalışabiliyorsa FAIL.
+- Aynı `orderFormId` için ikinci bir preflight, saklanan oturumun yerini alır. Sepet toplamı değiştiğinde
+  backend preflight’ı yeniden çalıştırır ve uygulama cüzdanı yeni `checkoutSession` ile yeniden başlatır. Bir oturum canlıyken
+  preflight yeniden çalıştırılmadan sepet değişebiliyorsa FAIL.
+
+### 2. Her iki preflight çağrısı da canlı affiliation’ı adlandırır {#2-both-preflight-calls-name-the-production-affiliation}
+
+`affiliationName` her iki gövdede de isteğe bağlıdır, ancak backend bunu ikisinde de göndermelidir.
+
+- Olmadan veya boş bir dizeyle konnektör, uygulama adı "Yuno" içeren (herhangi bir harf biçimi) mağazanın ilk affiliation’ını,
+  VTEX’in listelediği sırayla alır. Bir VTEX affiliation’ı test veya
+  canlı bayrağı taşımaz; bu yüzden canlı olandan önce listelenen bir test
+  affiliation’ı (VTEX yönetiminde "Teste" durumu) kullanılan olur. Oturum bu durumda test affiliation’ının kimlik bilgileriyle
+  açılır ve bunlar canlı ortam için geçerli olmadığında (örneğin var olmayan bir Account ID) başarısız olur
+  ve preflight `500 {"error":"Failed to create preflight session"}` yanıtı verir.
+- Bir adla konnektör, tam olarak o ada, aynı yazım ve harf biçimine sahip bir affiliation arar. Mağazada olmayan bir ad,
+  her iki rotada da `404 {"error":"Yuno affiliation not found"}` yanıtı verir.
+- Ad mağaza başınadır. Backend, her mağazanın canlı Yuno affiliation’ının adını, VTEX yönetiminde
+  Payments > Affiliations altında gösterildiği gibi bilmelidir.
+- Her iki çağrıda da aynı adı gönderin. Ödeme, ilk çağrının açtığı oturuma ve ikinci çağrının çözümlediği
+  affiliation’ın Yuno hesabına bağlıdır; bu yüzden iki farklı ad, bir hesabın oturumunu
+  başka bir hesapla eşleştirir.
+- Çağrılardan biri `affiliationName` göndermiyorsa veya `''`, `null` ya da `None` gönderiyorsa FAIL.
+- Ad tek bir değere sabit kodlanmışken backend, canlı affiliation’ı farklı adlı mağazalara hizmet veriyorsa
+  FAIL.
+- İki çağrı bir sipariş için farklı adlar gönderebiliyorsa FAIL.
+- Her çağrıda gönderilen değeri, backend’in bunu nereden okuduğunu ve mağazada Yuno sağlayıcısının birden fazla
+  affiliation’ı olup olmadığını bildirin. Kod bunu söyleyemiyorsa bunu belirtin ve mağazanın affiliation listesini isteyin.
+- Belirti: cüzdan düğmesi bazı mağazalarda başarısız olur, bazılarında çalışır, preflight yukarıdaki 500 yanıtını verir ve
+  aynı mağazalardaki kart ödemeleri çalışır. Aynı 500, mağazanın affiliation aramasının VTEX tarafında başarısız olması durumunda da,
+  hangi ad gönderilirse gönderilsin görünür; bu yüzden tek başına bir 500, yanlış bir adı kanıtlamaz.
+
+### 3. Preflight ödemesi yalnızca boş olmayan bir token’dan sonra çalışır {#3-the-preflight-payment-runs-only-after-a-non-empty-token}
+
+- Gövde `{ orderFormId, payment, affiliationName, createPaymentInAuth: true }` biçimindedir; oturum preflight’ı ile aynı
+  `orderFormId` ve `affiliationName` değerlerini taşır. `payment`, `payment_method.type`,
+  `payment_method.token`, `amount.value`, `amount.currency` ve `country` alanlarını taşır.
+- Çağrı yalnızca uygulama boş olmayan bir token ilettiğinde yapılır; asla cüzdan ekranı kapanmadan önce ve
+  asla bir zamanlayıcıyla değil. Çağrıya `token` boş, `null` veya eksikken ulaşılabiliyorsa FAIL.
+- `createPaymentInAuth: true` gövdededir. Bu olmadan konnektör ödemeyi, bir VTEX siparişi var olmadan
+  hemen Yuno’da oluşturur. Eksikse veya `false` olabiliyorsa FAIL.
+- Yanıt `200 {"deferred":true}` olur. VTEX siparişi bu yanıt gelmeden önce verilebiliyorsa FAIL.
+- Neden: konnektör token’sız bir gövdeyi kabul eder ve `{ deferred: true }` yanıtı verir. Hata yalnızca
+  yetkilendirmede, `Deferred preflight payment creation failed` ile reddedilen bir sipariş olarak ortaya çıkar.
+- Ertelenmiş oluşturma yalnızca `GOOGLE_PAY`, `APPLE_PAY`, `SAMSUNG_PAY` ve `CLICK_TO_PAY` için çalışır. Diğer her
+  `payment_method.type` değeri
+  `400 {"error":"Deferred payment creation is only supported for GOOGLE_PAY, APPLE_PAY, SAMSUNG_PAY, CLICK_TO_PAY"}` yanıtını verir.
+
+### 4. Ödeme yöntemi türü, VTEX’in yetkilendirdiğiyle eşleşir {#4-payment-method-type-matches-what-vtex-authorizes}
+
+Preflight ödemesindeki `payment_method.type`, siparişin verildiği VTEX ödeme yöntemine
+(`Apple Pay` / `Google Pay` / `Samsung Pay` / `C2P`) karşılık gelmelidir. 5. Adımda ve 7. Adımda kullanılan `paymentSystem` değerini
+backend’in gönderdiği türle karşılaştırın. Uyumsuzluk, konnektörün saklanan ödemeyi yok saymasına neden olur.
+
+### 5. Tutar, para birimi ve ülke her iki çağrıda ve siparişte aynıdır {#5-amount-currency-and-country-are-the-same-in-both-calls-and-in-the-order}
+
+- Preflight ödemesinin `payment.amount.value`, `payment.amount.currency` ve `payment.country` değerleri, oturum preflight’ının
+  `amount`, `currency` ve `country` değerleri olmalıdır. Konnektör, `amount:currency:country` değerinin SHA-256 parmak izini
+  oturumla birlikte saklar ve preflight ödemesinden yeniden hesaplar.
+- Uyumsuzluk
+  `409 {"error":"Preflight session does not match the current payment payload. Please re-run preflight."}` yanıtını verir.
+  Eksik veya sayısal olmayan bir tutar, para birimi ya da ülke
+  `400 {"error":"Missing required fields for preflight validation: amount, currency, country"}` yanıtını verir.
+- Yetkilendirmede konnektör parmak izini VTEX siparişinin değerinden, para biriminden ve
+  ülkesinden (siparişin fatura ülkesi veya preflight ödemesinde gönderilen ülke) yeniden hesaplar ve oturumun 5 saatten yeni olduğunu kontrol eder. İkisinden biri başarısız olduğunda sipariş
+  `Preflight session expired or does not match the order. Please retry.` ile reddedilir.
+- İki çağrı tutarı farklı kaynaklardan okuyorsa (birinde sepet toplamı, diğerinde sipariş toplamı) veya
+  gönderilen tutar VTEX siparişinin toplamından farklı olabiliyorsa FAIL.
+
+### 6. Sipariş başına bir mağaza ana makinesi {#6-one-store-host-per-order}
+
+Oturum preflight’ı, preflight ödemesi ve sipariş verme aynı VTEX mağaza ana makinesini kullanır. Konnektör,
+çağrıldığı mağazanın affiliation’larını okur. Konnektör temel URL’si ile ödeme sayfası temel URL’si
+farklı VTEX hesaplarını gösterebiliyorsa FAIL, örneğin birden fazla mağaza için yapılandırılmış tek bir ana makine.
+
+### 7. Cüzdanlarla bölünmüş siparişler sunulmaz {#7-split-orders-are-not-offered-with-wallets}
+
+Birden fazla satıcı tarafından karşılanan bir sepet birden fazla VTEX siparişine dönüşür ve tek bir cüzdan token’ı bunları kapsayamaz.
+Sepetin tek bir sipariş üretebildiği kontrol edilmeden cüzdanlar sunuluyorsa FAIL.
+
+### 8. Backend hiçbir zaman Payment App rotalarını çağırmaz {#8-the-backend-never-calls-the-payment-app-routes}
+
+- Token yalnızca `/session/preflight/payments` adresine gider. Backend onu standart ödeme sayfasının Payment App rotası olan `/payments/yuno`
+  adresine gönderiyorsa FAIL.
+- Backend `/payments/yuno/status` rotasını sorguluyorsa FAIL. Bu rota, standart ödeme sayfasının şifreli oturumunu gerektirir;
+  o olmadan konnektör bir zaman damgasıyla `200` yanıtı verir ve ödeme durumu içermez. Sonuç
+  VTEX’ten gelir (11. kontrol).
+
+### 9. Hatalar ele alınır, günlüğe yazılır ve en fazla bir kez yeniden denenir {#9-errors-are-handled-logged-and-retried-at-most-once}
+
+| Rota | Yanıt | Anlamı | Backend ne yapar |
+| --- | --- | --- | --- |
+| Oturum preflight’ı | `400 {"error":"Missing required fields: orderFormId, amount, currency, country"}` | Bir alan eksik veya tutar `0` | İsteği düzeltin; yeniden denemeyin |
+| Her ikisi | `404 {"error":"Yuno affiliation not found"}` | `affiliationName` bu mağazada yok. Preflight ödemesinde VTEX tarafında başarısız bir affiliation aramasının ardından da gelebilir | Adı mağazanın affiliation’larıyla karşılaştırın (2. kontrol); preflight ödemesinde önce bir kez yeniden deneyin |
+| Oturum preflight’ı | `500 {"error":"Failed to create preflight session"}` | Oturum oluşturulamadı | Kısa bir gecikmeden sonra bir kez yeniden deneyin; ikinci bir 500, affiliation adı (2. kontrol) veya VTEX tarafında başarısız bir affiliation araması anlamına gelir; gövde ikisi için de aynıdır |
+| Preflight ödemesi | `400 {"error":"Missing required fields: orderFormId, payment"}` | Bir alan eksik | İsteği düzeltin; yeniden denemeyin |
+| Preflight ödemesi | `404 {"error":"Preflight session not found for this orderFormId"}` | O order form için oturum preflight’ı yok | Önce aynı `orderFormId` ile oturum preflight’ını çalıştırın |
+| Preflight ödemesi | `409` parmak izi uyumsuzluğu (5. kontrol) | Tutar, para birimi veya ülke değişti | Preflight’ı yeniden çalıştırın ve cüzdanı yeni oturumla yeniden başlatın |
+| Preflight ödemesi | `500 {"error":"Failed to create preflight payment"}` | Ödeme gövdesi saklanamadı | Kısa bir gecikmeden sonra bir kez yeniden deneyin |
+
+- Aynı `orderFormId` için oturum preflight’ının yeniden çalıştırılması saklanan oturumun yerini alır; bu yüzden bir yeniden deneme
+  güvenlidir.
+- Başarısız her çağrının mağaza ana makinesini, `orderFormId` değerini, rotayı, HTTP durumunu ve yanıt gövdesini günlüğe yazın. Bir hata
+  yutuluyorsa veya durumu olmayan genel bir hataya dönüştürülüyorsa FAIL.
+- Backend cüzdan token’ını, tam public API key’i veya herhangi bir Yuno özel anahtarını günlüğe yazıyorsa FAIL.
+- Backend bir döngüde yeniden deniyorsa veya başarısız bir siparişi preflight’ı yeniden çalıştırmadan canlı tutuyorsa FAIL.
+
+### 10. Public API key uygulamaya değiştirilmeden gider ve saklanmaz {#10-the-public-api-key-goes-to-the-app-unchanged-and-is-not-kept}
+
+- Oturum preflight’ı yanıtındaki `publicApiKey`, o çağrının çözümlediği affiliation’ın anahtarıdır.
+  Uygulamanın SDK’sı tam olarak bu değerle başlatılmalıdır.
+- Backend onu kendi yapılandırmasındaki bir anahtarla değiştiriyorsa, mağaza veya uygulama kurulumu başına
+  önbelleğe alıyorsa ya da başka bir sipariş için yeniden kullanıyorsa FAIL. Her preflight yanıtından okuyun.
+- Backend’in Yuno özel anahtarına ihtiyacı yoktur: affiliation’ın kimlik bilgilerini konnektör tutar. Backend bu akış için
+  bir Yuno özel gizli anahtarıyla yapılandırılmışsa FAIL.
+
+### 11. Sonuç preflight yanıtlarından değil, VTEX’ten okunur {#11-the-outcome-is-read-from-vtex-not-from-the-preflight-answers}
+
+`{ deferred: true }` yalnızca gövdenin saklandığı anlamına gelir. Sonuç 8. Adımdan ve siparişten gelir:
+
+| `gatewayCallback` yanıtı | Anlamı | Backend ne yapar |
+|---|---|---|
+| **428** | Konnektör saklanan gövdeyi kullanmadı ve Payment App payload’uyla yanıt verdi, örneğin ödeme yöntemi uyumsuzluğunda (4. kontrol) | Uygulamaya bir hata bildirin; yanıtı günlüğe yazın |
+| **2xx dışındaki diğer yanıtlar** (örneğin 500 `CHK0223`) | Ödeme reddedildi; hata gövdesi konnektörün mesajını taşır, örneğin 5. kontroldeki süresi dolmuş veya uyumsuz oturum | Uygulamaya bir hata bildirin; yanıtı günlüğe yazın |
+| **2xx** | Reddedilmedi: **onaylandı veya hâlâ beklemede**; VTEX ikisine de aynı şekilde yanıt verir | Siparişi okuyun |
+
+Bir 2xx sonrasında `GET /api/checkout/pub/orders/order-group/{orderGroup}` çağırın ve her siparişin `status` değerinden karar verin:
+`payment-approved` (veya sonraki herhangi bir durum) başarıdır, `payment-pending` ödemenin hâlâ
+işlendiği anlamına gelir.
+
+- Backend `{ deferred: true }` yanıtında uygulamaya başarı bildiriyorsa veya sipariş okunmadan bir 2xx’i
+  onaylanmış sayıyorsa FAIL.
+
+## Rapor biçimi {#report-format}
+
+```
+CHECK  1  Session preflight fields      PASS  src/vtex/preflight.ts:41
+CHECK  2  Affiliation name              FAIL  src/vtex/preflight.ts:44 — affiliationName not sent; the store has
+                                              two Yuno affiliations, the test one listed first
+CHECK  3  Preflight payment after token PASS  src/vtex/handoff.ts:88
+...
+CHECK 11  Outcome from VTEX             FAIL  src/vtex/order.ts:120 — 2xx from gatewayCallback reported as approved
+Connector routes on: https://<store-host>, affiliationName "<value>"
+```
+
+Hataları etkiye göre sıralayarak, her biri tek satırlık düzeltmeyle bitirin.
+
+## Başarısız bir siparişten toplanacak tanılama verileri {#diagnostics-to-capture-from-a-failing-order}
+
+Kontroller geçtiği hâlde cüzdan hâlâ tamamlanmıyorsa şunları yakalayıp gönderin:
+
+1. Mağaza ana makinesi ve `orderFormId`.
+2. Her çağrıda gönderilen `affiliationName`.
+3. Her çağrı için UTC zaman damgası, HTTP durumu ve yanıt gövdesi. Token’ı ve anahtarları çıkarın.
+4. Oturum preflight’ı yanıtındaki `checkoutSession`.
+5. VTEX `orderGroup`, `gatewayCallback` HTTP durumu ve gövdesi ve sonrasında okunan sipariş durumu.
+6. Mağazada kurulu VTEX konnektörü sürümü, VTEX yönetiminden. Konnektör bu rotalarda hiçbir sürüm
+   başlığı ayarlamaz.
+
+Bu, backend’inizin çağrılarını Yuno tarafında oturumun sunucu izleriyle eşleştirmek için yeterlidir.
+
+## Sürümler {#versions}
+
+Kontroller VTEX konnektörü 4.2.378 ve sonrasını açıklar. Akışın uygulama tarafı için (SDK başlatma,
+token dinleyicisi, yerel kurulum) uygulamada [Flutter](/tr/docs/plugins/vtex/validators/headless-wallets-flutter) veya
+[React Native](/tr/docs/plugins/vtex/validators/headless-wallets-react-native) doğrulayıcısını çalıştırın.

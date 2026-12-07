@@ -1,0 +1,89 @@
+---
+title: "PCI Proxy’ye genel bakış"
+description: "Kendi sistemlerinizi PCI kapsamına almadan, ham kart verilerini Yuno’nun PCI DSS Seviye 1 ortamı üzerinden herhangi bir üçüncü taraf API’sine gönderin."
+keywords: ["pci proxy", "forward proxy", "detokenization", "vaulted_token", "pci compliance"]
+---
+
+Bazı ödeme işlemleri ham kart verilerinin bir üçüncü tarafa gönderilmesini gerektirir: Yuno’nun sizin için yönlendirmediği bir işlemci, bir havayolu veya otel tedarikçisi API’si, bir dolandırıcılık veya kartı çıkaran banka hizmeti ya da kendi acquiring bağlantınız. Bu verileri doğrudan işlemek sistemlerinizi tam PCI DSS kapsamına sokar.
+
+Yuno PCI Proxy, sunucularınızın herhangi bir üçüncü taraf API’sine **Yuno’nun PCI DSS Seviye 1 ortamı üzerinden** HTTPS istekleri yapmasını sağlar. Saklanan kartlarınıza `vaulted_token` ile başvuran normal bir API isteği gönderirsiniz; Yuno bu referansları güvenli ortamı içinde gerçek kart verileriyle değiştirir ve isteği hedefe iletir. Ham kart numarası altyapınıza asla ulaşmaz, dolayısıyla PCI kapsamınız değişmez.
+
+<Note>
+**Gereksinimler**
+
+PCI Proxy, Yuno’da zaten sakladığınız kartlarla çalışır. Kartlar, bir müşteri ödeme sırasında bir ödeme yöntemini kaydettiğinde veya siz [Enroll Payment Method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint’i ile bir kartı kaydettiğinizde saklanır.
+</Note>
+
+<Warning>
+**Hedefler izin listesinde olmalıdır**
+
+Proxy yalnızca hedef izin listenize kaydettiğiniz host’ları çağırır. Kayıtlı olmayan bir
+host’a yapılan istek `DESTINATION_NOT_ALLOWED` ile reddedilir. Kayıt self servistir ve
+dakikalar içinde geçerli olur, bkz. [Hedef izin listesi](/tr/docs/security-and-compliance/pci-proxy/allowlist).
+</Warning>
+
+## Nasıl çalışır {#how-it-works}
+
+1. Sunucunuz, standart Yuno API kimlik bilgilerinizle kimlik doğrulaması yaparak `https://api.y.uno/v1/pci-proxy/forward` adresine bir HTTPS isteği gönderir.
+2. Tam hedef URL’yi (yolu ve sorgusu dahil) `yuno-proxy-destination-url` başlığına yazarsınız ve kart verilerine istek gövdesinde veya başlıklarda `{{vaulted_token.<TOKEN>.number}}` gibi ifadelerle başvurursunuz.
+3. Yuno’nun PCI ortamında proxy her ifadeyi gerçek kart verisine çözer, ardından isteğinizi (aynı yöntem, başlıklar ve gövdeyle) TLS üzerinden hedefe iletir.
+4. Hedefin yanıtı, proxy’nin ne yaptığını anlatan tanılama başlıklarıyla birlikte size döndürülür.
+
+Proxy bir geçiş katmanıdır: Yuno isteğinizi veya hedefin yanıtını saklamaz ve istek ile yanıt gövdeleri günlüklere asla yazılmaz.
+
+## Yanıtlardaki kart verileri {#card-data-in-responses}
+
+Bir hedef yanıtında tam bir kart numarasını geri yansıtırsa bunu size döndürmek sistemlerinizi yeniden PCI kapsamına sokar. Bunu önlemek için proxy her yanıtı kart numaraları açısından tarar: az önce enjekte ettiği numara ve geçerli diğer tüm kart numaraları.
+
+Varsayılan olarak proxy bunları **maskeler**, yalnızca son dört haneyi bırakır ve kaç tane maskelendiğini `yuno-proxy-response-redactions` yanıt başlığında bildirir; sıfırdan farklı bir değer, hedefinizin almamanız gereken kart verilerini döndürdüğünün işaretidir. Yuno, hesap bazında değil hizmet genelinde bir ayar olarak, kart verisi içeren herhangi bir yanıtı bunun yerine `502 RESPONSE_BLOCKED` ile **reddedecek** şekilde isteğe bağlı olarak yapılandırılabilir.
+
+## Başvurabileceğiniz kart verileri {#card-data-you-can-reference}
+
+| İfade | Çözüldüğü değer |
+|---|---|
+| `{{vaulted_token.<TOKEN>.number}}` | Kart numarası (PAN) |
+| `{{vaulted_token.<TOKEN>.expiration_month}}` | İki haneli son kullanma ayı (`MM`) |
+| `{{vaulted_token.<TOKEN>.expiration_year}}` | Dört haneli son kullanma yılı (`YYYY`) |
+| `{{vaulted_token.<TOKEN>.holder_name}}` | Kart sahibinin adı |
+| `{{vaulted_token.<TOKEN>.network_token_number}}` | Kartın bir network token’ı varsa network token numarası (DPAN) |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_month}}` | Network token’ın iki haneli son kullanma ayı (`MM`) |
+| `{{vaulted_token.<TOKEN>.network_token_expiration_year}}` | Network token’ın dört haneli son kullanma yılı (`YYYY`) |
+| `{{vaulted_token.<TOKEN>.network_transaction_id}}` | Ağ işlem kimliği (NTID): saklanan kartın ilk işlemi için kart şemasının referansı, birçok işlemci tarafından satıcı tarafından başlatılan işlemler için gereklidir |
+
+`<TOKEN>`, kuruluşunuza ait bir `vaulted_token` olmalıdır. Mevcut olmayan veya başka bir kuruluşa ait bir token, herhangi bir kart verisi okunmadan önce `EXPRESSION_RESOLUTION_FAILED` ile reddedilir. Verisi bulunmayan bir alan da aynı şekilde başarısız olur: örneğin kartın network token’ı yokken bir `network_token_*` alanı veya kartın NTID’si yokken `network_transaction_id`. Tüm alanlar aynı istekte birlikte kullanılabilir.
+
+<Note>
+**Sağlayıcı token’ları değil, kriptogramlar değil**
+
+Bu ifadeler bir vaulted token’ı onunla saklanan verilere çözer: kart (PAN, son kullanma tarihi, kart sahibi adı), network token’ı (DPAN ve son kullanma tarihi) ve ağ işlem kimliği. Sağlayıcı token’ları çözülmez. **Kriptogramlar** da çözülmez: kriptogram işlem başına üretilir, bu nedenle hedefiniz bir kriptogram gerektiriyorsa bunu iletimden hemen önce [Generate Network Token Cryptogram](/reference/network-tokens/generate-network-token-cryptogram) ile alın ve değeri doğrudan istek gövdesine ekleyin. Kuruluşunuz PCI sertifikalı değilse bunu `include_network_token: false` ile isteyin: yalnızca kriptogram içeren yanıt PAN eşdeğeri veri taşımaz ve `network_token_number` ifadesi DPAN’ı iletim sırasında çözer.
+</Note>
+
+<Note>
+**Güvenlik kodu (CVV) ifadesinin bir ömrü vardır**
+
+`{{vaulted_token.<TOKEN>.security_code}}` yalnızca güvenlik kodu hâlâ kullanılabilir olduğu sürece çözülür: varsayılan olarak kayıttan sonra 3 saat. Güvenlik kodu asla saklanmaz: müşteriniz girdikten sonra kısa süre tutulur ve bu pencere kapandığında Yuno onu sunmayı bırakır. Kartı kaydederken bunu `card.security_code` olarak gönderin ve buna güvenmeden önce ödeme yönteminde `card_data.security_code_expires_in` alanını kontrol edin. Bu pencerenin dışında, hedefiniz gerektiriyorsa CVV’yi istek gövdesine kendiniz doğrudan ekleyin; proxy bunu saklamadan iletir. Ham bir güvenlik kodunu iletmenin o isteği PCI kapsamınızda tuttuğunu unutmayın.
+</Note>
+
+## PCI kapsamınız {#your-pci-scope}
+
+Kartları toplamak için PCI Proxy’yi Yuno’nun SDK’larıyla birlikte kullandığınızda ham kart verileri sistemlerinize asla girmez: müşteriden Yuno’ya, Yuno’dan da seçtiğiniz hedefe akar. Bu şekilde çalışan satıcıların çoğu **SAQ A** öz değerlendirmesi için uygundur. Yuno’nun PCI kapsamınızı nasıl azalttığının tam resmi için [PCI uyumluluğu](/tr/docs/security-and-compliance/pci-compliance) sayfasına bakın.
+
+## Güvenlik kontrolleri {#security-controls}
+
+* **Yalnızca HTTPS.** Proxy, hedeflere yalnızca 443 numaralı bağlantı noktasında TLS 1.2 veya üzeri ile bağlanır. Hedefler genel DNS ana bilgisayar adları olmalıdır: IP adresleri ve iç ağlar reddedilir. Yuno’nun kendi host’ları (`y.uno` ve `*.y.uno`) ile bir Yuno API adresine çözülen tüm ana bilgisayar adları da reddedilir.
+* **Kimlik bilgisi yalıtımı.** Yuno API kimlik bilgileriniz ve tüm `yuno-*` başlıkları istek iletilmeden önce kaldırılır. Hedef yalnızca görmesini istediğiniz başlıkları görür.
+* **Saklama yok, günlükleme yok.** Proxy kart verilerini yalnızca isteğin ömrü boyunca bellekte tutar. İstek ve yanıt gövdeleri günlüklerin ve izlerin dışında tutulur.
+* **Tam denetim izi.** Her çağrı bir denetim kaydı üretir (kim, ne zaman, hedef, sonuç; asla kart verisi değil).
+
+## Sınırlar {#limits}
+
+| Sınır | Değer |
+|---|---|
+| İstek ve yanıt gövdesi boyutu | 1 MB |
+| İstek başına farklı vaulted token sayısı | 20 |
+| Hedef zaman aşımı | Varsayılan olarak 30 saniye, `yuno-proxy-timeout` başlığıyla 120 saniyeye kadar yapılandırılabilir |
+| Desteklenen yöntemler | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` |
+
+## Başlarken {#get-started}
+
+Adım adım entegrasyon için [Forward Proxy kılavuzunu](/tr/docs/security-and-compliance/pci-proxy/forward-proxy) izleyin veya doğrudan [API referansına](/reference/pci-proxy/invoke-forward-proxy) gidin.

@@ -1,0 +1,164 @@
+---
+title: "Aldığınız nesneler"
+sidebarTitle: "Aldığınız nesneler"
+description: "SDK’nın uygulamanıza geri ilettiği nesneler: Status ve OneTimeToken."
+---
+
+SDK’nın uygulamanıza geri ilettiği nesneler: bir işlemin nihai durumu ve ödemeyi backend’inizden oluşturduğunuzda tek kullanımlık token.
+
+<Tabs>
+<Tab title="Status" id="status">
+
+Status nesnesi, işlemin nasıl sonuçlandığını bildirir. SDK bunu [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status) üzerinden iletir.
+
+## Aldığınız veriler {#what-you-receive}
+
+Payload üç parça taşır:
+
+- `status`: bu SDK sürümünün bildiği durumlar için backend’in döndürdüğü haliyle aynen iletilir. Web’de bunlar şunlardır (ödemeler: `CREATED`, `SUCCEEDED`, `PENDING`, `DECLINED`, `REJECTED`, `CANCELED`, `ERROR`, `EXPIRED`, `REFUNDED`, `VERIFIED`, `READY_TO_PAY`; kayıtlar: `ENROLLED`, `ENROLL_IN_PROCESS`, `UNENROLLED`, `UNENROLL_IN_PROCESS`, `READY_TO_ENROLL`, `CREATED`, `PENDING`, `DECLINED`, `REJECTED`, `CANCELED`, `ERROR`, `EXPIRED`). Her platformda başka herhangi bir değer, `message.code` değeri `UNSUPPORTED_STATUS` ve `message.reason` değeri `unsupported status: <value>` olarak ayarlanmış `INTERNAL_ERROR` biçiminde gelir.
+- `substatus`: backend’in döndürdüğü haliyle aynen iletilir. Web’de boş veya eksik bir substatus `null` olarak gelir.
+- `message`: ek bağlam. Yapısı kaynağa bağlıdır:
+
+| Kaynak | `message` yapısı |
+|---|---|
+| Backend bir `ERROR` / başarısız yanıt döndürdü | `{ "source": "backend", "code": <backend error code>, "reason": <backend reason>, "raw": <raw backend payload> }`. Web ve iOS’ta bu yapı, backend bir SDK çağrısını reddettiğinde geçerlidir (durum `INTERNAL_ERROR`) ve gövdede `code` yoksa `code` HTTP durumudur. |
+| Ödeme `DECLINED`, `REJECTED`, `EXPIRED`, `CANCELED` veya `ERROR` ile sonuçlandı | `{ "source": "backend", "code": <transaction response_code> }`, backend yanıt kodu göndermediyse `null`. iOS’ta `reason` ayrıca işlemin `response_message` değerini taşır. Web’de kayıt sonuçları her zaman `null` taşır. |
+| SDK başarısız oldu (oluşturulamadı, dahili SDK hatası, ağ, beklenmeyen istisna) | `{ "source": "sdk", "code": <sdk code>, "reason": <human-readable reason>, "context": <render step / module / call site> }` |
+| Kullanıcı iptali | `null` (hata değildir) |
+
+Web’de diğer her ödeme durumu ve her kayıt durumu `message: null` taşır.
+
+React Native’de `onStatus`, altta yatan yerel SDK’nın durumunu değiştirmeden alır: iOS’ta çalışan bir uygulama bu sayfadaki iOS değerlerini, Android’de çalışan bir uygulama Android değerlerini alır.
+
+## SDK’nın kendisinin ilettiği durumlar {#statuses-emitted-by-the-sdk-itself}
+
+İki durum backend’den aktarılmaz, SDK bunları yerel olarak iletir:
+
+- `INTERNAL_ERROR`: bir backend servis çağrısı başarısız olduğunda veya SDK içinde bir şey başarısız olduğunda (yükleme, görünüm oluşturma, ağ, beklenmeyen istisna) tetiklenir.
+- `USER_CANCEL`: kullanıcı akışı tamamlamadan bir formu veya görünümü kapattığında tetiklenir.
+
+Web’de `message.code` değeri `FORM_INVALID` olan `INTERNAL_ERROR` nihai değildir. SDK bunu, geçerli olmayan bir formu [`transaction.submit()`](/tr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) ile veya ödeme yöntemleri listesinde `transaction.start({ paymentMethod })` ile gönderdiğinizde tetikler. Form takılı kalır ve kullanıcı onu düzeltebilir.
+
+Web’de 2.9.0 sürümünden itibaren, ödeme sayfasının kabul etmediği bir markadaki kart ([Kart markaları](/tr/docs/using-yuno/dashboard-overview/checkout-builder-new-payment-method-settings#card-brands)) da formda ele alınır: SDK hatayı kart numarasının altında gösterir ve **Pay** butonunu devre dışı tutar.
+
+Web’de `source: "sdk"` için `message.code` değerleri şunları içerir:
+
+- `UNSUPPORTED_STATUS`. Backend, SDK’nın bilmediği bir durum döndürdü. `message.reason`, `unsupported status: <value>` değeridir.
+- `FORM_INVALID`. Gönderilen form geçerli değil. Nihai değil.
+- `ELEMENT_NOT_FOUND`. `paymentMethodList.mount()` çağrısına iletilen öğe DOM’da yok veya form yüklenirken formun kapsayıcısı kaldırıldı. Hiçbir şeyle eşleşmeyen bir yapılandırma `elementSelector` değeri, bunun yerine `start()` çağrısını `elementSelector "<selector>" was not found in the document.` hatasıyla reddettirir.
+- `COLLECT_FAILED`. Manuel modda (`createPayment` ilettiğinizde) Mercado Pago cüzdanı ödeme verilerini toplayamadı. `message.reason`, `MERCADO_PAGO_` ile başlar.
+- `UNEXPECTED_ERROR`. SDK’nın sınıflandırmadığı bir hata. `message.reason` hata mesajını taşır.
+
+iOS’ta `source: "sdk"` için `message.code` değerleri şunlardır. `message.context`, hatayı üreten çağrı noktasını adlandırır.
+
+| Kod | Ne zaman | `context` |
+|---|---|---|
+| `UNSUPPORTED_STATUS` | Backend, SDK’nın bilmediği bir durum döndürdü. `reason`, `unsupported status: <value>` değeridir. | `status mapping` |
+| `NETWORK_ERROR` | Bir istek zaman aşımına uğradı (`reason`, `request timed out` değeridir) veya aktarım düzeyinde başarısız oldu (`reason`, sistem açıklamasıdır). | Başarısız olan çağrı, örneğin `Transaction.runPayment`, `Transaction.runEnrollment`, `SdkPayments.defaultCreatePayment` veya `MethodsViewImplementation.getPaymentMethods` |
+| `THREEDS_ERROR` | Yerel 3DS kurulumu veya doğrulaması başarısız oldu. `reason` nedeni açıklar, örneğin `3DS provider unavailable` veya `3DS challenge timed out`. | `BaseThreeDSSetupSDKAction.execute` veya `PaymentThreeDSChallengeAction.execute` |
+| `CLICK_TO_PAY_FAILED` | Click to Pay başarısız oldu veya passkey ayarları eksik. | `PaymentFlowClickToPay` veya `PaymentFlowC2PPasskey` |
+| `LOADER_TIMEOUT` | SDK yükleyicisi sınırını aşarak ekranda kaldı. `reason`, `loader timeout after <seconds>s` değeridir. | `LoaderViewController.timeout` |
+| `INVALID_BROWSER_URL` | Bir yönlendirme URL’si uygulama içi tarayıcıda açılamadı. | `YunoViewRouter.showInAppBrowser` |
+| `WEBSOCKET_ERROR` | Asenkron bir ödeme için durum bağlantısı başarısız oldu. | `Websocket` |
+| `NO_PRESENTATION_ANCHOR` | `start`, sunum yapılacak bir view controller bulamadı. [`viewController`](/tr/docs/yuno-sdk/reference/objects-you-pass#viewcontroller-ios-only) bölümüne bakın. | `Transaction.start` |
+| `REVOLUT_PAY_FAILED` | Revolut Pay başlatılamadı veya başarısız oldu. [Revolut Pay](/tr/docs/yuno-sdk/features/native-modules#revolut-pay) sayfasına bakın. | `PaymentFlowBase.executePaymentAction` |
+| `INVALID_SPLIT_PAYMENT` | `start(paymentsSelected:)` çağrısına iletilen dizi geçerli değil veya işlem bölünmüş ödeme çalıştıramıyor. `reason` kartı adlandırır, örneğin `paymentsSelected[2].transactionData.amount is required`. [Bölünmüş ödeme](/tr/docs/yuno-sdk/features/split-payment#sdk-validations) sayfasına bakın. | `SplitPaymentFlow` |
+| `UNEXPECTED_ERROR` | SDK’nın sınıflandırmadığı bir hata. `reason` hata açıklamasını taşır. | Başarısız olan çağrı |
+
+Web’de bir 3DS doğrulaması sırasındaki iptal, örneğin doğrulamayı kapatmak veya tarayıcının geri butonuna basmak, ödeme backend’de zaten var olduğu için `status: "PENDING"`, `substatus: "USER_CANCEL"` ve `message: null` olarak gelir. Başlatılmış ve henüz durum iletmemiş bir işlemde `transaction.unmount()` çağırmak da, bir ödeme sürmedikçe `USER_CANCEL` iletir.
+
+### Backend hatası mı, SDK hatası mı? `message.source` değerine bakın {#backend-failure-or-sdk-failure-read-messagesource}
+
+`INTERNAL_ERROR` her iki durumu da kapsar, bu nedenle yalnızca `status`, hatanın nereden geldiğini söylemez. Bir backend reddi (örneğin geçersiz veya süresi dolmuş bir ödeme oturumu) şu şekilde gelir:
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "backend",
+    "code": "INVALID_CHECKOUT_SESSION",
+    "reason": "checkout session expired or already used",
+    "raw": "<raw backend error payload>"
+  }
+}
+```
+
+SDK tarafı bir hata (ağ, görünüm oluşturma, beklenmeyen istisna) şu şekilde gelir:
+
+```json
+{
+  "status": "INTERNAL_ERROR",
+  "substatus": null,
+  "message": {
+    "source": "sdk",
+    "code": "NETWORK_ERROR",
+    "reason": "request timed out",
+    "context": "Transaction.runPayment"
+  }
+}
+```
+
+Web’de `reason`, backend’in `messages[]`, `message` veya `description` değeridir. `INVALID_CHECKOUT_SESSION` için SDK, headless bir işlemin `SDK_SEAMLESS` workflow’u ile oluşturulmuş bir oturum gerektirdiğine dair bir ipucu ekler.
+
+`message.source` değeri `"backend"` olduğunda Yuno API’si bir çağrıyı reddetmiştir: `code` ve `raw`, backend’in kendi hatasını taşır, bu nedenle hata ayıklamaya orada başlayın (oturum geçerliliği, workflow, kimlik bilgileri). `"sdk"` olduğunda hata SDK içinde ortaya çıkmıştır ve `context`, onu üreten modülü veya çağrı noktasını adlandırır.
+
+## Backend durum değerleri {#backend-status-values}
+
+Olası `status` ve `substatus` değerlerinin kümesi backend tarafından tanımlanır. Her akış için workflow referansına bakın:
+
+- [Ödeme durumu ve yanıt kodları](https://docs.y.uno/reference/payments/status-and-response-codes/payment)
+- [Kayıt workflow durumu](https://docs.y.uno/reference/customer-sessions-enrollment/enrollment-workflow#enrollment-status)
+- [Payout workflow durumu](https://docs.y.uno/reference/payouts/payout-workflow#payout-status)
+
+</Tab>
+<Tab title="OneTimeToken" id="one-time-token">
+
+`OneTimeToken`, ödeme oluşturmayı devraldığınızda SDK’nın `createPayment` işleyicinize ilettiği şeydir. Bunu backend’inizden `/v1/payments` adresine POST edersiniz.
+
+iOS ve Android’de token, backend’in döndürdüğü alanların tamamıyla bir sözlük/map (`[String: Any]` / `Map<String, Any>`) olarak iletilir; SDK tarafında yeniden şekillendirme yoktur. React Native’de yerel token’ın alanlarına sahip düz bir nesnedir (`Record<string, unknown>`). iOS’ta bir istisna vardır: passkey ile tamamlanan bir Click to Pay ödemesi yalnızca `token` iletir. Web’de aynı alanlara (`token`, `vaulted_token`, `vault_on_success`, `type`, `card_data`, `customer`, `bank_transfer`) sahip **türlendirilmiş bir nesnedir**; kasa token’ı yoksa `vaulted_token` `null` olur; `createPayment` işlevine iletilen değer ayrıca `recognitionToken` ve `checkout_session` taşır. Platforma göre kapsayıcı türü [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasında gösterilir.
+
+Her alanın yapısı ve anlamı için [Tek kullanımlık token](https://docs.y.uno/tr/docs/basic-concepts/tokens#one-time-use-token) sayfasına bakın.
+
+</Tab>
+</Tabs>
+
+## Ödeme yöntemi kullanılabilirliğini kontrol etme (Web) {#checking-payment-method-availability-web}
+
+`paymentMethodList` kullanmak yerine özel bir ödeme yöntemi seçim arayüzü oluştururken, seçeneğini göstermeden önce belirli bir ödeme yönteminin müşterinin cihazında desteklenip desteklenmediğini ve geçerli ödeme oturumu için etkin olup olmadığını sorgulayabilirsiniz.
+
+`transaction.isPaymentMethodAvailable` çağırın:
+
+```javascript
+const isApplePayAvailable = await transaction.isPaymentMethodAvailable({
+  paymentMethodType: 'APPLE_PAY',
+})
+
+if (isApplePayAvailable) {
+  // Render Apple Pay option in your custom payment list
+}
+```
+
+### Parametreler {#parameters}
+
+<ParamField body="paymentMethodType" type="string" required>
+  Doğrulanacak ödeme yöntemi türü (ör. `APPLE_PAY`, `GOOGLE_PAY`, `PAYPAL`, `CARD`).
+</ParamField>
+
+### Dönüş değeri {#return-value}
+
+Bir `Promise<boolean>` döndürür:
+* Ödeme yöntemi ödeme oturumunda etkinse ve cihaz/tarayıcı yetenekleri tarafından destekleniyorsa (örneğin Apple Pay veya Google Pay cihaz hazırlığını doğrulama) `true` değerine çözülür.
+* Yöntem oturumda devre dışıysa, müşterinin cihazında/tarayıcısında desteklenmiyorsa veya işlemin yerini başka bir işlem aldıysa `false` değerine çözülür.
+* Hiçbir zaman reddetmez: hatalar ve iptal edilen ağ çağrıları güvenli biçimde `false` değerine çözülür.
+* Yalnızca ödeme işlemlerinde kullanılabilir. Bir kayıt işleminde çağırmak hata fırlatır.
+
+<Note>
+Yuno SDK Web 2.1.2 ve sonraki sürümlerde kullanılabilir.
+</Note>
+
+## İlgili {#related}
+
+- [İlettiğiniz nesneler](/tr/docs/yuno-sdk/reference/objects-you-pass). Uygulamanızın SDK’ya ilettikleri.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). `Status` değerinin iletildiği yer.
+- [SDK’yı devralma](/tr/docs/yuno-sdk/controllers/create-payment). `OneTimeToken` değerinin iletildiği yer.

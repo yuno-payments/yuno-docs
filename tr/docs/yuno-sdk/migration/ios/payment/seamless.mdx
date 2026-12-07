@@ -1,0 +1,137 @@
+---
+title: "Seamless modu"
+description: "iOS Seamless entegrasyonlarını (Yuno.startPaymentSeamlessLite) birleşik Transaction API’sine taşıyın."
+---
+
+Seamless, en basit eski giriş noktasıydı: nihai sonucu döndüren tek bir `await` çağrısı. Delegate yok, geri çağrı yok. Bir `SeamlessParams` ve bir `PaymentMethodSelected` iletiyordunuz; SDK formu oluşturuyor, tokenizasyon yapıyor, ödemeyi oluşturuyor, 3DS’i çalıştırıyor ve bir `Yuno.Result` döndürüyordu.
+
+Birleşik API’de aynı akış, `Transaction.start(paymentSelected:)` çağrısının **varsayılan davranışıdır**. `onStatus` dışında controller geçersiz kılmaya gerek yoktur. Tek yapısal değişiklik sonuç iletme modelidir: eskiden async dönüştü, şimdi `onStatus` üzerinden bir geri çağrıdır.
+
+## Başlamadan önce {#before-you-start}
+
+- `import YunoSDK` satırını `import SdkPayments` ile değiştirin. Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Seamless modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | Karşılığı yok: Seamless oluşturmanıza hiçbir zaman izin vermedi | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | Her zaman | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```swift Before. Seamless mode
+import YunoSDK
+
+// 1. Initialize once at app startup
+Yuno.initialize(apiKey: "your-public-api-key")
+
+// 2. Trigger the payment from a single async call
+func pay(paymentSelected: PaymentMethodSelected) async {
+    let params = SeamlessParams(
+        checkoutSession: "session-from-backend",
+        countryCode: "CO",
+        language: "en",
+        viewController: nil
+    )
+
+    let result = await Yuno.startPaymentSeamlessLite(
+        with: params,
+        paymentSelected: paymentSelected,
+        showPaymentStatus: true
+    )
+
+    switch result.status {
+    case .succeeded:      print("Success")
+    case .reject:         print("Rejected")
+    case .fail:           print("Failed")
+    case .processing:     print("Processing")
+    case .internalError:  print("Internal error")
+    case .userCancelled:  print("User cancelled")
+    @unknown default:     break
+    }
+}
+```
+
+```swift After. Unified Transaction
+import SdkPayments
+
+// 1. Initialize once at app startup
+SdkPayments.initialize(apiKey: "your-public-api-key")
+
+// 2. Implement a minimal controller
+final class Checkout: SdkPayments.TransactionController {
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        switch status.status {
+        case "INTERNAL_ERROR":  print("Internal error")
+        case "USER_CANCEL":     print("User cancelled")
+        // Handle other backend statuses (e.g. SUCCEEDED, DECLINED, PENDING) as needed.
+        default:                break
+        }
+    }
+
+    // 3. Trigger the payment
+    func pay(paymentSelected: SdkPayments.PaymentMethodSelected) {
+        let config = SdkPayments.TransactionConfig(
+            checkoutSession: "session-from-backend",
+            countryCode: "CO",
+            language: "en",
+            controller: self,
+            showStatusScreen: true,
+            viewController: nil
+        )
+
+        SdkPayments.Transaction(config: config)
+            .start(paymentSelected: paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import YunoSDK` | `import SdkPayments` | Yeniden adlandırıldı | |
+| `Yuno.initialize(apiKey:)` | `SdkPayments.initialize(apiKey:)` | Yeniden adlandırıldı | `callback:` parametresi kalktı; beklemeniz gerekiyorsa `async` aşırı yüklemesini kullanın. |
+| `YunoConfig.appearance` içinde iletilen `Yuno.Appearance` | `SdkPayments.TransactionConfig.appearance` içinde `SdkPayments.Appearance` | Yeniden adlandırıldı | Aynı başlatıcı; `Yuno.` önekini kaldırın ve başlangıçta bir kez değil, işlem başına iletin. |
+| `SeamlessParams.checkoutSession`, `.countryCode`, `.language`, `.viewController` | `SdkPayments.TransactionConfig` üzerindeki aynı alanlar | Taşındı | Aynı değerler; `viewController` yalnızca iOS’a özgü kalır ve SwiftUI’da isteğe bağlıdır. Yapılandırma ayrıca `controller` değerini de alır (bkz. Controller). |
+| `startPaymentSeamlessLite` çağrısının `showPaymentStatus:` argümanı | `SdkPayments.TransactionConfig.showStatusScreen` | Taşındı | Aşağıdaki nota bakın. |
+
+<Note>
+**SDK sonuç ekranı artık varsayılan olarak kapalıdır.** Onu korumak için `showStatusScreen: true` ayarlayın.
+</Note>
+
+### Controller {#controller}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| *(delegate yok)* | `SdkPayments.TransactionController` | Yeni | En basit durum bile bir controller örneği gerektirir: yalnızca `onStatus` içeren bir sınıfı uyumlu hale getirin ve `TransactionConfig.controller` olarak iletin. SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `await` ile döndürülen `Yuno.Result` | `SdkPayments.TransactionStatus` ile `onStatus(status:)` | Taşındı | Sonuç artık geri çağrı tabanlıdır: onu satır içinde `await` edemezsiniz, bu nedenle kodunuz mantığı döndürülen değer üzerine zincirliyorsa veya onu çağırana döndürüyorsa, tepkiyi `onStatus` içinde verecek şekilde yeniden düzenleyin. Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez, SDK sonuç ekranını gösterdiğinde de. `status` ve `substatus` backend’den gelir; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `Yuno.Result.message` | `SdkPayments.TransactionStatus.message` | Yeniden adlandırıldı | Aynı rol. `source` artık bir enum’dur (`.sdk` / `.backend`) ve `code` isteğe bağlı değildir. |
+
+### Giriş noktaları {#entry-points}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| Hem `async` hem de `callback:` aşırı yüklemeleri olmak üzere `Yuno.startPaymentSeamlessLite(with:paymentSelected:showPaymentStatus:)` | `SdkPayments.Transaction(config:).start(paymentSelected:)` | Yeniden adlandırıldı | Yapılandırmayı oluşturun, ardından `start` çağırın. `await` edilecek bir şey ve iletilecek geri çağrı yoktur: sonuç `onStatus` içinde gelir. Yöntemi hâlâ siz seçip iletirsiniz. |
+| `Yuno.receiveDeeplink(_:)` | `SdkPayments.handleDeeplink(_:)` | Yeniden adlandırıldı | Aynı rol: uygulamanızın harici bir yönlendirmeden sonra aldığı URL’yi iletin. [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+| `Yuno.hideLoader()` | *(kaldırıldı)* | Kaldırıldı | Çağrıyı silin: SDK kendi yükleyicisini kapatır. `showLoading` geçersiz kılındığında bunun yerine `isLoading: false` alırsınız. |
+
+## İlgili {#related}
+
+- [Başlarken](/tr/docs/yuno-sdk/get-started). Birleşik API anlatımı; yeni "Seamless karşılığı" artık varsayılan yoldur.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). Nihai durumu ileten controller.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan referansı.
+- [Geçiş / Lite](/tr/docs/yuno-sdk/migration/ios/payment/lite). Neredeyse aynı geçiş; birleşik API’de Seamless ve Lite aynı varsayılan yolda birleşir.

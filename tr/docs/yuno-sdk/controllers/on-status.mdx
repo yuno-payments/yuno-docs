@@ -1,0 +1,145 @@
+---
+title: "onStatus"
+sidebarTitle: "Ödeme sonucu (onStatus)"
+description: "İşlemin nihai durumunu alır."
+---
+
+`onStatus`, işlem nihai durumuna ulaştığında çağrılır. İşlemin nasıl bittiğini öğrenmenin tek yoludur.
+
+## Davranış {#behavior}
+
+Bu controller’ın varsayılan bir davranışı yoktur. Uygulamazsanız nihai durumu almazsınız. Web’de yapılandırmada `onStatus` işlevi yoksa `transaction()` ayrıca konsola bir uyarı yazdırır.
+
+Uygulandığında SDK, tokenizasyon, ödeme oluşturma (veya `createPayment` ile satıcı tarafında ödeme oluşturma), 3DS ve durum çözümleme tamamlandıktan sonra durumu işleyicinize iletir.
+
+Bazı iletimler nihai değildir: iOS ve Android’de asenkron bir ödeme önce `PENDING` bildirebilir ve nihai durumunu daha sonra bildirir; bir ödeme ekranını kapatmak ise ödemenin nasıl bittiğini değil, müşterinin ne yaptığını bildirir. Bkz. [Nihai olmayan iletimler](#deliveries-that-are-not-final).
+
+## İmza {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+Yapılandırmada bir alan olarak bağlayın.
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  onStatus: (result) => console.log(result.status),
+})
+```
+
+`result`, ödeme ve kayıt akışlarında aynı yapıdadır:
+
+| Alan | Ne içerir |
+| --- | --- |
+| `status` | Backend durumu. Bu SDK sürümünün tanımadığı bir durum `INTERNAL_ERROR` olarak gelir (aşağıya bakın). |
+| `substatus` | Backend alt durumu; backend göndermediyse `null`. |
+| `message` | Backend bir yanıt kodu gönderdiğinde `DECLINED`, `REJECTED`, `EXPIRED`, `CANCELED` veya `ERROR` ödemesinde `{ source: 'backend', code: <response_code> }`. Diğer her durumda `null`. |
+
+Bu SDK sürümünün tanımadığı bir durum olduğu gibi iletilmez. `message.code` değeri `UNSUPPORTED_STATUS` ve `message.reason` değeri `unsupported status: <value>` olan bir `INTERNAL_ERROR` olarak gelir.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func onStatus(status: SdkPayments.TransactionStatus)
+```
+
+`SdkPayments.TransactionStatus`, `status` ve `substatus` (bu SDK sürümünün tanıdığı durumlar için olduğu gibi iletilen backend değerleri) ile hata sonuçlarında doldurulan isteğe bağlı bir `message` taşır. SDK’nın tanımadığı bir durum, Web’de olduğu gibi `message.code` değeri `UNSUPPORTED_STATUS` olan bir `INTERNAL_ERROR` olarak gelir. SDK’nın kendisinin ilettiği `message.code` değerleri [Status](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasında listelenir.
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun onStatus(status: TransactionStatus)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+onStatus(status: TransactionStatus): void
+```
+
+`onStatus`, controller’ın uygulaması gereken tek callback’tir. `status`, `status`, `substatus` ve `message` alanlarını platformun yerel SDK’sının ilettiği şekilde taşır.
+
+  </Tab>
+</Tabs>
+
+Yükün yapısı, `message` alanı ve SDK’nın ilettiği değerler (`INTERNAL_ERROR`, `USER_CANCEL`) için bkz. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status).
+
+## Sunucunuzda doğrulayın {#confirm-on-your-server}
+
+<Warning>
+`onStatus` istemci tarafı bir sinyaldir. Arayüzünüzü yönetmek için kullanın, siparişi yerine getirme kararının kaynağı olarak asla kullanmayın.
+</Warning>
+
+`onStatus` kullanıcının cihazında çalışır; bu nedenle kaçırılabilir (uygulama sonlandırılır, ağ kesilir, kullanıcı akışın ortasında sayfayı kapatır) veya manipüle edilebilir (istemcide çalışan her şey değiştirilebilir). İşleyicinize iletilen bir `SUCCEEDED`, paranın hareket ettiğinin kanıtı değildir.
+
+Ürün göndermeden, erişim vermeden veya bir siparişi ödenmiş olarak işaretlemeden önce sonucu backend’inizde doğrulayın:
+
+- **Webhook’lar (önerilir).** Yuno’nun, istemcide olanlardan bağımsız olarak her ödeme durumu değişikliğinde backend’inizi bilgilendirmesi için [webhook’ları](/docs/webhooks) yapılandırın. Bildirime güvenmeden önce imzasını doğrulayın.
+- **API’yi sorgulayın.** Backend’inizin [Retrieve Payment by ID](/reference/payments/retrieve-payment-by-id) (veya [`merchant_order_id` ile](/reference/payments/retrieve-payment-by-merchant-order-id)) çağırmasını ve durumu yanıttan okumasını sağlayın.
+
+`onStatus`’ı ekranı güncellemek için, sunucu tarafı doğrulamayı ise siparişi yerine getirmek için tetikleyici olarak kabul edin.
+
+## Nihai olmayan iletimler {#deliveries-that-are-not-final}
+
+### Mobilde asenkron ödemeler {#asynchronous-payments-on-mobile}
+
+iOS ve Android’de `onStatus`, tek bir işlem için birden fazla kez çalışabilir. Asenkron yöntemler (PIX, boleto, OXXO, banka havaleleri ve benzerleri), ödeme oluşur oluşmaz ve müşteri ödeme talimatlarını aldığında, varsa backend `substatus` değeriyle birlikte `status` `PENDING` bildirir. Nihai durum, Yuno ödemeyi doğruladığında sonraki bir çağrıda gelir.
+
+`PENDING`’i nihai olmayan bir durum olarak ele alın: ekranınızı bekleme durumunda tutun ve sonucu sunucunuzda doğrulayın. React Native uygulamaları platformun yerel SDK’sıyla aynı iletimleri alır.
+
+### Müşteri mobilde bir ödeme ekranını kapattığında {#when-the-shopper-closes-a-payment-screen-on-mobile}
+
+iOS ve Android’de `onStatus`’ın aldığı değer, müşterinin kapattığı ekrana bağlıdır. Her durumda ödeme backend’de iptal edilmez.
+
+| Müşterinin kapattığı ekran | `onStatus` alır | Ne yapmalı |
+| --- | --- | --- |
+| Ödeme talimatları: PIX QR kodu, boleto, OXXO ve diğer kod veya makbuz ekranları | `PENDING` / `CLOSED_BY_USER` | Siparişi açık tutun. Kod süresi dolana kadar ödenebilir kalır; bu nedenle webhook’u bekleyin. |
+| Pix Parcelado sağlayıcı sayfası | `PENDING` / `CLOSED_BY_USER` | Siparişi açık tutun. Ödeme yine de tamamlanabilir; bu nedenle webhook’u bekleyin. |
+| Diğer her yönlendirme veya webview: banka, cüzdan, PSE ve benzerleri | `USER_CANCEL`, `substatus` yok | Müşteri ekranı kapattı veya geri tuşuna bastı, ancak sağlayıcı ödemeyi yine de tamamlayabilir. İptal gösterip siparişi geçersiz kılmadan önce sunucunuzda kontrol edin. |
+
+### Formu açık tutan Web iletimleri {#web-deliveries-that-keep-the-form-mounted}
+
+Web’de bu iletimler nihai değildir. Form bunlardan sonra bağlı kalır; böylece müşteri yeniden deneyebilir:
+
+| `onStatus` alır | Ne zaman | Ne yapmalı |
+| --- | --- | --- |
+| `message.code` değeri `FORM_INVALID` olan `INTERNAL_ERROR` | [`transaction.submit()`](/tr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) ile veya ödeme yöntemleri listesinde `transaction.start({ paymentMethod })` ile geçerli olmayan bir form gönderdiniz. | Müşterinin alanları düzeltip yeniden göndermesine izin verin. |
+| `DECLINED` veya `ERROR` | `createPayment`’ı geçersiz kıldığınızda SDK’nın yeniden deneyebileceği bir kart ödemesi. SDK formu yeni bir ödeme oturumuna taşır, alan hatalarını gösterir ve formu korur. | Ödeme düğmenizi yeniden etkinleştirin. Sonraki `submit()` veya `start()`, `token.checkout_session` ile `createPayment`’a taşınan yeni oturumda öder. |
+| `message.code` değeri `COLLECT_FAILED` olan `INTERNAL_ERROR` | `createPayment`’ı geçersiz kıldınız ve bir Mercado Pago cüzdanı token üretmeden önce başarısız oluyor. | Hiçbir şey. Cüzdan düğmesi bağlı kalır ve müşteri yeniden deneyebilir. |
+
+`createPayment` olmadan, `start()` ile bağlanan bir formda yerinde yeniden deneme yoktur: ret nihaidir ve `onStatus`’a ulaşır. Ödeme yöntemleri listesinde ve secure fields ile SDK yerinde yeniden dener ve reddedilen deneme için `onStatus` çağırmaz.
+
+Web’de, bir form bağlıyken ve işlem henüz bir durum iletmemişken (devam eden bir ödeme yoksa) `transaction.unmount()` çağırdığınızda da `USER_CANCEL` gelir. `onStatus` tetiklendikten sonra bağlantıyı kaldırın veya bu iletimi müşterinin ödemeden ayrılması olarak ele alın.
+
+## Web hata kodları {#web-error-codes}
+
+Web’de `message.source` değeri `'sdk'` olan bir `INTERNAL_ERROR`, `message.code` içinde şu değerleri taşıyabilir:
+
+| `message.code` | Anlamı |
+| --- | --- |
+| `FORM_INVALID` | Gönderilen form geçerli değil. Nihai değildir, bkz. [Formu açık tutan Web iletimleri](#web-deliveries-that-keep-the-form-mounted). |
+| `COLLECT_FAILED` | Bir cüzdan token üretmeden önce başarısız oldu. `message.reason` nedeni belirtir. |
+| `WALLET_DATA_MISSING` | `MERCADO_PAGO_SUPERTOKEN` ile yapılan headless bir `start()`, `wallet.thirdPartyToken`, `wallet.providerMethodId` veya `wallet.providerMethodType` alanlarını dışarıda bıraktı. Token oluşturulmaz. `message.reason` eksik alanları belirtir. |
+| `UNSUPPORTED_STATUS` | Backend, bu SDK sürümünün tanımadığı bir durum döndürdü. `message.reason` değeri `unsupported status: <value>`’dır. |
+| `ELEMENT_NOT_FOUND` | `paymentMethodList.mount()` işlevine iletilen öğe belgede yok veya form yüklenirken formun kapsayıcısı kaldırıldı. Hiçbir şeyle eşleşmeyen bir yapılandırma `elementSelector`’ı bunun yerine `start()` işlevinin `elementSelector "<selector>" was not found in the document.` ile reddedilmesine neden olur. |
+| `UNEXPECTED_ERROR` | SDK’nın sınıflandırmadığı bir hata; indirilemeyen bir SDK parçası dahil. `message.reason` hata mesajını taşır. |
+
+`message.source` değeri `'backend'` olduğunda `message.code`, backend hata kodudur veya yanıt gövdesinde yoksa HTTP durumudur. Ele aldığınız durumlar için `message.code` üzerinden dallanın ve gerisini genel bir hata olarak değerlendirin.
+
+## İş parçacığı kullanımı {#threading}
+
+iOS ve Android’de `onStatus` ana iş parçacığında çağrılır. Arayüzü doğrudan bu işleyicinin içinden güncelleyebilirsiniz. React Native’de JavaScript iş parçacığında çalışır.
+
+## İlgili sayfalar {#related}
+
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Değerler ve alt durum bilgileri.
+- [İşlemler](/tr/docs/basic-concepts/transactions). Bir ödemenin Yuno içinde nasıl aktığı.
+- [Ödeme durumu değerleri](https://docs.y.uno/reference/payments/status-and-response-codes/payment). Durum ve alt durum referansı.
+- [`showStatusScreen`](/tr/docs/yuno-sdk/reference/objects-you-pass#showstatusscreen). SDK’nın yerleşik sonuç ekranını etkinleştirmek veya devre dışı bırakmak için bayrak.
