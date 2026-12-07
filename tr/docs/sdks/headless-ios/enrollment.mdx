@@ -1,0 +1,170 @@
+---
+title: Headless SDK (Enrollment iOS)
+description: >-
+  Yuno’nun Headless SDK’sını (Enrollment iOS) mobil uygulamanıza entegre etmek
+  için adım adım kılavuz.
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Yuno’nun Headless iOS SDK’sı, ödeme yöntemlerine kaydolmanızı ve kartları tokenize ederek ileride kullanmak üzere saklamanızı sağlar.
+
+Aşağıdaki adımlar, Yuno’nun Headless SDK’sını kullanarak bir ödeme yöntemini kaydetmeyi açıklar.
+
+## Gereksinimler {#requirements}
+
+Kayıt sürecini yürütmek için kayıt sürecini başlatacak `customer_session` değerini Adım 3 içinde sağlamanız gerekir. `customer_session` değerini almak için şunları yapmanız gerekir:
+
+1. **Müşteri oluşturun**: Ödemeleri kaydetmek için bir müşteri gerekir. Yeni müşteriler oluşturmak için [Create Customer](/reference/customers/create-customer) endpoint’ini kullanın. Yanıtta, müşteri oturumunu oluşturmak için kullandığınız müşteri `id` değerini alırsınız.
+2. **Müşteri oturumunu oluşturun**: `customer_session` değerini almak için müşteri `id` değerini ve [Create Customer Session](/reference/customer-sessions-enrollment/create-customer-session) endpoint’ini kullanın.
+
+## Adım 1: Kütüphaneyi projenize ekleyin {#step-1-include-the-library-in-your-project}
+
+İlk adım, Yuno SDK’yı iOS projenize kurmaktır.
+
+<Info>
+**iOS SDK sürümlerini kontrol edin**
+
+Mevcut tüm sürümleri görmek için Yuno iOS SDK deposundaki [sürüm sayfasını](https://github.com/yuno-payments/yuno-sdk-ios/releases) ziyaret edin.
+</Info>
+
+Yuno SDK’yı [Swift Package Manager](https://www.swift.org/package-manager/) ile kurarsınız. YunoSDK artık CocoaPods üzerinde yayınlanmamaktadır; CocoaPods’taki son sürüm 2.30.0’dır. Swift paketini ayarlayın ve ardından aşağıdaki kod bloğunda gösterildiği gibi Yuno SDK’yı bağımlılık olarak ekleyin:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+Uygulama hedefinize `YunoSDK` (dinamik) veya `YunoSDK-Static` (statik, CocoaPods’un sunduğu) paketinden birini ekleyin, ikisini birden asla eklemeyin.
+
+## Adım 2: Headless SDK’yı public key ile başlatın {#step-2-initialize-headless-sdk-with-the-public-key}
+
+Headless SDK’yı başlatmak için Yuno’yu içe aktarmanız ve geçerli bir **PUBLIC_API_KEY** sağlamanız gerekir. API kimlik bilgileriniz yoksa bunları dashboard’dan nasıl alacağınızı görmek için [Developers (Credentials)](/tr/docs/using-yuno/settings/developers-credentials) sayfasına bakın.
+
+Aşağıdaki kod bloğu, `Yuno` öğesinin içe aktarılmasına ve başlatılmasına bir örnek sunar.
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY",
+    callback: { print("Yuno SDK initialized") }
+)
+```
+
+<Info>
+**Swift 6 eşzamanlılık gereksinimleri**
+
+Swift 6 kullanıyorsanız SDK’nın asenkron yöntemlerini kullanırken eşzamanlılığı doğru şekilde ele almanız gerekir. Ayrıntılı uygulama seçenekleri ve en iyi uygulamalar için [Swift 6 Concurrency](/tr/docs/sdks/resources/swift-6-concurrency) kılavuzuna bakın.
+</Info>
+
+<Info>
+**UISceneDelegate**
+
+Uygulamanız bir `UISceneDelegate` kullanıyorsa Yuno’yu `SceneDelegate` içinde başlatabilirsiniz. Ancak Yuno’yu uygulamanızın farklı bir bölümünde başlatmayı tercih ederseniz bunu yapabilirsiniz. Başlatma yöntemi, süreç tamamlandığında sizi bilgilendiren bir callback sağlar.
+</Info>
+
+## Adım 3: Müşteri oturumu oluşturun {#step-3-create-a-customer-session}
+
+Kayıt sürecini başlatmak için `customer_session` değerini sağlamanız gerekir. Önce bir müşteri oluşturmanız gerekir. Ödemeleri kaydetmek için bir müşteriye ihtiyacınız vardır. Yeni müşteriler oluşturmak için [Create Customer](/reference/customers/create-customer) endpoint’ini kullanın. Yanıtta, müşteri oturumunu oluşturmak için kullandığınız müşteri `id` değerini alırsınız.
+
+Müşteriyi oluşturduktan sonra müşteri oturumunu oluşturabilirsiniz. Müşteri `id` değerini ve [Create Customer Session](/reference/customer-sessions-enrollment/create-customer-session) endpoint’ini kullanın. `customer_session` yanıtta sağlanır. Yeni bir ödeme yöntemine her kaydolduğunuzda yeni bir `customer_session` gerekir.
+
+## Adım 4: Kayıt için ödeme yöntemi nesnesi oluşturun {#step-4-create-an-enrollment-payment-method-object}
+
+Headless SDK entegrasyonunu kayıt için ayarlamak üzere bir kayıt ödeme yöntemi nesnesine ihtiyacınız vardır. Bunu [Enroll Payment Method](/reference/payment-methods-checkout/enroll-payment-method-checkout) endpoint’i ile oluşturabilirsiniz. Ödeme yöntemi nesnesini oluştururken, müşterinizin hangi ödeme yöntemine kaydolabileceğini tanımlamanız gerekir. Şu anda Headless SDK için yalnızca CARD kullanılabilir.
+
+<Info>
+**Kart doğrulama**
+
+Kayıttan önce kartları sıfır tutarlı yetkilendirme ile doğrulamak için, müşteri oturumu için ödeme yöntemi nesnesini oluştururken `verify` nesnesini ekleyin.
+</Info>
+
+## Adım 5: Kayıt sürecini başlatın {#step-5-start-the-enrollment-process}
+
+Ardından, gerekli yapılandırma parametrelerini sağlayarak `apiClientEnroll` fonksiyonuyla ödeme sürecini başlatacaksınız.
+
+<Warning>
+**Hata yönetimi**
+
+Bu yöntem, çağrılmadan önce Yuno SDK başlatılmamışsa hata fırlatır.
+</Warning>
+
+### Parametreler {#parameters}
+
+Aşağıdaki tablo, gerekli tüm parametreleri ve açıklamalarını listeler.
+
+| Parameter | Description |
+| --- | --- |
+| `countryCode` | Bu parametre, ödeme sürecinin hangi ülke için yapılandırıldığını belirler. Desteklenen ülkelerin ve `countryCode` değerlerinin tam listesi [Country coverage](/tr/docs/sdks/resources/country-coverage) sayfasında bulunur. |
+| `customerSession` | Mevcut kaydın, [Create Customer Session](/reference/customer-sessions-enrollment/create-customer-session) endpoint’ine yanıt olarak alınan müşteri oturumunu ifade eder. Örnek: '438413b7-4921-41e4-b8f3-28a5a0141638' |
+
+Sonraki kod bloğu, parametre yapılandırmasına bir örnek sunar.
+
+```swift
+var apiClientEnroll: YunoEnrollHeadless?
+
+apiClientEnroll = try Yuno.apiClientEnroll(
+    countryCode: "CO",
+    customerSession: "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+)
+```
+
+## Adım 6: Vaulted token oluşturun {#step-6-generate-a-vaulted-token}
+
+Tüm kullanıcı bilgilerini topladıktan sonra kaydı başlatabilirsiniz. Önce `apiClientEnroll.continueEnrollment` fonksiyonunu kullanarak bir `vaulted_token` oluşturmanız gerekir. Bu fonksiyon asenkron olduğundan, tetiklenen hataları doğru şekilde ele almak için `do/catch` kullanabilirsiniz. Aşağıda bir `vaulted_token` oluşturmaya dair bir örnek bulabilirsiniz:
+
+```swift
+let enrollmentCollectedData: EnrollmentCollectedData = EnrollmentCollectedData(
+    customerSession: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        card: CardData(
+            detail: CardData.Detail(
+                number: "4111111111111111",
+                expirationMonth: 12,
+                expirationYear: 25,
+                securityCode: "123",
+                holderName: "Andrea",
+                type: .credit
+            )
+        ),
+        customer: Customer()
+    )
+)
+
+let result = try await apiClientEnroll?.continueEnrollment(data: enrollmentCollectedData)
+```
+
+Yeni kartı kaydettikten sonra `vaulted_token` değerini alırsınız. Bu değeri, müşterinizden kart bilgilerini tekrar istemeden gelecekte ödeme yapmak için kullanabilirsiniz. Aşağıdaki kod bloğu, `apiClientEnroll.continueEnrollment` fonksiyonundan dönen örnek bir yanıtı sunar. Yanıt, camelCase anahtarlara sahip `[String: String]` türünde bir sözlüktür: `vaultedToken`, `status` ve `customerSession`.
+
+```swift
+[
+    "vaultedToken": "9104911d-5df9-429e-8488-ad41abea1a4b",
+    // status: EXPIRED, REJECTED, READY_TO_ENROLL, ENROLL_IN_PROCESS, UNENROLL_IN_PROCESS,
+    // IN_PROCESS, ENROLLED, DECLINED, CANCELED, ERROR, or UNENROLLED
+    "status": "ENROLLED",
+    "customerSession": "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+]
+```
+
+<Info>
+**Kayıt durumu için webhook kullanımı**
+
+[Webhook’lar](/docs/webhooks/index) aracılığıyla alınan kayıt durumunu kullanmayı düşünün. Yuno, platformunuzdaki iş kararlarını her zaman bu duruma dayandırmanızı önerir.
+</Info>
+
+<Info>
+**Demo uygulamasına erişim**
+
+Sağlanan kod örneklerine ek olarak, Yuno iOS SDK’larının eksiksiz bir uygulaması için [Yuno deposuna](https://github.com/yuno-payments/yuno-sdk-ios) erişebilirsiniz.
+</Info>
+
+## Hata yönetimi {#error-handling}
+
+SDK tarafından döndürülen hataları, örneğin başarısız ödemeleri veya doğrulama hatalarını, uygulamanızda ele alın. HTTP durum ve yanıt kodları için API referansındaki [Status and response codes](/reference/payments/status-and-response-codes/payment) sayfasına bakın.

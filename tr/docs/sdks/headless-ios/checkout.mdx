@@ -1,0 +1,295 @@
+---
+title: Headless SDK (Payment iOS)
+description: >-
+  Yuno’nun Headless SDK’sını (Payment iOS) mobil uygulamanıza entegre etmek
+  için adım adım kılavuz.
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Yuno’nun Headless iOS SDK’sı, ödeme oluşturmanıza ve ödeme yöntemlerini aynı anda kaydetmenize olanak tanır. Headless SDK’yı kullanırken, ödeme sağlayıcısının gerektirdiği tüm zorunlu alanları API üzerinden istemeniz ve göndermeniz gerektiğini unutmayın. Bu alanlar, ödemeyi sağlayıcının API’sinde oluşturmak için gereklidir.
+
+Yuno’nun Headless SDK’sı, ödemeleri iki farklı senaryoda oluşturmanızı sağlar:
+
+* Kredi kartı bilgilerini veya alternatif ödeme yöntemlerini kullanarak tek kullanımlık bir token oluşturun, ardından bir ödeme oluşturun.
+* Daha önce kaydedilmiş bir ödeme yönteminin `vaulted_token` değerini kullanarak tek kullanımlık bir token oluşturun. Bu, ödeme oluşturmadan önce dolandırıcılık sağlayıcıları için ilgili bilgileri toplar.
+
+Aşağıdaki adımlar, Yuno’nun Headless SDK’sını kullanarak bir ödeme oluşturmayı açıklar.
+
+## Adım 1: Kütüphaneyi projenize ekleyin {#step-1-include-the-library-in-your-project}
+
+İlk adım, Yuno SDK’yı iOS projenize kurmaktır.
+
+<Info>
+**iOS SDK sürümlerini kontrol edin**
+
+Mevcut tüm sürümleri görmek için Yuno iOS SDK deposundaki [sürüm sayfasını](https://github.com/yuno-payments/yuno-sdk-ios/releases) ziyaret edin.
+</Info>
+
+Yuno SDK’yı [Swift Package Manager](https://www.swift.org/package-manager/) ile kurarsınız. YunoSDK artık CocoaPods üzerinde yayınlanmamaktadır; CocoaPods’taki son sürüm 2.30.0’dır. Swift paketini ayarlayın ve ardından aşağıdaki kod bloğunda gösterildiği gibi Yuno SDK’yı bağımlılık olarak ekleyin:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+Uygulama hedefinize `YunoSDK` (dinamik) veya `YunoSDK-Static` (statik, CocoaPods’un sunduğu) paketinden birini ekleyin, ikisini birden asla eklemeyin.
+
+## Adım 2: Headless SDK’yı public key ile başlatın {#step-2-initialize-headless-sdk-with-the-public-key}
+
+Headless SDK’yı başlatmak için Yuno’yu içe aktarmanız ve geçerli bir **PUBLIC_API_KEY** sağlamanız gerekir. API kimlik bilgileriniz yoksa bunları dashboard’dan nasıl alacağınızı görmek için [Developers (Credentials)](/tr/docs/using-yuno/settings/developers-credentials) sayfasına bakın.
+
+<Warning>
+**UISceneDelegate**
+
+Uygulamanız bir `UISceneDelegate` kullanıyorsa Yuno başlatma kodunuzu `SceneDelegate` içine yerleştirdiğinizden emin olun.
+</Warning>
+
+Aşağıdaki kod bloğu, `Yuno` öğesinin içe aktarılmasına ve başlatılmasına bir örnek sunar.
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY"
+)
+```
+
+<Info>
+**Swift 6 eşzamanlılık gereksinimleri**
+
+Swift 6 kullanıyorsanız SDK’nın asenkron yöntemlerini kullanırken eşzamanlılığı doğru şekilde ele almanız gerekir. Ayrıntılı uygulama seçenekleri ve en iyi uygulamalar için [Swift 6 Concurrency](/tr/docs/sdks/resources/swift-6-concurrency) kılavuzuna bakın.
+</Info>
+
+## Adım 3: Ödeme sürecini başlatın {#step-3-start-the-checkout-process}
+
+Ardından, gerekli yapılandırma parametrelerini sağlayarak `apiClientPayment` fonksiyonuyla ödeme sürecini başlatacaksınız. Bu fonksiyonu, müşteriniz ödeme yöntemini seçtiğinde çağırmanız gerekir. Sonuç olarak SDK, yönlendirmenizde yapılandırdığınız 3DS ve dolandırıcılık önleme araçları için ilgili bilgileri toplamaya başlar.
+
+### Parametreler {#parameters}
+
+Aşağıdaki tablo, gerekli tüm parametreleri ve açıklamalarını listeler.
+
+| Parameter | Description |
+| --- | --- |
+| `countryCode` | Bu parametre, ödeme sürecinin hangi ülke için yapılandırıldığını belirler. Desteklenen ülkelerin ve `countryCode` değerlerinin tam listesi [Country coverage](/tr/docs/sdks/resources/country-coverage) sayfasında bulunur. |
+| `checkout_session` | Mevcut ödemenin, [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’i kullanılarak oluşturulan ödeme oturumunu ifade eder. Örnek: '438413b7-4921-41e4-b8f3-28a5a0141638' |
+
+Aşağıdaki kod bloğu, parametre yapılandırmasına bir örnek sunar.
+
+```swift
+var apiClientPayment: YunoPaymentHeadless?
+
+apiClientPayment = try Yuno.apiClientPayment(
+    countryCode: "CO",
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638"
+)
+```
+
+## Adım 4: Token oluşturun {#step-4-generate-token}
+
+Tüm kullanıcı bilgilerini topladıktan sonra ödemeyi başlatabilirsiniz. Önce `apiClientPayment.generateToken` fonksiyonunu kullanarak tek kullanımlık bir token (OTT) oluşturmanız gerekir. Bu fonksiyon asenkron olduğundan, tetiklenen hataları doğru şekilde ele almak için `do/catch` kullanabilirsiniz. Aşağıda, tek kullanımlık bir token oluşturmak için iki farklı senaryoya ait örnekler bulacaksınız:
+
+1. **Örnek 1**: Ödeme yöntemi olarak bir kart kullanarak ve gerekli tüm kart bilgilerini ekleyerek tek kullanımlık bir token oluşturun.
+2. **Örnek 2**: `vaulted_token` bilgilerini kullanarak tek kullanımlık bir token oluşturun.
+
+<Tip>
+**Vaulted token kullanmanın avantajları**
+
+SDK ile vaulted token kullanmak, yapılandırdığınız sağlayıcılardan gelen tüm dolandırıcılık bilgilerinin toplanmasını ve tek kullanımlık token’a eklenmesini sağlar. Ayrıca sağlayıcı gerektiriyorsa taksit ayrıntılarını ve güvenlik kodunu da ekleyebilirsiniz.
+</Tip>
+
+```swift Example 1
+let tokenCollectedData: TokenCollectedData = TokenCollectedData(
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        vaultedToken: nil,
+        card: CardData(
+            save: true,
+            detail: CardData.Detail(
+                number: "4111111111111111",
+                expirationMonth: 12,
+                expirationYear: 25,
+                securityCode: "123",
+                holderName: "Andrea",
+                type: .credit
+            ),
+            installment: CardData.Installment(
+                id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+                value: 1
+            )
+        ),
+        customer: Customer()
+    )
+)
+
+let result = try await apiClientPayment?.generateToken(
+    data: tokenCollectedData
+)
+```
+```swift Example 2
+let tokenCollectedData: TokenCollectedData = TokenCollectedData(
+    checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        vaultedToken: "c8bb2bd8-8abf-4265-b478-0ec4e3c10cd5",
+        card: CardData(
+            installment: CardData.Installment(
+                id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+                value: 1
+            )
+        ),
+        customer: Customer()
+    )
+)
+
+let result = try await apiClientPayment?.generateToken(
+    data: tokenCollectedData
+)
+```
+
+Aşağıdaki kod bloğu, yukarıdaki her iki örnek için `apiClientPayment.generateToken` fonksiyonunun yanıtlarını sunar. Yanıt, `[String: Any]` türünde bir sözlüktür.
+
+```swift Example 1
+ ["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": nil,
+                  "first_name": nil,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": nil,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint": nil,
+                  "email": nil],
+     "country": "BR",
+     "vaulted_token": nil,
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+```swift Example 2
+["token": "9ee44ac7-9134-4598-ae28-a26fec03099d",
+     "type": "CARD",
+     "customer": ["billing_address": nil,
+                  "first_name": nil,
+                  "gender": "",
+                  "phone": nil,
+                  "browser_info": ["color_depth": nil,
+                                   "language": "en",
+                                   "accept_header": "*/*",
+                                   "browser_time_difference": null,
+                                   "accept_content": null,
+                                   "accept_browser": null,
+                                   "java_enabled": null,
+                                   "user_agent": "YunoSDK_Example/1 CFNetwork/1406.0.4 Darwin/22.6.0",
+                                   "screen_height": "844.0",
+                                   "screen_width": "390.0",
+                                   "javascript_enabled": null],
+                  "document": null,
+                  "last_name": null,
+                  "device_fingerprint": nil,
+                  "email": nil],
+     "country": "BR",
+     "vaulted_token": "a1c7c5d1-b260-4dc6-909a-8368704233cf",
+     "installment": ["rate": "",
+                     "id": "cca80084-961b-4212-9c34-54f03f4f10ae",
+                     "value": 24,
+                     "amount": null],
+     "card_data": null]
+
+```
+
+## Adım 5: Ödemeyi oluşturun {#step-5-create-the-payment}
+
+Daha önce açıklanan adımları tamamladıktan sonra ödemeyi oluşturabilirsiniz. Token’ı oluşturduktan hemen sonra, tek kullanımlık token’ı ve ödeme oturumunu kullanarak backend’inizden [Create Payment endpoint](/tr/reference/payments/create-payment)’ini çağırın.
+
+Endpoint yanıtı, ödemeyi tamamlamak için ek işlemlerin gerekip gerekmediğini belirten `sdk_action_required` parametresini içerir:
+
+Senkron ödeme yöntemlerinde ödeme anında tamamlanır. Bu durumda API yanıtında `sdk_action_required` false olur ve ödeme süreci sona erer. Ödemenin akışı tamamlaması için SDK’dan ek etkileşim gerekiyorsa `sdk_action_required` true olur. Bu durumda talimatlar için Adım 6 ile devam edin.
+
+## Adım 6: Asenkron ödemeleri işleyin (isteğe bağlı) {#step-6-process-asynchronous-payments-optional}
+
+3DS içeren bir ödeme, [3DS Card Verification](/tr/docs/security-and-compliance/3d-secure) sayfasında açıklandığı gibi müşterinin kimliğini kontrol etmek için ek bir doğrulama gerektirebilir. Bir 3DS doğrulaması gerekiyorsa [Create Payment](/tr/reference/payments/create-payment) endpoint yanıtı şunları içerir:
+
+- Durum `PENDING` ve alt durum `WAITING_ADDITIONAL_STEP`
+- `sdk_action_required = true`
+
+Doğrulamayı gerçekleştirmek ve ödemeyi tamamlamak için aşağıdaki entegrasyon seçeneğini kullanın:
+
+### 3DS doğrulamasını tamamlayın {#complete-the-3ds-challenge}
+
+Sunucunuzdan oluşturduğunuz bir kartlı ödemenin 3DS doğrulamasını tamamlamak için Headless istemcinizde `continueCardPayment` fonksiyonunu çağırın. SDK, ödeme durumunu alır, 3DS doğrulamasını müşterinize sunar ve her ödeme durumu güncellemesini size bildirir.
+
+<Note>
+`continueCardPayment` yalnızca `CARD` ödemelerini destekler.
+</Note>
+
+```swift
+func continueCardPayment(onResult: @escaping (Yuno.Result) -> Void)
+```
+
+Fonksiyon, tek kullanımlık token’ı oluşturmak için kullandığınız `YunoPaymentHeadless` örneği üzerinde kullanılabilir. Aşağıda eksiksiz bir örnek yer alır:
+
+```swift
+import YunoSDK
+
+apiClientPayment?.continueCardPayment { result in
+    switch result.status {
+    case .processing:
+        // The challenge was presented; the payment is being processed.
+        break
+    case .succeeded:
+        // The customer completed the challenge and the payment was approved.
+        break
+    case .reject, .fail:
+        // The payment was rejected or failed.
+        break
+    case .userCancelled:
+        // The customer closed the challenge without completing it.
+        break
+    case .internalError:
+        // Something went wrong while continuing the payment.
+        break
+    @unknown default:
+        break
+    }
+}
+```
+
+`continueCardPayment` çağrıldığında SDK şunları yapar:
+
+1. `checkoutSession` ile ilişkili ödemenin mevcut durumunu alır.
+2. 3DS doğrulamasını, uygulamanızın mevcut ekranının üzerinde güvenli bir web görünümünde sunar.
+3. Müşteri doğrulamayı tamamladığında doğrulamayı otomatik olarak kapatır.
+4. İşlem sonucunu gerçek zamanlı olarak dinler ve her durum güncellemesini, ana iş parçacığında çağrılan `onResult` closure’ı aracılığıyla iletir.
+
+`onResult` closure’ı birden fazla kez çağrılabilir. İşlem onaylanırken ara `processing` durumunu, ardından bir son durumu (`succeeded`, `reject`, `fail`, `userCancelled` veya `internalError`) alırsınız.
+
+<Warning>
+**Kullanımdan kaldırıldı: `getThreeDSecureChallenge`**
+
+`getThreeDSecureChallenge` yöntemi 2.18.0 sürümünde kullanımdan kaldırıldı. Bunun yerine `continueCardPayment` kullanın.
+</Warning>
+
+## Hata yönetimi {#error-handling}
+
+SDK tarafından döndürülen hataları, örneğin başarısız ödemeleri veya doğrulama hatalarını, uygulamanızda ele alın. HTTP durum ve yanıt kodları için API referansındaki [Status and response codes](/reference/payments/status-and-response-codes/payment) sayfasına bakın.

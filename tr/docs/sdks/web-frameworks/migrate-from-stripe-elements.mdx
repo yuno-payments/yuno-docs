@@ -1,0 +1,103 @@
+---
+title: "Stripe Elements’tan geçiş"
+description: "Stripe PaymentIntent, SetupIntent, Elements ve webhook’larını Yuno karşılıklarıyla eşleştirin."
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Ödeme sayfanız bugün Stripe Elements üzerinde çalışıyorsa Yuno’ya geçmek Stripe hesabınızı değil, ödeme sayfası katmanını değiştirir. Yuno, Stripe’a etkinleştirdiğiniz sağlayıcılardan biri olarak bağlanır; böylece yönlendirme, diğer sağlayıcılar ve Yuno’nun ödeme sayfasını eklerken mevcut Stripe işlemleriniz çalışmaya devam eder. Bu sayfa her Stripe kavramını Yuno’da kullandığınız karşılığıyla eşleştirir.
+
+## Kavramlar {#concepts}
+
+| Stripe | Yuno | Notlar |
+| :--- | :--- | :--- |
+| PaymentIntent | [Ödeme oturumu](/tr/reference/checkout-sessions/create-checkout-session) artı [Create Payment](/tr/reference/payments/create-payment) | Oturum tutarı, ülkeyi ve müşteriyi taşır ve hesabınızda etkin olan ödeme yöntemlerini yükler. Ödeme, SDK’nın döndürdüğü tek kullanımlık token ile sunucunuzda oluşturulur. |
+| `client_secret` | `checkout_session` | Özel anahtarınızla sunucunuzda oluşturulur ve tarayıcıya iletilir. Canlı ortamda 2,5 saat sonra sona erer. |
+| SetupIntent | [Kayıt](/tr/docs/payment-features/enrollment/enroll-payment-methods) veya `vault_on_success: true` ile bir ödeme | Bir müşteri oturumu ve `mountEnrollmentLite`, kartı tahsil etmeden saklar. `vault_on_success` ise kartı ilk başarılı ödemede saklar. Her ikisi de bir `vaulted_token` döndürür. |
+| PaymentMethod kimliği (`pm_...`) | `vaulted_token` | Daha sonra [saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials) ile `payment_method.vaulted_token` göndererek tahsil edin. |
+| Customer (`cus_...`) | [Müşteri](/reference/customers/create-customer) | Müşteriyi oturumdan önce oluşturun ve kimliğini iletin. |
+| `capture_method: 'manual'` | `payment_method.detail.card.capture: false` | Ardından yetkilendirmeyi [tahsil edin](/reference/payments/capture-authorization) veya [iptal edin](/reference/payments/cancel-payment). [Cancel and Capture Flow](/tr/docs/payment-features/Cancel-and-capture-flow) sayfasına bakın. |
+| `payment_method.card.fingerprint` | Payment Method nesnesindeki `fingerprint` | Kuruluşunuz içinde kart numarası başına sabittir. [Card Fingerprint](/tr/docs/security-and-compliance/fingerprint) sayfasına bakın. |
+| Radar kuralları ve engelleme listeleri | [Risk Conditions](/tr/docs/using-yuno/dashboard-overview/risk-conditions) | Yönlendirmelerinizde uygulanan kurallar, engelleme listeleri, izin listeleri ve inceleme listeleri. |
+| Stripe Billing abonelikleri | [Abonelikler](/tr/docs/payment-features/subscriptions/index) ve [Smart Retries](/tr/docs/payment-features/subscriptions/retries) | Stripe Billing’i korursanız [Stripe Billing aboneliklerini Yuno ile işleyin](/tr/docs/payment-features/subscriptions/stripe-billing) sayfasına bakın. |
+| Stripe üzerinden 3D Secure | [3D Secure](/tr/docs/security-and-compliance/3d-secure) | Yuno, 3DS’i yönlendirilen sağlayıcıda çalıştırır ve alışveriş yapan kişinin bir doğrulamayı tamamlaması gerektiğinde `checkout.sdk_action_required` döndürür. |
+
+## Ödeme sayfası bileşenleri {#checkout-components}
+
+| Stripe Elements | Yuno Web SDK | Kılavuz |
+| :--- | :--- | :--- |
+| Payment Element | Seamless SDK | [Seamless SDK (Web)](/tr/docs/sdks/seamless-sdk/web-payments) |
+| Card Element | Lite SDK kart bileşeni veya formun size ait olduğu durumda Secure Fields | [Lite SDK (Web)](/tr/docs/sdks/lite-web/payment), [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) |
+| Ayrı kart alanları (`cardNumber`, `cardExpiry`, `cardCvc`) | Secure Fields `pan`, `expiration`, `cvv` | [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) |
+| Express Checkout Element | Lite SDK `mountExternalButtons` (Apple Pay, Google Pay, PayPal) | [Lite SDK (Web)](/tr/docs/sdks/lite-web/payment) |
+| `stripe.confirmPayment` | `yuno.startPayment` ve sunucunuzun Create Payment çağrısı | [React ve Next.js](/tr/docs/sdks/web-frameworks/react-and-nextjs) |
+| `stripe.confirmSetup` | `yuno.mountEnrollmentLite` | [Enrollment (Web)](/tr/docs/sdks/card-enrollment/web-enrollment) |
+| `elements.update({ amount })` | `yuno.updateCheckoutSession(newSession)` | [Web Reference](/tr/docs/sdks/resources/references/web#updatecheckoutsession) |
+| `@stripe/react-stripe-js` | React sayfasındaki kalıplarla `@yuno-payments/sdk-web` | [React ve Next.js](/tr/docs/sdks/web-frameworks/react-and-nextjs) |
+| Appearance API | Checkout Builder ve SDK stili | [Checkout Builder](/tr/docs/using-yuno/dashboard-overview/checkout-builder), [Stil](/tr/docs/sdks/customization/web/styling) |
+
+## Ödeme akışı, yan yana {#payment-flow-side-by-side}
+
+<Tabs>
+  <Tab title="Stripe Elements">
+    1. Sunucu bir PaymentIntent oluşturur ve `client_secret` döndürür.
+    2. Tarayıcı, gizli anahtarla Payment Element’i bağlar.
+    3. Tarayıcı `stripe.confirmPayment` çağırır.
+    4. Stripe yönlendirir veya sonuçlandırır; sunucunuz `payment_intent.succeeded` olayını dinler.
+  </Tab>
+  <Tab title="Yuno (Lite SDK / Secure Fields)">
+    1. Sunucu bir [ödeme oturumu](/tr/reference/checkout-sessions/create-checkout-session) oluşturur ve `checkout_session` döndürür.
+    2. Tarayıcı SDK’yı oturumla bağlar ve `yuno.startPayment()` çağırır.
+    3. SDK size `createPayment` içinde bir tek kullanımlık token verir; sunucunuz `payment_method.token` ve `checkout.session` ile [Create Payment](/tr/reference/payments/create-payment) çağrısını yapar.
+    4. Yanıtta `checkout.sdk_action_required: true` varsa tarayıcı, 3DS veya yönlendirme için `yuno.continuePayment()` çağırır. Sunucunuz nihai durum için `payment.purchase` webhook’unu dinler.
+  </Tab>
+  <Tab title="Yuno (Seamless SDK)">
+    1. Sunucu bir [ödeme oturumu](/tr/reference/checkout-sessions/create-checkout-session) oluşturur ve `checkout_session` döndürür.
+    2. Tarayıcı Seamless SDK’yı oturumla bağlar ve `yuno.startPayment()` çağırır.
+    3. SDK, ödemeyi hesabınızdaki ödeme oturumundan oluşturur. Sunucunuz nihai durum için `payment.purchase` webhook’unu dinler.
+    4. 3DS veya yönlendirme için SDK doğrulamayı otomatik olarak yönetir ve sonucu `paymentResult` içinde döndürür.
+  </Tab>
+</Tabs>
+
+Her iki yolda ortak bir yapısal fark: özel anahtarınız hiçbir zaman tarayıcıya gitmez. Ödeme oturumu sunucunuzda oluşturulur ve Lite SDK ile Secure Fields için ödeme de orada oluşturulur.
+
+## Webhook’lar {#webhooks}
+
+Yuno nesne başına tek bir olay türü gönderir ve durumu payload içinde taşır, bu nedenle birkaç Stripe olayı tek bir Yuno olayında birleşir. [Webhook’lar](/docs/webhooks/index) ve [Webhook’ları yapılandırma](/tr/docs/webhooks/configure-webhooks) sayfalarına bakın.
+
+| Stripe olayı | Yuno olayı | Okunacak alan |
+| :--- | :--- | :--- |
+| `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.canceled` | `payment.purchase` | `status` (`SUCCEEDED`, `DECLINED`, `PENDING`, `ERROR`) ve `sub_status` |
+| `charge.captured` | `payment.capture` | İşlem durumu |
+| `charge.refunded` | `payment.refund` | İade işlemi durumu |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed` | `payment.chargeback` | `status` (`IN_DISPUTE`, `CHARGEBACK`, `SUCCEEDED`) ve `sub_status` (`RECEIVED`, `PENDING_REVIEW`, `LOST`, `APPROVED`). [Ters ibraz yönetimi](/tr/docs/payouts-and-disputes/chargeback-management) sayfasına bakın. |
+| `setup_intent.succeeded` | `enrollment.enroll` | `status` değeri `ENROLLED` ve `vaulted_token` |
+| `customer.subscription.*`, `invoice.paid`, `invoice.payment_failed` | `subscription.*` (`active`, `past_due`, `cycle_executed`, `cancel` ve diğerleri) | Abonelik durumu ve döngü sonucu |
+| `review.opened`, `review.closed` | `payment.fraud_screening` | Tarama sonucu |
+
+Her Yuno webhook’u `data.idempotency_key` ve bir `x-hmac-signature` başlığı taşır; bunu [Webhook imzalarını doğrulama](/tr/docs/webhooks/verify-webhook-signatures-hmac) sayfasında açıklandığı gibi doğrulayın.
+
+## Kayıtlı kartlar {#saved-cards}
+
+Stripe’ta kayıtlı kartlar Yuno’ya aktarılabilir, böylece geri dönen müşteriler bunları yeniden girmek zorunda kalmaz. Yuno, [Token Migration Process](/tr/docs/security-and-compliance/data-migration-processes/token-migration-process) aracılığıyla sağlayıcıdan sağlayıcıya, PGP ile şifrelenmiş bir token geçişini destekler. Yuno her vaulted token ile birlikte ağ işlem kimliğini sakladığı için yinelenen seriler yeni bir kimlik doğrulaması olmadan devam eder; [Stored Credentials](/tr/docs/payment-features/stored-credentials) sayfasına bakın.
+
+## Geçiş sırası {#migration-order}
+
+<Steps>
+  <Step title="Stripe’ı Yuno’da bağlayın">
+    Stripe hesabınızı bir bağlantı olarak ekleyin ve bir yönlendirmeye yerleştirin. Alışveriş yapan kişiler için henüz hiçbir şey değişmez. [Ödeme bağlantısı kurma](/tr/docs/direct-integration-use-cases/set-up-payment-connection) sayfasına bakın.
+  </Step>
+  <Step title="Ödeme sayfasını değiştirin">
+    [React ve Next.js](/tr/docs/sdks/web-frameworks/react-and-nextjs) sayfasını izleyerek Payment Element’i Seamless SDK ile, Card Element’i ise Lite SDK veya Secure Fields ile değiştirin. Onay oranlarını eşit koşullarda karşılaştırabilmek için önce aynı Stripe bağlantısında çalıştırın.
+  </Step>
+  <Step title="Webhook’ları taşıyın">
+    Mevcut işleyicilerinizi yukarıdaki tablodaki Yuno olaylarına abone edin ve durum mantığını Yuno’nun `status` ve `sub_status` değerlerine geçirin.
+  </Step>
+  <Step title="Kayıtlı kartları taşıyın">
+    Token geçişini çalıştırın ve saklanan kart tahsilatlarını `vaulted_token` kullanacak şekilde değiştirin.
+  </Step>
+  <Step title="Sağlayıcıları ve yönlendirmeyi ekleyin">
+    Trafik kararlı hale geldiğinde diğer sağlayıcıları ekleyin ve her ödemenin nereye gideceğine [Routing](/tr/docs/using-yuno/dashboard-overview/routing) ile [Monitors](/tr/docs/using-yuno/dashboard-overview/monitors) karar versin.
+  </Step>
+</Steps>
