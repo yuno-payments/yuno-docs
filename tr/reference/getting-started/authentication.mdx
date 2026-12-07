@@ -1,0 +1,49 @@
+---
+title: "Kimlik doğrulama"
+description: "Yuno API isteklerinin kimliğini doğrulamak ve güvenliğini sağlamak için kullanılan API anahtarı başlıklarını ve idempotency anahtarlarını açıklar"
+---
+
+Yuno API, HTTP isteklerinin kimliğini doğrulamak için ApiKey güvenlik şemasını kullanır. API anahtarları, belirli API özelliklerine erişim sağlayan alfanümerik kimlik bilgileridir.
+
+Tüm istekler `public-api-key` ve `private-secret-key` başlıklarını gerektirir. Bunları [Yuno Dashboard](https://dashboard.y.uno/developers) içinde bulabilirsiniz.
+
+<Danger>
+  Kötü niyetli API çağrılarını önlemek için gizli API anahtarlarınızı GitHub veya Bitbucket gibi herkese açık yerlerde paylaşmayın.
+</Danger>
+
+Zaman zaman bir `X-Idempotency-Key` gerekebilir. Bu UUID her istek için benzersiz olmalıdır. Ayrıntılar için bkz. [Idempotency](/tr/reference/getting-started/authentication#idempotency).
+
+**Örnek istek**:
+
+```sh
+curl --request <Method> \
+     --url <URL> \
+     --header 'X-Idempotency-Key: 7bf41af5-70ae-4e79-9b28-a8fa75c3ac53' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>'
+```
+
+## Idempotency {#idempotency}
+
+Idempotency, sonucu belirsiz olan bir isteği (zaman aşımı, bağlantı hatası veya `500` yanıtı gibi) güvenle yeniden denemenizi sağlar. İşlemin iki kez gerçekleştirilmesi riskini ortadan kaldırır.
+
+Bazı istekler, `X-Idempotency-Key` başlığı olarak gönderilen benzersiz bir tanımlayıcı içerir (örneğin `7bf41af5-70ae-4e79-9b28-a8fa75c3ac53`). Bu anahtar, belirli bir işlemi tanımlamaya da yarar.
+
+<Note>
+  Anahtarları otomatik oluşturmak için `X-Idempotency-Key` değerini `{$randomUUID}` olarak ayarlayın.
+</Note>
+
+Bir `X-Idempotency-Key` değerini yeniden kullanmak aşağıdaki sonuçlardan birini üretir:
+
+- **Özgün yanıt.** Bu anahtarla yapılan ilk istek bir ödeme oluşturduysa (durumu ne olursa olsun: onaylandı, yetkilendirildi veya reddedildi), aynı anahtarla yapılan sonraki her istek yeni bir ödeme oluşturmak yerine bu özgün ödemeyi döndürür. Yeniden denemenin gövdesi yok sayılır.
+- **`400 REQUEST_IN_PROCESS`.** Bu anahtarla yapılan ilk istek hâlâ işleniyor. Birkaç saniye sonra aynı anahtarla yeniden deneyin.
+- **`400 IDEMPOTENCY_DUPLICATED`.** Bu anahtarla yapılan ilk istek, ödeme oluşturulmadan önce başarısız oldu. Bu anahtar için hiçbir ödeme yok ve anahtar yeniden kullanılamaz: isteği düzeltin ve yeni bir anahtarla gönderin.
+- **Normal işleme.** İlk istek işlem başlamadan önce reddedildiyse (örneğin hatalı biçimlendirilmiş bir gövde), anahtar tüketilmemiştir ve yeniden deneme yeni bir istek olarak işlenir.
+
+### Önerilen yeniden deneme mantığı {#recommended-retry-logic}
+
+1. Bir istek sonucu belirsiz şekilde başarısız olursa (zaman aşımı, bağlantı hatası, `500` veya ayrıştıramadığınız bir yanıt), isteği **aynı anahtarla** yeniden deneyin. Yeniden deneme ya özgün sonucu döndürür, ya normal şekilde işlenir ya da ödeme oluşturulmadığı anlamına gelen `IDEMPOTENCY_DUPLICATED` döndürür.
+2. **Yeni anahtarı** yalnızca gerçekten yeni bir deneme başlatmak için kullanın: yeni bir sipariş veya bir ret ya da `IDEMPOTENCY_DUPLICATED` sonrasında yeni bir deneme.
+3. Sonucu belirsiz bir hatayı asla yeni bir anahtarla yeniden denemeyin. Özgün istek aslında başarılı olduysa, yeni bir anahtarla yeniden denemek yinelenen bir işlem oluşturur.

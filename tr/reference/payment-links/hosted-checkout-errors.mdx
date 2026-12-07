@@ -1,0 +1,84 @@
+---
+title: "Barındırılan checkout hataları"
+description: "Barındırılan bir ödeme bağlantısının vergi teklifi ve ödeme adımlarındaki hatalar, gösterilecek alan ve mesajla birlikte"
+---
+
+`tax_collection` veya `local_pricing` içeren bir ödeme bağlantısı, barındırılan checkout üzerinde ödenir. Sayfa, alıcının adresi ve vergi kimliği için vergi teklifi alır, ardından ödeme oturumunda saklanan tekliflerle ödemeyi yapar. Bu sayfa, bu iki adımın hatalarını ve sayfanın her birini nasıl gösterdiğini listeler.
+
+## Hata yapısı {#error-shape}
+
+Her hata dört anahtar taşır:
+
+| Anahtar | Tür | Açıklama |
+| --- | --- | --- |
+| `code` | string | Her durum için bir kod. Bir kodun anlamı hiçbir zaman değişmez. |
+| `field` | string veya `null` | Alıcının düzeltmesi gereken alan, `ui.required_fields` grubundaki adıyla: `country`, `zip_code`, `business_name`, `tax_id_type` veya `tax_id`. Hata tek bir alanla ilgili değilse `null`. |
+| `message_id` | string veya `null` | Sayfanın gösterdiği, ilgili alanın `error_messages` kaydının kimliği: `invalid`, `unsupported` veya `country_mismatch`. `field` değeri `null` ise `null`. |
+| `messages` | string dizisi | Loglar için teknik ayrıntı. Alıcıya gösterilmez. |
+
+```json
+{
+  "code": "TAX_LOCATION_INVALID",
+  "field": "zip_code",
+  "message_id": "invalid",
+  "messages": ["postal_code 1414142412 is not a valid US postal code."]
+}
+```
+
+`field` ve `message_id`, alıcının hangi alanı düzeltmesi gerektiğini ve o alanın hangi `error_messages` kaydının geçerli olduğunu belirtir, böylece hata alanın yanında alıcının dilinde gösterilebilir. `field` içermeyen bir hata bildirim olarak gösterilir.
+
+## Vergi teklifi: alan hataları {#tax-quote-field-errors}
+
+Hepsi `422` döndürür.
+
+| `code` | `field` | `message_id` | Ne zaman |
+| --- | --- | --- | --- |
+| `TAX_COUNTRY_UNSUPPORTED` | `country` | `unsupported` | Fatura ülkesi iki harfli bir ISO kodu değil veya o ülke için vergi hesaplanamıyor. |
+| `TAX_LOCATION_INVALID` | `zip_code` | `invalid` | Ülke posta kodu gerektiriyor (ABD ve CA) ve kod eksik veya ülke biçimiyle eşleşmiyor: ABD `12345` veya `12345-6789`, CA `A1A 1A1`. |
+| `BUSINESS_NAME_INVALID` | `business_name` | `invalid` | Alıcı bir işletme olarak satın alıyor ve işletme adı boş veya 255 karakterden uzun. |
+| `TAX_ID_INVALID` | `tax_id` | `invalid` | Vergi kimliği olmayan bir vergi kimliği türü (veya tersi), çok uzun bir vergi kimliği ya da vergi sağlayıcısının reddettiği bir vergi kimliği. |
+| `TAX_ID_TYPE_INVALID` | `tax_id_type` | `invalid` | Vergi kimliği türü bilinen bir tür değil. |
+| `TAX_ID_COUNTRY_MISMATCH` | `tax_id_type` | `country_mismatch` | Vergi kimliği türü, fatura ülkesinin türlerinden biri değil, örneğin Almanya adresiyle `us_ein`. |
+
+## Vergi teklifi: diğer hatalar {#tax-quote-other-errors}
+
+`field` ve `message_id` değerleri `null` olur.
+
+| HTTP | `code` | Ne zaman |
+| --- | --- | --- |
+| 400 | `TAX_QUOTE_INVALID_REQUEST` | Vergi sağlayıcısı isteği, yukarıdaki alanlardan biri olmayan bir nedenle reddetti. |
+| 400 | `TAX_COLLECTION_NOT_ENABLED` | Ödeme bağlantısı vergi toplamıyor. |
+| 400 | `TAX_QUOTE_NOT_APPLICABLE` | Ödeme oturumunda teklif alınacak bir şey yok. |
+| 400 | `INVALID_CHECKOUT_SESSION` | Ödeme oturumu kullanıldı veya süresi doldu. |
+| 400 | `INVALID_ACCOUNT_CODE` | Ödeme oturumu başka bir hesaba ait. |
+| 400 | `MERCHANT_NOT_FOUND` | Hesapta yapılandırılmış bir vergi sağlayıcısı yok. |
+| 429 | `TOO_MANY_REQUESTS` | Aynı ödeme oturumu için dakikada 20’den fazla teklif. |
+| 502 | `TAX_QUOTE_UNAVAILABLE` | Vergi sağlayıcısı başarısız oldu veya zamanında yanıt vermedi. Yeniden deneyin. |
+| 502 | `SESSION_UPDATE_FAILED` | Teklif ödeme oturumunda saklanamadı. Yeniden deneyin. |
+
+## Ödeme hataları {#payment-errors}
+
+`field` ve `message_id` değerleri `null` olur. Hiçbir ödeme oluşturulmaz. Süresi dolmuş bir teklifte sayfa yeniden teklif alır ve alıcıdan yeni toplamı onaylamasını ister.
+
+| HTTP | `code` | Ne zaman |
+| --- | --- | --- |
+| 422 | `TAX_QUOTE_EXPIRED` | Ödeme oturumunun vergi teklifinin süresi doldu (vergi teklifi 30 dakika geçerlidir). |
+| 422 | `FX_QUOTE_EXPIRED` | Alıcı yerel para biriminde öderken ödeme oturumunun yerel para birimi teklifinin süresi doldu. |
+| 422 | `TAX_QUOTE_INVALID` | Ödeme oturumunda vergi teklifi yok. |
+| 422 | `FX_QUOTE_INVALID` | Ödeme oturumunda eksiksiz bir yerel para birimi teklifi yok. |
+| 400 | `TAX_QUOTE_INVALID` | Vergi teklifi ödeme bağlantısıyla eşleşmiyor: bağlantının `amount.value` değeri, `external_subscription` fiyatlarının ara toplamı değil. Doğru tutarla yeni bir bağlantı oluşturun. |
+| 4xx | `FX_QUOTE_INVALID` | Ödeme, ödeme oturumunun yerel para birimi teklifini reddetti. |
+
+```json
+{
+  "code": "TAX_QUOTE_EXPIRED",
+  "field": null,
+  "message_id": null,
+  "messages": ["The tax quote of the checkout session expired at 2026-11-06T22:02:02Z. Request a new tax quote."]
+}
+```
+
+## Ayrıca bakın {#see-also}
+
+- [Ödeme bağlantısı nesnesi](/tr/reference/payment-links/the-payment-link-object)
+- [Ödeme bağlantısı oluşturma](/reference/payment-links/create-payment-link)
