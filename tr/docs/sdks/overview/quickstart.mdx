@@ -1,0 +1,514 @@
+---
+title: Hızlı başlangıç kılavuzu
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno’nun tam ödeme akışını Web, iOS ve Android’de hazır checkout arayüzüyle uygulayın"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Yuno SDK’ları hızlı başlangıç kılavuzuna hoş geldiniz. Bu kılavuz, hazır arayüz ve otomatik ödeme yöntemi gösterimi sunan en basit çözüm olan Yuno’nun tam ödeme akışını kolayca nasıl uygulayacağınızı gösterir.
+
+Platformunuzu seçin ve Yuno ile ilk ödemelerinizi işlemeye başlamak için adımları izleyin.
+
+<Tabs>
+    <Tab title="Web SDK entegrasyonu">
+    ### 1. Kurulum
+
+    ```bash
+    npm install @yuno-payments/sdk-web
+    ```
+
+    SDK indirmesini sayfa yüklenirken başlatmak için HTML `<head>` bölümünüze bir preload ve preconnect ekleyin. Bkz. [SDK betiğini önceden yükleme](/docs/sdks/resources/references/web#preload-the-sdk-script).
+
+    Ya da CDN üzerinden ekleyin:
+
+    ```html
+    <script src="https://sdk-web.y.uno/v1.11/main.js"></script>
+    ```
+
+    ### 2. Başlatma ve ödemeyi işleme
+
+    ```javascript
+    import { loadScript } from '@yuno-payments/sdk-web';
+
+    // Load the SDK script, then initialize it with your public API key
+    // (with the CDN script tag, skip the import and use window.Yuno in place of loadScript())
+    const Yuno = await loadScript();
+    const yuno = await Yuno.initialize('your-public-api-key');
+
+    // Create checkout session on your backend
+    // Your backend calls: POST https://api-sandbox.y.uno/v1/checkout/sessions
+    // Backend adds: account_id, merchant_order_id, payment_description (server-side)
+    const session = await fetch('/api/create-session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+        customer_id: 'customer-123',
+        amount: { currency: 'USD', value: 1000 },
+        country: 'US'
+    })
+    }).then(r => r.json());
+
+    // Configure checkout
+    await yuno.startCheckout({
+    checkoutSession: session.checkout_session,
+    elementSelector: '#payment-form',
+    countryCode: 'US',
+    language: 'en',
+    async createPayment(oneTimeToken) {
+        // Your backend calls: POST https://api-sandbox.y.uno/v1/payments
+        // with header: X-Idempotency-Key
+        // and body: { account_id, description, country, merchant_order_id, amount,
+        //             checkout: { session }, payment_method: { token: oneTimeToken }, ... }
+        const payment = await fetch('/api/process-payment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            one_time_token: oneTimeToken,
+            checkout_session: session.checkout_session
+        })
+        }).then(r => r.json());
+        
+        // Required for async payment methods (3DS, PIX, etc.)
+        await yuno.continuePayment();
+    }
+    });
+
+    // Mount payment form
+    await yuno.mountCheckout();
+
+    // Start the payment when the shopper clicks your pay button
+    document.getElementById('pay-button')?.addEventListener('click', async () => {
+        await yuno.startPayment();
+    });
+    ```
+
+    ### 3. HTML kapsayıcısını ve ödeme düğmesini ekleme
+
+    ```html
+    <div id="payment-form"></div>
+    <button id="pay-button">Pay Now</button>
+    ```
+
+    Aşağıdaki [Test kartları](#test-cards) bölümüne bakın.
+
+    Tüm Web SDK parametrelerine kapsamlı bir genel bakış için [Web SDK ortak referansı](/docs/sdks/resources/references/web) sayfasına bakın.
+
+    [Web kılavuzunun tamamı →](/docs/sdks/full-checkout/web-payments)
+
+    Yeni SDK karşılığı: [Web Full modu geçişi](/tr/docs/yuno-sdk/migration/web/full).
+
+    </Tab>
+    <Tab title="iOS">
+    ### 1. Kurulum
+
+    YunoSDK artık CocoaPods’ta yayımlanmıyor; son CocoaPods sürümü 2.30.0’dır. 2.31.0 sürümünden itibaren Swift Package Manager ile kurun:
+
+    ```swift
+    dependencies: [
+        .package(url: "https://github.com/yuno-payments/yuno-sdk-ios", .upToNextMajor(from: "2.31.0"))
+    ]
+    ```
+
+    Ardından şu ürünlerden birini uygulama hedefinize ekleyin, ikisini birden eklemeyin:
+
+    - `YunoSDK-Static`: statik framework, CocoaPods’un sunduğunun karşılığıdır.
+    - `YunoSDK`: dinamik framework, genellikle tercih edilen seçenektir.
+
+    İkisinin modül adı aynıdır, bu yüzden `import YunoSDK` değişmez. Minimum iOS 14.0.
+
+    ### 2. Başlatma ve delegate’i uygulama
+
+    ```swift
+    import UIKit
+    import YunoSDK
+
+    // Initialize in AppDelegate or App struct
+    Yuno.initialize(
+        apiKey: "your-public-api-key",
+        config: YunoConfig()
+    )
+
+    // In your view controller - implement YunoPaymentFullDelegate
+    class PaymentViewController: UIViewController, @preconcurrency YunoPaymentFullDelegate {
+    
+        // Required delegate properties
+        var checkoutSession: String { "session-from-backend" }
+        var countryCode: String { "US" }
+        var language: String? { "en" }
+        var viewController: UIViewController? { self }
+    
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            Task { await displayPaymentMethods() }
+        }
+    
+        func displayPaymentMethods() async {
+            // Get payment methods view
+            let paymentView: UIView = await Yuno.getPaymentMethodViewAsync(delegate: self)
+            view.addSubview(paymentView)
+            // Add constraints...
+        }
+    
+        // Required: Create payment with one-time token
+        func yunoCreatePayment(with token: String) {
+            // Call your backend: POST /v1/payments
+            createPaymentOnBackend(token: token) { result in
+                // After payment creation, continue for async methods
+                Yuno.continuePayment()
+            }
+        }
+    
+        // Required: Handle payment result
+        func yunoPaymentResult(_ result: Yuno.Result) {
+            switch result.status {
+            case .succeeded:
+                print("Payment succeeded!")
+            case .fail:
+                print("Payment failed")
+            case .processing:
+                print("Payment processing")
+            default:
+                break
+            }
+        }
+    
+        // Required by YunoPaymentFullDelegate
+        func yunoDidSelect(paymentMethod: PaymentMethodSelected) {
+            // Enable your pay button
+        }
+    
+        func yunoDidUnenrollSuccessfully(_ success: Bool) {}
+    
+        func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat) {
+            // Update your payment view height constraint
+        }
+    
+        // Start payment when user taps pay button
+        @IBAction func payButtonTapped(_ sender: UIButton) {
+            Yuno.startPayment(showPaymentStatus: true)
+        }
+    }
+    ```
+
+    Aşağıdaki [Test kartları](#test-cards) bölümüne bakın.
+
+    Tüm iOS SDK parametrelerine kapsamlı bir genel bakış için [iOS SDK ortak referansı](/docs/sdks/resources/references/ios) sayfasına bakın.
+
+    [iOS kılavuzunun tamamı →](/docs/sdks/full-checkout/ios-payments)
+
+    Yeni SDK karşılığı: [iOS Full modu geçişi](/tr/docs/yuno-sdk/migration/ios/payment/full).
+
+    </Tab>
+    <Tab title="Android">
+    ### 1. Kurulum
+
+    **build.gradle**:
+    ```groovy
+    repositories {
+        maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+    }
+
+    dependencies {
+        implementation 'com.yuno.payments:android-sdk:2.27.0'
+    }
+    ```
+
+    ### 2. Başlatma ve ödemeyi işleme
+
+    **Application içinde başlatma**:
+    ```kotlin
+    import android.app.Application
+    import com.yuno.sdk.Yuno
+    import com.yuno.sdk.YunoConfig
+
+    class MyApplication : Application() {
+        override fun onCreate() {
+            super.onCreate()
+            Yuno.initialize(
+                this,
+                apiKey = "your-public-api-key",
+                config = YunoConfig(
+                    keepLoader = true,
+                )
+            )
+        }
+    }
+    ```
+
+    <Info>
+      `keepLoader` parametresinin ayrıntılı açıklaması ve zorunlu hata yönetimi için [Android referans kılavuzuna](/docs/sdks/resources/references/android#keeploader-parameter) bakın.
+    </Info>
+
+    **Activity/Fragment içinde**:
+    ```kotlin
+    import android.os.Bundle
+    import androidx.activity.ComponentActivity
+    import androidx.activity.compose.setContent
+    import androidx.compose.foundation.layout.Column
+    import androidx.compose.foundation.layout.fillMaxSize
+    import androidx.compose.foundation.rememberScrollState
+    import androidx.compose.foundation.verticalScroll
+    import androidx.compose.material3.Button
+    import androidx.compose.material3.Text
+    import androidx.compose.runtime.getValue
+    import androidx.compose.runtime.mutableStateOf
+    import androidx.compose.runtime.remember
+    import androidx.compose.runtime.setValue
+    import androidx.compose.ui.Modifier
+    import androidx.lifecycle.lifecycleScope
+    import com.yuno.presentation.core.components.PaymentMethodListViewComponent
+    import com.yuno.sdk.payments.continuePayment
+    import com.yuno.sdk.payments.startCheckout
+    import com.yuno.sdk.payments.startPayment
+    import kotlinx.coroutines.launch
+
+    class PaymentActivity : ComponentActivity() {
+        private var checkoutSession: String? = null
+    
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+        
+            // Create checkout session on your backend first
+            // Your backend calls: POST https://api-sandbox.y.uno/v1/checkout/sessions
+            lifecycleScope.launch {
+                val session = createCheckoutSession() // Your backend call
+                checkoutSession = session.id
+            
+                // Start checkout with session
+                startCheckout(
+                    checkoutSession = session.id,
+                    countryCode = "US",
+                    callbackPaymentState = { state, subState, message ->
+                        when (state) {
+                            "SUCCEEDED" -> println("Payment succeeded!")
+                            "FAIL" -> println("Payment failed: ${message?.code}")
+                            "PROCESSING" -> println("Payment processing")
+                            "REJECT" -> println("Payment rejected: ${message?.reason}")
+                            else -> println("Payment state: $state")
+                        }
+                    }
+                )
+            }
+        
+            setContent {
+                var paymentMethodSelected by remember { mutableStateOf(false) }
+            
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    // Display payment methods
+                    PaymentMethodListViewComponent(
+                        activity = this@PaymentActivity,
+                        onPaymentSelected = { isSelected, _ ->
+                            paymentMethodSelected = isSelected
+                        }
+                    )
+                
+                    // Pay button
+                    Button(
+                        onClick = {
+                            startPayment(
+                                showPaymentStatus = true,
+                                callbackOTT = { token ->
+                                    token?.let { ott ->
+                                        lifecycleScope.launch {
+                                            // Call your backend: POST /v1/payments
+                                            // with { payment_method: { token: ott }, checkout_session: ... }
+                                            createPayment(ott, checkoutSession!!)
+                                        
+                                            // Required for async payment methods
+                                            continuePayment()
+                                        }
+                                    }
+                                }
+                            )
+                        },
+                        enabled = paymentMethodSelected
+                    ) {
+                        Text("Pay Now")
+                    }
+                }
+            }
+        }
+    }
+    ```
+
+    Aşağıdaki [Test kartları](#test-cards) bölümüne bakın.
+
+    Tüm Android SDK parametrelerine kapsamlı bir genel bakış için [Android SDK ortak referansı](/docs/sdks/resources/references/android) sayfasına bakın.
+
+    [Android kılavuzunun tamamı →](/docs/sdks/full-checkout/android-payments)
+
+    Yeni SDK karşılığı: [Android Full modu geçişi](/tr/docs/yuno-sdk/migration/android/payment/full).
+
+    </Tab>
+</Tabs>
+
+## Başarısız bir ödemeyi yönetme {#handling-a-failed-payment}
+
+Yeni SDK karşılığı: [onStatus](/tr/docs/yuno-sdk/controllers/on-status) controller’ı.
+
+Web SDK, başarısız bir ödemeden sayfayı yeniden yüklemeden kurtulabilir. İki mekanizma birlikte çalışır:
+
+* *Ödeme yeniden denemesi*: ödeme `DECLINED` veya `ERROR` döndürdüğünde satır içi kart yeniden denemesi. *Seamless* modunda SDK yeniden denemeyi otomatik yönetir. *Full Checkout*, *Lite* ve *Secure Fields* modlarında, backend’iniz reddi doğruladıktan sonra `continuePayment` çağırırsınız. Kayıtlı olmayan kredi ve banka kartlarında çalışır. Tam referans için [Ödeme yeniden denemesi](/docs/sdks/resources/references/web#payment-retry) bölümüne bakın.
+
+* *Ödeme yöntemlerini değiştirme*: SDK’yı kaldırmadan yeni bir ödeme oturumu eklemek için `updateCheckoutSession(newSession)` çağırın. Oturum değişiminden sonra zaten görüntülenen ödeme yöntemi listesinden seçim yapmak çalışır; *farklı* bir ödeme yöntemi kümesi için SDK’yı kaldırıp yeniden bağlamak gerekir, sayfayı yeniden yüklemek gerekmez. Bkz. [updateCheckoutSession](/docs/sdks/resources/references/web#updatecheckoutsession).
+
+```javascript
+// Inside your createPayment callback:
+const payment = await createPaymentOnYourBackend(oneTimeToken);
+
+const isCard = payment.payment_method?.type === 'CARD';
+const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+
+if (isCard && failed) {
+  // Card retry: keeps the card form open with the decline shown.
+  await yuno.continuePayment();
+} else if (payment.checkout?.sdk_action_required) {
+  // Additional action: 3DS, bank redirect, etc.
+  await yuno.continuePayment({ showPaymentStatus: true });
+} else {
+  // No further SDK action — unmount.
+  await yuno.unmountSdk();
+}
+```
+
+<Note>
+Yeniden denenen bir girişimde SDK `paymentResult` tetiklemez. Klonlanan ödeme oturumunu `onLoading` callback’inize `{ type: 'PAYMENT_RETRY', data: { newCheckoutSession } }` olarak iletir. Bunu almak için `onLoading` işlevini `startCheckout` yapılandırmanıza kaydedin:
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session.checkout_session,
+  // ...
+  onLoading: ({ type, data }) => {
+    if (type === 'PAYMENT_RETRY') {
+      // A fresh session has been cloned for the retry.
+      const newCheckoutSession = data.newCheckoutSession;
+    }
+  }
+});
+```
+</Note>
+
+## Backend entegrasyonu {#backend-integration}
+
+Backend’iniz, Yuno ile çalışmak için iki API endpoint’i uygulamalıdır. Yeni SDK aynı ödeme oturumunu kullanır: bkz. [Ödeme oturumunu oluşturma](/tr/docs/yuno-sdk/get-started#create-the-checkout-session-backend).
+
+### 1. Ödeme oturumu oluşturma {#1-create-checkout-session}
+
+Ödeme arayüzünü göstermeden önce backend’iniz bir ödeme oturumu oluşturur:
+
+- **Endpoint**: `POST https://api-sandbox.y.uno/v1/checkout/sessions`
+- **Zorunlu (OpenAPI)**: `account_id`, `merchant_order_id`, `payment_description`, `country`
+- **Ayrıca gönderin**: `customer_id` (Müşteri oluşturma yanıtından) ve `amount` `{ currency, value }`
+- **SDK için isteğe bağlı**: `workflow` (`SDK_CHECKOUT` | `SDK_SEAMLESS` | `CHECKOUT`), `callback_url`, `checkout_id`
+- **Döndürür**: `checkout_session` kimliği (SDK’da kullanılır)
+- **Referans**: [Ödeme oturumu oluşturma API’si](/tr/reference/checkout-sessions/create-checkout-session)
+
+**Örnek istek**:
+```json
+{
+  "account_id": "YOUR_ACCOUNT_ID",
+  "merchant_order_id": "order-001",
+  "payment_description": "Sandbox quickstart payment",
+  "country": "US",
+  "customer_id": "YOUR_CUSTOMER_UUID",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "workflow": "SDK_CHECKOUT"
+}
+```
+
+### 2. Ödeme oluşturma {#2-create-payment}
+
+Tek kullanımlık token (OTT) callback’inde backend’iniz ödemeyi oluşturur:
+
+- **Endpoint**: `POST https://api-sandbox.y.uno/v1/payments`
+- **Zorunlu başlık**: `X-Idempotency-Key` (her deneme için benzersiz UUID), bkz. [Kimlik doğrulama](/reference/getting-started/authentication)
+- **Zorunlu gövde (OpenAPI)**: `account_id`, `description`, `country`, `merchant_order_id`, `amount`, `payment_method`, `checkout`
+- **`payment_method.token`** = SDK callback’inden gelen tek kullanımlık token
+- **`checkout.session`** = 1. adımdaki ödeme oturumu kimliği
+- **Döndürür**: Ödeme durumu ve `sdk_action_required` alanı
+- **Referans**: [Ödeme oluşturma API’si](/tr/reference/payments/create-payment)
+
+**Örnek başlıklar**:
+```http
+public-api-key: YOUR_PUBLIC_API_KEY
+private-secret-key: YOUR_PRIVATE_SECRET_KEY
+X-Idempotency-Key: YOUR_UUID
+content-type: application/json
+accept: application/json
+```
+
+**Örnek istek**:
+```json
+{
+  "account_id": "YOUR_ACCOUNT_ID",
+  "description": "Sandbox quickstart payment",
+  "country": "US",
+  "merchant_order_id": "order-001",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "customer_payer": {
+    "id": "YOUR_CUSTOMER_UUID"
+  },
+  "checkout": {
+    "session": "YOUR_CHECKOUT_SESSION_UUID"
+  },
+  "payment_method": {
+    "token": "ONE_TIME_TOKEN_FROM_SDK"
+  }
+}
+```
+
+**Önemli**: API yanıtında `sdk_action_required: true` veya `checkout.sdk_action_required: true` varsa, asenkron ödeme yöntemlerini (3DS kimlik doğrulaması, PIX, banka yönlendirmeleri vb.) tamamlamak için SDK’nın `continuePayment()` yöntemini çağırmanız gerekir.
+
+## Parametreler {#parameters}
+
+Bu hızlı başlangıçta kullanılan temel parametreler:
+
+| Parametre | Açıklama |
+| --------- | ----------- |
+| `publicKey` / `apiKey` | Yuno herkese açık API anahtarınız (frontend). [Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials** altında bulunur. |
+| `checkoutSession` | Backend’inizin döndürdüğü ödeme oturumu kimliği (oturum oluşturma endpoint’i). Ödemeyi başlatmak için zorunludur. |
+| `countryCode` | Ödeme için ISO ülke kodu (örneğin `US`, `CO`). Bkz. [Ülke kapsamı](/docs/sdks/resources/country-coverage). |
+| `elementSelector` (Web) | Ödeme formunun bağlandığı öğe için CSS seçici (örn. `#payment-form`). |
+
+Parametre referansının tamamı: [Ödeme akışları (Web)](/docs/sdks/full-checkout/web-payments), [Ödeme akışları (iOS)](/docs/sdks/full-checkout/ios-payments), [Ödeme akışları (Android)](/docs/sdks/full-checkout/android-payments).
+
+## Alternatif entegrasyon yöntemleri {#alternative-integration-methods}
+
+Kullanıcı arayüzü veya belirli ödeme akışları üzerinde daha fazla kontrole ihtiyacınız varsa Yuno alternatif entegrasyon yöntemleri sunar:
+
+### Lite SDK {#lite-sdk}
+Güvenli ödeme işlemeyi Yuno üstlenirken ödeme yöntemi gösterimi üzerinde tam kontrol sağlayan hafif bir entegrasyon.
+- [Web uygulaması](/tr/docs/sdks/lite-web/payment)
+- [Android uygulaması](/tr/docs/sdks/lite-android/checkout)
+- [iOS uygulaması](/tr/docs/sdks/lite-ios/checkout)
+- Yeni SDK karşılığı: [Web Lite modu geçişi](/tr/docs/yuno-sdk/migration/web/lite)
+
+### Secure Fields {#secure-fields}
+Azami özelleştirme için Yuno’nun arayüz bileşenlerini kullanarak ödeme formlarınızı sıfırdan oluşturun (yalnızca Web).
+- [Secure Fields kılavuzu](/docs/sdks/customization/secure-fields/index)
+- Yeni SDK karşılığı: [Secure Fields](/tr/docs/yuno-sdk/features/secure-fields)
+
+## Test kartları {#test-cards}
+
+Yeni SDK’nın kendi listesi vardır: bkz. [Test kartları](/tr/docs/yuno-sdk/get-started#test-cards).
+
+| Kart numarası       | Senaryo        |
+| ------------------- | -------------- |
+| 4111 1111 1111 1111 | Başarılı       |
+| 4000 0000 0000 0002 | Reddedildi     |
+| 4000 0000 0000 3220 | 3DS doğrulaması |

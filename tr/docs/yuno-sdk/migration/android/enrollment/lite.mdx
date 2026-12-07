@@ -1,0 +1,114 @@
+---
+title: "Lite kayıt"
+description: "Android Lite kaydını (Activity.startEnrollment) birleşik Transaction API’sine taşıyın."
+---
+
+`startEnrollment`, kayıt akışını baştan sona çalıştırıyordu: satıcı yöntemi seçiyor, SDK formu ve sonuç ekranını oluşturuyordu. Birleşik karşılığı `Transaction.start(activity = this, paymentSelected = PaymentMethodSelected(paymentMethodType = "<type>"))` çağrısıdır: `transactionData` yok, SDK o tür için formu oluşturur. `onStatus` dışında controller geçersiz kılmaya gerek yoktur.
+
+## Başlamadan önce {#before-you-start}
+
+- `com.yuno.sdk.*` import’larını `com.yuno.payments.sdk.api.*` karşılıklarıyla değiştirin (yan yana bölümü bunları listeler). Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Oluşturulacak bir ödeme yoktur: kayıt sırasında `createPayment` çağrılmaz, bu nedenle onu geçersiz kılmanın etkisi olmaz.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Lite enrollment
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.enrollment.initEnrollment
+import com.yuno.sdk.enrollment.startEnrollment
+
+class EnrollmentActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        initEnrollment { state ->
+            // state: "SUCCEEDED" / "REJECT" / "FAIL" / "PROCESSING" / "INTERNAL_ERROR" / "CANCELED"
+        }
+    }
+
+    fun enroll() {
+        startEnrollment(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            showEnrollmentStatus = true,
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // status.status comes from the backend. See /reference/status.
+    }
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Yeniden adlandırıldı | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Yeniden adlandırıldı | Uygulama bağlamını tutar: sonraki hiçbir çağrı `Context` argümanı almaz. |
+| `startEnrollment` içindeki `customerSession` argümanı | `TransactionConfig.customerSession` | Taşındı | Argüman bir yapılandırma alanına dönüşür. `checkoutSession` ile birlikte kullanılamaz. |
+| `startEnrollment` içindeki `countryCode` argümanı | `TransactionConfig.countryCode` | Taşındı | Argüman bir yapılandırma alanına dönüşür. |
+| `YunoConfig.styles` / `YunoConfig.language` | `TransactionConfig.appearance` / `TransactionConfig.language` | Taşındı | Başlangıçta bir kez vermek yerine işlem başına geçirin. |
+| `startEnrollment` içindeki `showEnrollmentStatus` argümanı | `TransactionConfig.showStatusScreen` | Taşındı | Aynı rol. |
+| *(yok)* | `PaymentMethodSelected` | Yeni | Kaydedilecek `type` ile oluşturun ve `start` çağrısına geçirin: `paymentSelected` her zaman null olmayandır. |
+
+### Controller {#controller}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `initEnrollment` çağrısına geçirilen lambda (`callbackEnrollmentState`) | `TransactionController` | Yeniden adlandırıldı | Lambda bir arayüze dönüşür: `TransactionController` uygulayın ve `TransactionConfig.controller` olarak geçirin. SDK onu tutmaz: işlem boyunca canlı tutun. |
+| `callbackEnrollmentState: (String?) -> Unit` | `onStatus(status: TransactionStatus)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez çalışır ve SDK kendi sonuç ekranını gösterdiğinde de çağrılır. Ham durum dizesi bir `TransactionStatus` nesnesine dönüşür: `status` ve `substatus` backend’den olduğu gibi aktarılır; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `initEnrollment(callback)` + `startEnrollment(customerSession, countryCode, showEnrollmentStatus)` | `Transaction(config).start(activity, paymentSelected)` | Yeniden adlandırıldı | Yapılandırmayı oluşturun, ardından `start` çağırın. Eskiden olduğu gibi yöntemi siz seçersiniz: `paymentMethodType` ile geçirin. SDK, kaydedilebilir yöntemlerin bir listesini göstermez. |
+
+## İlgili {#related}
+
+- [Enrollment feature](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt adım adım anlatımı.
+- [Render enrollment](/tr/docs/yuno-sdk/migration/android/enrollment/render). Formu kendiniz yerleştirin.
+- [Headless enrollment](/tr/docs/yuno-sdk/migration/android/enrollment/headless). Verileri kendi arayüzünüzde toplayın.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan başvurusu (`customerSession` dahil).

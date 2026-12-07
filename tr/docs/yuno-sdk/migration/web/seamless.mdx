@@ -1,0 +1,161 @@
+---
+title: "Seamless modu"
+description: "Web Seamless entegrasyonlarını (yuno.startSeamlessCheckout + yuno.mountSeamlessCheckout / mountSeamlessExternalButtons) birleşik Transaction API’sine taşıyın."
+---
+
+Seamless modu **SDK tarafından yönetilen varyanttı**: SDK ödemeyi dahili olarak oluşturuyor, satıcı yalnızca formun ne zaman ve nerede gösterileceğini seçiyor ve başlatmayı `yuno.startPayment()` ile tetikliyordu. Seamless olmayan modun aksine Seamless, `yunoCreatePayment` sunmuyordu: ödeme oluşturma her zaman SDK tarafından yönetiliyordu.
+
+Birleşik API’de aynı akış, `createPayment` **bağlanmamış** normal bir `Transaction` olarak çalışır (`createPayment` varlığı manuel moda geçirir; yokluğu yönetilen modda bırakır). Öde düğmeniz, kullanıcının listeden seçtiği yöntemle `transaction.start({ paymentMethod })` çağrısını yapar.
+
+## Başlamadan önce {#before-you-start}
+
+- Eski paket yerine birleşik SDK paketini yükleyin ve yan yana bölümünde gösterildiği gibi başlatın: `window.Yuno.initialize(...)` çağrısı `SdkPayments.initialize(...)` olur. Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Seamless’ta şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | Karşılığı yok: Seamless ödemeyi sizin oluşturmanıza hiç izin vermedi | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | Her zaman | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+### Seamless Full {#seamless-full}
+
+<CodeGroup>
+
+```typescript Before. Seamless Full
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startSeamlessCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    yunoPaymentResult: (status) => console.log('done:', status),
+})
+
+await yuno.mountSeamlessCheckout()
+
+// Merchant's pay button triggers. SDK does everything else
+document.getElementById('pay').addEventListener('click', () => {
+    yuno.startPayment()
+})
+```
+
+```typescript After. Unified Transaction (managed)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#payment-form', // form container for the selected method (form flows only)
+    // managed mode: no createPayment wired
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+let selectedPaymentMethod: PaymentMethodSelected | null = null
+
+const views = transaction.getPaymentMethodsViews({
+    types: ['paymentMethodList'],
+    onPaymentSelected: (paymentMethod) => {
+        selectedPaymentMethod = paymentMethod
+    },
+})
+
+views.paymentMethodList?.mount({ elementSelector: '#root' })
+
+// Your Pay button. With forms unfolded in the list, start() submits the form the shopper filled.
+// With folded forms, start() mounts the form into #payment-form and the shopper pays from it.
+document.getElementById('pay').addEventListener('click', () => {
+    if (selectedPaymentMethod) transaction.start({ paymentMethod: selectedPaymentMethod })
+})
+```
+
+</CodeGroup>
+
+### Seamless External Buttons {#seamless-external-buttons}
+
+<CodeGroup>
+
+```typescript Before. Seamless External Buttons
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startSeamlessCheckout({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    yunoPaymentResult: (status) => console.log('done:', status),
+})
+
+yuno.mountSeamlessExternalButtons([
+    { elementSelector: '#apple-pay', paymentMethodType: 'APPLE_PAY' },
+    { elementSelector: '#google-pay', paymentMethodType: 'GOOGLE_PAY' },
+    { elementSelector: '#paypal', paymentMethodType: 'PAYPAL' },
+])
+```
+
+```typescript After. Unified Transaction (managed, wallet buttons)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+// Tapping a wallet button pays. No start() call needed
+const views = transaction.getPaymentMethodsViews({
+    types: ['applePay', 'googlePay', 'paypal'],
+})
+
+views.applePay?.mount({ elementSelector: '#apple-pay' })
+views.googlePay?.mount({ elementSelector: '#google-pay' })
+views.paypal?.mount({ elementSelector: '#paypal' })
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Yeniden adlandırıldı | Global nesne `window.SdkPayments`’tır. Eskiden olduğu gibi `await` kullanın: işlemleri oluşturduğunuz `SdkPayments` örneğine çözümlenir. |
+| `startSeamlessCheckout` yapılandırmasındaki `checkoutSession`, `countryCode`, `language` | İşlem yapılandırmasındaki aynı alanlar | Taşındı | Aynı değerler, tek fabrika. |
+| `startSeamlessCheckout` yapılandırmasındaki `elementSelector` | İşlem yapılandırmasındaki `elementSelector` | Taşındı | `start({ paymentMethod })` bir form oluşturduğunda zorunludur. Form bu öğenin içinde oluşturulur ve onsuz SDK hata fırlatır. Headless akışlar bunu yok sayar. Liste ve cüzdan görünümleri `.mount()` çağrısında kendi `elementSelector` değerlerini korur (bkz. Görünümler). |
+
+### Geri çağrılar {#callbacks}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, artık işlem yapılandırmasında bir alandır. Tek bir `TransactionStatus` nesnesi (`status`, `substatus`, `message`) alır. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| *(yok)* | `getPaymentMethodsViews` içindeki `onPaymentSelected(paymentMethod)` | Yeni | İsteğe bağlı. Listeyle birlikte, ilettiği yöntemi saklayın ve Öde düğmenizden `transaction.start({ paymentMethod })` çağrısına geçirin (bkz. Giriş noktaları). Cüzdan düğmelerinin buna ihtiyacı yoktur. Dokunuş onaydır; SDK ödemeyi kendisi başlatır ve `onStatus` üzerinden bildirir. |
+| *(yok: ödeme oluşturma her zaman yönetiliyordu)* | `createPayment` | Yeni | Bağlamayın. Varlığı manuel moda geçirir (Seamless olmayan davranış); yokluğu SDK’yı Seamless’ın sahip olduğu aynı model olan yönetilen modda tutar. |
+
+### Görünümler {#views}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yuno.mountSeamlessCheckout()` | `getPaymentMethodsViews({ types: ['paymentMethodList'], onPaymentSelected })`, ardından `views.paymentMethodList?.mount({ elementSelector })` | Yeniden adlandırıldı | Bir görünüm tutamacı alın, ardından `.mount(...)` çağrısını seçici ile yapın. [Payment Methods List](/tr/docs/yuno-sdk/features/payment-methods-list) sayfasına bakın. |
+| `yuno.mountSeamlessExternalButtons([{ elementSelector, paymentMethodType }])` | `getPaymentMethodsViews({ types: ['applePay', 'googlePay', 'paypal', 'paypalBraintree', 'revolutPay', 'samsungPay'] })`, ardından `views.applePay?.mount({ elementSelector, ...config })` vb. | Yeniden adlandırıldı | Her cüzdan düğmesi için bir `.mount()`. Her v1 `paymentMethodType` değerini görünüm anahtarıyla eşleyin: `APPLE_PAY` için `applePay`, `GOOGLE_PAY` için `googlePay`, `PAYPAL` için `paypal`, `PAYPAL_BRAINTREE` için `paypalBraintree`, `REVOLUT_PAY` için `revolutPay`, `SAMSUNG_PAY` için `samsungPay`. Görünüme özgü stil (düğme rengi, türü vb.) her `.mount()` çağrısında yer alır. |
+| `yuno.unmountSeamlessExternalButton(type)` / `yuno.unmountSeamlessExternalButtons()` | *(kaldırıldı)* | Kaldırıldı | Düğme başına kaldırma kalktı. `transaction.unmount()`, işlemin yerleştirdiği formu kaldırır ve henüz sonuç iletilmediyse `onStatus` üzerinden `USER_CANCEL` bildirir. Cüzdan düğmeleri, kapsayıcılarını siz kaldırana kadar sayfada kalır. |
+
+### Giriş noktaları {#entry-points}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yuno.startSeamlessCheckout(config)` | `sdkPayments.transaction(config)` | Yeniden adlandırıldı | `Seamless` fabrikası kalktı: sıradan fabrikayı, `createPayment` olmadan kullanın (bkz. Geri çağrılar). |
+| `yuno.startPayment()` (satıcı tetikleyicisi) | Listeyle `transaction.start({ paymentMethod })`, `start()` tarafından yerleştirilen formla `transaction.submit()` | Yeniden adlandırıldı | Listeyle, Öde düğmeniz kullanıcının seçtiği yöntemle `start({ paymentMethod })` çağırır. Liste tarafından satır içinde açılan formu gönderir. Önceden seçilmiş bir yöntemle `start({ paymentMethod })` formu yapılandırmadaki `elementSelector` içine yerleştirir ve Öde düğmeniz `submit()` çağırır (`showPayButton: false` ayarlayın). Cüzdan düğmeleri dokunuşta öder ve ikisine de ihtiyaç duymaz. |
+
+## İlgili {#related}
+
+- [Payment Methods List](/tr/docs/yuno-sdk/features/payment-methods-list). `getPaymentMethodsViews` başvurusu.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan başvurusu.
+- [Lite mode](/tr/docs/yuno-sdk/migration/web/lite). `yunoCreatePayment` kullanan Seamless olmayan entegrasyonlar için (manuel mod).
