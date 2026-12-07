@@ -1,0 +1,500 @@
+---
+title: Android 支付
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "在 Android 上集成 full-checkout 支付流程，从创建结账会话到处理支付状态"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Android SDK 让您可以轻松地将支付流程集成到 Android 应用中。
+
+## 其他资源 {#additional-resources}
+
+* 访问[发布说明](/zh-hans/changelog/android)或 [Yuno Android SDK 代码库](https://github.com/yuno-payments/yuno-sdk-android)，以确认可用的最新 SDK 版本。
+
+## 要求 {#requirements}
+
+* **最低 SDK 版本**：`minSdkVersion` 23 或更高（Android 6.0）。自 Yuno Android SDK 2.24.0 起必需
+* **Java**：已启用 Java 8
+* **AndroidX**：使用 AndroidX 而非旧版支持库
+* **Android Gradle Plugin**：4.0.0 或更高
+* **ProGuard**：6.2.2 或更高
+* **Kotlin Gradle Plugin**：1.4.0 或更高
+* **ELF 页面大小支持**：符合 Google 的 16 KB ELF 页面对齐要求（适配 Android 15 / ARMv9）
+
+### ProGuard / R8 配置 {#proguard--r8-configuration}
+
+如果您的项目设置了 `minifyEnabled = true`，请将以下规则添加到您的 `proguard-rules.pro` 文件中，以确保 SDK 正常运行，尤其是在 **AGP 8.x+ R8 完整模式**下。
+
+<Accordion title="Yuno 官方 ProGuard / R8 规则">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### 为什么需要这些规则？
+
+  AGP 8.x+ 默认启用 **R8 完整模式**，该模式会强力移除泛型类型签名。如果没有 `-keepattributes Signature`，Gson 的 `TypeToken<T>` 可能在运行时失败，并报错 `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType`。
+</Accordion>
+
+## 在项目中引入库 {#include-the-library-in-your-project}
+
+第一步是在项目中引入库。通过 Gradle 将 Yuno Android SDK 添加到您的项目中。添加仓库源和依赖项：
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+完成第 1 步后，请继续进行 full-checkout 集成。
+
+## 参数 {#parameters}
+
+有关参数和 YunoConfig 详情的完整列表，请参阅 [Android SDK 通用参考](/zh-hans/docs/sdks/resources/references/android)。
+
+| 参数                 | 说明                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `checkoutSession`         | 来自您的后端的结账会话 ID（创建结账会话 API）。必填。 |
+| `countryCode`             | ISO 国家/地区代码（例如 `US`）。必填。 |
+| `callbackPaymentState`    | callback `(state, subState, message)`：支付状态（例如 SUCCEEDED、FAIL、PROCESSING、REJECT）、其子状态，以及在出错结果时的 [`StatusMessage?`](/zh-hans/docs/sdks/resources/references/android#statusmessage-error-details)。第三个参数自 SDK `2.22.0` 起新增。 |
+| `merchantSessionId`       | 可选的商户会话标识符。 |
+| `onInstallmentSelected`   | 可选 callback，在购物者于银行卡表单中选择分期选项时触发。请参阅[分期选择 callback](#installment-selection-callback-oninstallmentselected)。自 SDK `2.20.0` 起可用。 |
+| `YunoConfig` (initialize) | 可选：saveCardEnabled、keepLoader、language、styles。请参阅通用参考。 |
+
+## full-checkout {#full-checkout}
+
+实现 Full (Android)：可自定义的 UI、支付方式管理、欺诈预防和 checkout 流程。功能比 Headless 更丰富，Headless 专注于核心支付处理。请参阅上方的[要求](#requirements)。
+
+### 第 1 步：在项目中引入库 {#step-1-include-the-library-in-your-project}
+
+请按照上方[在项目中引入库](#include-the-library-in-your-project)中的步骤操作。
+
+### 第 2 步：使用公钥初始化 SDK {#step-2-initialize-sdk-with-the-public-key}
+
+从 [Yuno Dashboard](https://dashboard.y.uno/) 获取您的公共 API 密钥。
+
+如果您尚未实现自定义应用，请创建一个。在应用类的 `onCreate()` 方法中，调用初始化函数（`Yuno.initialize`）：
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      "<your-public-api-key>",
+      config = YunoConfig(
+        keepLoader = true,
+      ),
+    )
+  }
+}
+```
+
+有关更多信息，请参阅[凭证页面](/zh-hans/reference/getting-started/authentication)。使用数据类 `YunoConfig` 自定义 SDK 的行为。调用 `Yuno.initialize()` 时请包含此配置。可用选项如下：
+
+```kotlin
+data class YunoConfig(
+    val saveCardEnabled: Boolean = false,
+    val keepLoader: Boolean = false,
+    val language: YunoLanguage? = null,
+    val styles: YunoStyles? = null
+)
+```
+
+<Warning>
+**cardFlow 已从 YunoConfig 中移除**
+
+自 **2.11.0** 版本起，`cardFlow` 不再属于 `YunoConfig`。卡流程配置现在仅通过 **CheckoutBuilder** 处理。如果您从早期版本迁移，请从 `YunoConfig` 中移除 `cardFlow`，并改为在 CheckoutBuilder 中配置。
+</Warning>
+
+### YunoConfig 选项 {#yunoconfig-options}
+
+自定义选项：
+
+| 自定义选项    | 说明 |
+| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `saveCardEnabled`       | 在卡流程中启用“保存银行卡”复选框。有关更多信息，请查看保存银行卡部分。 |
+| `keepLoader`            | 为 `true` 时，SDK 加载动画会从生成 OTT 起一直保留，直到调用 `continuePayment()`。详情请参阅 [keepLoader 参数](/zh-hans/docs/sdks/resources/references/android#keeploader-parameter)。 |
+| `language`              | 定义支付表单所使用的语言。您可以将其设置为以下可用语言选项之一：<ul><li>ar（阿拉伯语）</li><li>es（西班牙语）</li><li>en（英语）</li><li>pt（葡萄牙语）</li><li>fil（菲律宾语）</li><li>id（印度尼西亚语）</li><li>ms（马来语）</li><li>th（泰语）</li><li>zh-TW（中文（繁体，台湾））</li><li>zh-CN（中文（简体，中国））</li><li>vi（越南语）</li><li>fr（法语）</li><li>pl（波兰语）</li><li>it（意大利语）</li><li>de（德语）</li><li>ru（俄语）</li><li>tr（土耳其语）</li><li>nl（荷兰语）</li><li>sv（瑞典语）</li><li>ko（韩语）</li><li>ja（日语）</li><li>hi（印地语）</li><li>bn（孟加拉语）</li><li>ml（马拉雅拉姆语）</li><li>ur（乌尔都语）</li></ul> |
+| `styles`                | 启用 SDK 范围的 UI 自定义。可通过 `YunoStyles` 对象定义全局视觉样式，例如字体系列和按钮外观（颜色、内边距、圆角、字体排版）。有关更多信息，请查看样式部分。 |
+
+更新您的 manifest 以使用您的应用：
+
+```xml
+<application android:name=".CustomApplication"></application>
+```
+
+### 第 3 步：创建结账会话 {#step-3-create-the-checkout-session}
+
+每次支付都需要新的 `checkout_session`。使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session) endpoint 创建一个，并使用该会话发起支付。
+
+如果您的支付流程会将用户带到外部浏览器（例如用于 3DS 认证或银行跳转），请在创建结账会话时设置 `callback_url`。详情请参阅[处理外部浏览器返回（callback_url）](#step-3-create-the-checkout-session)。
+
+### 第 4 步：启动 checkout 流程 {#step-4-start-the-checkout-process}
+
+在初始化 SDK 的 activity 的 `onCreate()` 函数中调用 `startCheckout` 方法，以通过 Full (Android) 开始新的支付流程：
+
+```kotlin
+startCheckout(
+  checkoutSession: "checkout_session",
+  countryCode: "country_code_iso",
+  callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+  merchantSessionId: String? = null,
+  onInstallmentSelected: ((InstallmentSelected?) -> Unit)? = null
+)
+```
+
+请参阅[参数](#parameters)。以下是 `callbackPaymentState` 可能返回的状态：
+
+```kotlin
+const val PAYMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val PAYMENT_STATE_FAIL = "FAIL"
+const val PAYMENT_STATE_PROCESSING = "PROCESSING"
+const val PAYMENT_STATE_REJECT = "REJECT"
+const val PAYMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val PAYMENT_STATE_STATE_CANCELED_BY_USER = "CANCELED_BY_USER"
+```
+
+可能的状态：
+
+| **状态**          | **说明**                                                                                                                 | **是否需要额外操作**                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | 交易或支付流程已成功完成，没有任何错误。 | 否。 |
+| `FAIL`             | 交易因数据验证问题、服务器连接失败或技术/网络问题等错误而失败。 | 是。请调查失败原因（验证、网络、服务器）并采取纠正措施。 |
+| `PROCESSING`       | 交易正在进行中，等待批准或验证。 | 否。 |
+| `REJECT`           | 交易因资金不足或涉嫌欺诈等原因被拒绝。 | 是。请告知用户交易被拒绝，尽可能提供原因，并建议后续操作。 |
+| `INTERNAL_ERROR`   | 处理支付流程的系统内部发生意外的内部错误。 | 是。需要技术介入以检查系统、修复内部问题，并重试或通知用户。 |
+| `CANCELED_BY_USER` | 用户主动取消了交易或放弃了支付流程。 | 否。 |
+
+callback 会收到三个值：状态、其子状态（服务提供商的详细信息，如有）以及 `StatusMessage?`。该值在 `SUCCEEDED`、`PROCESSING` 和 `CANCELED_BY_USER` 时为 `null`，在 `INTERNAL_ERROR` 时始终存在，在 `REJECT` / `FAIL` 且后端返回了 `response_code` 时存在：
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message ->
+    when (state) {
+      "SUCCEEDED" -> showSuccess()
+      "REJECT", "FAIL" -> showDeclined(reason = message?.reason, code = message?.code)
+      "INTERNAL_ERROR" -> reportSdkError(message)   // never null here
+      else -> { }
+    }
+  },
+)
+```
+
+有关各字段以及每个字段的填充时机，请参阅 [StatusMessage（错误详情）](/zh-hans/docs/sdks/resources/references/android#statusmessage-error-details)。
+
+#### 分期选择 callback（`onInstallmentSelected`） {#installment-selection-callback-oninstallmentselected}
+
+自 SDK `2.20.0` 起可用。注册可选的 `onInstallmentSelected` callback，使购物车总额与购物者在银行卡表单中选择的分期付款方案保持同步：
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message -> /* ... */ },
+  onInstallmentSelected = { selection ->
+    if (selection != null) {
+      // Update your cart total, e.g. with selection.amount?.totalValue
+    } else {
+      // Installments are no longer available — restore your base total
+    }
+  },
+)
+```
+
+该 callback 会收到一个 `InstallmentSelected?` payload：
+
+| 字段                   | 类型                  | 说明 |
+| ----------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                 | 所选分期期数（例如 `3`）。 |
+| `label`                 | `String`              | 表单中渲染的确切分期标签，已本地化（例如 `3x de R$875.00 - Total R$2,625.00`）。 |
+| `amount`                | `InstallmentAmount?`  | `currency`、`value` 和 `totalValue`，均为原始字符串，与分期付款方案报告的完全一致。 |
+| `additionalData`        | `Map<String, Any?>?`  | 保留供将来使用。目前始终为 `null`。 |
+| `isMerchantInstallment` | `Boolean?`            | 为商户分期功能保留。目前在 Android 上始终为 `null`。 |
+
+触发规则：
+
+* 在方案渲染时预选默认分期后触发一次，因此您的总额从首次绘制起就是正确的。
+* 购物者每次选择时都会触发。
+* 方案变化后（例如 BIN 变化），使用重新计算的默认值触发。
+* 在已报告过选择之后分期付款不再可用时（例如购物者切换到不支持分期的银行卡），以 `null` 触发一次，请恢复您的基础总额。
+* 当银行卡表单渲染时没有分期付款，则不会触发；不注册任何 callback 则 SDK 行为保持不变。
+* callback 在主线程上运行。其中抛出的异常会被 SDK 捕获，并且不会中断支付流程。
+
+#### 支付状态验证 {#payment-status-validation}
+
+本节说明用户取消或离开支付流程时 SDK 如何处理支付状态，以及在这些场景下 SDK 状态与后端支付状态之间的关系。
+
+##### 同步支付方式（Google Pay） {#sync-payment-methods-google-pay}
+
+对于 Google Pay 等同步支付方式，当用户在收到支付服务提供商（PSP）响应之前取消或关闭钱包 UI 时：
+
+* **SDK 状态**：返回 `CANCELED_BY_USER`
+* **后端支付状态**：保持为 `PENDING`，直到 PSP 超时或商户取消
+* **重要**：在此场景下，SDK 不会返回 `REJECT` 或 `PROCESSING`
+
+这确保后端支付保持待处理状态，并可由商户的系统正确处理。
+
+##### 异步支付方式（PIX 和基于二维码的方式） {#async-payment-methods-pix-and-qr-based-methods}
+
+对于异步支付方式，当用户在完成支付前关闭支付窗口时：
+
+* **SDK 状态**：返回 `CANCELED_BY_USER`\*。
+* **后端支付状态**：保持为 `PENDING`，支付码在过期前仍然有效。
+* **结账会话复用**：重新打开同一结账会话可以显示同一个有效的支付码。
+* **不会自动取消**：用户关闭窗口时，支付不会在后端自动取消。
+* **确认状态**：`CANCELED_BY_USER` 表示购物者离开了该界面，并不表示支付失败。在显示取消信息之前，请通过 webhook 或 `GET /v1/payments/{payment_id}` 确认最终状态。
+
+<Note>
+\* 显示支付码或凭证的支付方式（PIX 二维码、boleto、OXXO 及类似方式）以及 Pix Parcelado，在用户关闭界面时返回带有子状态 `CLOSED_BY_USER` 的 `PROCESSING`，而不是 `CANCELED_BY_USER`。该支付在后端仍为 `PENDING`，仍可完成。
+</Note>
+
+##### 已过期的异步支付 {#expired-async-payments}
+
+如果 PIX 二维码自然过期：
+
+* **后端状态**：更新为 `EXPIRED`
+* **SDK 状态**：SDK callback 和轮询 endpoint 一致返回 `EXPIRED`
+
+这确保当支付方式过期时，商户能收到准确的状态信息。
+
+### 第 5 步：将 SDK 视图添加到 checkout {#step-5-add-the-sdk-view-to-the-checkout}
+
+使用 Jetpack Compose 实现 Full (Android) 时，请使用 `PaymentMethodListViewComponent` 显示可用的支付方式。该组件提供 callback，用于通知您的应用何时启用或禁用支付按钮，以及何时成功移除已注册的支付方式。
+
+#### 组件签名 {#component-signature}
+
+```kotlin
+@Composable
+fun PaymentMethodListViewComponent(
+    activity: Activity,
+    modifier: Modifier? = null,
+    onPaymentSelected: (Boolean, PaymentSelected?) -> Unit,
+    onUnEnrollSuccess: (Boolean) -> Unit = {},
+    onSizeChanged: ((Dp, Dp) -> Unit)? = null
+)
+```
+
+#### 组件选项 {#component-options}
+
+* `activity: Activity`：承载该组件的当前 `Activity`。支付流程必需。
+* `modifier: Modifier?`（可选）：布局和外观（例如内边距、间距）。默认为 `null`。
+* `onPaymentSelected: (Boolean, PaymentSelected?) -> Unit`：在选中或取消选中支付方式时调用（`true` = 已选中，启用支付按钮；`false` = 未选中任何方式）。第二个参数描述所选的方式。
+* `onUnEnrollSuccess: (Boolean) -> Unit`（可选）：在成功移除已存储的支付方式时调用。
+* `onSizeChanged: ((Dp, Dp) -> Unit)?`（可选）：在组件的宽度和高度变化时调用。默认为 `null`。
+
+#### 示例 {#example}
+
+```kotlin
+val coroutineScope = rememberCoroutineScope()
+val snackbarHostState = remember { SnackbarHostState() }
+var paymentMethodIsSelected by remember { mutableStateOf(false) }
+
+Column(
+    modifier = Modifier
+        .weight(1f)
+        .verticalScroll(rememberScrollState())
+) {
+    PaymentMethodListViewComponent(
+        activity = activity,
+        onPaymentSelected = { isSelected, _ ->
+            paymentMethodIsSelected = isSelected
+        },
+        onUnEnrollSuccess = { success ->
+            if (success) {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = "Your payment method has been removed",
+                    )
+                }
+            }
+        },
+    )
+}
+```
+
+<Danger>
+**重要**
+
+请务必将该组件包裹在带有 `.verticalScroll(rememberScrollState())` 的 `Column` 中。否则，当有多种支付方式可用时，支付方式列表可能无法正确渲染或滚动。
+</Danger>
+
+### 第 6 步：发起支付流程 {#step-6-initiate-the-payment-process}
+
+调用 `startPayment()` 方法以开始支付流程：
+
+```kotlin
+startPayment(
+    showPaymentStatus: Boolean,
+    callbackOTT: (String?) -> Unit = this::onTokenUpdated,
+    callBackTokenWithInformation: (OneTimeTokenModel?) -> Unit = this::onTokenComplete
+)
+
+```
+
+#### 选项 {#options}
+
+使用以下选项配置支付：
+
+| 参数                      | 说明                                                                                                                                                            |
+| :----------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `showPaymentStatus`            | 布尔值，指定是否在 Yuno 界面中显示支付状态。 |
+| `callbackOTT`                  | 必需的函数，返回完成支付流程所需的最新一次性令牌（OTT）。完成支付需要此令牌。 |
+| `callBackTokenWithInformation` | 提供一次性令牌详细信息的函数，信息封装在 `OneTimeTokenModel` 对象中，便于全面处理令牌详情。 |
+
+#### OneTimeTokenModel {#onetimetokenmodel}
+
+`callBackTokenWithInformation` callback 通过 `OneTimeTokenModel` 对象提供一次性令牌的详细信息：
+
+```kotlin
+@Parcelize
+data class OneTimeTokenModel(
+    val token: String? = null,
+    val vaultedToken: String? = null,
+    val vaultOnSuccess: Boolean? = null,
+    val type: String? = null,
+    val cardData: CardInformationModel? = null,
+    val customer: CustomerPayerInformationModel? = null,
+) : Parcelable
+```
+
+**银行卡信息模型**
+
+```kotlin
+@Parcelize
+data class CardInformationModel(
+    val holderName: String? = null,
+    val iin: String? = null,
+    val lfd: String? = null,
+    val numberLength: Int? = null,
+    val securityCodeLength: Int? = null,
+    val brand: String? = null,
+    val type: String? = null,
+    val category: String? = null,
+    val issuerName: String? = null,
+    val issuerCode: String? = null,
+    val countryCode: String? = null,
+) : Parcelable
+```
+
+**客户付款人信息模型**
+
+```kotlin
+@Parcelize
+data class CustomerPayerInformationModel(
+    val name: String? = null,
+    val lastName: String? = null,
+    val email: String? = null,
+    val document: Document? = null,
+    val phone: Phone? = null,
+    val address: Address? = null,
+    val deviceFingerPrint: String? = null,
+    val thirdPartySessionId: String? = null,
+) : Parcelable
+```
+
+**支持模型**
+
+```kotlin
+@Parcelize
+data class Document(
+    val documentNumber: String? = null,
+    val documentType: String? = null,
+) : Parcelable
+
+@Parcelize
+data class Phone(
+    val number: String,
+    val countryCode: String,
+) : Parcelable
+
+@Parcelize
+data class Address(
+    val addressLine1: String? = null,
+    val addressLine2: String? = null,
+    val country: String? = null,
+    val city: String? = null,
+    val state: String? = null,
+    val zipCode: String? = null,
+    val neighborhood: String? = null,
+) : Parcelable
+```
+
+
+### 第 7 步：获取一次性令牌（OTT） {#step-7-get-the-one-time-token-ott}
+
+客户在 Yuno 的支付表单中填写所需数据后，您将获得一次性令牌，这是使用 Yuno API 创建支付的必需参数。
+
+一次性令牌将由 Yuno 通过您在第 6 步发起支付时提供的 `callbackOTT` 函数共享。一次性令牌可在 `onActivityResult` 中获取。
+
+在生成一次性令牌期间可以显示加载动画。可使用 Yuno 的默认动画，也可以按所需配置自行实现。
+
+### 第 8 步：创建支付 {#step-8-create-the-payment}
+
+从[第 7 步](#step-7-get-the-one-time-token-ott)收到一次性令牌后，使用[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 创建支付。使用[第 3 步](#step-3-create-the-checkout-session)中的 `checkout_session` 和一次性令牌来创建支付。
+
+创建支付 endpoint 的响应将包含参数 `sdk_action_required`，它根据支付类型定义是否需要额外操作才能完成支付。
+
+<Warning>
+**继续支付方式集成**
+
+Yuno **要求**您在创建支付后集成 SDK 的 `continuePayment` 方法，因为某些异步支付方式需要客户执行额外操作才能完成。API 会通过响应中的 `sdk_action_required` 字段（返回 true）告知您这种情况。`yuno.continuePayment()` 函数将向客户显示额外的界面，客户可在其中执行完成支付所需的操作，而无需您处理每一种场景。
+</Warning>
+
+### 第 9 步：继续支付 {#step-9-continue-payment}
+
+Yuno 要求在创建支付后集成 SDK 的 `continuePayment` 方法，因为某些异步支付方式需要客户执行额外操作才能完成。第 8 步中[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 的响应将包含 `sdk_action_required` 字段。如果返回 `TRUE`，您需要调用 `continuePayment()` 函数来显示额外的界面，让客户完成支付。否则，无需执行此步骤。调用 `continuePayment` 方法：
+
+```kotlin
+continuePayment(
+    showPaymentStatus: Boolean = true,
+    checkoutSession: String? = null,
+    countryCode: String? = null,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null
+)
+```
+
+如需显示您自己的支付状态界面，请在 `showPaymentStatus` 参数中发送 `FALSE`。然后通过 callback 获取支付状态。
+
+### 直接借记授权书与授权 {#direct-debit-mandates-and-authorization}
+
+对于直接借记支付方式（例如 ACH、SEPA Direct Debit、Bacs 和 PAD）或已存储的支付方式，SDK 会在账户输入字段下方自动显示 Yuno 提供的所需授权和授权书文本。
+
+* **授权书展示**：以客户的语言显示后端配置的借记授权文案。
+* **强制接受复选框**：对于在扣款或存储银行账户前需要客户明确同意的支付方案，SDK 会渲染一个必选复选框。购物者必须先接受授权书，才能提交表单。同意记录会随一次性令牌一并打包返回。
+* **配置**：直接通过 Checkout Builder 的[授权文本](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder#authorization-text)面板管理，无需修改客户端代码。
+
+## 通用参考 {#common-reference}
+
+有关完整的参数和自定义详情，请参阅 [Android SDK 通用参考](/zh-hans/docs/sdks/resources/references/android)。

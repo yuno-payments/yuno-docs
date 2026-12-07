@@ -1,0 +1,236 @@
+---
+title: Web 支付
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "在 Web 上集成 full-checkout 支付流程，从 SDK 初始化到处理支付重试"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Web SDK 让您可以轻松地将支付流程集成到 Web 和基于浏览器的体验中。
+
+## 其他资源 {#additional-resources}
+
+* Yuno 提供了与 SDK 配套的 [TypeScript 库](https://www.npmjs.com/package/@yuno-payments/sdk-web-types)。
+* 如果不确定应遵循哪种流程，请参阅[选择最适合您的集成方式](/zh-hans/docs/sdks/overview/choose-integration)。
+* 完整的实现请参阅 [Demo App](https://github.com/yuno-payments/yuno-sdk-web)（从代码库克隆）。
+
+## 要求 {#requirements}
+
+* 在 Yuno 中创建的[客户](/zh-hans/reference/customers/create-customer)和[结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)：设置后端时请参考各 API。
+* 公共 API 密钥（从 [Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials** 获取）
+
+第一步是在项目中引入库。集成指南提供了三种灵活的方式：
+
+1. **直接引入 HTML script**：将 script 标签添加到您的页面。
+2. **动态注入 JavaScript**：在运行时加载 SDK。
+3. **安装 NPM 模块**：通过 npm 安装（推荐）。
+
+**方式 1：NPM（推荐）**
+
+```bash
+npm install @yuno-payments/sdk-web
+```
+
+使用 NPM 包时，`loadScript` 会注入 SDK script 并返回 `Yuno` 对象。传入 `sri: true` 可让浏览器根据已发布的哈希值校验该 script。初始化是单独的一步：使用您的公共 API 密钥调用 `Yuno.initialize`，以获取在其余集成中使用的实例。
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript({ sri: true });
+const yuno = await Yuno.initialize('YOUR_PUBLIC_KEY');
+```
+
+<Tip>
+`loadScript()` 仅在您的应用调用它时才开始下载 SDK。请在 HTML 的 `<head>` 中为 `main.js` 添加 preload，并为 Yuno 主机添加 preconnect，这样下载会在页面加载时就开始。请参阅[预加载 SDK script](/zh-hans/docs/sdks/resources/references/web#preload-the-sdk-script)。
+</Tip>
+
+**方式 2：HTML Script 标签**
+
+```html
+<script 
+  src="https://sdk-web.y.uno/v1.10/main.js"
+  async
+  defer
+></script>
+```
+
+<Note>
+`v1.10` 是全局路径：它会接收该版本线上发布的每个补丁，因此无需修改集成即可获得修复。
+
+请勿为此 URL 添加 `integrity` 属性。由于该文件在每次补丁发布时都会重新发布，您为其固定的任何哈希值都将不再匹配，浏览器会阻止该 script。Subresource Integrity 需要使用不可变的完整版本 URL，请参阅 [Subresource Integrity](/zh-hans/docs/sdks/resources/references/web#subresource-integrity-sri)。
+</Note>
+
+**方式 3：动态 JavaScript**
+
+```javascript
+const script = document.createElement('script');
+script.src = 'https://sdk-web.y.uno/v1.10/main.js';
+script.async = true;
+script.defer = true;
+document.head.appendChild(script);
+```
+
+完成第 1 步后，请继续进行 full-checkout 集成。
+
+## 参数 {#parameters}
+
+以下是本指南涵盖的参数。有关参数和 callback 的完整列表，请参阅 [Web SDK 通用参考](/zh-hans/docs/sdks/resources/references/web)。
+
+| 参数                         | 说明                                                                                                   |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`                 | 来自您的后端的结账会话 ID（创建结账会话 API）。所有流程均必填。 |
+| `elementSelector`                 | SDK 挂载所在元素的 CSS 选择器（例如 `#root`）。 |
+| `countryCode`                     | 支付运行所在国家/地区的 ISO 代码（例如 `FR`、`US`）。 |
+| `language`                        | UI 的语言代码（例如 `fr-FR`、`ar`）。可选；如可用，默认使用浏览器语言。 |
+| `showLoading`                     | 显示 SDK 加载动画。可选。 |
+| `showPaymentStatus`               | 显示支付结果界面。可选。 |
+| `createPayment(oneTimeToken, tokenWithInformation)` | callback：将一次性令牌发送到您的后端以创建支付（接受与 [SDK checkout 令牌响应模式](/zh-hans/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)匹配的 `tokenWithInformation`）；然后调用 `await yuno.continuePayment()`。 |
+| `paymentResult(status, subStatus)` | callback：支付已完成。接收[支付状态](/zh-hans/reference/payments/status-and-response-codes/payment)（例如 `SUCCEEDED`、`DECLINED`、`PENDING`）以及用于进一步限定该状态的可选 `subStatus`。请参阅[购物者取消的步骤](/zh-hans/docs/sdks/resources/references/web#shopper-cancelled-steps)。 |
+| `error(message, data)`        | callback：流程中出现错误。 |
+| `onLoading`                       | callback：加载状态更新。 |
+| `onChange`                        | 报告支付表单是否已填写完整。接收 `{ form: { isValid } }`。与 `showPayButton: false` 配合使用，可控制您自己的支付按钮。自 v1.10.11 起可用。 |
+| `card`                            | 银行卡表单选项（例如 `onChange`、`isCreditCardProcessingOnly`）。可选。 |
+
+## full-checkout {#full-checkout}
+
+实现 Yuno 的 Full 集成：预构建的 checkout UI，可完全控制品牌、表单和流程。当您希望由 Yuno 渲染 checkout 体验，同时由您在后端管理客户和结账会话的创建时，请使用此方式。
+
+### 第 1 步：在项目中引入库 {#step-1-include-the-library-in-your-project}
+
+请按照上方[在项目中引入库](#include-the-library-in-your-project)中的步骤操作。
+
+### 第 2 步：初始化 SDK {#step-2-initialize-the-sdk}
+
+引入库（[第 1 步](#step-1-include-the-library-in-your-project)）后，初始化 SDK。有关初始化，请参阅[快速入门指南](/zh-hans/docs/sdks/overview/quickstart#web-sdk-integration)。
+
+### 第 3 步：启动 checkout 流程 {#step-3-start-the-checkout-process}
+
+使用 `await yuno.startCheckout()` 函数并传入必要的参数来启动 checkout 流程。
+
+有关所有选项，请参阅[参数](#parameters)。有关样式、主题和其他配置，请参阅 [SDK 自定义](/zh-hans/docs/sdks/resources/references/web)。
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: "438413b7-4921-41e4-b8f3-28a5a0141638",
+  elementSelector: "#root",
+  countryCode: "FR",
+  language: "fr-FR",
+  showLoading: true,
+  issuersFormEnable: true,
+  showPaymentStatus: true,
+  card: {
+    isCreditCardProcessingOnly: true,
+    onChange: ({ error, data }) => {
+      if (error) {
+        console.log('Card form error:', error);
+      } else {
+        console.log('Card form data:', data);
+      }
+    },
+  },
+  onLoading: (args) => {
+    console.log(args);
+  },
+  onPaymentMethodSelected: () => {
+    console.log("Payment method selected");
+  },
+  paymentResult: (status) => {
+    console.log("Payment result:", status);
+  },
+  error: (message, data) => {
+    console.error("Payment error:", message, data);
+  },
+  async createPayment(oneTimeToken) {
+    await createPayment({ oneTimeToken, checkoutSession });
+    await yuno.continuePayment({ showPaymentStatus: true });
+  },
+});
+```
+
+默认情况下，Yuno SDK 以模态框形式渲染。您可以指定 SDK 渲染所在的元素。详情请参阅[渲染模式](/zh-hans/docs/sdks/resources/references/web#render-mode)。
+
+对于所有 APM（Google Pay、Apple Pay、PayPal），当客户选择支付方式时（在支付流程开始之前）会触发 `onPaymentMethodSelected`。请在 `await yuno.mountCheckout()` 之前，在 `await yuno.startCheckout()` 中定义 `onPaymentMethodSelected`。对于 PayPal，选择后支付页面会立即打开，无需额外的确认点击。
+
+### 第 4 步：挂载 SDK {#step-4-mount-the-sdk}
+
+显示支付方式：
+
+```javascript
+await yuno.mountCheckout();
+```
+
+### 第 5 步：发起支付流程 {#step-5-initiate-the-payment-process}
+
+用户选择支付方式后，调用 `await yuno.startPayment()` 发起支付流程：
+
+```javascript
+const PayButton = document.querySelector("#button-pay");
+
+PayButton.addEventListener("click", async () => {
+  await yuno.startPayment();
+});
+```
+
+### 第 6 步：获取 OTT（一次性令牌） {#step-6-get-the-ott-one-time-token}
+
+客户在 Yuno 的支付表单中填写所需数据后，SDK 会提供一次性令牌。随后会使用该一次性令牌触发配置函数 `createPayment(oneTimeToken)`。
+
+```javascript
+createPayment(oneTimeToken);
+```
+
+您也可以使用 `tokenWithInformation`（或将其作为第二个参数进行检查）来接收客户在 checkout 中提供的附加信息（与 [SDK checkout 令牌模式](/zh-hans/reference/checkout-sessions/create-one-time-use-token-sdk-checkout)匹配），例如分期付款、证件类型/号码，或对于 ACH 转账，`tokenWithInformation.bank_transfer?.bank_name`（Web SDK 1.11.24 / 1.10.26；绝不会返回账号和路由号）：
+
+```javascript
+async function createPayment(oneTimeToken, tokenWithInformation) {
+  // Read ACH bank name if needed:
+  const bankName = tokenWithInformation.bank_transfer?.bank_name;
+  
+  await createPayment({ oneTimeToken, checkoutSession });
+  await yuno.continuePayment({ showPaymentStatus: true });
+}
+```
+
+当[促销](/zh-hans/docs/payment-features/promotions)适用于该银行卡时，`tokenWithInformation.quote` 包含其折扣行 `{ "type": "YUNO_PROMOTION", "quote_id": "…" }`。请将其与令牌一起发送到您的后端，并在第 7 步中将其添加到支付中。请参阅[促销](/zh-hans/docs/sdks/resources/references/web#promotions)。
+
+使用 Yuno 的默认加载动画，或按所需配置自行实现。
+
+### 第 7 步：创建支付 {#step-7-create-the-payment}
+
+使用[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 创建支付。商户的后端应调用此 endpoint，使用一次性令牌和结账会话在 Yuno 中创建支付。如果存在 `tokenWithInformation.quote`，请发送原始 `amount`，并原样添加该行：`additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`，否则该支付将按全额收费。
+
+完成第 6 步后，基本支付流程即已实现。请使用结账会话和一次性令牌进行测试。有关其他功能，请参阅[互补功能](#complementary-features)。
+
+**必需**：创建支付后，请集成 `continuePayment` 方法。当 API 响应将 `sdk_action_required` 设为 `true` 时，调用 `await yuno.continuePayment()` 以显示必要的界面。
+
+返回 `DECLINED` 或 `ERROR` 的银行卡支付也需要调用 `continuePayment` 来执行支付重试（保持银行卡表单打开并显示拒绝信息）；如果这两种情况都不适用，请调用 `unmountSdk` 进行清理。详情请参阅[支付重试](/zh-hans/docs/sdks/resources/references/web#payment-retry)。
+
+### `continuePayment` 的返回值或 null {#continuepayment-return-value-or-null}
+
+对于需要商户侧操作的支付方式（例如，当支付服务提供商要求在 webview 中使用重定向 URL 时），`await yuno.continuePayment()` 方法会返回具有以下结构的对象或 null：
+
+```typescript
+{
+  action: 'REDIRECT_URL'
+  type: string
+  redirect: {
+    init_url: string
+    success_url: string
+    error_url: string
+  }
+} | null
+```
+
+当该方法返回对象时，您可以处理应用中需要自定义重定向处理的支付流程。当返回 null 时，无需商户侧的其他操作。
+
+### 互补功能 {#complementary-features}
+
+有关样式、主题、表单选项和其他配置，请参阅 [SDK 自定义](/zh-hans/docs/sdks/resources/references/web)。[更新日志](/zh-hans/changelog/web#v1-3-0)。
+
+## 通用参考 {#common-reference}
+
+有关完整的参数和自定义详情，请参阅 [Web SDK 通用参考](/zh-hans/docs/sdks/resources/references/web)。

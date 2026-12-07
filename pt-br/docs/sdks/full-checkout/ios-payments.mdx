@@ -1,0 +1,449 @@
+---
+title: Pagamentos iOS
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Integre fluxos de pagamento do full-checkout no iOS, da criação da sessão de checkout ao tratamento do resultado do pagamento"
+---
+import LegacySdkNotice from '/snippets/pt-br/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+O iOS SDK facilita a integração de fluxos de pagamento no seu app iOS.
+
+## Recursos adicionais {#additional-resources}
+
+* Acesse as [Notas de versão](/pt-br/changelog/ios) ou o [repositório do Yuno iOS SDK](https://github.com/yuno-payments/yuno-sdk-ios) para verificar a versão mais recente do SDK disponível.
+
+## Requisitos {#requirements}
+
+* [Swift Package Manager](https://www.swift.org/package-manager/)
+* iOS 14.0 ou superior
+* Conta Yuno ativa; credenciais de API (obtenha no [Dashboard da Yuno](https://dashboard.y.uno/) → **Developers** > **Credentials**)
+* Crie a `checkout_session` e o pagamento pela API; crie um cliente usando o [endpoint Criar cliente](/pt-br/reference/customers/create-customer) antes de criar um pagamento
+
+O primeiro passo é incluir a biblioteca no seu projeto. O YunoSDK não é mais publicado no CocoaPods; a última versão no CocoaPods é a 2.30.0. Adicione o Yuno iOS SDK com o Swift Package Manager:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+Adicione `YunoSDK` (dinâmico) ou `YunoSDK-Static` (estático, o que o CocoaPods distribuía) ao target do seu app, nunca os dois.
+
+Depois de concluir a Etapa 1, continue com a integração do full-checkout.
+
+## Parâmetros {#parameters}
+
+Para a lista completa de parâmetros e o YunoConfig, consulte a [Referência comum do iOS SDK](/pt-br/docs/sdks/resources/references/ios).
+
+| Parâmetro                  | Descrição                                                                                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`          | ID da sessão de checkout do seu backend (API Criar sessão de checkout). Obrigatório.                                                                                         |
+| `countryCode`              | Código ISO do país (por exemplo, `BR`). Obrigatório.                                                                                                                                |
+| `language`                 | Código de idioma da UI. Opcional.                                                                                                                                    |
+| `viewController`           | UIViewController que apresenta o fluxo de pagamento. Obrigatório para o delegate.                                                                                                |
+| `yunoCreatePayment(with:)` | Delegate: crie o pagamento no seu backend com o token de uso único.                                                                                                      |
+| `yunoPaymentResult(_:)`    | Delegate: o pagamento foi concluído. Recebe um valor `Yuno.Result` (por exemplo, `.succeeded`, `.fail`, `.processing`). Consulte a [referência de status de pagamento](/pt-br/reference/getting-started/response-codes) para ver o mapeamento de status. |
+| `YunoConfig` (initialize)  | Opcional: `appearance`, `saveCardEnabled`. Consulte a Referência comum.                                      |
+
+## full-checkout {#full-checkout}
+
+Implemente o Full iOS SDK: solução de pagamento completa, com exibição automática dos meios de pagamento e personalização mínima da UI. Consulte [Requisitos](#requirements) acima.
+
+### Etapa 1: Inclua a biblioteca no seu projeto {#step-1-include-the-library-in-your-project}
+
+Siga as etapas em [Inclua a biblioteca no seu projeto](#include-the-library-in-your-project) acima.
+
+### Etapa 2: Inicialize o SDK com a chave pública {#step-2-initialize-sdk-with-the-public-key}
+
+Obtenha as suas chaves de API públicas no [Dashboard da Yuno](https://dashboard.y.uno/).
+
+Para começar a executar o checkout Full da Yuno no iOS, importe e inicialize o Yuno:
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY",
+    config: YunoConfig(),
+    callback: { print("Yuno SDK initialized") }
+)
+```
+
+O checkout Full permite configurar a aparência e o processo por meio da classe `YunoConfig`. As opções disponíveis são:
+
+```swift
+struct YunoConfig {
+    var appearance: Appearance? = nil
+    var saveCardEnabled: Bool = false
+}
+```
+
+#### Opções {#options}
+
+Opções de personalização:
+
+| Opção de personalização | Descrição                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| :---------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appearance`            | Habilita a personalização da UI em todo o SDK. Use-o para definir estilos visuais globais, como cores, fontes e a aparência dos botões. Para mais informações, consulte a página de personalizações do SDK.                                                                                                                                                                                                                                                                                                 |
+| `saveCardEnabled`       | Habilita a caixa de seleção Save card nos fluxos de cartão. Consulte a seção Save card para mais informações.                                                                                                                                                                                                                                                                                                                                                                              |
+| `language`              | Define o idioma usado nos formulários de pagamento. Você pode defini-lo como uma das opções de idioma disponíveis: `ar` (árabe), `en` (inglês), `es` (espanhol), `pt` (português), `fil` (filipino), `id` (indonésio), `ms` (malaio), `th` (tailandês), `zh-TW` (chinês tradicional), `zh-CN` (chinês simplificado), `vi` (vietnamita), `fr` (francês), `pl` (polonês), `it` (italiano), `de` (alemão), `ru` (russo), `tr` (turco), `nl` (holandês), `sv` (sueco), `ko` (coreano), `ja` (japonês), `hi` (hindi), `bn` (bengali), `ml` (malaiala), `ur` (urdu). |
+
+### Etapa 3: Crie a sessão de checkout {#step-3-create-the-checkout-session}
+
+Cada pagamento exige uma nova `checkout_session`. Use o endpoint [Criar sessão de checkout](/pt-br/reference/checkout-sessions/create-checkout-session) para criar uma; use essa sessão para iniciar o pagamento.
+
+Se o seu fluxo de pagamento envia os usuários a um navegador externo (por exemplo, para autenticação 3DS ou redirecionamentos bancários), defina o `callback_url` ao criar a sua sessão de checkout. Consulte [Trate o retorno do navegador externo](#step-6-handle-external-browser-return-optional) para mais detalhes.
+
+#### Opções da sessão de checkout {#checkout-session-options}
+
+| Parâmetro            | Obrigatório | Descrição                                                                                                      |
+| -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `amount`             | Sim         | O objeto do valor principal da transação, que contém `currency` (código ISO 4217) e `value` (valor numérico).        |
+| `alternative_amount` | Não         | Uma representação em moeda alternativa, com a mesma estrutura de `amount`. Útil em cenários com várias moedas. |
+| `callback_url`       | Recomendado | URL para redirecionar os usuários de volta ao seu app após fluxos em navegador externo (3DS, redirecionamentos bancários).                       |
+| `customer_id`        | Sim         | O ID do cliente obtido no endpoint Criar cliente.                                                      |
+
+<Info>
+**Autorização vs. captura**
+
+Controle a autorização vs. a captura enviando `payment_method.detail.card.capture` na sessão de checkout: `false` = apenas autorizar, `true` = capturar imediatamente.
+</Info>
+
+### Etapa 4: Implemente o delegate de pagamento {#step-4-implement-the-payment-delegate}
+
+Crie uma classe que adote o protocolo `YunoPaymentDelegate`:
+
+<Info>
+**Requisitos de concorrência do Swift 6**
+
+Se você usa o Swift 6, precisa implementar o protocolo `YunoPaymentDelegate` com considerações específicas de concorrência. Consulte o guia [Concorrência no Swift 6](/pt-br/docs/sdks/resources/swift-6-concurrency) para ver as opções de implementação detalhadas e as boas práticas.
+</Info>
+
+```swift
+protocol YunoPaymentDelegate: AnyObject {
+    var checkoutSession: String { get }
+    var countryCode: String { get }
+    var language: String? { get }
+    var viewController: UIViewController? { get }
+
+    func yunoCreatePayment(with token: String)
+    func yunoCreatePayment(with token: String, information: [String: Any])
+    func yunoPaymentResult(_ result: Yuno.Result)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoPaymentDelegate {
+    var checkoutSession: String { "438413b7-4921-41e4-b8f3-28a5a0141638" }
+    var countryCode: String { "BR" }
+    var language: String? { "en" }
+    var viewController: UIViewController? { self }
+
+    func yunoCreatePayment(with token: String) {
+        // Create payment on your backend
+    }
+
+    func yunoCreatePayment(with token: String, information: [String: Any]) {
+        // Create payment with additional information
+    }
+
+    func yunoPaymentResult(_ result: Yuno.Result) {
+        // Handle payment result
+    }
+}
+```
+
+#### Opções {#options-1}
+
+| Parâmetro                              | Descrição                                                                                                                                     |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`                      | O identificador único da sessão de checkout.                                                                                                 |
+| `countryCode`                          | Código do país em que o pagamento é realizado. Consulte [Cobertura de países](/pt-br/docs/sdks/resources/country-coverage) para ver os países compatíveis.                                  |
+| `language`                             | Código de idioma dos formulários de pagamento (por exemplo, `"en"`, `"es"`, `"pt"`). Consulte [Idiomas compatíveis](/pt-br/docs/sdks/resources/languages-supported).                             |
+| `viewController`                       | O `UIViewController` usado para apresentar o fluxo de pagamento. Obrigatório para a apresentação correta da UI.                                                   |
+| `yunoCreatePayment(with:)`             | Chamado quando um token de uso único é gerado. Crie o pagamento no seu backend.                                                                  |
+| `yunoCreatePayment(with:information:)` | Callback alternativo que inclui informações adicionais do token. Use apenas uma versão. Consulte [Informações adicionais do OTT](#ott-additional-information) para mais detalhes. |
+| `yunoPaymentResult(_:)`                | Chamado quando o processo de pagamento é concluído. Recebe um valor do enum `Yuno.Result`. Consulte a [referência de status de pagamento](/pt-br/reference/getting-started/response-codes) para ver o mapeamento de status. |
+
+<Danger>
+**Observação importante**
+
+Use `yunoCreatePayment(with:)` **OU** `yunoCreatePayment(with:information:)`, conforme a sua necessidade, e não os dois. Chamar os dois pode causar problemas.
+</Danger>
+
+#### Informações adicionais do OTT {#ott-additional-information}
+
+O callback `yunoCreatePayment(with:information:)` fornece informações detalhadas sobre o token de uso único por meio do dicionário `information`. Isso é especialmente útil para obter dados relacionados ao cartão, como o BIN do DPAN.
+
+| Chave | Descrição |
+| :--- | :--- |
+| `token` | O token de uso único (OTT). |
+| `vaulted_token` | O vaulted token, se aplicável. |
+| `vault_on_success` | Booleano que indica se o cartão deve ser armazenado (vaulted) em caso de sucesso. |
+| `type` | Tipo do meio de pagamento (por exemplo, `CARD`). |
+| `card_data` | Dicionário com as informações relacionadas ao cartão. |
+
+**Atributos de Card Data**
+
+O dicionário `card_data` contém os seguintes atributos:
+
+| Atributo | Descrição |
+| :--- | :--- |
+| `iin` | O Issuer Identification Number (primeiros 8 dígitos), também conhecido como BIN do DPAN no Apple Pay/Google Pay. |
+| `lfd` | Os últimos quatro dígitos do cartão. |
+| `brand` | Bandeira do cartão (por exemplo, `VISA`, `MASTERCARD`). |
+| `type` | Tipo do cartão (por exemplo, `CREDIT`, `DEBIT`). |
+| `issuer_name` | Nome do emissor do cartão. |
+| `country_code` | Código ISO do país do emissor. |
+| `category` | Categoria do cartão (por exemplo, `CLASSIC`, `PLATINUM`). |
+
+### Etapa 5: Monte o SDK com a exibição automática dos meios de pagamento {#step-5-mount-the-sdk-with-automatic-payment-method-display}
+
+Use `getPaymentMethodViewAsync()` para exibir automaticamente todos os meios de pagamento disponíveis. Implemente o protocolo `YunoPaymentFullDelegate`:
+
+```swift
+protocol YunoPaymentFullDelegate: YunoPaymentDelegate {
+    func yunoDidSelect(paymentMethod: YunoSDK.PaymentMethodSelected)
+    func yunoDidUnenrollSuccessfully(_ success: Bool)
+    func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoPaymentFullDelegate {
+    // ... YunoPaymentDelegate implementation ...
+
+    func yunoDidSelect(paymentMethod: YunoSDK.PaymentMethodSelected) {
+        print("Payment method selected: \(paymentMethod.paymentMethodType)")
+    }
+
+    func yunoDidUnenrollSuccessfully(_ success: Bool) {
+        if success {
+            print("Payment method removed successfully")
+        }
+    }
+
+    func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat) {
+        // Update container height if needed
+    }
+}
+```
+
+Depois, chame `getPaymentMethodViewAsync()` para obter a view dos meios de pagamento:
+
+```swift
+let paymentMethodsView: UIView = await Yuno.getPaymentMethodViewAsync(delegate: self)
+
+// Add the view to your UI
+// For UIKit:
+view.addSubview(paymentMethodsView)
+
+// For SwiftUI:
+// Annotate the result as `some View` instead of `UIView`
+```
+
+O SDK retorna o tipo de view que corresponde à anotação de tipo:
+
+* **UIKit**: retorna uma `UIView`
+* **SwiftUI**: retorna uma `some View`
+
+<Danger>
+**Importante**
+
+Sempre garanta que o contêiner da view dos meios de pagamento tenha constraints ou uma configuração de layout adequadas. O SDK notifica você sobre mudanças de altura por meio de `yunoUpdatePaymentMethodsViewHeight(_:)`, se necessário.
+</Danger>
+
+#### Lista de meios de pagamento expandida {#unfolded-payment-method-list}
+
+Quando a **Unfolded display** está habilitada no Checkout Builder ([Payment method list style](/pt-br/docs/using-yuno/dashboard-overview/checkout-builder#payment-method-list-style)), o formulário do meio de pagamento selecionado abre inline, abaixo da linha dele na lista retornada por `getPaymentMethodViewAsync()`, em vez de abrir em uma tela separada. O SDK lê essa configuração a partir da configuração do seu checkout, então nenhuma mudança de código é necessária para ativá-la.
+
+| Versão do SDK      | Formulário inline                                                                                         |
+| :--------------- | :-------------------------------------------------------------------------------------------------- |
+| Antes da 2.22.0    | Somente cartão. Os outros meios de pagamento abrem o formulário em uma tela separada.                              |
+| 2.22.0 e posteriores | Cartão e meios de pagamento alternativos (por exemplo, PIX, PSE ou Boleto).                             |
+
+O Apple Pay, o Click to Pay e o Revolut Pay mantêm a própria tela de pagamento, e os meios de pagamento que não coletam dados pulam o formulário.
+
+Com a lista expandida, o seu botão de pagamento chama `startPayment()` para todos os meios de pagamento. O SDK valida o formulário inline, mostra os erros de campo no próprio lugar se faltarem dados e continua o fluxo (token de uso único, redirecionamentos e `continuePayment()`) quando o formulário for válido.
+
+<Warning>
+Não combine a lista de meios de pagamento do Full com o fluxo de renderização (`startPaymentRenderFlow`) para mostrar o formulário do meio de pagamento selecionado nessa lista. Com a exibição expandida ativada, o formulário já é mostrado inline na lista, então o cliente o vê duas vezes. Use o fluxo de renderização apenas em integrações [Lite](/pt-br/docs/sdks/lite-ios/checkout), em que você cria a sua própria lista de meios de pagamento. Para saber como o fluxo de renderização funciona, consulte [Modo de renderização](/pt-br/docs/yuno-sdk/migration/ios/payment/render).
+</Warning>
+
+### Etapa 6: Inicie o processo de pagamento {#step-6-start-the-payment-process}
+
+Depois de exibir os meios de pagamento, chame `startPayment()`:
+
+```swift
+Yuno.startPayment(showPaymentStatus: true)
+```
+
+#### Opções {#options-2}
+
+| Parâmetro           | Descrição                                                                                                                                                                                                         |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `showPaymentStatus` | Um booleano que especifica se o status do pagamento deve ser exibido na interface da Yuno. Quando `true`, o SDK exibe as telas de status padrão. Quando `false`, você trata a exibição do status por meio de callbacks. |
+
+### Etapa 7: Obtenha o token de uso único (OTT) {#step-7-get-the-one-time-token-ott}
+
+Depois que o cliente preencher os dados solicitados nos formulários de pagamento da Yuno, você vai obter o token de uso único, um parâmetro obrigatório para criar um pagamento usando a API da Yuno.
+
+O token de uso único será compartilhado pela Yuno por meio da função `yunoCreatePayment` que você forneceu na Etapa 4 ao implementar o delegate. O token de uso único estará disponível no callback.
+
+Um loader pode ser exibido enquanto o token de uso único é gerado. Use o padrão da Yuno ou implemente o seu com a configuração necessária.
+
+### Etapa 8: Crie o pagamento {#step-8-create-the-payment}
+
+Depois de receber o token de uso único da [Etapa 7](#step-7-get-the-one-time-token-ott), crie o pagamento usando o [endpoint Criar pagamento](/pt-br/reference/payments/create-payment). Use a `checkout_session` da [Etapa 3](#step-3-create-the-checkout-session) e o token de uso único para criar o pagamento.
+
+```swift
+func yunoCreatePayment(with token: String) {
+    // Call your backend to create the payment
+    createPaymentOnBackend(token: token) { result in
+        switch result {
+        case .success:
+            // Payment created successfully
+            // Call continuePayment() if needed
+            Yuno.continuePayment()
+        case .failure(let error):
+            // Handle error
+            print("Payment creation failed: \(error)")
+        }
+    }
+}
+```
+
+No seu backend, chame o endpoint Criar pagamento:
+
+```http
+POST /v1/payments
+
+{
+  "payment_method": {
+    "token": "9ee44ac7-9134-4598-ae28-a26fec03099d"
+  },
+  "checkout_session": "438413b7-4921-41e4-b8f3-28a5a0141638"
+}
+```
+
+A resposta do endpoint Criar pagamento inclui o parâmetro `sdk_action_required`, que define se ações adicionais são necessárias para concluir o pagamento, de acordo com o tipo de pagamento.
+
+<Warning>
+**Obrigatório:** integre o método `continuePayment` depois que o pagamento for criado. Alguns meios de pagamento assíncronos exigem ações adicionais do cliente. Quando a resposta da API definir `sdk_action_required` como `true`, chame `Yuno.continuePayment()` para exibir as telas necessárias.
+</Warning>
+
+### Etapa 9: Continue o pagamento {#step-9-continue-payment}
+
+A Yuno exige a integração do método `continuePayment` do SDK depois que o pagamento é criado, porque certos meios de pagamento assíncronos exigem ações adicionais do cliente para serem concluídos. A resposta do [endpoint Criar pagamento](/pt-br/reference/payments/create-payment), da Etapa 8, inclui um campo `sdk_action_required`. Se ele retornar `TRUE`, você precisa chamar a função `continuePayment()` para exibir telas adicionais que permitem ao cliente concluir o pagamento. Caso contrário, esta etapa não é necessária.
+
+```swift
+Yuno.continuePayment()
+```
+
+Para exibir as suas próprias telas de status do pagamento, trate o status pelo método de delegate `yunoPaymentResult(_:)` em vez de usar a exibição de status padrão do SDK.
+
+### Etapa 10: Trate o retorno do navegador externo (opcional) {#step-10-handle-external-browser-return-optional}
+
+<Danger>
+**Deep links e Mercado Pago Checkout Pro**
+
+Esta etapa só é necessária se você usa um meio de pagamento que depende de deep links ou do Mercado Pago Checkout Pro. Se os seus meios de pagamento não usam deep links, você pode pular esta etapa.
+</Danger>
+
+Alguns meios de pagamento levam os usuários para fora do seu app para concluir a transação. Quando o pagamento termina, o usuário é redirecionado de volta por meio de um deep link. Atualize o seu `AppDelegate` para passar a URL recebida ao Yuno SDK:
+
+```swift
+func application(_ app: UIApplication,
+                 open url: URL,
+                 options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+
+    guard url.scheme == "yunoexample" else { return false }
+
+    return Yuno.receiveDeeplink(url)
+}
+```
+
+Garanta que o `url.scheme` corresponda ao `callback_url` que você informou ao criar a `checkout_session`.
+
+### Etapa 11: Trate o resultado do pagamento {#step-11-handle-payment-result}
+
+O SDK retorna o resultado do pagamento pelo método de delegate `yunoPaymentResult(_:)`:
+
+```swift
+func yunoPaymentResult(_ result: Yuno.Result) {
+    switch result.status {
+    case .succeeded:
+        print("Payment succeeded")
+        // Navigate to success screen
+    case .fail:
+        print("Payment failed")
+        // Show error message
+    case .processing:
+        print("Payment is processing")
+        // Show processing message
+    case .reject:
+        print("Payment was rejected")
+        // Show rejection message
+    case .userCancelled:
+        print("User canceled payment")
+        // Handle cancellation
+    case .internalError:
+        print("Internal error occurred")
+        // Show error message
+    @unknown default:
+        break
+    }
+}
+```
+
+#### Estados do pagamento {#payment-states}
+
+| Estado          | Descrição                                                    | Ação necessária                       |
+| --------------- | -------------------------------------------------------------- | ------------------------------------- |
+| `succeeded`     | Pagamento concluído com sucesso                                 | Não                                    |
+| `fail`          | O pagamento falhou por problemas de validação, de rede ou técnicos | Sim. Investigue e tente novamente           |
+| `processing`    | Pagamento em andamento, aguardando aprovação                         | Não                                    |
+| `reject`        | Pagamento rejeitado (saldo insuficiente, detecção de fraude etc.)   | Sim. Informe o usuário e sugira ações |
+| `internalError` | Ocorreu um erro interno inesperado                             | Sim. É necessária intervenção técnica |
+| `userCancelled` | O usuário cancelou o pagamento                                      | Não                                    |
+
+#### Validação do status do pagamento {#payment-status-validation}
+
+Esta seção explica como o SDK trata o status do pagamento quando os usuários cancelam ou saem dos fluxos de pagamento, e como o status do SDK se relaciona com o status do pagamento no backend nesses cenários.
+
+##### Meios de pagamento síncronos (Apple Pay) {#sync-payment-methods-apple-pay}
+
+Para meios de pagamento síncronos, como o Apple Pay, quando o usuário cancela antes da resposta do PSP:
+
+* **Status do SDK**: retorna `userCancelled` (CANCELLED_BY_USER)
+* **Status do pagamento no backend**: permanece `PENDING` até o timeout do PSP ou o cancelamento pelo lojista
+* **Importante**: o SDK não retorna `reject` nem `processing` nesse cenário
+
+Isso garante que o pagamento no backend permaneça em um estado pendente e possa ser tratado corretamente pelo sistema do lojista.
+
+##### Meios de pagamento assíncronos (PIX, QR codes) {#async-payment-methods-pix-qr-codes}
+
+Para meios de pagamento assíncronos, quando o usuário fecha a janela de pagamento antes de concluir o pagamento:
+
+* **Status do SDK**: retorna `userCancelled`\*.
+* **Status do pagamento no backend**: permanece `PENDING` e o código de pagamento continua válido até expirar.
+* **Reutilização da sessão de checkout**: reabrir a mesma sessão de checkout pode exibir o mesmo código de pagamento válido.
+* **Sem cancelamento automático**: o pagamento não é cancelado automaticamente no backend quando o usuário fecha a janela.
+* **Confirmação do status**: `userCancelled` significa que o comprador saiu da tela, e não que o pagamento falhou. Confirme o estado final por webhook ou por `GET /v1/payments/{payment_id}` antes de exibir um cancelamento.
+
+<Note>
+\* Meios de pagamento que exibem um código de pagamento ou voucher (QR code do PIX, boleto, OXXO e similares) e o Pix Parcelado retornam `processing` com o substatus `CLOSED_BY_USER` em vez de `userCancelled` quando o usuário fecha a tela. O pagamento permanece `PENDING` no backend e ainda pode ser concluído.
+</Note>
+
+##### Pagamentos assíncronos expirados {#expired-async-payments}
+
+Se um QR code do PIX expirar naturalmente:
+
+* **Status no backend**: atualizado para `EXPIRED`
+* **Status do SDK**: os callbacks do SDK e os endpoints de polling retornam `EXPIRED` de forma consistente
+
+Isso garante que os lojistas recebam informações de status precisas quando um meio de pagamento expirou
+
+## Referência comum {#common-reference}
+
+Para detalhes completos de parâmetros e personalização, consulte a [Referência comum do iOS SDK](/pt-br/docs/sdks/resources/references/ios).
