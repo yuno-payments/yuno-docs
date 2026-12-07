@@ -1,0 +1,96 @@
+---
+title: "Lite kayıt"
+description: "React Native kaydını (YunoSdk.enrollmentPayment) birleşik Transaction API’sine taşıyın."
+---
+
+`YunoSdk.enrollmentPayment`, bir müşteri oturumu için SDK’nın kayıt formunu açıyor ve sonucu `onEnrollmentStatus` üzerinden bildiriyordu. Birleşik API’de kayıt, bir ödemeyle aynı `Transaction`’dır: `checkoutSession` yerine `customerSession` geçirin ve `start()` çağırın. SDK formu gösterir, yöntemi kaydeder ve sonucu `onStatus` üzerinden bildirir.
+
+## Başlamadan önce {#before-you-start}
+
+- `@yuno-payments/yuno-sdk-react-native` paketini 2.0.0 sürümüne yükseltin ve `pod install` çalıştırın. Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Kayıt: başlamadan önce](/tr/docs/yuno-sdk/features/enrollment#before-you-start)).
+- Android’de `minSdkVersion` artık 23’tür. `android/build.gradle` dosyanız Compose derleyici eklentisini Yuno modülüne uyguluyorsa (1.x için bir geçici çözüm), bu bloğu kaldırın: 2.0.0 ile derleme “The Compose Compiler requires the Compose Runtime to be on the class path” hatasıyla başarısız olur.
+- Oluşturulacak bir ödeme yoktur: kayıt sırasında `createPayment` çağrılmaz.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Lite enrollment
+import { YunoSdk, YunoStatus } from '@yuno-payments/yuno-sdk-react-native';
+
+const subscription = YunoSdk.onEnrollmentStatus((state) => {
+  if (state.status === YunoStatus.SUCCEEDED) {
+    console.log('Card saved');
+  }
+});
+
+await YunoSdk.enrollmentPayment({
+  customerSession,
+  countryCode: 'CO',
+  showPaymentStatus: true,
+});
+
+// When the screen goes away
+subscription.remove();
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const enrollment = new Transaction({
+  customerSession,
+  countryCode: 'CO',
+  showStatusScreen: true,
+  controller: {
+    onStatus: (status) => {
+      if (status.status === 'ENROLLED') {
+        console.log('Card saved');
+      }
+    },
+  },
+});
+
+await enrollment.start({ type: 'CARD' });
+
+// When the screen goes away
+enrollment.dispose();
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Lite kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | Yeniden adlandırıldı | Artık yalnızca anahtarı alır. `countryCode` ve `language` değerleri `TransactionConfig` içine taşınır. |
+| `enrollmentPayment` içindeki `customerSession` | `TransactionConfig.customerSession` | Taşındı | İşlemi bir kayıt yapan şey oturum türüdür. `checkoutSession` değerini de geçirmeyin: yapıcı hata fırlatır. |
+| `enrollmentPayment` içindeki `countryCode` | `TransactionConfig.countryCode` | Taşındı | |
+| `enrollmentPayment` içindeki `showPaymentStatus` | `TransactionConfig.showStatusScreen` | Taşındı | Artık varsayılan olarak kapalıdır: SDK sonuç ekranını korumak için `showStatusScreen: true` ayarlayın. |
+
+### Controller {#controller}
+
+| Lite kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.onEnrollmentStatus((state) => …)` | `onStatus(status)` | Yeniden adlandırıldı | Yapılandırmadaki `controller` içinde uygulayın; kaldırılacak abonelik yoktur. `status` ve `substatus` backend’den gelir: başarılı bir kayıt, 1.x’teki `SUCCEEDED` yerine `ENROLLED` bildirir ve `USER_CANCEL`, `CANCELLED_BY_USER` değerinin yerini alır. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| *(yok)* | `showView(view, process, step)` | Yeni | İsteğe bağlı. Kayıt formunu `<YunoView>` ile kendi ekranınıza yerleştirin ve `process.onSubmit()` ile kendi düğmenizden gönderin. [`showView`](/tr/docs/yuno-sdk/controllers/show-view) sayfasına bakın. |
+| *(yok)* | `showLoading(isLoading)` | Yeni | İsteğe bağlı. Kendi yükleyicinizi gösterin. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Lite kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.enrollmentPayment({ customerSession, countryCode, showPaymentStatus })` | `new Transaction(config).start(paymentSelected)` | Yeniden adlandırıldı | Yapılandırmayı müşteri oturumuyla oluşturun, ardından kaydedilecek yöntemle `start` çağırın, örneğin `{ type: 'CARD' }`. |
+
+<Note>
+Kasa token’ı uygulamaya döndürülmez. Başarı durumu geldikten sonra onu backend’inizin müşteri ödeme yöntemlerini listeleme endpoint’inden alın ve müşterinizle ilişkilendirerek saklayın.
+</Note>
+
+## İlgili {#related}
+
+- [Enrollment](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt adım adım anlatımı.
+- [Headless enrollment](/tr/docs/yuno-sdk/migration/react-native/enrollment/headless). Kendi topladığınız verilerle kayıt yapın.
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Değerler ve substatus.

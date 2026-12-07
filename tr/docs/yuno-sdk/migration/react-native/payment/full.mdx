@@ -1,0 +1,171 @@
+---
+title: "Full modu"
+description: "React Native Full entegrasyonlarını (YunoPaymentMethods + YunoSdk.startPayment) birleşik Transaction API’sine taşıyın."
+---
+
+Full modu, Yuno’nun ödeme yöntemi listesini `<YunoPaymentMethods>` bileşeniyle gösteriyordu ve `YunoSdk.startPayment()` alıcının seçtiği yöntemle ödeme yapıyordu. Birleşik API’de liste, işlemden `getPaymentMethodsViews` ile istediğiniz ve `<YunoView>` ile gösterdiğiniz bir görünümdür. Alıcının seçimi `onPaymentSelected` içinde gelir ve onu `transaction.start()` çağrısına geçirirsiniz.
+
+## Başlamadan önce {#before-you-start}
+
+- `@yuno-payments/yuno-sdk-react-native` paketini 2.0.0 sürümüne yükseltin ve `pod install` çalıştırın. Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Android’de `minSdkVersion` artık 23’tür. `android/build.gradle` dosyanız Compose derleyici eklentisini Yuno modülüne uyguluyorsa (1.x için bir geçici çözüm), bu bloğu kaldırın: 2.0.0 ile derleme “The Compose Compiler requires the Compose Runtime to be on the class path” hatasıyla başarısız olur.
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Full modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | `onOneTimeToken`, backend çağrınız, ardından `continuePayment` | `createPayment` uygulayın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | Full modunda karşılığı yok | `createPayment` uygulamayın | `SDK_SEAMLESS` |
+
+<Warning>
+Controller’da `createPayment` bulunmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Full mode
+import { YunoSdk, YunoPaymentMethods } from '@yuno-payments/yuno-sdk-react-native';
+
+function PaymentScreen({ checkoutSession }) {
+  const [isMethodSelected, setIsMethodSelected] = useState(false);
+
+  useEffect(() => {
+    const tokenSubscription = YunoSdk.onOneTimeToken(async (token) => {
+      await myBackend.createPayment(token);
+      await YunoSdk.continuePayment(checkoutSession, 'CO', true);
+    });
+    const statusSubscription = YunoSdk.onPaymentStatus((state) => {
+      console.log('Final status:', state.status);
+    });
+    return () => {
+      tokenSubscription.remove();
+      statusSubscription.remove();
+    };
+  }, [checkoutSession]);
+
+  return (
+    <>
+      <YunoPaymentMethods
+        checkoutSession={checkoutSession}
+        countryCode="CO"
+        onPaymentMethodSelected={(event) => setIsMethodSelected(event.isSelected)}
+        onPaymentMethodError={(event) => console.warn(event.message)}
+      />
+      <Button
+        title="Pay"
+        disabled={!isMethodSelected}
+        onPress={() => YunoSdk.startPayment(true)}
+      />
+    </>
+  );
+}
+```
+
+```tsx After. Unified Transaction
+import {
+  Transaction,
+  YunoView,
+  type PaymentMethodSelected,
+  type YunoViewHandle,
+} from '@yuno-payments/yuno-sdk-react-native';
+
+function PaymentScreen({ checkoutSession }) {
+  const [transaction, setTransaction] = useState<Transaction | null>(null);
+  const [listView, setListView] = useState<YunoViewHandle | null>(null);
+  const [selected, setSelected] = useState<PaymentMethodSelected | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const created = new Transaction({
+      checkoutSession,
+      countryCode: 'CO',
+      showStatusScreen: true,
+      controller: {
+        createPayment: async (token) => {
+          await myBackend.createPayment(token);
+        },
+        onStatus: (status) => {
+          console.log('Final status:', status.status);
+        },
+      },
+    });
+    setTransaction(created);
+    created
+      .getPaymentMethodsViews([{ kind: 'PAYMENT_METHOD_LIST' }], {
+        onPaymentSelected: setSelected,
+      })
+      .then((views) => {
+        if (active) setListView(views[0]?.view ?? null);
+      })
+      .catch((error) => {
+        if (active) console.warn('Could not load the payment methods', error);
+      });
+    return () => {
+      active = false;
+      created.dispose();
+    };
+  }, [checkoutSession]);
+
+  return (
+    <>
+      {listView ? <YunoView view={listView} /> : null}
+      <Button
+        title="Pay"
+        disabled={!transaction || !selected}
+        onPress={() => selected && transaction?.start(selected)}
+      />
+    </>
+  );
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig, iosConfig, androidConfig })` | `SdkPayments.initialize(apiKey)` | Yeniden adlandırıldı | Artık yalnızca anahtarı alır. Diğer argümanlar `TransactionConfig` içine taşınır veya kalkar (sonraki satırlar). |
+| `initialize` ve `<YunoPaymentMethods>` içindeki `countryCode` | `TransactionConfig.countryCode` | Taşındı | İşlem başına bir kez geçirin. |
+| `<YunoPaymentMethods>` içindeki `checkoutSession` | `TransactionConfig.checkoutSession` | Taşındı | Liste, onu isteyen işlemin oturumunu okur. |
+| `yunoConfig.language`, `yunoConfig.saveCardEnabled` | `TransactionConfig.language`, `TransactionConfig.saveCardEnabled` | Taşındı | Başlangıçta bir kez vermek yerine işlem başına geçirin. |
+| `yunoConfig.keepLoader`, `isDynamicViewEnabled`, `cardFormDeployed`, `iosConfig`, `androidConfig`, `CardFlow` enum’u | *(kaldırıldı)* | Kaldırıldı | Silin. `showLoading` uygulamadığınız sürece SDK kendi yükleyicisini tutar, tek bir kart formu vardır ve açık liste Dashboard’unuzdaki Checkout Builder’da ayarlanır. |
+| `startPayment` içindeki `showPaymentStatus` argümanı | `TransactionConfig.showStatusScreen` | Taşındı | Artık varsayılan olarak kapalıdır: SDK sonuç ekranını korumak için `showStatusScreen: true` ayarlayın. |
+
+### Ödeme yöntemi listesi {#payment-methods-list}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `<YunoPaymentMethods checkoutSession countryCode />` | `transaction.getPaymentMethodsViews([{ kind: 'PAYMENT_METHOD_LIST' }], listController)` + `<YunoView view={view} />` | Yeniden adlandırıldı | Listeyi işlemden isteyin, ardından döndürdüğü görünümü gösterin. Cüzdan düğmeleri aynı çağrıdan gelir: Android’de `{ kind: 'GOOGLE_PAY' }`, iOS’ta `{ kind: 'APPLE_PAY' }`. [Payment Methods List](/tr/docs/yuno-sdk/features/payment-methods-list) sayfasına bakın. |
+| `onPaymentMethodSelected({ isSelected })` | `listController.onPaymentSelected(paymentSelected)` | Yeniden adlandırıldı | Artık `PaymentMethodSelected` nesnesinin kendisini alırsınız; `selectionSource` değeri SDK’nın ön seçimi için `'AUTO'`, bir dokunuş için `'USER'` olur. Onu saklayın ve `start()` çağrısına geçirin. |
+| `onSizeChanged({ height })` | `<YunoView>` boyutlandırması, `listController.onHeightChange(height)` | Yeniden adlandırıldı | `<YunoView>` kendini yerel içeriğe göre boyutlandırır. `onHeightChange` yalnızca listeyi kendiniz yerleştiriyorsanız uygulayın. |
+| `onPaymentMethodError({ message })` | `controller.onStatus(status)` | Taşındı | Yüklenemeyen bir liste, `onStatus` üzerinden `INTERNAL_ERROR` bildirir. |
+| *(yok)* | `listController.onUnenroll(success)` | Yeni | İsteğe bağlı. Kayıtlı bir yöntemin listeden kaldırıldığını bildirir. |
+
+### Controller {#controller}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| Olay abonelikleri (`onPaymentStatus`, `onOneTimeToken`) | `TransactionConfig.controller` | Yeniden adlandırıldı | Dinleyiciler, yapılandırmada geçirilen, yöntemleri olan tek bir düz nesneye dönüşür. Kaldırılacak abonelik yoktur: ekran kapandığında `transaction.dispose()` çağırın. |
+| `YunoSdk.onPaymentStatus((state) => …)` | `onStatus(status)` | Yeniden adlandırıldı | `state.status`, yanında `substatus` ve `message` ile `status.status` olur. `status` ve `substatus` backend’den gelir: 1.x’teki `FAILED` ve `PROCESSING` yerine `DECLINED`, `REJECTED`, `ERROR` ve `PENDING` değerlerini, `CANCELLED_BY_USER` yerine `USER_CANCEL` değerini işleyin. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `onOneTimeToken(listener)` + backend çağrınız + `YunoSdk.continuePayment(…)` | `createPayment(token)` | Yeniden adlandırıldı | Ödemeyi oluşturun ve dönen Promise’i çözümleyin: SDK kendi başına devam eder (3DS, durum). `token`, tam Tek Kullanımlık Token nesnesidir: backend’inize `token.token` gönderin. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın. |
+| `getLastOneTimeToken*`, `clearLast*` | *(kaldırıldı)* | Kaldırıldı | Token `createPayment` içinde, sonuç `onStatus` içinde gelir. |
+| `YunoSdk.hideLoader()` | `showLoading(isLoading)` | Yeniden adlandırıldı | İsteğe bağlı. Kendi yükleyicinizi göstermek için uygulayın. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.startPayment(showPaymentStatus)` | `transaction.start(selected)` | Yeniden adlandırıldı | Liste controller’ınızın aldığı `PaymentMethodSelected` nesnesini geçirin. Ekspres cüzdan düğmeleri dokunulduğunda ödemeyi kendileri başlatır. |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | Yeniden adlandırıldı | [Handle deeplinks](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+
+## İlgili {#related}
+
+- [Payment Methods List](/tr/docs/yuno-sdk/features/payment-methods-list). Türler, liste controller’ı ve ekspres düğmeler.
+- [Get Started](/tr/docs/yuno-sdk/get-started). Birleşik API’nin tam adım adım anlatımı.
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Değerler ve substatus.

@@ -1,0 +1,367 @@
+---
+title: Seamless SDK (Android ödemesi)
+hidden: false
+description: "Esnek bir ödeme deneyimi için Yuno’nun Seamless Android SDK’sını mobil uygulamanıza entegre edin."
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Bu sayfa, Android ödemeleri için Yuno Seamless SDK kılavuzunu sunar.
+
+<Tip>
+**Önerilen SDK**
+
+Yuno, sorunsuz bir entegrasyon deneyimi için **Android Seamless SDK** kullanmanızı önerir. Bu seçenek, hazır arayüz bileşenleri ve özelleştirme seçenekleriyle esnek bir ödeme çözümü sunar.
+</Tip>
+
+Bu SDK, şu satıcılar için idealdir:
+
+* Hazır arayüz bileşenlerinden yararlanırken ödeme akışı üzerinde kontrol isteyenler
+* PCI uyumluluğunu korurken ödeme deneyimini özelleştirmesi gerekenler
+* Uygulama hızı ile özelleştirme arasında denge arayanlar
+
+Seamless SDK şu özellikleri içerir:
+
+* Özelleştirme seçenekleriyle hazır ödeme arayüzü bileşenleri
+* Birden fazla ödeme yöntemi desteği
+* Gelişmiş ödeme durumu yönetimi
+* Kapsamlı hata yönetimi
+
+Arayüz üzerinde tam kontrol veya daha gelişmiş özellikler gerektiren satıcılar için bunun yerine Yuno’nun [Full SDK](/docs/sdks/full-checkout/android-payments) çözümünü değerlendirin.
+
+<img
+  className="block"
+  src="https://files.readme.io/bb2c987a467228d113d98035f453a459aedfb41554aad3eb49fc50fed8dbf0a0-Screenshot_2025-06-04_at_10.45.05_AM.png"
+  alt="Seamless SDK Android genel bakış"
+/>
+
+## Gereksinimler {#requirements}
+
+Yuno Android SDK entegrasyonuna başlamadan önce projenizin teknik gereksinimleri karşıladığından emin olun. Ayrıca aşağıdaki ön koşulların sağlandığından emin olun:
+
+* **Minimum SDK sürümü**: `minSdkVersion` 23 veya üzeri (Android 6.0). Yuno Android SDK 2.24.0 sürümünden beri gereklidir
+* **Java**: Java 8 etkin
+* **AndroidX**: Eski destek kitaplıkları yerine AndroidX kullanın
+* **Android Gradle Plugin**: 4.0.0 veya üzeri
+* **Kotlin Gradle Plugin**: 1.4.0 veya üzeri
+* **ProGuard**: 6.2.2 veya üzeri
+
+### ProGuard / R8 yapılandırması {#proguard--r8-configuration}
+
+Projenizde `minifyEnabled = true` varsa, özellikle **AGP 8.x+ R8 full mode** ile SDK’nın doğru çalışmasını sağlamak için şu kuralları `proguard-rules.pro` dosyanıza ekleyin.
+
+<Accordion title="Resmî Yuno ProGuard / R8 kuralları">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Bu kurallar neden gerekli?
+
+  AGP 8.x+ varsayılan olarak **R8 full mode** özelliğini etkinleştirir ve bu mod genel tür imzalarını agresif biçimde kaldırır. `-keepattributes Signature` olmadan Gson’un `TypeToken<T>` yapısı çalışma zamanında `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType` hatasıyla başarısız olabilir.
+</Accordion>
+
+<Info>
+**SDK sürümünü doğrulayın**
+
+Kullanılabilir güncel SDK sürümünü doğrulamak için [Sürüm notlarına](/changelog/android) veya [Yuno Android SDK deposuna](https://github.com/yuno-payments/yuno-sdk-android) bakın.
+</Info>
+
+## Adım 1: Müşteri oluşturun {#step-1-create-a-customer}
+
+Ödemeleri başlatmadan önce [Müşteri oluşturma endpoint’ini](/reference/customers/create-customer) kullanarak bir müşteri oluşturun. Bu adım şunlar için gereklidir:
+
+* Ödemeyi yapan kişiyi tanımlamak
+* Kayıtlı kart işlevini etkinleştirmek (etkinse)
+* Ödeme geçmişini izlemek
+
+Bu endpoint’ten dönen müşteri kimliği, `checkout_session` oluşturulurken kullanılır.
+
+## Adım 2: Ödeme oturumu oluşturun {#step-2-create-a-checkout-session}
+
+Ödeme akışını başlatmak için [Ödeme oturumu oluşturma](/tr/reference/checkout-sessions/create-checkout-session) endpoint’ini kullanarak yeni bir `checkout_session` oluşturun. Şunlardan emin olun:
+
+* Önceki adımda elde edilen müşteri kimliğini ekleyin
+* Dönen `checkout_session` kimliğini entegrasyonun 6. adımında kullanmak üzere saklayın
+
+<Info>
+  Yetkilendirme ile tahsilatı kontrol etmek için ödeme oturumunda `payment_method.detail.card.capture` gönderin: `false` = yalnızca yetkilendir, `true` = hemen tahsil et.
+</Info>
+
+### Temel parametreler {#key-parameters}
+
+| Parametre            | Zorunlu | Açıklama |
+| -------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `amount`             | Evet     | `currency` (ISO 4217 kodu) ve `value` (bu para biriminde sayısal tutar) içeren birincil işlem tutarı nesnesi. |
+| `alternative_amount` | Hayır    | İşlem tutarının, `amount` ile aynı yapıya (`currency` ve `value`) sahip alternatif para birimi gösterimi. Çok para birimli senaryolar için kullanışlıdır; örneğin ödemeyi yerel para biriminde (ör. COP) işlerken müşterilere fiyatları tercih ettikleri para biriminde (ör. USD) göstermek gibi. |
+
+<Warning>
+**Ödeme oturumu kullanımı**
+
+`checkout_session` her ödeme denemesi için benzersizdir ve yeniden kullanılamaz.
+</Warning>
+
+## Adım 3: SDK’yı projenize ekleyin {#step-3-add-sdk-to-your-project}
+
+Depo kaynağını ekleyin:
+
+```groovy
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+Yuno SDK bağımlılığını uygulamaya eklemek için aşağıdaki kodu `build.gradle` dosyasına ekleyin:
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+## Adım 4: İzinleri yapılandırın {#step-4-configure-permissions}
+
+Yuno SDK ağ izinleri gerektirir. `INTERNET` izninin `AndroidManifest.xml` dosyanıza eklendiğinden emin olun:
+
+```xml
+<uses-permission android:name="android.permission.INTERNET" />
+```
+
+## Adım 5: SDK’yı başlatın {#step-5-initialize-sdk}
+
+Herkese açık API anahtarlarınızı [Yuno dashboard](https://dashboard.y.uno/)’dan alın.
+
+Özel bir uygulama sınıfı uygulamadıysanız bir tane oluşturun. Uygulama sınıfınızın `onCreate()` yönteminde başlatma işlevini (`Yuno.initialize`) çağırın:
+
+```kotlin
+class CustomApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Yuno.initialize(
+            this,
+            PUBLIC_API_KEY,
+            config = YunoConfig()
+        )
+    }
+}
+```
+
+SDK için ek yapılandırmalar ayarlamak üzere `YunoConfig` veri sınıfını kullanın. Aşağıdaki tablo özelleştirme seçeneklerini listeler ve açıklar:
+
+| Seçenek                   | Açıklama |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **saveCardEnabled**       | Kart akışları için kartı kaydet onay kutusunu etkinleştirir. Daha fazla bilgi için [Kartı kaydetme](#save-card-for-future-payments) bölümüne bakın. |
+| **language**              | Ödeme formlarında kullanılacak dili tanımlar. Seçenekler için [Desteklenen diller](/docs/sdks/resources/languages-supported) sayfasına bakın. |
+| **styles**                | SDK genelinde arayüz özelleştirmesini etkinleştirir. `YunoStyles` nesnesi aracılığıyla yazı tipi ailesi ve düğme görünümü gibi genel görsel stilleri tanımlamak için kullanın. Daha fazla bilgi için [styles](/docs/sdks/resources/references/android#styles) bölümüne bakın. |
+
+Aşağıdaki kod bloğu `YunoConfig` için bir örnek gösterir:
+
+```kotlin
+data class YunoConfig(
+    val saveCardEnabled: Boolean = false,
+    val keepLoader: Boolean = false, // Not applicable to Seamless SDK
+    val language: YunoLanguage? = null,
+  	val styles: YunoStyles? = null,
+)
+```
+
+## Adım 6: Checkout’u başlatın {#step-6-start-checkout}
+
+Seamless SDK ile yeni bir ödeme süreci başlatmak için SDK’yı entegre eden activity’nin `onCreate()` işlevinde `startCheckout` yöntemini çağırın:
+
+```kotlin
+startCheckout(
+  checkoutSession: "checkout_session",
+  countryCode: "US",
+  callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+  merchantSessionId: String? = null
+)
+```
+
+| Parametre              | Açıklama |
+| :--------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`      | Ödemeyle ilişkili `checkout_session`. |
+| `countryCode`          | Ödemenin yapıldığı ülke kodu. Desteklenen ülkelerin ve kodlarının tam listesi için [Ülke kapsamı](/docs/sdks/resources/country-coverage) sayfasına bakın. |
+| `callbackPaymentState` | Ödeme durumunu, alt durumunu ve hata sonuçlarında bir [`StatusMessage?`](/docs/sdks/resources/references/android#statusmessage-error-details) değerini içeren isteğe bağlı `(state, subState, message)` callback’i. Üçüncü parametre SDK `2.22.0` sürümünde eklendi. |
+| `merchantSessionId`    | Satıcı oturumu takibi için isteğe bağlı tanımlayıcı. Varsayılan değer null’dır. |
+
+`callbackPaymentState` tarafından döndürülen olası ödeme durumları şunlardır:
+
+```kotlin
+const val PAYMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val PAYMENT_STATE_FAIL = "FAIL"
+const val PAYMENT_STATE_PROCESSING = "PROCESSING"
+const val PAYMENT_STATE_REJECT = "REJECT"
+const val PAYMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val PAYMENT_STATE_STATE_CANCELED_BY_USER = "CANCELED_BY_USER"
+```
+
+Aşağıdaki tablo olası durumlar hakkında ek bilgi sağlar:
+
+| **Durum**          | **Açıklama** | **Ek eylem gerekli mi** |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | İşlem veya ödeme süreci hatasız başarıyla tamamlandı. | Hayır. |
+| `FAIL`             | İşlem; veri doğrulama sorunları, sunucu bağlantı hataları veya teknik/ağ sorunları gibi hatalar nedeniyle başarısız oldu. | Evet. Hatanın nedenini (doğrulama, ağ, sunucu) araştırın ve düzeltici önlemler alın. |
+| `PROCESSING`       | İşlem şu anda devam ediyor, onay veya doğrulama bekliyor. | Hayır. |
+| `REJECT`           | İşlem, yetersiz bakiye veya şüpheli dolandırıcılık faaliyeti gibi nedenlerle reddedildi. | Evet. Kullanıcıya reddi bildirin, mümkünse nedenini belirtin ve eylemler önerin. |
+| `INTERNAL_ERROR`   | Ödeme sürecini yöneten sistemde beklenmeyen bir iç hata oluştu. | Evet. Sistemi incelemek, iç sorunları gidermek ve yeniden denemek veya kullanıcıyı bilgilendirmek için teknik müdahale gerekir. |
+| `CANCELED_BY_USER` | Kullanıcı işlemi kendi isteğiyle iptal etti veya ödeme sürecini terk etti. | Hayır. |
+
+### Ödeme durumu doğrulaması {#payment-status-validation}
+
+Bu bölüm, kullanıcılar ödeme akışlarını iptal ettiğinde veya terk ettiğinde SDK’nın ödeme durumunu nasıl yönettiğini ve bu senaryolarda SDK durumunun backend ödeme durumuyla nasıl ilişkili olduğunu açıklar.
+
+#### Senkron ödeme yöntemleri (Google Pay) {#sync-payment-methods-google-pay}
+
+Google Pay gibi senkron ödeme yöntemlerinde, ödeme hizmeti sağlayıcısından (PSP) yanıt alınmadan önce bir kullanıcı cüzdan arayüzünü iptal ettiğinde veya kapattığında:
+
+* **SDK durumu**: `CANCELED_BY_USER` döndürür
+* **Backend ödeme durumu**: PSP zaman aşımına veya satıcı iptaline kadar `PENDING` olarak kalır
+* **Önemli**: SDK bu senaryoda `REJECT` veya `PROCESSING` döndürmez
+
+Bu, backend ödemesinin beklemede durumunda kalmasını ve satıcının sistemi tarafından doğru şekilde yönetilebilmesini sağlar.
+
+#### Asenkron ödeme yöntemleri (PIX ve QR tabanlı yöntemler) {#async-payment-methods-pix-and-qr-based-methods}
+
+Asenkron ödeme yöntemlerinde, bir kullanıcı ödemeyi tamamlamadan ödeme penceresini kapattığında:
+
+* **SDK durumu**: `CANCELED_BY_USER` döndürür\*.
+* **Backend ödeme durumu**: `PENDING` olarak kalır ve ödeme kodu süresi dolana kadar geçerli kalır.
+* **Ödeme oturumunun yeniden kullanımı**: Aynı ödeme oturumunu yeniden açmak aynı geçerli ödeme kodunu gösterebilir.
+* **Otomatik iptal yok**: Kullanıcı pencereyi kapattığında ödeme backend’de otomatik olarak iptal edilmez.
+* **Durumu doğrulama**: `CANCELED_BY_USER`, alışveriş yapan kişinin ekrandan ayrıldığı anlamına gelir, ödemenin başarısız olduğu anlamına gelmez. Bir iptal göstermeden önce nihai durumu webhook veya `GET /v1/payments/{payment_id}` ile doğrulayın.
+
+<Note>
+\* Ödeme kodu veya fiş gösteren ödeme yöntemleri (PIX QR kodu, boleto, OXXO ve benzerleri) ile Pix Parcelado, kullanıcı ekranı kapattığında `CANCELED_BY_USER` yerine `CLOSED_BY_USER` alt durumuyla `PROCESSING` döndürür. Ödeme backend’de `PENDING` olarak kalır ve yine de tamamlanabilir.
+</Note>
+
+#### Süresi dolan asenkron ödemeler {#expired-async-payments}
+
+Bir PIX QR kodunun süresi doğal olarak dolarsa:
+
+* **Backend durumu**: `EXPIRED` olarak güncellenir
+* **SDK durumu**: SDK callback’leri ve sorgulama endpoint’leri tutarlı olarak `EXPIRED` döndürür
+
+Bu, bir ödeme yönteminin süresi dolduğunda satıcıların doğru durum bilgisi almasını sağlar.
+
+## Adım 7: Ödeme tek kullanımlık token’ını (OTT) alın {#step-7-get-payment-one-time-token-ott}
+
+Bir ödeme süreci başlatmak için `startPaymentSeamlessLite` yöntemini çağırın:
+
+```kotlin
+startPaymentSeamlessLite(
+    paymentSelected: PaymentSelected,
+    showPaymentStatus: Boolean = true,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+)
+```
+
+Aşağıdaki tablo ödemeyi başlatma parametrelerini açıklar:
+
+| Parametre              | Açıklama |
+| :--------------------- | :--------------------------------------------------------------------------------------- |
+| `paymentSelected`      | Ödeme yöntemini, vaulted token veya seçilen bir ödeme türü aracılığıyla belirtir. |
+| `callbackPaymentState` | İsteğe bağlı `(state, subState, message)` callback’i; hata sonuçlarında `message` bir [`StatusMessage?`](/docs/sdks/resources/references/android#statusmessage-error-details) değeridir. |
+| `showPaymentStatus`    | İsteğe bağlı bir parametredir. `true` olduğunda SDK’nın varsayılan sonuç ekranını gösterir. |
+
+Ödeme durumunu, ödemenin başarılı olup olmadığını veya bir sorun oluşup oluşmadığını gösteren `callbackPaymentState` aracılığıyla alırsınız.
+
+## Adım 8: Ödeme oluşturun {#step-8-create-payment}
+
+Ödeme sürecini tamamlamak için seçilen ödeme yöntemiyle `startPaymentSeamlessLite` yöntemini çağırın:
+
+```kotlin
+startPaymentSeamlessLite(
+    paymentSelected: PaymentSelected,
+    showPaymentStatus: Boolean = true,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+)
+```
+
+## Tamamlayıcı özellikler {#complementary-features}
+
+Yuno Android SDK, müşterilerin deneyimini iyileştirmek için kullanabileceğiniz ek hizmetler ve yapılandırmalar sunar. SDK görünümünü markanıza uyacak şekilde değiştirmek veya yükleyiciyi yapılandırmak için [SDK özelleştirmesini](/docs/sdks/customization/android) kullanın.
+
+### `styles` {#styles}
+
+`styles` özelleştirme seçeneğiyle `YunoStyles` nesnesi aracılığıyla genel görsel stilleri tanımlayabilirsiniz. Düğme görünümünü ve tipografiyi özelleştirerek SDK genelinde tutarlı bir marka kimliği uygulamanızı sağlar.
+
+```kotlin
+data class YunoStyles(
+    val buttonStyles: YunoButtonStyles? = null,
+    val fontFamily: FontFamily? = null
+)
+```
+
+| Parametre      | Açıklama |
+| :------------- | :------------------------------------------------------ |
+| `buttonStyles` | SDK’da görüntülenen birincil düğmeleri özelleştirir. |
+| `fontFamily`   | Tüm SDK metin öğelerinde kullanılan yazı tipi ailesini ayarlar. |
+
+`YunoButtonStyles` nesnesi, düğme görünümü için belirli ayarlar tanımlamanıza olanak tanır:
+
+```kotlin
+data class YunoButtonStyles(
+    val backgroundColor: Color? = null,
+    val contentColor: Color? = null,
+    val cornerRadius: Dp? = null,
+    val elevation: Dp? = null,
+    val padding: Dp? = null,
+    val fontFamily: FontFamily? = null,
+    val fontSize: TextUnit? = null,
+    val fontStyle: FontStyle? = null
+)
+```
+
+`styles` özelleştirme seçeneğini kullanmak için 5. adımda açıklanan `YunoConfig` veri sınıfını kullanın.
+
+### Yükleyici {#loader}
+
+Yükleyici işlevi, önceki SDK yapılandırma bölümünde satır içi olarak belgelenen `YunoConfig` veri sınıfındaki `keepLoader` parametresiyle kontrol edilir.
+
+### Google Otomatik Doldurma {#google-autofill}
+
+Android SDK 2.16.0 sürümünden itibaren kart numarası, kart sahibi adı, son kullanma tarihi ve CVV alanları Google Otomatik Doldurma için uygundur. Müşteri bu alanlardan birine odaklandığında Android’in Otomatik Doldurma arayüzü Google hesabına kayıtlı bir kart önerebilir ve seçildiğinde form otomatik olarak doldurulur.
+
+<Note>
+  Bu, kartla ödeme yapan her Android kullanıcısı için geçerlidir. Google Pay ödeme yöntemine bağlı değildir. Özellik bayrağı veya ek yapılandırma gerekmez; 2.16.0 veya sonraki bir sürüme güncellediğinizde otomatik olarak etkin olur.
+</Note>
+
+### Gelecekteki ödemeler için kartı kaydetme {#save-card-for-future-payments}
+
+Ayrıca `cardSaveEnable: true` kullanarak kartları kaydetmek veya kayıt altına almak için bir onay kutusu gösterebilirsiniz. Aşağıdaki örnekler onay kutusunu her iki kart formu işleme biçimi için gösterir:
+
+<img
+  className="block"
+  src="https://files.readme.io/1c3d62f0307923298b22f18a1e58f86f8b6068a582315a0991ff8d802c475dbc-Card___save_for_future_payments.png"
+  alt="Gelecekteki ödemeler için kartı kaydetme"
+/>
+
+<Note>
+**Demo uygulamasına erişim**
+
+Verilen kod örneklerine ek olarak Yuno Android SDK’larının uygulanmasını tamamlamak için [Yuno deposuna](https://github.com/yuno-payments/yuno-sdk-android/tree/master) bakabilirsiniz.
+</Note>
+
+## Hata yönetimi {#error-handling}
+
+SDK’nın döndürdüğü hataları, başarısız ödemeler ve doğrulama hataları dahil, uygulamanızda yönetin. HTTP durum ve yanıt kodları için API referansındaki [Durum ve yanıt kodları](/reference/payments/status-and-response-codes/payment) bölümüne bakın.

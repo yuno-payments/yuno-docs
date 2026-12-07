@@ -1,0 +1,111 @@
+---
+title: "Lite modu"
+description: "Web Lite entegrasyonlarını (yuno.startCheckout + yuno.mountCheckoutLite) birleşik Transaction API’sine taşıyın."
+---
+
+Lite modu, ödeme yöntemini satıcı tarafında önceden seçiyor, ardından o yöntemin formunu oluşturma, tokenizasyon, ödeme oluşturma, 3DS’i yönetme ve geri bildirme işini SDK’ya devrediyordu. Birleşik API’de bu, `transaction.start({ paymentMethod })` çağrısının **varsayılan davranışıdır**. `onStatus` dışında controller geçersiz kılmaya gerek yoktur.
+
+## Başlamadan önce {#before-you-start}
+
+- Eski paket yerine birleşik SDK paketini yükleyin ve yan yana bölümünde gösterildiği gibi başlatın: `window.Yuno.initialize(...)` çağrısı `SdkPayments.initialize(...)` olur. Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Lite modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | `yunoCreatePayment` uygulanmıştı | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | `yunoCreatePayment` yok | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```typescript Before. Lite mode
+// 1. Initialize once at page startup
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+// 2. Configure the checkout
+await yuno.startCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    renderMode: { type: 'modal' },
+    yunoPaymentResult: (status) => {
+        console.log('Final status:', status)
+    },
+    yunoError: (error) => {
+        console.log('Error', error)
+    },
+})
+
+// 3. Mount Lite for the pre-selected payment method
+await yuno.mountCheckoutLite({
+    paymentMethodType: 'PIX',
+    vaultedToken: null,
+})
+```
+
+```typescript After. Unified Transaction
+// 1. Initialize once at page startup
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+// 2. Build the transaction and start with the pre-selected method
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#root',
+    onStatus: (result) => {
+        console.log('Final status:', result.status)
+    },
+})
+
+await transaction.start({
+    paymentMethod: { type: 'PIX' },
+})
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Yeniden adlandırıldı | Global nesne `window.SdkPayments`’tır. Eskiden olduğu gibi `await` kullanın: işlemleri oluşturduğunuz `SdkPayments` örneğine çözümlenir. |
+| `startCheckout` yapılandırmasındaki `checkoutSession`, `countryCode`, `language` | İşlem yapılandırmasındaki aynı alanlar | Taşındı | Aynı alanlar, tek fabrika: `sdkPayments.transaction({ checkoutSession, countryCode, language, … })`. |
+| `startCheckout` yapılandırmasındaki `elementSelector` | İşlem yapılandırmasındaki `elementSelector` | Taşındı | Ödeme formu için zorunludur. `start({ paymentMethod })` formu bu öğenin içinde oluşturur ve onsuz hata fırlatır. Bir CSS seçici veya bir `HTMLElement` kabul eder. Headless akışlar bunu yok sayar. Cüzdan ve liste görünümleri `.mount()` çağrısında kendi `elementSelector` değerlerini alır ([`getPaymentMethodsViews`](/tr/docs/yuno-sdk/features/payment-methods-list) sayfasına bakın). |
+| `renderMode: { type: 'modal' \| 'element', elementSelector }` | İşlem yapılandırmasındaki `elementSelector` | Taşındı | Modal modu artık yoktur. Form, işlem yapılandırmasında geçirdiğiniz öğenin içinde oluşturulur. |
+| `card: CardConfig` | İşlem yapılandırmasındaki `card: CardConfig` | Taşındı | Aynı yapı. |
+| `startCheckout` yapılandırmasındaki `showPayButton` | İşlem yapılandırmasındaki `showPayButton` | Taşındı | Aynı anlam. Yalnızca ödeme akışları için. |
+
+### Geri çağrılar {#callbacks}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, artık işlem yapılandırmasında bir alandır. İki konumsal argüman yerine tek bir `TransactionStatus` nesnesi (`status`, `substatus`, `message`) alır: `status` artık Lite birleşim türü değildir. `result.status`, ödeme durumunu API’nin bildirdiği haliyle taşır (`READY_TO_PAY`, `CREATED`, `SUCCEEDED`, `REFUNDED`, `REJECTED`, `CANCELED`, `ERROR`, `DECLINED`, `PENDING`, `EXPIRED`, `VERIFIED`) ve iki SDK değeri ekler: `INTERNAL_ERROR` (bir SDK veya backend hatası, ayrıntılar `result.message` içinde) ve `USER_CANCEL` (sonuç gelmeden önce bileşeni kaldırdınız). `SUCCEEDED`, `REJECT`, `FAIL`, `PROCESSING` ve `READY` dallarınızı bu değerlerle eşleyin. `subStatus`, `result.substatus` olur. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `yunoCreatePayment(ott, info)` | `createPayment(token) => Promise<void>` | Yeniden adlandırıldı | İsteğe bağlı. Promise tabanlı, tek argüman: `token`, `OneTimeToken` artı token’ın ait olduğu oturum olan `checkout_session` değeridir (yeniden denenebilir bir red sonrasında değişir). Ödemeyi `token.token` ve `token.checkout_session` ile oluşturun, ardından çözümleyin: çözümlemek eskiden `continuePayment()` çağrısıydı, SDK bunun ardından 3DS’i ve durum sorgulamasını yönetir. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın. |
+| `yunoError(message, data?)` | *(kaldırıldı)* | Kaldırıldı | Tüm nihai sonuçlar `onStatus` (`message` ayarlı bir `TransactionStatus`) veya reddedilen bir `start()` Promise’i üzerinden akar. |
+| `onLoading({ isLoading, type })` | `showLoading(isLoading)` | Yeniden adlandırıldı | İsteğe bağlı. Kullanımdan kaldırılan `type` alanı düşer. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yuno.startCheckout(config)` | `sdkPayments.transaction(config)` | Yeniden adlandırıldı | Tek fabrika: işlemi yapılandırmayla (yukarıdaki alanlar ve geri çağrılar) oluşturun, ardından `start` çağırın. |
+| `yuno.mountCheckoutLite({ paymentMethodType, vaultedToken })` | `transaction.start({ paymentMethod: { type: paymentMethodType, vaultedToken } })` | Yeniden adlandırıldı | Lite ön seçimi, `start()` çağrısının `paymentMethod` argümanı olur. |
+| `yuno.submitOneTimeTokenForm()` | `transaction.submit()` | Yeniden adlandırıldı | `start()` tarafından yerleştirilen formu kendi düğmenizden gönderir. `showPayButton: false` ile birlikte kullanın. [Web: kendi düğmenizden gönderme](/tr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) bölümüne bakın. |
+| `yuno.continuePayment()` | *(kaldırıldı)* | Kaldırıldı | Çağrıyı silin. Lite, akışı ilerletmek için bunu `yunoCreatePayment` içinden çağırmanızı gerektiriyordu; `createPayment` çözümlendiğinde SDK artık 3DS’i ve durum sorgulamasını otomatik olarak yönetir. |
+
+## İlgili {#related}
+
+- [Get Started](/tr/docs/yuno-sdk/get-started). Birleşik API’nin tam adım adım anlatımı.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan başvurusu.
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Değerler ve substatus.
