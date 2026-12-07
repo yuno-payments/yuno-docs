@@ -1,0 +1,160 @@
+---
+title: "Códigos de erro de promoção"
+description: "Todas as respostas dos endpoints de promoções e de um pagamento que leva um código de promoção, com o código, o motivo e a mensagem de cada uma."
+noindex: true
+---
+
+<Warning>
+**As promoções são ativadas por organização**
+
+Até que a Yuno ative as promoções para a sua organização, os endpoints de promoções respondem `404 PROMOTION_NOT_FOUND`, e um pagamento que leva um código é recusado com `422 PROMOTION_NOT_APPLICABLE` e o motivo `PROMOTIONS_NOT_ENABLED`. Consulte [Promoções](/pt-br/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+Todo erro tem o corpo padrão: um `code` e `messages[]`. Somente um `422 PROMOTION_NOT_APPLICABLE` acrescenta um `reason`. Use `code` e `reason` para decidir: `messages[]` é texto informativo, então nunca o interprete.
+
+```json
+{
+  "code": "PROMOTION_NOT_APPLICABLE",
+  "messages": ["The promotion reached its limit of uses."],
+  "reason": "USAGE_LIMIT_REACHED"
+}
+```
+
+Para a semântica geral dos status HTTP, consulte [Códigos de resposta HTTP](/pt-br/reference/getting-started/response-codes).
+
+## Os endpoints de promoções {#the-promotions-endpoints}
+
+Estas respostas pertencem a [Criar promoção](/pt-br/reference/promotions/create-promotion), [Consultar promoção](/reference/promotions/retrieve-promotion), [Listar promoções](/reference/promotions/list-promotions) e [Desabilitar promoção](/reference/promotions/disable-promotion).
+
+| HTTP | `code` | Retornado por | Quando |
+| --- | --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | Todos | Não há cabeçalho `X-Account-Code` (`x-account-code header is required.`). |
+| `400` | `INVALID_PARAMETERS` | Criar, Criar códigos | Não há `X-Idempotency-Key`, ela está em branco ou tem mais de 64 caracteres (`The header 'X-Idempotency-Key' is required and must not exceed 64 characters.`). |
+| `400` | `INVALID_PARAMETERS` | Criar, Criar códigos | O corpo está vazio (`The request body is required.`), não é um JSON válido (`Invalid json.`), não é um objeto JSON (`The request body must be a JSON object.`) ou contém mais de um objeto JSON (`The request body must hold one JSON object only.`). |
+| `400` | `INVALID_PARAMETERS` | Criar, Criar códigos | O corpo leva `account_id` (`The field 'account_id' is not accepted in the body: the promotion belongs to the account of the x-account-code header.`). |
+| `400` | `INVALID_PARAMETERS` | Criar | O corpo repete `redemption`, ou um membro dele, com os nomes comparados sem diferenciar maiúsculas de minúsculas. |
+| `400` | `INVALID_PARAMETERS` | Criar | `redemption.mode` não é `CODE` (`The field 'redemption.mode' must be CODE: merchants create promotions that customers redeem with a code.`). |
+| `400` | `INVALID_PARAMETERS` | Consultar, Desabilitar, Criar códigos, Listar códigos | O ID da promoção não é um UUID v4 (`The path parameter in url 'promotion_id' must be a valid uuid v4.`). |
+| `400` | `INVALID_PARAMETERS` | Desabilitar | `status` está ausente ou não é `DISABLED`. |
+| `400` | `INVALID_REQUEST` | Criar, Criar códigos, Listar, Listar códigos, Desabilitar | Uma regra da promoção ou da requisição falhou. `messages[]` tem uma mensagem `path: RULE` para cada caminho que falhou. Consulte [as mensagens](#the-path-rule-messages). Desativar também retorna `INVALID_REQUEST` para um campo do corpo diferente de `status` (`The field 'name' is not allowed`). |
+| `400` | `BAD_REQUEST` | Criar, Criar códigos | A Yuno não conseguiu ler o corpo (`The request body could not be read.`). |
+| `400` | `BAD_REQUEST` | Desativar | O corpo não é um JSON válido (`Invalid json.`), ou um campo tem o tipo errado (`The field 'status' wrong data type.`). |
+| `404` | `PROMOTION_NOT_FOUND` | Consultar, Desabilitar, Criar códigos, Listar códigos | Nenhuma promoção da conta possui o ID (`The promotion does not exist on the account.`). Uma promoção de outra conta responde o mesmo. |
+| `404` | `PROMOTION_NOT_FOUND` | Todos | As promoções não estão ativadas para a sua organização. O corpo tem o `code` e nenhum `messages`. |
+| `409` | `CODE_ALREADY_EXISTS` | Criar | Outra promoção da conta que não está desativada possui o código em um período que se sobrepõe, ou um código de lote da conta o possui (`Another promotion of the account holds this code in an overlapping schedule.`). |
+| `413` | `REQUEST_ENTITY_TOO_LARGE` | Criar, Criar códigos | O corpo é maior que 256 KiB (`The request body must not exceed 256 KiB.`). |
+| `500` | `INTERNAL_ERROR` | Todos | O serviço de promoções falhou (`Internal error`). |
+| `500` | `INTERNAL_ERROR` | Criar | A requisição tem um `redemption.prefix`, e a Yuno não conseguiu gerar um código (`Internal error`). A Yuno não armazena nada: tente a requisição novamente. |
+| `500` | `INTERNAL_ERROR` | Criar códigos | O lote não conseguiu sortear códigos livres suficientes (`Internal error`). A Yuno não armazena nada: tente a requisição novamente. |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | Todos | O serviço de promoções não está configurado ou não está disponível (`The promotions service is unavailable.`). |
+| `503` | `STORE_UNAVAILABLE` | Todos | O serviço de promoções não conseguiu ler ou gravar no seu armazenamento (`The store is unavailable.`). |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | Todos | O serviço de promoções não respondeu a tempo (`The promotions service did not answer in time.`). |
+
+### As mensagens `path: RULE` {#the-path-rule-messages}
+
+Cada mensagem nomeia um campo e a regra que ele quebrou, por exemplo `limits.total: RANGE`. Um item de lista leva o seu índice, por exemplo `discount.amounts[0].currency: UNKNOWN_CURRENCY`. Um caminho tem uma mensagem: a sua primeira falha.
+
+| Mensagem | Significado |
+| --- | --- |
+| `name: REQUIRED`, `name: LENGTH` | O nome está em branco ou tem mais de 255 caracteres. |
+| `description: LENGTH` | A descrição tem mais de 1000 caracteres. |
+| `schedule.starts_at: REQUIRED` | A promoção não tem início. |
+| `schedule.starts_at: FORMAT`, `schedule.ends_at: FORMAT` | O valor não é um timestamp RFC 3339. |
+| `schedule.ends_at: NOT_AFTER_START` | O término é igual ou anterior ao início. |
+| `redemption.mode: REQUIRED` | O corpo não tem `redemption.mode`. |
+| `redemption: CODE_OR_PREFIX_REQUIRED` | O corpo não tem `redemption.code` nem `redemption.prefix`. Um `null`, um texto vazio e um texto só com espaços contam como não enviados. A resposta acrescenta a mensagem `Send exactly one of redemption.code or redemption.prefix.`. |
+| `redemption: CODE_AND_PREFIX_EXCLUSIVE` | O corpo tem os dois. Um `redemption.code` que não é válido, enviado com um prefixo, também conta como os dois. A resposta acrescenta a mensagem `Send exactly one of redemption.code or redemption.prefix.`. |
+| `redemption.prefix: FORMAT` | O prefixo tem um caractere fora de `A-Z`, `a-z` e `0-9`. A Yuno verifica os caracteres antes do tamanho. |
+| `redemption.prefix: LENGTH` | O prefixo tem mais de 8 caracteres (depois de a Yuno remover os espaços). |
+| `redemption.code: CODE_CHARACTERS` | O código tem um caractere fora de `A-Z`, `0-9`, `_` e `-` (depois de a Yuno convertê-lo para maiúsculas). A Yuno verifica os caracteres antes do tamanho. |
+| `redemption.code: CODE_LENGTH` | O código tem menos de 3 ou mais de 32 caracteres (depois de a Yuno remover os espaços). |
+| `discount.type: REQUIRED`, `discount.type: UNKNOWN` | O desconto não tem tipo, ou tem um tipo diferente de `PERCENTAGE` ou `FIXED`. |
+| `discount.value: RANGE`, `discount.value: DECIMALS` | A porcentagem é zero ou acima de 100, ou tem mais de duas casas decimais. |
+| `discount.value: FORBIDDEN` | Um desconto `FIXED` leva `value`. |
+| `discount.amounts: FORBIDDEN` | Um desconto `PERCENTAGE` leva `amounts`. |
+| `discount.amounts: REQUIRED`, `discount.amounts: EMPTY`, `discount.amounts: TOO_MANY` | Um desconto `FIXED` não tem `amounts`, tem uma lista vazia ou tem mais de 50 entradas. |
+| `discount.amounts[0].currency: UNKNOWN_CURRENCY`, `discount.amounts[0].currency: DUPLICATE` | A moeda não é um código ISO 4217 que a Yuno conhece, ou uma entrada anterior já a tem. |
+| `discount.amounts[0].value: RANGE`, `discount.amounts[0].value: DECIMALS`, `discount.amounts[0].value: EXPONENT_MISMATCH` | O valor está abaixo de uma unidade menor, não é um número inteiro de unidades menores da moeda, ou o seu expoente difere do da moeda. |
+| `conditions.bins: FORBIDDEN`, `conditions.payment_methods: FORBIDDEN`, `conditions.card_types: FORBIDDEN` | Uma promoção com código leva uma condição sobre o BIN do cartão, o meio de pagamento ou o tipo de cartão. Um código se aplica ao pagamento inteiro, seja qual for o meio de pagamento. |
+| `conditions.countries.values: EMPTY`, `conditions.amounts.values: EMPTY` | A condição está presente com uma lista vazia. Omita uma condição para não ter condição sobre ela. |
+| `conditions.amounts.values: FIXED_CURRENCY` | Um desconto `FIXED` e a condição `amounts` listam moedas diferentes. |
+| `limits.total: RANGE` | `limits.total` está abaixo de 1 ou acima de 2147483647. |
+| `<field>: UNKNOWN` | O corpo leva um campo que a requisição não tem, por exemplo `status`. |
+| `body: REQUIRED`, `body: MALFORMED`, `body: TYPE`, `body: TOO_LARGE` | O corpo está vazio, não é um JSON válido, não é um objeto JSON ou é maior que 256 KiB. |
+| `quantity: REQUIRED`, `quantity: RANGE` | Criar códigos: o lote não tem `quantity`, ou ela não está entre 1 e 1000. |
+| `uses_per_code: RANGE` | Criar códigos: `uses_per_code` não está entre 1 e 1000000. |
+| `prefix: REQUIRED`, `prefix: FORMAT`, `prefix: LENGTH` | Criar códigos: o prefixo está em branco ou ausente, tem um caractere fora de `A-Z` e `0-9`, ou tem mais de 8 caracteres. |
+| `code: NOT_ALLOWED` | Criar códigos: o corpo tem um `code`. A Yuno gera todos os códigos de um lote a partir do prefixo. |
+| `status: UNKNOWN`, `limit: RANGE`, `limit: FORMAT`, `cursor: FORMAT` | Os filtros de Listar: um status desconhecido, um limite fora de 1 a 100, um limite que não é um número inteiro de até 3 dígitos, ou um cursor que não é válido. Para Listar códigos de promoção, as mesmas verificações de `limit` e `cursor` se aplicam, com 1 a 500. |
+
+## Códigos de lote {#batch-codes}
+
+Estas respostas vêm de [Criar códigos de promoção](/reference/promotions/create-promotion-codes). Um lote que não pode ser criado responde `422 PROMOTION_NOT_APPLICABLE` com um destes motivos, e a Yuno não armazena nada.
+
+| HTTP | `code` | `reason` | Quando |
+| --- | --- | --- | --- |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `NOT_CODE_PROMOTION` | A promoção não tem código, como uma promoção `AUTOMATIC` não tem. Somente uma promoção com código comporta um lote. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | Você desativou a promoção. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | A promoção terminou. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `BATCH_LIMIT_REACHED` | Os novos códigos levariam a promoção além de 10.000 códigos de lote. |
+## Um pagamento que leva um código {#a-payment-that-carries-a-code}
+
+Estas respostas pertencem a [Criar pagamento](/pt-br/reference/payments/create-payment). Em todas elas, nenhum pagamento é criado. Nenhuma resposta repete o seu código.
+
+| HTTP | `code` | `reason` | Quando |
+| --- | --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | | A linha de desconto quebra as regras de [Enviar o código no pagamento](/pt-br/docs/payment-features/promotion-codes#send-the-code-on-the-payment). |
+| `400` | `INVALID_PARAMETERS` | | O pagamento é enviado com `X-Dry-Run: true`: um dry run não aceita código de promoção (`Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment.`). |
+| `400` | `INVALID_PARAMETERS` | | A `X-Idempotency-Key` do pagamento está vazia depois de a Yuno remover os espaços (`The header 'x-idempotency-key' is required to apply a promotion code.`). Um pagamento sem o cabeçalho `X-Idempotency-Key` recebe `The header 'x-idempotency-key' is required.` |
+| `400` | `INVALID_PARAMETERS` | | O serviço de pagamentos rejeitou a requisição de cotação como inválida. As mensagens são as dele, com o código substituído por `***`. Quando ele não dá nenhuma, a mensagem é `The promotion code request was rejected as invalid, so the payment was not created.` |
+| `404` | `PROMOTION_NOT_FOUND` | | Nenhuma promoção da conta possui o código, ou a promoção que o possui ainda não começou. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | A promoção terminou. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | Você desativou a promoção. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | O código não tem mais usos disponíveis. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | A chave do pagamento já contou um uso de outro código. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | O país ou o valor não atende às condições da promoção. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | A promoção não lista nenhuma regra de valor para a moeda do pagamento, ou é um desconto fixo sem valor nessa moeda. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | A promoção não dá nenhum desconto sobre este valor. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | O código é a promoção que se aplica, e o pagamento seria cobrado em zero ou menos. A Yuno não conta nenhum uso. Vem antes da verificação do limite. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | As promoções não estão ativadas para a sua organização. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | Não foi possível verificar o código, então nenhum pagamento foi criado. Dois tipos de causa compartilham esse motivo: as transitórias, para tentar de novo mais tarde, e uma promoção automática que deixa uma cobrança de zero, algo que uma nova tentativa não muda. Veja a nota após esta tabela. |
+| `422` | `PROMOTION_SUBSCRIPTION_UNSUPPORTED` | | O pagamento leva uma `subscription`, uma `external_subscription` ou uma `external_invoice`. |
+| `422` | `PROMOTION_CONTEXT_MISMATCH` | | O `amount` do pagamento leva uma `currency_conversion` ou uma `merchant_currency_conversion`. |
+
+**`ENGINE_UNAVAILABLE` cobre duas causas, e a resposta não diz qual é.** Ambas voltam com o mesmo `reason` e a mesma mensagem.
+
+* **Transitória: tente de novo mais tarde.** O serviço de promoções não respondeu a tempo, respondeu com um erro, ou as promoções estão temporariamente desativadas pela Yuno. Tente o mesmo pagamento novamente mais tarde.
+* **Não transitória: uma nova tentativa recebe a mesma resposta.** Uma promoção automática vence a seleção para este pagamento e deixaria uma cobrança de zero. Envie o pagamento **sem o código**. Um pagamento sem código é cobrado integralmente, e a verificação de promoção não o recusa.
+
+A mensagem diz `Try again.` nas duas causas, então ela não diz qual delas tentar de novo. Se o mesmo pagamento ainda receber `ENGINE_UNAVAILABLE` depois de você tentar novamente mais tarde, envie-o sem o código. O cliente então paga o preço integral e perde o desconto desse código para esse pagamento.
+
+O texto de cada `reason`:
+
+| `reason` | Mensagem |
+| --- | --- |
+| `EXPIRED` | `The promotion expired.` |
+| `DISABLED` | `The promotion is disabled.` |
+| `USAGE_LIMIT_REACHED` | `The promotion reached its limit of uses.` |
+| `IDEMPOTENCY_KEY_REUSED` | `The idempotency key was used for another promotion code.` |
+| `CONDITIONS_NOT_MET` | `The payment does not meet the conditions of the promotion.` |
+| `CURRENCY_MISMATCH` | `The promotion does not apply to the currency of the payment.` |
+| `ZERO_DISCOUNT` | `The promotion gives no discount on this amount.` |
+| `ZERO_CHARGE` | `The promotion leaves a charge of zero on this amount.` |
+| `PROMOTIONS_NOT_ENABLED` | `Promotion codes are not enabled for this organization, so the payment was not created.` |
+| `ENGINE_UNAVAILABLE` | `The promotion code could not be checked, so the payment was not created. Try again.` |
+
+A mensagem de `PROMOTION_SUBSCRIPTION_UNSUPPORTED` é `YUNO_PROMOTION discount lines are not supported on subscriptions.` para um pagamento que leva uma `subscription`, e `Subscription payments cannot carry a promotion quote.` para uma `external_subscription` ou uma `external_invoice`. A mensagem de `PROMOTION_CONTEXT_MISMATCH` é `The payment context does not match the promotion quote.` Esses dois corpos não têm `reason`.
+
+Quando o código se torna uma cotação, o pagamento segue como um pagamento com cotação, e as rejeições de [O cliente paga o preço cotado, ou o pagamento é rejeitado](/pt-br/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected) se aplicam a ele.
+
+## Uma requisição de cotação que leva um código {#a-quote-request-that-carries-a-code}
+
+[Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote) responde a uma requisição com um `code` destas formas. O `reason` e a mensagem de cada uma são os das tabelas acima.
+
+| HTTP | `code` | `reason` | Quando |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | Nenhuma promoção da conta possui o código, a promoção que o possui ainda não começou, ou o código tem um caractere fora de `A-Z`, `0-9`, `_` e `-` ou um tamanho fora de 3 a 32. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH` ou `ZERO_DISCOUNT` | O código não se aplica ao pagamento. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | O código é a promoção que se aplica, e o pagamento seria cobrado em zero ou menos. |
+
+Uma requisição de cotação não envia chave de idempotência, então nunca responde `IDEMPOTENCY_KEY_REUSED`. Ela responde `ZERO_CHARGE` para um código que deixa uma cobrança de zero, como um pagamento. Uma requisição de cotação para um código que se aplica recebe uma prévia `200`, sem `quote_id` e sem `expires_at`. Uma promoção automática que deixaria uma cobrança de zero recebe `204`.
