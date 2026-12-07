@@ -1,0 +1,87 @@
+---
+title: "Yinelenen ödemelerde ekstre açıklaması"
+description: "Abonelik ve satıcı tarafından başlatılan yinelenen tahsilatlar için kart sahibinin banka ekstresinde görünen soft (ekstre) açıklamasını kontrol edin."
+---
+
+Soft descriptor (ekstre açıklaması olarak da adlandırılır), kart sahibinin banka ekstresinde bir tahsilatın yanında gördüğü metindir. Net bir açıklama, karışıklığı ve bunun sonucunda ortaya çıkan uyuşmazlıkları azaltır. Bu durum, müşteriden checkout’a yeniden girmeden ücret alınan yinelenen tahsilatlarda en çok önem taşır.
+
+Açıklamayı nereden ayarlayacağınız, hangi yinelenen mekanizmayı kullandığınıza bağlıdır. İki yol birbirinden bağımsızdır, bu yüzden tahsilatın oluşturulma biçimine uyanı seçin.
+
+<Note>
+**Hangi yol sizin için geçerli**
+
+* **Yuno abonelik motoru**: Yuno her yenileme tahsilatını bir abonelik nesnesinden oluşturur. Açıklamayı abonelik üzerinde ayarlayın.
+* **Satıcı tarafından başlatılan (MIT)**: Her yenileme tahsilatını, saklanan kimlik bilgileriyle bir Create Payment çağrısı yaparak kendiniz oluşturursunuz. Açıklamayı her ödemede ayarlayın.
+
+Aynı satıcı farklı ürünler için ikisini de kullanabilir. Cüzdan yenilemeleri (Apple Pay / Google Pay) her iki durumda da kart / ağ token’ı hattı üzerinden işler, bu yüzden aşağıdaki kurallar onlar için de geçerlidir.
+</Note>
+
+## Abonelik motoru yenilemeleri {#subscription-engine-rebills}
+
+Yuno’nun [abonelik motoru](/tr/docs/payment-features/subscriptions) her döngüde müşteriden ücret aldığında, açıklamayı abonelik üzerindeki `soft_descriptor` alanıyla bir kez ayarlayın. Yuno bunu abonelikte saklar ve motorun oluşturduğu her yenilemeye uygular.
+
+* [Create Subscription](/reference/subscriptions/create-subscription) isteğinde ayarlayın (`soft_descriptor`, string, en fazla 255).
+* Daha sonra [Update Subscription](/reference/subscriptions/update-subscription) ile değiştirin; yeni değer sonraki yenilemelere uygulanır.
+
+```json Create Subscription (excerpt)
+{
+  "name": "Streaming plan",
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "country": "US",
+  "soft_descriptor": "ACME STREAMING",
+  "amount": { "currency": "USD", "value": 15000 },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}"
+  }
+}
+```
+
+## Satıcı tarafından başlatılan (MIT) yenilemeler {#merchant-initiated-mit-rebills}
+
+Yinelemeyi kendiniz yönettiğinizde, yani her tahsilatı `stored_credentials.usage = USED` ve `reason = SUBSCRIPTION` ile satıcı tarafından başlatılan bir ödeme olarak gönderdiğinizde, açıklamayı taşıyacak bir abonelik nesnesi yoktur. Bunun yerine her ödemede ayarlayın.
+
+[Create Payment](/tr/reference/payments/create-payment) isteğinde açıklama ödeme yöntemi ayrıntısında yer alır:
+
+* `payment_method.detail.card.soft_descriptor`
+* `payment_method.detail.wallet.soft_descriptor`
+* `payment_method.detail.bank_transfer.soft_descriptor`
+
+Apple Pay ve Google Pay yenilemelerinde kayıtlı yöntem kart türünde bir ağ token’ıdır, bu yüzden `payment_method.detail.card.soft_descriptor` kullanın.
+
+```json Create Payment (excerpt)
+{
+  "amount": { "currency": "USD", "value": 15000 },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "detail": {
+      "card": {
+        "soft_descriptor": "ACME STREAMING",
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "USED"
+        }
+      }
+    }
+  }
+}
+```
+
+Tam CIT/MIT akışı için [Stored Credentials](/docs/payment-features/stored-credentials) sayfasına bakın.
+
+## Sağlayıcı davranışı {#provider-behavior}
+
+Yuno, `soft_descriptor` değerini her sağlayıcının eşdeğer alanına iletir (örneğin Stripe `statement_descriptor` / `statement_descriptor_suffix`, Unlimit `dynamic_descriptor`, Airwallex `descriptor`, Inovio `PMT_DESCRIPTOR`, Nuvei `dynamicDescriptor.merchantName`). Davranış sağlayıcıya göre değişir:
+
+| Sağlayıcı | Davranış |
+| :------- | :------- |
+| Stripe | Varsayılan olarak yalnızca son eki (`statement_descriptor_suffix`) gönderir. Tam açıklama yalnızca tam ekstre açıklamaları için etkinleştirilmiş kuruluşlara gönderilir: teknik hesap yöneticinizle iletişime geçin. |
+| Unlimit | 22 karaktere kısaltır. |
+| Airwallex | 30 karaktere kısaltır. |
+| Inovio | Alfanümerik olmayan karakterleri siler. |
+| Worldpay | `soft_descriptor` alanını okumaz. Ekstre metni bunun yerine genel `payment_description` alanından gelir. |
+
+<Warning>
+Uzunluk ve izin verilen karakterler sağlayıcıya göre değişir. Açıklamaların kısaltma ve temizleme işlemlerinden etkilenmemesi için kısa ve alfanümerik tutun, belirli bir biçime güvenmeden önce sağlayıcınızla test edin.
+</Warning>

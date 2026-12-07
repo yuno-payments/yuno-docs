@@ -1,0 +1,65 @@
+---
+title: "Planlar"
+description: "Yeniden kullanılabilir bir fiyat kataloğunu bir kez tanımlayın, ardından her abonelik için tutar ve sıklık belirlemek yerine müşterileri bu kataloğa abone edin"
+---
+
+Plan, yeniden kullanılabilir bir fiyatlandırma tanımıdır: ad, fiyat (isteğe bağlı olarak ülkeye göre), faturalandırma sıklığı ve isteğe bağlı bir deneme aşaması basamağı. Oluşturduğunuz her [abonelikte](/tr/docs/payment-features/subscriptions/index) `amount`/`frequency` belirtmek yerine müşteriyi bir plana abone edin; Yuno müşterinin ülkesine göre fiyatı otomatik olarak belirler.
+
+<Note>
+**Planlar ve ham abonelikler**
+
+Ham abonelikler (`amount` + `frequency`, `plan_id` yok) tam olarak desteklenmeye devam eder; planlar ek bir özelliktir, bir yedek değildir. Plansız oluşturulan bir abonelik, plan alanlarını (`plan_id`, `billing_phases`, `current_phase`, …) yanıtlarından basitçe çıkarır: bu alanlar `null` değil, yoktur.
+</Note>
+
+## Plan oluşturma ve kullanma {#creating-and-using-a-plan}
+
+ABD’de ayda \$20 olan bir “Streaming Pro” kademesi başlattığınızı, ancak Brezilya’da düz bir kur dönüşümü yerine R\$99.90 almak istediğinizi varsayalım. İşte tüm akış:
+
+1. **Planı bir kez oluşturun.** Bir ad, bir `base_amount` (varsayılan fiyat, örneğimizde 20 USD), bir `frequency` (aylık) ve ülkeye özel fiyatlandırma gerekiyorsa bir `country_prices` listesi (`BR` → R\$99.90) ile [Plan oluşturma](/reference/plans/create-plan) isteğini çağırın. Bu size bir `plan_id` döndürür.
+2. **İstediğiniz kadar müşteriyi plana abone edin.** [Abonelik oluşturma](/reference/subscriptions/create-subscription) isteğini çağırırken `amount` yerine bu `plan_id` değerini gönderin. Yuno abonenin `country` değerine bakar ve doğru fiyatı otomatik olarak tahsil eder; her abonelikte tutarı kendiniz hesaplamanız veya göndermeniz gerekmez.
+3. **Fiyat, her abone için şu sırayla belirlenir:** planın abonenin ülkesi için açık bir fiyatı var mı? Varsa onu kullanın. Yoksa `base_amount` değerine dönün. Dolayısıyla örneğimizde ABD’li bir müşteri \$20, Brezilyalı bir müşteri R\$99.90 öder ve başka herhangi bir yerdeki müşteri de \$20 öder (`base_amount` yedeği, açıkça listelemediğiniz her ülkeyi kapsar).
+
+<Warning>
+**`plan_id` fiyatlandırmayı ve döngüyü devralır, ancak çakışan tüm alanlar aynı şekilde reddedilmez**
+
+- `amount`, `plan_id` ile birlikte kullanılamaz: ikisinden yalnızca birini gönderin.
+- `plan_id` ile birlikte gönderilen `trial_period` ve `billing_date`, `400 BAD_REQUEST` ile reddedilir: plan deneme basamağını ve döngüyü zaten tanımlar, bu nedenle bunlar onunla çakışır.
+- Kendi yeniden deneme yapılandırması olan bir planın `plan_id` değeriyle birlikte gönderilen `retries` reddedilmez: yok sayılır ve abonelik planın yeniden deneme ayarlarını (`strategy`, `retry_on_decline`, `amount`, `schedule`, `stop_on_hard_decline` ve `cancel_on_exhausted_retries`) alır. Hatalı biçimlendirilmiş bir `retries` nesnesi yine `400` ile reddedilir. Yeniden deneme yapılandırması olmayan bir plan, abonelikte gönderilen `retries` değerini alır. Pix Automático bir istisnadır: bir `PIX_AUTOMATIC` aboneliği Pix ağının sabit yeniden denemelerini korur; bu nedenle kendi yeniden denemelerini tanımlayan bir planda abonelik oluşturmak veya bir aboneliği böyle bir plana değiştirmek `400 INVALID_PARAMETERS` ile reddedilir.
+- `plan_id` ile birlikte gönderilen `frequency` reddedilmez: sessizce yok sayılır ve planın kendi sıklığı tarafından geçersiz kılınır. Yine de uygulanmasını bekleyerek bir tane gönderirseniz uygulanmaz ve hiçbir şey sizi bu konuda uyarmaz.
+
+En basit kural: `plan_id` ile abone ederken `amount`, `frequency`, `trial_period` ve `billing_date` alanlarını tamamen çıkarın, plan kendi yeniden denemelerini tanımlıyorsa `retries` alanını da çıkarın: plan bunların hepsini sağlar ve yine de gönderdiğiniz bir `retries` nesnesi yok sayılır. (Plansız ham abonelikler daha önce olduğu gibi çalışmaya devam eder; planlar bir ektir, bir yedek değildir.)
+</Warning>
+
+## Planlar değiştirilemez: bunun önemi şu {#plans-are-immutable--heres-why-that-matters}
+
+Bir planın fiyatını oluşturduktan sonra düzenleyemezsiniz, güncelleme endpoint’i yoktur. Bu kasıtlıdır: her abone, fiyatlandırmanızı daha sonra değiştirseniz bile kaydolduğu fiyatı sonsuza kadar korur. Planı değiştirdiniz diye kimse sürpriz bir fiyat artışıyla karşılaşmaz.
+
+Pratikte bu, “fiyat değişikliğinin” aslında “yeni plan oluşturmak” olduğu anlamına gelir: Streaming Pro ayda \$20’dan \$25’e çıkarsa, \$25’lik yeni bir plan oluşturur ve yeni kayıtları ona yönlendirmeye başlarsınız. Mevcut \$20’lık aboneleriniz, siz onları taşıyana veya iptal edene kadar \$20 ödemeye devam eder. Mevcut aboneleri yeni plana taşımak için [Abonelik planını değiştirme](/reference/subscriptions/change-subscription-plan) (hemen uygulanır, ancak aboneliği yeni bir `id` altında değiştirir) veya [Aboneliği güncelleme](/reference/subscriptions/update-subscription) üzerindeki `plan_change` nesnesini kullanın; bu nesne aynı `id` değerini korur ve varsayılan olarak bir sonraki yenilemeye planlanır veya `"effective": "IMMEDIATE"` ile yerinde uygulanır, isteğe bağlı olarak `billing_cycle_behavior: RESTART` ile faturalandırma çapasını yeniden başlatır. Eski fiyatı tamamen sunmayı bırakmaya hazır olduğunuzda aşağıdaki **Planı iptal etme** bölümüne bakın.
+
+## Deneme aşamaları: indirimli veya ücretsiz bir tanıtım dönemi sunma {#trial-phases--offering-a-discounted-or-free-intro-period}
+
+Yeni abonelerin normal fiyat devreye girmeden önce bir süre daha az (veya hiç) ödemesini istiyorsanız, örneğin 14 günlük ücretsiz deneme veya \$20/aya geçmeden önce ilk 3 ay için \$9.99/ay, plandaki `phases` bunun içindir.
+
+Bunu abonenin yürüdüğü kısa bir basamak dizisi olarak düşünün: bir veya daha fazla `TRIAL` basamağı (\$0 dahil istediğiniz herhangi bir fiyat), ardından sonda tam olarak bir `REGULAR` basamağı; bu basamağın fiyatı her zaman planın normal `base_amount`/`country_prices` değerinden belirlenir. Örneğin 3 ay sonra normal fiyata geçen bir planın iki aşaması vardır: 1. aşama `TRIAL`, 3 ay, \$9.99; 2. aşama süresi belirlenmemiş `REGULAR`, bundan sonra planın normal fiyatıyla çalışır.
+
+Bir abone `TRIAL` aşamasındayken aboneliğinin `status` değeri (`ACTIVE` yerine) `TRIALING` ve `current_phase` değeri `TRIAL` olarak görünür; böylece hâlâ indirimli dönemde olduklarını bir bakışta anlayabilirsiniz. `REGULAR` aşamasına ulaştıkları anda ikisi de otomatik olarak değişir: `status` değeri `ACTIVE`, `current_phase` değeri `REGULAR` olur ve sizin tarafınızda hiçbir işlem gerekmez.
+
+Deneme veya tanıtım indirimine hiç ihtiyacınız yoksa `phases` alanını çıkarmanız yeterlidir: plan, ilk faturadan itibaren normal fiyatını tahsil eder.
+
+Bir aşamadaki her alan için [Plan nesnesi](/reference/plans/the-plan-object) sayfasına, bir aboneliğin hangi aşamada olduğunu nasıl bildirdiği (`plan_id`, `billing_phases`, `current_phase`) için [Abonelik nesnesi](/reference/subscriptions/the-subscription-object) sayfasına bakın. Her aşama için fiilen neyin tahsil edildiğini (sağlayıcı, tahsilat başına tutarlar, bir ödemenin hangi aşamaya ait olduğu) görmek için [Abonelik ödemelerini listeleme](/reference/subscriptions/list-subscription-payments) isteğini kullanın.
+
+## Planı iptal etme {#canceling-a-plan}
+
+<Danger>
+**Bu, plandaki her aboneyi hemen iptal eder: bundan vazgeçmenin bir yolu yoktur.**
+
+[Planı iptal etme](/reference/plans/cancel-plan) isteğini çağırmak, aynı istekte eşzamanlı olarak iki şeyi birden yapar:
+1. Yeni kimsenin bu plana abone olmasını engeller.
+2. **Şu anda plandaki her aboneliği, hemen iptal eder.** “Bir sonraki yenilemede” değil, “bir ek süreden sonra” değil: bu aynı API çağrısının parçası olarak, anında.
+
+Yumuşak iptal yoktur, mevcut koşulların korunması yoktur ve mevcut abonelerin plan üzerinden ödemeye devam etmesine izin verirken planı yeni kayıtlar için kullanımdan kaldırmanın bir yolu yoktur. İhtiyacınız buysa planı iptal etmeyin: yeni kayıtları ona yönlendirmeyi bırakmanız (yukarıdaki 2. adım) ve mevcut abonelerinin faturalandırılmaya devam etmesi gereken süre boyunca planı etkin bırakmanız yeterlidir.
+</Danger>
+
+Bunu çağırmadan önce, kaç etkin aboneliğin iptal edilmek üzere olduğunu tam olarak bilmek için planın `subscribers_count` değerini kontrol edin ([Planları listeleme](/reference/plans/list-plans) ile, bu alan tek planlık [Planı alma](/reference/plans/retrieve-plan) yanıtında yoktur); yanıt ayrıca `affected_subscriptions` değerini de döndürür, böylece sayının beklediğinizle eşleştiğini sonradan doğrulayabilirsiniz.
+
+<Note>Önceki bir iptal çağrısının her aboneyi tamamen iptal edip etmediğinden emin değilseniz, onu yeniden çağırmak güvenlidir: zaten iptal edilmiş bir planı yeniden iptal etmek kaskadı yeniden çalıştırır ve `200` döndürür, hata vermez.</Note>
