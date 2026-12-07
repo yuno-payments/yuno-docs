@@ -1,0 +1,417 @@
+---
+title: "Yuno ile Stripe Billing aboneliklerini işleyin"
+description: "Planlar, faturalar ve faturalandırma döngüleri için Stripe Billing’i kullanmaya devam edin, her tahsilatı Yuno kendi sağlayıcılarınız ve yönlendirme kurallarınız üzerinden işlesin"
+---
+
+Stripe Billing; planlar, abonelikler, faturalar, vergi ve orantılı hesaplama için kayıt sisteminiz olarak kalır. Her abonelik ödemesini Yuno yürütür: ilk tahsilatı, her yenilemeyi, her yeniden denemeyi ve her iadeyi. Yuno ayrıca her sonucu geri bildiren Stripe API çağrılarını da yapar, bu yüzden backend’iniz Stripe’ın ödeme kaydı API’lerini çağırmaz.
+
+## Başlamadan önce {#before-you-start}
+
+Entegre etmeden önce bu noktaları kullanım senaryonuzla karşılaştırın:
+
+* **Stripe hesabı.** Billing’de **üçüncü taraf ödeme işleme** etkin olmalıdır. Bunu Stripe hesap ekibinizden isteyin.
+* **Ülkeler.** İşletmeniz ve ödeme sağlayıcılarınız, Stripe’ın bu mod için desteklediği ülkelerde olmalıdır. Stripe’ın [desteklenen ülkeler](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing#supported-countries) sayfasına bakın.
+* **Ödeme akışı.** Müşteriler Yuno ödeme akışınız üzerinden öder. Stripe Checkout, Stripe’ın barındırdığı fatura sayfası ve gömülü Stripe fiyatlandırma tabloları bu modda çalışmaz.
+* **Müşteri emailleri.** Stripe bu ödemeler için gelir kurtarma emaillerini göndermez. Başarısız ödeme ve kart güncelleme emaillerini kendi sistemlerinizden gönderirsiniz.
+* **Yeniden denemeler.** Stripe Smart Retries kullanılamaz. Bunun yerine özel bir yeniden deneme takvimi veya Billing otomasyonları yapılandırırsınız.
+* **Uyuşmazlıklar ve iadeler.** İkisini de Yuno’da yönetirsiniz. Stripe, işlemediği bir ödeme için iade başlatamaz veya uyuşmazlık yönetemez.
+* **Ücretler.** Stripe, Yuno’nun işlediği hacim üzerinden Billing ücreti alır. Bkz. [Billing ücretleri](#billing-fees).
+* **Faturalar.** Yuno, Stripe Billing aboneliklerinin faturalarını tahsil eder. Stripe, Yuno’dan aboneliği olmayan bir faturayı tahsil etmesini isterse Yuno bu faturayı tahsil etmez ve Stripe’a hiçbir şey bildirmez. Tek seferlik bir faturayı Yuno ile tahsil etmek için ödemeyi `external_invoice` nesnesiyle kendiniz oluşturun. Bkz. [Stripe faturası ödeme (bakiye yükleme)](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+
+## Kim ne yapar {#who-does-what}
+
+| Alan | Stripe Billing | Backend’iniz | Yuno |
+| --- | --- | --- | --- |
+| Planlar, fiyatlar, vergi, orantılı hesaplama | Sahibidir | Yapılandırır | Yok |
+| Abonelik ve fatura yaşam döngüsü | Sahibidir | Yetkiler için webhook’ları okur | Yok |
+| Yeniden deneme takvimi | Çalıştırır | Yapılandırır | Her denemeyi yürütür |
+| İlk ödeme | Bildirimi bekler | Yuno ödemesini `external_subscription` ile oluşturur | Tahsil eder, vault’a kaydeder, Stripe’a bildirir |
+| Yenilemeler | `invoice.payment_attempt_required` gönderir | Hiçbir şey | Satıcı tarafından başlatılan işlem olarak tahsil eder, Stripe’a bildirir |
+| Stripe’daki ödeme yöntemi referansı | Saklar | Hiçbir şey | Oluşturur ve varsayılan olarak ayarlar |
+| İadeler | İadeyi ve alacak dekontunu kaydeder | İadeyi Yuno’da başlatır | İade eder, Stripe’a bildirir, alacak dekontunu oluşturur |
+| Uyuşmazlıklar | Yok | Bunları Yuno’da yönetir | Sağlayıcıdan alır |
+| Tahsilat hatırlatma emailleri ve kart güncelleme akışı | Yok | Sahibidir | Yeni kartı vault’a kaydeder ve Stripe’ı günceller |
+
+Belirli bir Stripe faturasının ödemesini tahsil etmek için, örneğin bakiye yükleme, bkz. [Stripe faturası ödeme (bakiye yükleme)](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+
+İlk ödemeyi müşterinin yerel para biriminde ve adresindeki vergiyle tahsil etmek için bkz. [Yerel fiyat ve vergiler](/tr/docs/payment-features/subscriptions/local-price-and-taxes).
+
+## Nasıl çalışır {#how-it-works}
+
+Stripe’ın [üçüncü taraf ödeme işleme](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing) modu, harici bir işlemcinin Billing aboneliklerinin tahsilatlarını yürütmesine izin verir. Bu işlemci Yuno’dur.
+
+### Kayıt ve ilk ödeme {#signup-and-first-payment}
+
+```mermaid
+sequenceDiagram
+    participant C as Customer
+    participant M as Your backend
+    participant S as Stripe Billing
+    participant Y as Yuno
+    C->>M: Selects a plan
+    M->>S: Create customer and subscription (default_incomplete)
+    S-->>M: Subscription (incomplete) and open invoice
+    M->>Y: Create payment with vault_on_success and external_subscription
+    Y->>Y: Charge through your routing, vault the card
+    Y->>S: Create payment method reference, set as default
+    Y->>S: Report the payment against the invoice
+    S-->>M: invoice.paid, subscription active
+```
+
+### Yenilemeler ve yeniden denemeler {#renewals-and-retries}
+
+```mermaid
+sequenceDiagram
+    participant S as Stripe Billing
+    participant Y as Yuno
+    participant M as Your backend
+    S->>Y: invoice.payment_attempt_required
+    Y->>Y: Charge vaulted card (MIT, stored credentials)
+    Y->>S: Report success or failure on the invoice's payment record
+    alt Success
+        S-->>M: invoice.paid
+    else Failure
+        S-->>M: invoice.payment_failed, subscription past_due
+        S->>Y: invoice.payment_attempt_required on the next scheduled retry
+    end
+```
+
+Backend’iniz, yetkiler için bugün kullandığı Stripe webhook’larını (`invoice.paid`, `customer.subscription.updated` ve diğerleri) dinlemeye devam eder.
+
+Yuno tarafında, bu yolla oluşturulan her ödeme, ödeme webhook’unda `external_subscription` nesnesini taşır, böylece bir Yuno ödemesini bir Stripe aboneliğiyle eşleştirebilirsiniz. Bkz. [Nesne ve örnekler](/tr/docs/webhooks/object-and-examples). Deneme kayıtları bunun istisnasıdır: kayıt webhook’u nesneyi içermez, bu yüzden doğrulama ödemesi üzerinden ilişkilendirin (kayıt yanıtındaki `verify.payment.id`).
+
+## Ön koşullar {#prerequisites}
+
+* Sağlayıcılarınızın bağlı olduğu ve yönlendirmenin yayımlandığı bir Yuno hesabı.
+* Billing ve üçüncü taraf ödeme işlemenin etkin olduğu bir Stripe hesabı.
+* Stripe hesabınızdan, onboarding sırasında Yuno temsilcinizle paylaşılan bir **kısıtlı API anahtarı**. Yuno bunu webhook endpoint’ini kaydetmek ve ödemeleri bildirmek için kullanır. Yuno anahtarı şifrelenmiş olarak saklar ve yalnızca hesabınız için kullanır.
+* Stripe Dashboard’da **Settings → Payment methods → Custom payment methods** altında oluşturduğunuz bir **özel ödeme yöntemi**. Kimliğini (`cpmt_` ile başlar) kısıtlı anahtarla birlikte Yuno temsilcinize gönderin. Yuno bunu onboarding sırasında kontrol eder ve kendi özel ödeme yöntemi olmayan her ödeme yönteminin abonelik ödemeleri için kullanır. PayPal için bkz. [PayPal](#paypal).
+
+### Kısıtlı anahtar izinleri {#restricted-key-permissions}
+
+Abonelik ödemeleri, yenilemeler, iadeler ve kart değişiklikleri için kısıtlı anahtara bu izinleri verin. **Write**, **Read** iznini de kapsar. Stripe izin adları, Stripe’ın [API izinleri başvurusundan](https://docs.stripe.com/keys/permissions-reference) gelir.
+
+| İzin | Düzey | Stripe izni | Yuno bunu ne için kullanır |
+| --- | --- | --- | --- |
+| Webhook Endpoints | Write | `webhook_write` | Onboarding sırasında webhook endpoint’ini kaydeder. |
+| Accounts | Read | `connected_account_read` | Onboarding sırasında hesabınızı okur. |
+| Payment Methods | Write | `payment_method_write` | Onboarding sırasında özel ödeme yönteminizi kontrol eder, ardından ödeme yöntemi referansını oluşturur ve müşteriye bağlar. |
+| Subscriptions | Write | `subscription_write` | Aboneliği okur ve varsayılan ödeme yöntemini ayarlar. |
+| Invoices | Write | `invoice_write` | Faturayı okur ve her ödemeyi ona bağlar. |
+| Payment Records | Write | `payment_records_write` | Ödemeleri, yeniden denemeleri ve iadeleri bildirir. |
+| Credit Notes | Write | `credit_note_write` | Her iadenin alacak dekontunu oluşturur. |
+
+Onboarding yalnızca ilk üçünü kullanır. Diğerleri ilk kez Yuno bir ödemeyi veya iadeyi bildirdiğinde kullanılır, bu yüzden eksik bir izin ancak o zaman, başarısız olan bir bildirim olarak ortaya çıkar. Anahtarı paylaşmadan önce hepsini ayarlayın.
+
+### Webhook olayları {#webhook-events}
+
+Onboarding sırasında Yuno, Stripe hesabınızda bir webhook endpoint’i kaydeder. Bu endpoint iki olay alır:
+
+* `invoice.payment_attempt_required`: Stripe, Yuno’dan bir faturayı tahsil etmesini ister.
+* `customer.subscription.deleted`: abonelik sona erdi, bu yüzden Yuno tahsilatı durdurur.
+
+Yuno diğer tüm olayları yok sayar. Endpoint’i silmeyin veya bu olayları kaldırmayın: Yuno yenilemeleri ve yeniden denemeleri yalnızca bunlar aracılığıyla öğrenir.
+
+## 1. Adım: Aboneliği Stripe’da oluşturun {#step-1-create-the-subscription-in-stripe}
+
+Müşteriyi ve aboneliği Stripe’da bugün yaptığınız gibi, `payment_behavior: default_incomplete` ile oluşturun. Aynı çağrıda `latest_invoice` alanını genişletin: 2. adımda onun `amount_due` ve `currency` değerlerine ihtiyacınız olacak. `customer` ve `subscription` kimliklerini saklayın.
+
+<Warning>
+  Aboneliği ödeme anında oluşturun ve ödemeyi aynı oturumda tahsil edin. Stripe, ilk ödemenin aboneliğin oluşturulmasından sonraki **23 saat** içinde bildirilmesini gerektirir. Bu süreden sonra Stripe aboneliği `incomplete_expired` durumuna geçirir ve aboneliği yeniden oluşturmanız gerekir.
+</Warning>
+
+## 2. Adım: İlk ödemeyi Yuno ile tahsil edin {#step-2-collect-the-first-payment-with-yuno}
+
+Normal Yuno ödeme akışınızı çalıştırın ve ödemeyi backend’inizden iki ek ile oluşturun: `vault_on_success` ve ödemeyi Stripe aboneliğinize bağlayan `external_subscription` nesnesi. Bkz. [Create payment](/tr/reference/payments/create-payment).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "merchant_order_id": "<your_order_id>",
+  "description": "Pro plan, first month",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 99.00 },
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "payment_method": {
+    "type": "CARD",
+    "token": "<one_time_token_from_sdk>",
+    "vault_on_success": true
+  },
+  "external_subscription": {
+    "id": "sub_1QwZzz",
+    "customer_id": "cus_RplXYZ"
+  }
+}
+```
+
+### Tutarı faturayla eşleştirin {#match-the-amount-to-the-invoice}
+
+Faturanın `amount_due` değerini faturanın para biriminde tahsil edin. `amount_due` vergi, indirim ve orantılı hesaplamayı zaten içerir. Ödemenin tutarı veya para birimi faturadan farklıysa Yuno ödemeyi bildirmez: müşteriden tahsilat yapılır ve fatura açık kalır.
+
+Stripe ve Yuno tutarları farklı biçimlendirir, bu yüzden iki alanı da dönüştürün:
+
+| Alan | Stripe faturası | Yuno ödemesi |
+| --- | --- | --- |
+| Tutar | Küçük birimler: `9900` | Ondalık değer: `99.00` |
+| Ondalıksız para birimi (örneğin JPY) | `1000` | `1000` |
+| Para birimi | Küçük harf: `usd` | Büyük harf ISO 4217: `USD` |
+
+### İstek alanları {#request-fields}
+
+| Alan | Zorunlu | Notlar |
+| --- | --- | --- |
+| `external_subscription.id` | Evet | Aboneliğin Stripe’daki kimliği (`sub_...`). 3 ila 255 karakter. |
+| `external_subscription.customer_id` | Hayır | Aboneliğin sahibi olan Stripe müşterisi (`cus_...`). |
+| `payment_method.vault_on_success` | Yenilemeler için | Yuno, yinelenen tahsilatları yalnızca ödeme onaylandığında **ve** kart vault’a kaydedildiğinde devralır. |
+
+<Warning>
+  `external_subscription` ve `subscription` nesnesi birbirini dışlar: ikisini birden göndermek `INVALID_REQUEST` döndürür. Yinelenme motoru Yuno olduğunda `subscription`, Stripe olduğunda `external_subscription` kullanın.
+</Warning>
+
+Ödeme onaylandığında Yuno, Stripe hesabınızda bir ödeme yöntemi referansı oluşturur (kart verisi yok), bunu aboneliğe varsayılan ödeme yöntemi olarak bağlar ve ödemeyi bildirir. Ardından Stripe ilk faturayı ödenmiş olarak işaretler ve aboneliği etkinleştirir.
+
+### Stripe’a bildirim başarısız olursa {#if-the-report-to-stripe-fails}
+
+Yuno önce tahsil eder, sonra Stripe’a bildirir. Başarısız olan bir bildirim ödemeyi asla geri almaz: ödeme Yuno’da onaylı kalır ve Yuno onu iptal etmez veya iade etmez.
+
+* **Yeniden denemeler.** Stripe’a ulaşılamadığında veya Stripe hata döndürdüğünde Yuno bildirimi kendiliğinden, giderek uzayan bekleme süreleriyle, sınırlı bir süre boyunca yeniden dener ve sonra durur. Yuno, Stripe’ın geçersiz diye reddettiği veya tutarı faturanın `amount_due` değeri olmayan bir ilk ödemenin bildirimini yeniden denemez. Bildirim iletilene kadar fatura Stripe’da açık kalır. İlk ödemede abonelik de `incomplete` kalır ve Stripe onu oluşturmanızdan 23 saat sonra sona erdirir.
+* **Bildirimden önce.** İlk ödemede Yuno önce Stripe’da ödeme yöntemi referansını oluşturur ve onu aboneliğin varsayılanı olarak ayarlar. Bu başarısız olursa Yuno birkaç saniye yeniden dener ve sonra durur: hiçbir şey bildirmez ve kartı aboneliğe bağlamaz.
+* **Bildirim yok.** Bir bildirim başarısız olduğunda Yuno size haber vermez. Belirti, Yuno ödemesi onaylandıktan sonra Stripe’da açık kalan bir faturadır. Böyle bir fatura görürseniz Yuno temsilcinizle iletişime geçin.
+
+İptal edilmiş bir kısıtlı anahtar veya Yuno’nun ihtiyaç duyduğu bir izni olmayan anahtar, ödemeler hâlâ tahsil edilirken bildirimlerin başarısız olmasına yol açar. Anahtarı değiştirmek için önce yenisini Yuno temsilcinize gönderin, eskisini ise ancak Yuno değişikliği onayladıktan sonra iptal edin.
+
+### Beklemedeki ödemeler {#pending-payments}
+
+Yuno, ilk ödemeyi Stripe’a yalnızca onaylandığında bildirir. Ödeme beklemedeyken ve reddedilmiş, süresi dolmuş veya iptal edilmiş olarak sonuçlanırsa Yuno Stripe’a hiçbir şey bildirmez ve fatura açık kalır.
+
+Beklemede dönen bir yenileme, sonuçsuz bir deneme olarak hemen Stripe’a bildirilir. Ödeme onaylandığında Yuno onu ödenmiş olarak bildirir. Beklemedeki yenileme bunun yerine reddedilmiş, süresi dolmuş veya iptal edilmiş olarak sonuçlanırsa Yuno bu sonucu bildirmez ve Stripe’ın o fatura için gönderdiği sonraki istekleri tahsil etmez. Bir fatura beklemedeki bir denemeyle açık kalırsa Yuno temsilcinizle iletişime geçin.
+
+### Şimdi yetkilendir, sonra tahsil et {#authorize-now-capture-later}
+
+İlk ödemeyi `capture: false` ile gönderebilir ve daha sonra [tahsil edebilirsiniz](/reference/payments/capture-authorization). Ödeme yalnızca yetkilendirilmişken Yuno Stripe’a hiçbir şey bildirmez: fatura açık kalır ve abonelik `incomplete` kalır. Tahsil ettiğinizde Yuno ödemeyi bildirir, Stripe faturayı ödenmiş olarak işaretler ve abonelik `active` olur. Bunun yerine yetkilendirmeyi [iptal](/reference/payments/cancel-payment) ederseniz Yuno hiçbir şey bildirmez ve fatura açık kalır.
+
+Aboneliği oluşturduktan sonraki 23 saat içinde tahsil edin. Bundan sonra Stripe aboneliği `incomplete_expired` olarak sona erdirir ve geç bir tahsilat, müşteriden artık Stripe’da var olmayan bir abonelik için ücret alır.
+
+### Abonelik oluşturulamazsa {#if-the-subscription-cannot-be-created}
+
+İlk ödeme, arkasında bir Stripe aboneliği olmadan `SUCCEEDED` olarak sonuçlanabilir. Yuno parayı tahsil etmiştir ancak Stripe’da aboneliği oluşturamamış veya etkinleştirememiştir. Bu, örneğin ödemede aboneliğin ihtiyaç duyduğu veriler eksik olduğunda, vergi teklifinin süresi dolduğunda veya vergi hesaplanmadığında ya da aboneliğin ihtiyaç duyduğu bir Stripe nesnesi artık var olmadığında olur. Yuno ödemeyi kendiliğinden iade etmez.
+
+Yuno bu durumların her birini [`subscription.creation_failed`](/tr/docs/webhooks/object-and-examples#subscription-creation_failed) webhook’uyla bir kez bildirir. `data` alanı `payment_id`, gönderdiğiniz `external_subscription`, nedeni belirten bir `dead_letter_kind`, okunabilir bir `reason` ve `occurred_at` değerlerini taşır. Almak için webhook’unuzun `subscription_triggers` alanına `CREATION_FAILED` ekleyin. Bkz. [Webhook olayları](/tr/docs/webhooks/events#subscription).
+
+Olay geldiğinde şunlardan birini yapın:
+
+* **Nedeni düzeltin ve yeniden deneyin.** Neyin başarısız olduğunu bulmak için `dead_letter_kind` değerini kullanın, düzeltin (örneğin yeni bir vergi teklifi isteyin veya eksik Stripe nesnesini yeniden oluşturun) ve kaydı yeni bir ödemeyle yeniden çalıştırın. Müşteriden iki kez ücret alınmaması için özgün ödemeyi iade edin.
+* **İade edin.** Yeniden denemeyecekseniz, müşteriden sahip olmadığı bir abonelik için ücret alınmaması adına ödemeyi [iade edin](/reference/payments/refund-payment).
+
+## Ücretsiz denemeler {#free-trials}
+
+Kayıt bir **deneme süresi** başlattığında ilk tahsilat yoktur. Bunun yerine tetikleyici, kayıt akışının **$0 kart doğrulamasıdır**. Stripe aboneliğini her zamanki gibi `trial_end` ile oluşturun, ardından kartı, `external_subscription` nesnesi `verify` içine yerleştirilmiş olarak [Enroll payment method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint’i üzerinden kaydedin:
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "country": "US",
+  "type": "CARD",
+  "workflow": "DIRECT",
+  "card_data": { "...": "..." },
+  "verify": {
+    "vault_on_success": true,
+    "currency": "USD",
+    "external_subscription": {
+      "id": "sub_1QwZzz",
+      "customer_id": "cus_RplXYZ"
+    }
+  }
+}
+```
+
+<Info>
+  Doğrulama için aboneliğin para birimini kullanın. Yenilemeler aboneliğin para biriminde tahsil edilir.
+</Info>
+
+<Warning>
+  `verify.vault_on_success` değeri `true` olmalıdır. `verify.external_subscription` değerini onsuz göndermek `INVALID_PARAMETERS` döndürür.
+</Warning>
+
+Başarılı bir doğrulamada Yuno, vault’a kaydedilen kartı deneme sürecindeki aboneliğe bağlar: Stripe’daki `default_payment_method` değeri Yuno referansı olur. Ödenmesi gereken fatura olmadığı için hiçbir şey tahsil edilmez veya bildirilmez. Deneme sonunda Stripe ilk gerçek faturayı düzenler ve Yuno onu, her yenileme gibi, ağ kurallarına uygun saklanan kimlik bilgileriyle tahsil eder.
+
+## Yenilemeler {#renewals}
+
+Yenilemeler sizin tarafınızda kod gerektirmez. Stripe faturayı kesinleştirir ve `invoice.payment_attempt_required` gönderir. Yuno, vault’a kaydedilen kartı satıcı tarafından başlatılan bir işlem olarak yönlendirmeniz ve sağlayıcı kaskadınız üzerinden tahsil eder ve sonucu bildirir. Her tahsilat Yuno Dashboard’unuzda ve raporlarınızda normal bir ödeme olarak görünür.
+
+Yuno, Stripe’tan gelen her isteği bir kez tahsil eder. Stripe aynı olayı yeniden gönderirse Yuno onu yok sayar. Stripe, zaten ödenmiş veya tahsilatı hâlâ süren bir fatura için yeni bir istek gönderirse Yuno onu yeniden tahsil etmez. Son tahsilatı reddedilmiş bir fatura için gelen yeni istek bir sonraki yeniden denemedir ve Yuno onu tahsil eder.
+
+## Başarısız ödemeler ve yeniden denemeler {#failed-payments-and-retries}
+
+Yuno başarısız bir yenilemeyi bildirdiğinde fatura açık kalır ve Stripe aboneliği `past_due` durumuna geçirir. Stripe daha sonra her planlı yeniden denemede yeni bir `invoice.payment_attempt_required` olayı gönderir ve Yuno her yeniden denemeyi yönlendirmeniz ve sağlayıcı kaskadınız üzerinden yürütür. Yuno her yeniden denemeyi faturanın mevcut ödeme kaydına bildirir.
+
+Yeniden denemeleri Stripe’da bir [özel yeniden deneme takvimi](https://dashboard.stripe.com/revenue-recovery/retries) veya [Billing otomasyonları](https://docs.stripe.com/billing/automations) ile yapılandırın. Stripe’ın Smart Retries özelliği ve kurtarma emailleri üçüncü taraf işleme modunda çalışmaz. İkisi de Stripe sınırlamalarıdır ve Yuno tarafından yönetilen aboneliklere uygulanan Yuno’nun [Smart Retries](/tr/docs/payment-features/subscriptions/retries) özelliğiyle ilgisi yoktur.
+
+### Kesin ve geçici retler {#hard-and-soft-declines}
+
+Özel bir yeniden deneme takvimi her başarısız fatura için aynı şekilde çalışır. Stripe ret nedenini görmez, bu yüzden çalıntı bir kart veya kapatılmış bir hesap, yetersiz bakiyeyle aynı yeniden denemeleri alır. Kart ağları, başarılı olamayacak retlerde yeniden denemeleri sınırlar ve bunlardaki tekrarlı yeniden denemeler ağ ücretlerini artırabilir.
+
+Yeniden deneme takvimini kısa tutun ve Yuno’daki ret nedeni bir yeniden denemenin başarılı olamayacağını gösterdiğinde aboneliği iptal edin veya faturayı `uncollectible` olarak işaretleyin.
+
+Yuno retleri kesin veya geçici olarak sınıflandırmaz ve başarısız bir deneme Stripe’a neden veya kod olmadan ulaşır: yalnızca başarısız olduğu ve ne zaman olduğu bildirilir. Yuno ayrıca bir retten sonra yeniden denemeyi atlamaz: Stripe’ın istediği her yeniden denemeyi tahsil eder. Yeniden denemeleri durdurmak, Yuno’daki ret nedenine bakarak size kalmıştır.
+
+### Son denemeyi tespit edin {#detect-the-final-attempt}
+
+Stripe’da özel bir "yeniden denemeler tükendi" olayı yoktur. Bir başarısızlığı şu durumda kesin sayın:
+
+1. Backend’iniz `invoice.payment_failed` alırsa, otomasyon kullanıyorsanız `invoice.updated` alırsa ve
+2. Faturanın `next_payment_attempt` değeri `null` ise.
+
+Ardından abonelik, Stripe yeniden deneme ayarlarınızda belirlenen duruma geçer (iptal edilmiş, ödenmemiş veya gecikmiş). Kendi tahsilat hatırlatma akışınızı bu noktadan başlatın.
+
+<Warning>
+  Bir faturanın `auto_advance` değeri `false` iken Stripe `invoice.payment_attempt_required` göndermez. Böyle bir fatura Yuno’ya hiç ulaşmaz: hiçbir şey tahsil edilmez ve hata da oluşmaz. Tahsilatı sürdürmek için `auto_advance` değerini yeniden `true` yapın.
+</Warning>
+
+## Müşterinin kartını değiştirin {#change-the-customers-card}
+
+`past_due` olan abonelik de dahil olmak üzere bir aboneliğin kartını değiştirmek için bu akışı kullanın:
+
+<Steps>
+  <Step title="Müşteriyi Yuno ödeme akışınıza geri getirin">
+    Müşteriyi kendi kart güncelleme sayfanıza yönlendirin. Stripe bu emaili sizin için göndermez.
+  </Step>
+  <Step title="Yeni bir ödeme veya doğrulama tahsil edin">
+    [Ücretsiz deneme](#free-trials) için olduğu gibi bir doğrulama veya aynı `external_subscription.id` ve `vault_on_success: true` ile bir ödeme oluşturun. Doğrulama, müşteriden ücret almadan kartı değiştirir.
+  </Step>
+  <Step title="Yuno, Stripe’daki varsayılanı değiştirir">
+    Yuno yeni kartı vault’a kaydeder ve Stripe’da aboneliğin varsayılan ödeme yöntemi olarak ayarlar. Yenilemeler yeni kartla devam eder.
+  </Step>
+</Steps>
+
+<Warning>
+  Bu akıştaki bir ödeme yalnızca kartı değiştirir. Yuno onu açık faturaya uygulamaz, abonelik `past_due` olsa bile, ve Stripe’a bildirmez. Stripe faturayı kendi takvimine göre yeniden dener ve Yuno yeni kartı o yeniden denemede tahsil eder. Bu ödemede ödenecek tutarı tahsil etmeyin: müşteri iki kez öder. Açık faturayı hemen tahsil etmek için bunun yerine `external_invoice` ile ödeyin. Bkz. [Stripe faturası ödeme (bakiye yükleme)](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups).
+</Warning>
+
+### Müşterinin zaten kaydettiği bir ödeme yöntemine geçin {#switch-to-a-payment-method-the-customer-already-enrolled}
+
+Müşterinin Yuno’da vault’a kaydedilmiş başka bir ödeme yöntemi zaten varsa, müşteriyi ödeme akışına geri getirmeden aboneliği ona taşıyabilirsiniz. Yolda Stripe abonelik kimliğiyle [Set External Subscription Payment Method](/reference/subscriptions/change-external-subscription-payment-method) çağrısı yapın ve `customer_payer.id` içinde Yuno müşteri kimliğini, ayrıca yeni `vaulted_token` değerini gönderin. `external_customer_id` (Stripe müşteri kimliği) burada isteğe bağlıdır; gönderdiğinizde Yuno bunun aboneliğin Stripe müşterisi olduğunu kontrol eder.
+
+Ödeme yapılmaz: Yuno müşteriden ücret almaz ve $0 doğrulama veya 3DS çalıştırmaz. Yuno yeni ödeme yöntemini Stripe’da aboneliğin varsayılanı olarak ayarlar ve sonraki yenilemeler onu tahsil eder. Stripe değişikliği onaylamazsa abonelik önceki ödeme yöntemini korur ve API `502` `BILLING_PLATFORM_ERROR` döndürür: yeni bir `X-Idempotency-Key` ile yeniden deneyin.
+
+Bu API hesap bazında etkinleştirilir. Erişim istemek için Key Account Manager’ınızla iletişime geçin.
+
+### Mevcut bir Stripe aboneliğini Yuno’da zaten doğrulanmış bir karta bağlayın {#link-an-existing-stripe-subscription-to-a-card-already-verified-in-yuno}
+
+Yuno’yu entegre etmeden önce Stripe’da oluşturduğunuz bir abonelik Yuno’ya bağlı değildir: Stripe onu tahsil etmeye devam eder. Müşterisi Yuno’da zaten bir kartı kaydedip doğrulamışsa, müşterinin yeniden 3DS’ten geçmemesi için aboneliği yeni bir doğrulama olmadan o karta bağlayabilirsiniz. Aynı [Set External Subscription Payment Method](/reference/subscriptions/change-external-subscription-payment-method) endpoint’ini, bağlamak için zorunlu olan `external_customer_id` ile birlikte aynı alanlarla çağırın. Yanıt `result` `LINKED` döndürür.
+
+Yuno aboneliği yalnızca şu durumlarda bağlar:
+
+- Stripe aboneliği `active` veya `trialing` durumundadır ve otomatik olarak tahsil edilir (`collection_method: charge_automatically`).
+- `external_customer_id`, aboneliğin Stripe müşterisidir.
+- Kart Yuno’da daha önce doğrulanmıştır, örneğin kaydedilirken $0 doğrulamayla. Yuno yenilemeleri bu doğrulamayla satıcı tarafından başlatılan işlemler olarak tahsil eder.
+
+Ödeme yapılmaz. Yuno kartı Stripe’da aboneliğin varsayılanı olarak ayarlar ve sonraki yenilemeleri Yuno tahsil eder. İstek başına bir abonelik bağlayın.
+
+## Müşteri portalı {#customer-portal}
+
+Stripe’ın müşteri portalı bu aboneliklerle çalışır. Müşteriler aboneliği güncelleyebilir, ödeme yöntemini değiştirebilir, varsayılan ödeme yöntemi belirleyebilir ve iptal edebilir.
+
+<Warning>
+  Portal, müşterilerin **Stripe tarafından desteklenen bir ödeme yöntemine** geçmesine izin verir. Stripe bu ödeme yöntemini kendisi işler, bu yüzden aboneliğin yenilemeleri Yuno üzerinden geçmeyi bırakır. Her yenilemeyi Yuno’da tutmak için [portal yapılandırmanızda](https://dashboard.stripe.com/settings/billing/portal) ödeme yöntemi güncellemelerini kapatın ve müşterileri bunun yerine Yuno kart güncelleme sayfanıza yönlendirin.
+</Warning>
+
+Portal ayrıca, portal oturumunun orantılı hesaplama davranışı `always_invoice` olduğunda özel ödeme yöntemindeki bir aboneliğe indirim ekleyemez.
+
+## Stripe’da gördükleriniz {#what-you-see-in-stripe}
+
+Stripe panosunda iki şey yanlış görünür ama değildir:
+
+* **Her faturada iptal edilmiş bir ödeme.** Stripe her `charge_automatically` faturası için kendi PaymentIntent’ini oluşturur ve Yuno ödemeyi bildirdiğinde onu iptal eder. Her fatura, Yuno kaydının yanında bir `Canceled` kaydı taşır. Stripe bunu beklenen davranış olarak belgeler. Ne fatura ne de abonelik durumunu değiştirir.
+* **Her deneme için değil, her fatura için bir ödeme kaydı.** Yuno her yeniden denemeyi mevcut ödeme kaydına bildirir. Kurtarılan bir fatura, bir başarısız kayıt artı bir başarılı kayıt değil, denemelerinin geçmişini içeren tek bir ödeme gösterir.
+
+Kuruluşunuz için etkinse, gönderdiğiniz `metadata` Stripe ödeme kayıtlarına da kopyalanır. Bkz. [Stripe ödeme kaydındaki ödeme metadata’nız](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups#your-payment-metadata-on-the-stripe-payment-record).
+
+## İadeler {#refunds}
+
+Herhangi bir ödemede olduğu gibi iadeyi Yuno API’si veya Dashboard üzerinden yapın. Yuno iadeyi Stripe’a bildirir ve eşleşen **alacak dekontunu** oluşturur, böylece Stripe kayıtlarınız tutarlı kalır. Tam ve kısmi iadeler desteklenir. `external_invoice` ile yapılan ödemeler (bakiye yükleme) için bkz. [İadeler](/tr/docs/payment-features/subscriptions/stripe-billing-top-ups#refunds).
+
+## Uyuşmazlıklar {#disputes}
+
+Stripe, işlemediği ödemeler için uyuşmazlıkları yönetemez. Bu ödemelerden birindeki ters ibraz size, tahsilatı işleyen Yuno sağlayıcısı üzerinden ulaşır ve onu Yuno’da yönetirsiniz. Bkz. [Ters ibraz yönetimi](/tr/docs/payouts-and-disputes/chargeback-management).
+
+## Billing ücretleri {#billing-fees}
+
+Stripe, Yuno’nun işlediği hacmi toplam Stripe Billing hacminize dahil eder ve bunun için Billing sözleşmeniz kapsamında ücret alır. Üçüncü taraf işlemci üzerinden ödenen tek seferlik faturalar da Stripe’ın Invoicing fiyatlandırmasına göre ücretlendirilir.
+
+## Sandbox’ta test edin {#test-in-sandbox}
+
+* **Sandbox’ınızı bağlayın.** Yuno sandbox hesabınızı, Stripe test modunuzdan bir kısıtlı anahtar ve özel ödeme yöntemi kimliğiyle onboarding’e alın. Yuno bunları ve Stripe test saatlerinin faturalarını canlı olanlarla aynı şekilde işler.
+* **Kayıt ve yenilemeler.** Aboneliği bir Stripe [test saati](https://docs.stripe.com/billing/testing/test-clocks) üzerinde oluşturun, ilk faturayı Yuno sandbox ödeme akışınızdan ödeyin, ardından saati yenileme tarihinin ötesine ilerletin. Yuno’da yeni bir ödemenin göründüğünü ve Stripe’da faturanın ödendiğini kontrol edin.
+* **Yeniden denemeler.** Reddedilen bir Yuno test kartı kullanın, ardından saati `next_payment_attempt` değerinin ötesine ilerletin. Yeniden deneme olayı gelmezse saati yaklaşık bir dakika daha ilerletin.
+* **Gerçek zamanlı tahsilat hatırlatma.** Tahsilat hatırlatmayı canlı ortamda işleyeceği gibi doğrulamak için, test saati olmadan kısa bir özel yeniden deneme takvimiyle bir abonelik oluşturun ve çalışmasına izin verin.
+
+## Entegrasyon kontrol listesi {#integration-checklist}
+
+<Steps>
+  <Step title="Stripe: üçüncü taraf ödeme işlemeyi etkinleştirin">
+    Stripe hesap ekibinizden isteyin ve işletmenizin ülkesinin desteklendiğini doğrulayın.
+  </Step>
+  <Step title="Yuno onboarding: kısıtlı bir Stripe API anahtarı ve özel ödeme yöntemi kimliği paylaşın">
+    Anahtara [Yuno’nun ihtiyaç duyduğu izinleri](#restricted-key-permissions) verin ve ikisini de Yuno temsilcinize gönderin. Yuno webhook endpoint’ini kaydeder.
+  </Step>
+  <Step title="Stripe: yeniden denemeleri yapılandırın">
+    Kısa bir özel yeniden deneme takvimi veya Billing otomasyonları ile son yeniden denemeden sonraki nihai durumu ayarlayın.
+  </Step>
+  <Step title="Stripe: müşteri portalını kısıtlayın">
+    Yenilemelerin Yuno’da kalması için ödeme yöntemi güncellemelerini kapatın.
+  </Step>
+  <Step title="Backend: aboneliği oluşturun">
+    `payment_behavior: default_incomplete` kullanın ve `latest_invoice` alanını genişletin.
+  </Step>
+  <Step title="Backend: ilk Yuno ödemesini oluşturun">
+    `vault_on_success: true`, `external_subscription` ve dönüştürülmüş `amount_due` değerini 23 saat içinde gönderin.
+  </Step>
+  <Step title="Backend: denemeleri yönetin">
+    `trial_end` olan abonelikler için kartı `verify.external_subscription` ile kaydedin.
+  </Step>
+  <Step title="Backend: son başarısız denemeyi yönetin">
+    `next_payment_attempt: null` değerini tespit edin ve tahsilat hatırlatma emaillerinizi ve kart güncelleme akışınızı başlatın.
+  </Step>
+  <Step title="Sandbox’ta test edin">
+    Kaydı, bir yenilemeyi, yeniden denemeli bir başarısız yenilemeyi, bir iadeyi ve bir kart güncellemesini kapsayın.
+  </Step>
+</Steps>
+
+## Sorun giderme {#troubleshooting}
+
+| Belirti | Neden | Çözüm |
+| --- | --- | --- |
+| Create payment üzerinde `INVALID_REQUEST` | `external_subscription` ve `subscription` aynı istekte gönderildi | Yalnızca birini gönderin |
+| Enroll payment method üzerinde `INVALID_PARAMETERS` | `verify.external_subscription`, `verify.vault_on_success: true` olmadan gönderildi | Bayrağı `true` yapın |
+| Abonelik `incomplete` kalır, sonra `incomplete_expired` olur | Aboneliğin oluşturulmasından sonraki 23 saat içinde hiçbir ödeme bildirilmedi | Aboneliği oluşturun ve ödemeyi aynı oturumda tahsil edin, ardından süresi dolanı yeniden oluşturun |
+| Yenilemeler durur ve hiçbir yerde hata görünmez | Faturada `auto_advance: false` var, bu yüzden Stripe hiçbir zaman `invoice.payment_attempt_required` göndermez | `auto_advance` değerini yeniden `true` yapın |
+| Yenilemeler Stripe’da görünür ama Yuno’da görünmez | Müşteri, müşteri portalında Stripe tarafından desteklenen bir ödeme yöntemine geçti | Portalda ödeme yöntemi güncellemelerini kapatın ve yeni bir kartı Yuno üzerinden tahsil edin |
+| Bildirilen her ödemenin yanında bir `Canceled` ödeme durur | Stripe, Yuno ödemeyi bildirdiğinde kendi PaymentIntent’ini iptal eder | Beklenen davranış, işlem gerekmez |
+| Ödeme Yuno’da onaylandı, fatura Stripe’da hâlâ açık | Yuno ödemeyi bildiremedi: kısıtlı anahtar iptal edilmiş veya bir izni eksik, Stripe kullanılamıyordu ya da ilk ödemenin tutarı faturanın `amount_due` değeri değil | Yuno temsilcinizle iletişime geçin. Bkz. [Stripe’a bildirim başarısız olursa](#if-the-report-to-stripe-fails) |
+| Onaylanmış bir ödeme için `subscription.creation_failed` webhook’u gelir | Yuno ödemeyi tahsil etti ancak Stripe aboneliğini oluşturamadı; `dead_letter_kind` nedeni belirtir | Nedeni düzeltin ve özgün ödemeyi iade ederek yeni bir ödemeyle yeniden deneyin veya iade edin. Bkz. [Abonelik oluşturulamazsa](#if-the-subscription-cannot-be-created) |
+
+## PayPal {#paypal}
+
+Stripe Billing entegrasyonu üzerinden abonelik ödemelerini PayPal ile tahsil edebilirsiniz. İlk ödeme müşterinin PayPal hesabını kaydeder ve her yenileme kayıtlı bu hesabı tahsil eder.
+
+PayPal kuruluş bazında etkinleştirilir: Technical Account Manager’ınız bunu aşağıdaki adımlardan sonra açar.
+
+### Başlamadan önce {#before-you-start-1}
+
+Bu adımları Technical Account Manager’ınızla (TAM) tamamlayın:
+
+1. **PayPal hesap bilgilerinizi paylaşın.** Hem sandbox hem canlı ortam için: PayPal Merchant ID’niz (PayPal panonuzda gösterilen ödeyen kimliği), PayPal’ın hesabınıza atadığı iş dikeyi ve PayPal’ın hesabınızı yüksek riskli olarak işaretleyip işaretlemediği. TAM’ınız bunları Yuno’daki PayPal bağlantınıza ayarlar. PayPal abonelik ödemeleri bunlar olmadan işlenemez.
+2. **PayPal’da Vault’u etkinleştirin.** Yuno’ya bağlı PayPal uygulamalarında, sandbox ve canlı ortamda, Vault’u (ödeme yöntemlerini kaydetme) etkinleştirin. Yenilemeler kayıtlı PayPal hesabını tahsil eder, bu yüzden Vault gereklidir.
+3. **Stripe’da "PayPal" adlı bir özel ödeme yöntemi oluşturun.** Stripe Dashboard’da **Settings → Payment methods → Custom payment methods** bölümüne gidin ve **PayPal** adında bir tane oluşturun. Kart ödemelerinin **Card** olarak görünmesini istiyorsanız bir "Card" yöntemi de oluşturun. Bunu hem canlı hem test modunda yapın ve kimlikleri (`cpmt_` ile başlar) TAM’ınıza gönderin.
+
+Yuno bu kimlikleri kaydeder ve PayPal canlı ortamda etkinleştirilmeden önce sandbox’ınızda bir test çalıştırır.
+
+### Neler beklemeli {#what-to-expect}
+
+- PayPal ile yapılan abonelik ödemeleri ve yenilemeler Stripe’da **PayPal** ödeme yöntemi adıyla görünür. Bakiye yükleme ödemeleri **Yuno** olarak görünür.
+- PayPal, kartlarda olduğu gibi bir hesabı 0.00 tutarlı ödemeyle doğrulayamaz. Bir abonelik deneme süresiyle başladığında, aboneliğin para biriminde 1.00 tutarında bir ödemeyi aboneliğin `external_subscription` nesnesiyle gönderin. Yuno bunu otomatik olarak iade eder ve Stripe’a ödeme olarak bildirmez. Bu kuruluş bazında etkinleştirilir; etkinleşene kadar 1.00 otomatik olarak iade edilmez.
+
+## Bu modda desteklenmeyenler {#not-supported-in-this-mode}
+
+Stripe’ın üçüncü taraf işleme moduna göre: Stripe Checkout, Stripe’ın barındırdığı fatura sayfası, Stripe Smart Retries ve kurtarma emailleri, Stripe tarafından yönetilen uyuşmazlıklar ve Stripe tarafından başlatılan iadeler. Ödeme akışı Yuno’nun olduğu için gömülü Stripe fiyatlandırma tabloları uyumlu değildir.

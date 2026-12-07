@@ -1,0 +1,105 @@
+---
+title: "Webhook imzalarını doğrulama (HMAC)"
+description: "İstek başlığında gönderilen HMAC SHA256 imzasını doğrulayarak webhook’un gerçekliğini teyit eder"
+---
+
+HMAC (Hash-based Message Authentication Code) kullanarak webhook imzası doğrulaması, sunucunuza gönderilen webhook’ların gerçekten Yuno’dan geldiğini ve iletim sırasında araya girilmediğini ya da değiştirilmediğini garanti eder. Bu, OAuth gibi kimlik doğrulama yöntemlerinin ötesinde ek bir güvenlik katmanı sağlar.
+
+OAuth kimlik doğrulama sağlarken (isteği kimin gönderdiğini doğrular), HMAC imzaları şunları sağlar:
+
+* **Veri bütünlüğü**: Webhook payload’unun üzerinde oynanmadığını doğrular
+* **Gerçeklik**: Webhook’un gerçekten Yuno’dan geldiğini doğrular
+* **Koruma**: Ortadaki adam saldırılarına karşı korur. İmza, ele geçirilmiş bir isteğin yeniden gönderilmesini engellemez; bu nedenle [olayları tekilleştirmeyi](/docs/webhooks#de-duplication) de uygulayın
+* **Uyumluluk**: Hassas ödeme verilerinin işlenmesine ilişkin PCI DSS gereksinimlerinin karşılanmasına yardımcı olur
+
+## HMAC imzaları nasıl çalışır {#how-hmac-signatures-work}
+
+Yuno sunucunuza bir webhook gönderdiğinde:
+
+1. **İmza oluşturma**: Yuno, webhook payload’unu istemci gizli anahtarınızla SHA-256 algoritması kullanarak karma işlemine tabi tutup bir HMAC imzası oluşturur
+2. **Başlığa ekleme**: İmza, `x-hmac-signature` HTTP başlığına eklenir
+3. **Doğrulama**: Sunucunuz imzayı başlıktan alır, aynı payload’u ve gizli anahtarı kullanarak yeniden oluşturur, ardından karşılaştırır
+4. **Onaylama**: İmzalar eşleşirse webhook gerçektir ve değiştirilmemiştir
+
+## Yapılandırma {#configuration}
+
+HMAC imza doğrulamasını etkinleştirmek için, [Yuno dashboard’unda](https://dashboard.y.uno/) bir webhook oluştururken veya düzenlerken **Use HMAC Authentication** seçeneğini işaretleyin ya da [Webhooks API’si](/reference/webhooks/create-webhook) üzerinden `hmac_client_secret` değerini ayarlayın. Doğrulama her iki yolla da aynı şekilde çalışır.
+
+Her ikisi için adım adım talimatlara [Webhook’ları yapılandırma](/tr/docs/webhooks/configure-webhooks) sayfasından bakın.
+
+## HMAC ile neler değişir {#what-changes-with-hmac}
+
+HMAC imza doğrulaması etkinleştirildiğinde Yuno webhook’ları ek bir `x-hmac-signature` HTTP başlığı içerir. Webhook JSON payload’u değişmeden kalır.
+
+### HMAC ile örnek webhook isteği {#example-webhook-request-with-hmac}
+
+Aşağıda, yapılandırılmış diğer kimlik doğrulama başlıklarının yanına `x-hmac-signature` başlığı eklenmiş bir webhook isteğinin nasıl göründüğü gösterilmektedir.
+
+```http
+POST /your-webhook-endpoint HTTP/1.1
+Host: your-server.com
+Content-Type: application/json
+x-api-key: your-api-key
+x-secret: your-secret
+x-hmac-signature: K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols=
+
+{
+  "type": "payment",
+  "type_event": "payment.purchase",
+  "account_id": "2c05976d-1234-1234-1234-6421883de48d",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "a546c566-1703-4fba-b334-c46e89bc97f7",
+      "status": "SUCCEEDED"
+    }
+  }
+}
+```
+
+## Doğrulama kodu örneği {#verification-code-example}
+
+`x-hmac-signature` başlığını, **ham istek gövdesini** (JSON ayrıştırılmadan önce) ve webhook için Yuno dashboard’unda yapılandırılan aynı gizli anahtarı kullanarak doğrulayın. JSON’u önce yeniden serileştirmeyin. Anahtar sırasındaki veya boşluklardaki bir değişiklik, Yuno’nun gönderdiğinden farklı bir imza üretir.
+
+**Node.js (Express):** webhook rotası için ham gövdeyi koruyan bir gövde ayrıştırıcı kullanın (örneğin o yol için `express.raw()`), ardından:
+
+```javascript
+const crypto = require('crypto');
+
+function verifyWebhookSignature(rawBody, signatureHeader, secret) {
+  if (typeof signatureHeader !== 'string') return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .digest('base64');
+  const received = Buffer.from(signatureHeader);
+  const computed = Buffer.from(expected);
+  // timingSafeEqual throws when lengths differ, so check the length first
+  return received.length === computed.length && crypto.timingSafeEqual(received, computed);
+}
+
+// Example: const isValid = verifyWebhookSignature(req.body, req.headers['x-hmac-signature'], process.env.WEBHOOK_SECRET);
+```
+
+**Python:** ham istek gövdesi baytlarını ve `x-hmac-signature` başlığını kullanın:
+
+```python
+import hmac
+import hashlib
+import base64
+
+def verify_webhook_signature(raw_body: bytes, signature_header: str, secret: str) -> bool:
+    expected = base64.b64encode(
+        hmac.new(secret.encode(), raw_body, hashlib.sha256).digest()
+    ).decode()
+    return hmac.compare_digest(signature_header, expected)
+```
+
+Hesaplanan imza başlıktakiyle eşleşmezse webhook’u reddedin (örneğin 401 döndürün).
+
+## İlgili dokümantasyon {#related-documentation}
+
+* [Webhook’ları yapılandırma](/tr/docs/webhooks/configure-webhooks)
+* [Payload’lar ve örnekler](/tr/docs/webhooks/object-and-examples)
+* [Webhook’lara genel bakış](/docs/webhooks)

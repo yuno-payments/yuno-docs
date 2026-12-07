@@ -1,0 +1,284 @@
+---
+title: "İki kartla ödeme"
+description: "Tek bir ödemeyi Direct API veya headless Web SDK üzerinden tam olarak iki kartla finanse edin: istekler, yanıt, durumlar, geri alma işlemleri ve operasyonlar."
+---
+
+İki kartlı ödeme, tam olarak iki kartla finanse edilen tek bir ödemedir. Her kart tutarın kendi payını öder ve iki pay ödeme tutarına eşittir. Müşteriniz tek bir sipariş öder, siz de tek bir ödemeyi mutabakata alırsınız.
+
+Müşteri bir siparişi iki karta bölmek istediğinde, örneğin bir kartın limiti siparişin tamamına yetmediğinde bu özelliği kullanın.
+
+## Sınırlamalar {#limits}
+
+* Tam olarak iki kart, ikisi de `type: CARD`.
+* Tek para birimi: her iki kart tutarı da ödemenin para birimini kullanır.
+* `split_marketplace`, `external_subscription` ve `amount.currency_conversion` kullanılamaz, promosyon teklifleri de kabul edilmez (bkz. [Promosyonlar](/docs/payment-features/promotions)).
+* Ya hep ya hiç: ya iki kart da başarılı olur ya da ödeme başarısız olur. Bkz. [Ya hep ya hiç](#all-or-nothing).
+* `payment_method.capture` her iki kart için ortaktır.
+
+## Etkinleştirme {#enablement}
+
+Canlı ortamda iki kartlı ödemeler kuruluş bazında etkinleştirilir. Yuno bunları etkinleştirene kadar `POST /v2/payments` şu yanıtı verir:
+
+```json
+{
+  "code": "PRODUCT_NOT_ENABLED",
+  "messages": [
+    "Payments with more than one payment method are enabled per account. Contact your Key Account Manager (KAM) to activate it."
+  ]
+}
+```
+
+HTTP durum kodu `403` olur. Etkinleştirmek için Key Account Manager’ınızla iletişime geçin. Sandbox’ta iki kartlı ödemeler her kuruluş için etkindir.
+
+## Ödemeyi oluşturma {#create-the-payment}
+
+v1 endpoint’leriyle aynı `public-api-key` ve `private-secret-key` başlıklarıyla `POST /v2/payments` isteği gönderin (sandbox’ta `https://api-sandbox.y.uno/v2/payments`, canlı ortamda `https://api.y.uno/v2/payments`). `X-Idempotency-Key` başlığı bu istekte ve her v2 operasyonunda zorunludur; bu başlık olmadan istek `400` ve `The header 'x-idempotency-key' is required.` mesajıyla reddedilir.
+
+| Alan | Açıklama |
+| --- | --- |
+| `workflow` | `DIRECT`, `REDIRECT` veya `SDK_CHECKOUT`. |
+| `amount` | Ödemenin toplamı. İki kart tutarının toplamına eşit olmalıdır. |
+| `payment_method.payment_methods` | Yalnızca `DIRECT` ve `REDIRECT` için. Tam olarak iki öğe, ikisi de `type: CARD`. |
+| `payment_method.payment_methods[].amount` | Bu kartın ödediği payın `currency` ve `value` değerleri. `value` 0’dan büyük olmalı, `currency` ise `amount.currency` ile aynı olmalıdır. |
+| `payment_method.payment_methods[].detail.card` | Kart verileri. Bunu veya `vaulted_token` gönderin. Buraya `capture` göndermeyin. |
+| `payment_method.payment_methods[].vaulted_token` | Kayıtlı bir kartın vaulted token’ı. |
+| `payment_method.payment_methods[].payment_method_owner` | İsteğe bağlı. Ödeyen kişi değilse bu kartın kart sahibi. |
+| `payment_method.payment_methods[].account_updater` | İsteğe bağlı. |
+| `payment_method.token` | Yalnızca `SDK_CHECKOUT` için. Birleşik token. Bununla birlikte `payment_methods` göndermeyin. |
+| `checkout.session` | Yalnızca `SDK_CHECKOUT` için. Birleşik token’ın oluşturulduğu ödeme oturumu. |
+| `payment_method.capture` | Her iki kart için ortaktır. Varsayılan değeri `true`’dur (iki karttan da çekim yapılır). Her iki kartı yetkilendirip her birinin tahsilatını daha sonra yapmak için `false` gönderin. |
+| `customer_payer` | Zorunlu. İki kart için ortak olan ödeyen kişi. |
+| `callback_url` | İsteğe bağlı. 3DS doğrulamasının veya yönlendirmenin müşteriyi geri döndürdüğü adres. |
+
+<CodeGroup>
+
+```bash DIRECT: two new cards
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10045",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "DIRECT",
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": {
+      "capture": true,
+      "payment_methods": [
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 200 },
+          "detail": { "card": { "number": "4111111111111111", "expiration_month": 11, "expiration_year": 2029, "security_code": "123", "holder_name": "ANA SOUZA" } }
+        },
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 100 },
+          "detail": { "card": { "number": "5555555555554444", "expiration_month": 3, "expiration_year": 2030, "security_code": "456", "holder_name": "ANA SOUZA" } }
+        }
+      ]
+    }
+  }'
+```
+
+```bash DIRECT: one vaulted card and one new card
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 7a2d3b4c-5e6f-4a71-9b8c-0d1e2f3a4b5c' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10046",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "DIRECT",
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": {
+      "capture": false,
+      "payment_methods": [
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 120 },
+          "vaulted_token": "aad8578e-ac2f-40a0-8065-25b5957f6555"
+        },
+        {
+          "type": "CARD",
+          "amount": { "currency": "BRL", "value": 180 },
+          "detail": { "card": { "number": "4111111111111111", "expiration_month": 11, "expiration_year": 2029, "security_code": "123", "holder_name": "JOAO SOUZA" } },
+          "payment_method_owner": { "first_name": "Joao", "last_name": "Souza", "email": "joao.souza@example.com" }
+        }
+      ]
+    }
+  }'
+```
+
+```bash SDK_CHECKOUT: composite token
+curl --request POST \
+  --url https://api-sandbox.y.uno/v2/payments \
+  --header 'X-Idempotency-Key: 8b3e4c5d-6f7a-4b82-8c9d-1e2f3a4b5c6d' \
+  --header 'public-api-key: <PUBLIC_API_KEY>' \
+  --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+  --header 'content-type: application/json' \
+  --data '{
+    "account_id": "<ACCOUNT_ID>",
+    "merchant_order_id": "order-10047",
+    "description": "Order paid with two cards",
+    "country": "BR",
+    "amount": { "currency": "BRL", "value": 300 },
+    "workflow": "SDK_CHECKOUT",
+    "checkout": { "session": "<CHECKOUT_SESSION>" },
+    "customer_payer": { "id": "<CUSTOMER_ID>" },
+    "payment_method": { "token": "<COMPOSITE_TOKEN>", "capture": true },
+    "callback_url": "https://merchant.example.com/checkout/return"
+  }'
+```
+
+</CodeGroup>
+
+SDK yolunda birleşik token’ı [headless Web SDK](/docs/sdks/headless-web/payment#split-one-payment-across-two-cards) içindeki `generateToken` ile oluşturun. Token her iki kartı ve tutarlarını taşır. Yuno SDK’da `start()` fonksiyonuna bir dizi geçirin: bkz. [Tek ödemeyi iki karta bölme](/docs/yuno-sdk/features/split-payment).
+
+Tam başvuru için bkz. [Create Payment (two cards)](/reference/payments/create-payment-v2).
+
+## Yanıtı okuma {#read-the-response}
+
+Oluşturma isteği ve [Retrieve Payment (two cards)](/reference/payments/retrieve-payment-two-cards) aynı yapıyı döndürür:
+
+```json
+{
+  "id": "7c1b6e2a-5f3d-4a8e-9b21-3e4f5a6b7c8d",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "split_payment_methods": true,
+  "payment_methods_count": 2,
+  "sdk_action_required": false,
+  "amount": { "currency": "BRL", "value": 300 },
+  "payment_method": {
+    "capture": true,
+    "payment_methods": [
+      {
+        "sequence": 1,
+        "type": "CARD",
+        "amount": { "currency": "BRL", "value": 200 },
+        "transactions": [
+          { "id": "d2a4f6b8-1c3e-4a5b-8d7f-9e0a1b2c3d4e", "type": "PURCHASE", "status": "SUCCEEDED", "amount": 200, "response_code": "SUCCEEDED" }
+        ]
+      },
+      {
+        "sequence": 2,
+        "type": "CARD",
+        "amount": { "currency": "BRL", "value": 100 },
+        "transactions": [
+          { "id": "e3b5a7c9-2d4f-4b6c-9e8a-0f1b2c3d4e5f", "type": "PURCHASE", "status": "SUCCEEDED", "amount": 100, "response_code": "SUCCEEDED" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+* `split_payment_methods` değeri `true`, `payment_methods_count` değeri `2`’dir.
+* `payment_method.payment_methods` içinde her kart için bir öğe bulunur; bu öğede `sequence` (`1` veya `2`), `type`, `amount` (`currency` ve `value`) ile `transactions` yer alır.
+* Bir kartın kendi durumu yoktur. Her kartın sonucunu `transactions` içinden okuyun: kartın son işlemi ve `status` değeri, o karta ne olduğunu gösterir. 3DS’den geçen bir kartta `THREE_D_SECURE`, ardından `PURCHASE` görünür (`capture` değeri `false` ise `AUTHORIZE`).
+* Ödeme sonucunu ödeme düzeyindeki `status` ve `sub_status` alanlarından okuyun. `sdk_action_required` değeri `true` olduğunda ödemeye SDK’nın devam etmesi gerekir, örneğin 3DS doğrulaması yapmak için.
+
+## Durumlar {#statuses}
+
+Yuno her iki kartı ödemenin `status` ve `sub_status` alanlarında özetler. Eşleşen ilk kural geçerlidir:
+
+| Kartlar | `status` | `sub_status` |
+| --- | --- | --- |
+| Dolandırıcılık taramasında reddedilen herhangi bir kart | `DECLINED` | `FRAUD_DECLINED` |
+| İki kart da reddedildi | `REJECTED` | `REJECTED` |
+| Reddedilen herhangi bir kart | `DECLINED` | `DECLINED` |
+| Hata alan herhangi bir kart | `ERROR` | `ERROR` |
+| Süresi dolan herhangi bir kart | `EXPIRED` | `EXPIRED` |
+| Dolandırıcılık incelemesindeki bir kart | `PENDING` | `PENDING_FRAUD_REVIEW` |
+| 3DS bekleyen bir kart | `PENDING` | `WAITING_ADDITIONAL_STEP` |
+| İki kart da yetkilendirildi (`capture: false`) | `PENDING` | `AUTHORIZED` |
+| İki karttan da çekim yapıldı | `SUCCEEDED` | `APPROVED` |
+| İki kartın tahsilatını siz yaptınız | `SUCCEEDED` | `CAPTURED` |
+| Bir kartın tahsilatı yapıldı, diğerinin henüz yapılmadı | `SUCCEEDED` | `PARTIALLY_CAPTURED` |
+| Bir kartın iadesi yapıldı | `SUCCEEDED` | `PARTIALLY_REFUNDED` |
+| İki kartın da iadesi yapıldı | `REFUNDED` | `REFUNDED` |
+| Bir kartta açık ters ibraz | `IN_DISPUTE` | |
+
+Tüm durumlar ve alt durumlar için bkz. [Ödeme durumu](/reference/payments/status-and-response-codes/payment).
+
+## Ya hep ya hiç {#all-or-nothing}
+
+İki kart da başarılı olur ya da ödeme başarısız olur. Bir kart başarısız olursa (reddedilme, hata veya dolandırıcılık), Yuno diğer kartı **oluşturma isteğine yanıt vermeden önce** geri alır; bu nedenle yanıt nihai sonucu zaten gösterir:
+
+* Çekim yapılmış bir kart (`PURCHASE` veya tahsilatı yapılmış) **iade edilir**.
+* Yalnızca yetkilendirilmiş bir kart **iptal edilir**.
+* 3DS bekleyen bir kart, sağlayıcıya çağrı yapılmadan Yuno tarafından kapatılır.
+
+Geri alma işlemi başarısız olursa ödeme `REFUND_RETRY_IN_PROCESS` veya `CANCEL_RETRY_IN_PROCESS` alt durumuyla `DECLINED` olarak kalır ve Yuno geri alma işlemini otomatik olarak yeniden dener. Ödeme bu alt durumlardan birindeyken tahsilat ve iptal istekleri reddedilir.
+
+<Warning>
+Başarısızlıktan sonra müşterinizden kalan kartla devam etmesini istemeyin. Bunun yerine yeni bir ödeme başlatın.
+</Warning>
+
+## Dolandırıcılık taraması {#fraud-screening}
+
+* Bir kartın yetkilendirmeden önce reddedilmesi ödemeyi reddeder (`DECLINED / FRAUD_DECLINED`) ve Yuno diğer kartı kapatır.
+* Yetkilendirmeden sonraki bir ret, **her iki** kartı da geri alır.
+
+## Operasyonlar {#operations}
+
+Tahsilat, iptal ve iade kart bazındadır: kartın işlem `id` değerini, `payment_method.payment_methods[].transactions` içinden alarak gönderin. Her operasyon `201` yanıtı verir, ödemeyi aynı v2 yapısında döndürür ve `X-Idempotency-Key` gerektirir.
+
+| Operasyon | İstek |
+| --- | --- |
+| Bir kartın tahsilatı | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/capture`](/reference/payments/capture-authorization-v2) |
+| Bir kartın iptali | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/cancel`](/reference/payments/cancel-payment-v2) |
+| Bir kartın iadesi | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/refund`](/reference/payments/refund-payment-v2) |
+| Bir kartı iptal etme veya iade etme | [`POST /v2/payments/{payment_id}/transactions/{transaction_id}/cancel-or-refund`](/reference/payments/cancel-or-refund-payment-with-transaction-v2) |
+| Ödemeyi iptal etme veya iade etme | [`POST /v2/payments/{payment_id}/cancel-or-refund`](/reference/payments/cancel-or-refund-a-payment-v2) |
+
+* Bir kartta yapılan iade, o kartın tutarı eksi o karttan zaten iade edilen tutarla sınırlıdır.
+* Ödeme düzeyindeki `cancel-or-refund` isteğe bağlı bir `amount` kabul eder. Yuno bu tutarı, iade edilebilir tutarı en yüksek olan karttan başlayarak kartlara dağıtır. Toplam iade edilebilir tutarın üzerindeki bir `amount` reddedilir.
+* Bir kartta açık bir ters ibraz varken iadeler `INVALID_STATUS` ile reddedilir.
+
+## Webhook {#webhook}
+
+Ödeme webhook’u, v1 ödemeleriyle aynı payload’a sahiptir ve ek olarak şunları içerir:
+
+* `split_payment_methods` ve `payment_methods_count`.
+* `payment_method.capture`.
+* `payment_method.payment_methods[]`, her kart için `sequence`, `type`, `amount` ve `transactions` ile.
+
+Webhook’ta da kart başına durum yoktur: her kartın sonucunu işlemlerinden okuyun. Bkz. [Webhook’ları yapılandırma](/tr/docs/webhooks/configure-webhooks).
+
+## Hatalar {#errors}
+
+Aksi belirtilmedikçe hatalar `400 INVALID_PARAMETERS` olur. `messages` dizisi, istekte bulunan her sorunu listeler.
+
+| Durum | Mesaj |
+| --- | --- |
+| Eksik idempotency anahtarı | `The header 'x-idempotency-key' is required.` |
+| İzin verilmeyen workflow | `The field 'workflow' has an invalid value for /v2/payments, the allowed values are: 'DIRECT', 'REDIRECT', 'SDK_CHECKOUT'.` |
+| `checkout.session` olmadan `SDK_CHECKOUT` | `The field 'checkout.session' is required for the SDK_CHECKOUT workflow.` |
+| `payment_method.token` olmadan `SDK_CHECKOUT` | `The field 'payment_method.token' is required for the SDK_CHECKOUT workflow.` |
+| `payment_method.token` bir UUID değil | `The field 'payment_method.token' must be a valid UUID.` |
+| `SDK_CHECKOUT` ile `payment_methods` | `The field 'payment_method.payment_methods' is not allowed for the SDK_CHECKOUT workflow, the one-time token carries the payment methods.` |
+| `DIRECT` veya `REDIRECT` ile `token` | `The field 'payment_method.token' is only allowed for the SDK_CHECKOUT workflow, not for DIRECT.` (`REDIRECT` ile `not for REDIRECT.`) |
+| İki kartla `split_marketplace` | `The field 'split_marketplace' is not allowed with more than one payment method.` |
+| İki kartla `external_subscription` | `The field 'external_subscription' is not allowed with more than one payment method.` |
+| İki kartla `amount.currency_conversion` | `The field 'amount.currency_conversion' is not allowed with more than one payment method.` |
+| `detail.card` içinde `capture` | `The field 'payment_method.payment_methods[0].detail.card.capture' is not allowed, use 'payment_method.capture' for every payment method.` |
+| `CARD` olmayan bir kart | `The field 'payment_method.payment_methods[1].type' must be 'CARD'.` |
+| 0 veya daha düşük bir kart tutarı | `The field 'payment_method.payment_methods[0].amount.value' must be greater than 0.` |
+| Ödemeden farklı bir kart para birimi | `The field 'payment_method.payment_methods[1].amount.currency' must match 'amount.currency'.` |
+| Toplamı tutmayan kart tutarları | `The sum of 'payment_method.payment_methods[].amount.value' must equal 'amount.value'.` |
+| Birleşik token zaten kullanılmış | Kod `INVALID_TOKEN_USED` |
+| Ödeme oturumu token için geçerli değil | Kod `INVALID_CHECKOUT_SESSION` |
+| Birleşik token geçerli değil | Kod `INVALID_TOKEN` |
+| Token toplamı `amount` ile farklı | `Token total does not match the payment amount` |
+| Kuruluş için etkin değil | `403 PRODUCT_NOT_ENABLED` |
