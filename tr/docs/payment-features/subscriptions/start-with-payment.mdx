@@ -1,0 +1,390 @@
+---
+title: "İlk ödemeyle abonelik başlatma"
+description: "Ödemeyi ve aboneliği tek bir Ödeme oluşturma çağrısıyla oluşturun: ilk tahsilat ödemenin kendisidir, bu nedenle müşteri gerçekten ödeme yapmadıkça hiçbir faturalandırma başlamaz"
+---
+
+Çoğu abonelik entegrasyonu iki gidiş dönüş gerektirir: `vaulted_token` almak için kartı kaydedin, ardından bu token ile [Abonelik oluşturma](/reference/subscriptions/create-subscription) isteğini çağırın. Bu işe yarar, ancak kaydı iki çağrıya böler ve müşterinin kartının gerçekten yetkilendirilip yetkilendirilmeyeceğini bilmeden elinizde saklanan bir kimlik bilgisi bırakır.
+
+[Ödeme oluşturma](/tr/reference/payments/create-payment) üzerindeki `subscription` bloğu bunu tek bir çağrıya indirir. Aracı ve yineleme talimatlarını birlikte gönderirsiniz; Yuno müşteriden tahsilat yapar ve aynı tahsilatın ardından aboneliği oluşturur. Bu ödeme aboneliğe bağlanır ve ilk faturalandırma döngüsü olarak kaydedilir, ödeme gerçekleşmezse hiçbir faturalandırma başlamaz.
+
+<Note>
+**Hangi yolu kullanmalısınız?**
+
+* **Tek çağrı** (bu sayfa): müşteri şu anda kaydolup ödeme yapıyor ve kaydın tek bir bütün olarak başarılı veya başarısız olmasını istiyorsunuz. Checkout akışları için en uygunudur.
+* **[Abonelik oluşturma](/reference/subscriptions/create-subscription)**: müşteri için zaten bir `vaulted_token` değerine sahipsiniz, örneğin daha önce bir kart kaydettiler. Bu akış için [abonelik genel bakışına](/tr/docs/payment-features/subscriptions/index) bakın. Mevcut bir aboneyi başka bir plana taşımak için [Abonelik planını değiştirme](/reference/subscriptions/change-subscription-plan) isteğini kullanın: ikinci bir abonelik oluşturmak ilkini etkin ve faturalandırılır halde bırakır.
+* **[Ödeme bağlantıları](/reference/payment-links/create-payment-link)**: `subscription` bloğu ödeme bağlantısı oluşturmada desteklenmez, reddedilmez, yok sayılır; bu nedenle bağlantı `201` döndürür ve hiçbir abonelik oluşturulmaz. Ödemeyi bağlantı üzerinden `vault_on_success` ile alın, ardından ortaya çıkan `vaulted_token` ile [Abonelik oluşturma](/reference/subscriptions/create-subscription) isteğini çağırın.
+
+Her iki yol da aynı endpoint’lerle yönettiğiniz bir abonelik üretir: [duraklatma](/reference/subscriptions/pause-subscription), [sürdürme](/reference/subscriptions/resume-subscription), [iptal etme](/reference/subscriptions/cancel-subscription), [alma](/reference/subscriptions/retrieve-subscription). Aynı şekilde yapılandırılmazlar: Ödeme oluşturma üzerindeki `subscription` bloğu daha küçük bir alan kümesi taşır ve `trial_period`, `soft_descriptor` veya abonelik `name` değerini ayarlayamaz. `metadata` yalnızca `plan_id` ile birlikte okunur ve bir plandan oluşturulan abonelik planın yeniden deneme yapılandırmasını alır, bkz. [Plandan abonelik oluşturma](#create-a-subscription-from-a-plan). Aboneliğin koşullarını çağrıda gönderdiğinizde (`frequency`, `availability` ve `amount`, bu sayfada *satır içi koşullar* olarak adlandırılır), `retries` ve `metadata` yok sayılır ve bu şekilde oluşturulan bir abonelikte **[Akıllı yeniden denemeler](/tr/docs/payment-features/subscriptions/retries) kapalıdır**: reddedilen bir yenileme, onları [Aboneliği güncelleme](/reference/subscriptions/update-subscription) ile açana kadar yeniden denenmez.
+</Note>
+
+## Tek çağrı nasıl çalışır {#how-the-one-call-works}
+
+Bu adımlar, aboneliğin koşullarını çağrının kendisinde gönderdiğinizde geçerlidir: `frequency`, `availability` ve `amount`. Bunun yerine bir `plan_id` gönderirseniz sıra değişir ve Yuno aboneliği tahsilattan **önce** oluşturur. Bkz. [Plandan abonelik oluşturma](#create-a-subscription-from-a-plan).
+
+1. **[Ödeme oluşturma](/tr/reference/payments/create-payment) isteğini çağırırsınız**: zaten göndereceğiniz ödemeyle (tutar, ülke, ödeme yöntemi, müşteri) birlikte yinelemeyi tanımlayan bir `subscription` nesnesi gönderirsiniz.
+2. **Yuno müşteriden tahsilat yapar.** Bu normal bir kart ödemesidir: yönlendirilir, reddedilebilir.
+3. **Tahsilat tamamlanırsa Yuno aboneliği oluşturur** ve bu ödemeyi ilk faturalandırma döngüsü olarak kaydeder. Ödeme yanıtı `subscription_code` ile döner: yeni aboneliğin `id` değeri.
+4. **Yuno sonraki her döngüyü kendisi faturalandırır**, `frequency` içinde belirlediğiniz sıklıkta, abonelik tamamlanana, iptal edilene veya faturalandırma döngüleri bitene kadar.
+
+Tahsilat tamamlanmazsa hiçbir abonelik oluşturulmaz: reddedilmiş bir ödeme alırsınız ve sonuç bundan ibarettir. Tahsilat tamamlandığında ödeme, ilk faturalandırma döngüsü olarak yeni aboneliğe bağlanır; bu bağlantıyı varsaymak yerine ödeme yanıtındaki `subscription_code` ile ve [Aboneliği alma](/reference/subscriptions/retrieve-subscription) isteğiyle doğrulayın.
+
+Bu kontrolü yalnızca ödeme nihai bir duruma ulaştığında uygulayın. Ödeme `PENDING` olarak dönerse abonelik henüz oluşturulmamıştır ve yanıt `subscription_code: null` ile döner: mutabakat yapmadan önce nihai sonucu bekleyin. Zaten nihai ve başarılı olan bir ödemede `subscription_code: null`, aboneliğin oluşturulmadığı anlamına gelir. Bkz. [Hatalar](#errors).
+
+### Çağrıyı yeniden deneme {#retrying-the-call}
+
+Ödeme oluşturma, bir `X-idempotency-key` başlığı gerektirir: eksikse istek, gövde ayrıştırılmadan önce reddedilir.
+
+**Aynı** anahtarla yeniden denemek özgün ödemeyi döndürür ve ikinci bir abonelik oluşturmaz. **Yeni** bir anahtarla yeniden denemek müşteriden yeniden tahsilat yapar. Dolayısıyla bir ödeme `subscription_code` olmadan başarılı olduysa çağrıyı yeniden oynatmak çözüm değildir: aynı anahtar size özgün ödemeyi geri verir, yeni bir anahtar ise ikinci bir ödeme alır. Bunun yerine mutabakat yapın, bkz. [Hatalar](#errors).
+
+<Note>
+**Kullanılabilir ödeme yöntemleri**
+
+Abonelikler tarafından desteklenen ödeme yöntemleri için [Abonelikler](/tr/docs/payment-features/subscriptions/index) sayfasına bakın. Bir Pix Automático müşterisini bir plandan ilk ödemeyle kaydetmek için bkz. [Plandan abonelik oluşturma](#create-a-subscription-from-a-plan).
+</Note>
+
+## `subscription` bloğu {#the-subscription-block}
+
+`subscription` bloğunu normal Ödeme oluşturma alanlarıyla birlikte gönderin. Bloğun üç biçimi vardır ve bunlardan yalnızca birini gönderirsiniz:
+
+* **Satır içi koşullarla yeni abonelik:** `frequency`, `availability` ve `amount` değerlerini gönderin, `id` ve `plan_id` alanlarını dışarıda bırakın. Aşağıdaki tablo bu biçimi açıklar.
+* **Plandan yeni abonelik:** `plan_id` gönderin. Bkz. [Plandan abonelik oluşturma](#create-a-subscription-from-a-plan).
+* **Mevcut abonelik:** `id` gönderin. Bkz. [Mevcut bir aboneliği tahsil etme](#charging-an-existing-subscription).
+
+`"workflow": "DIRECT"` veya `"workflow": "REDIRECT"` göndermediğiniz sürece Ödeme oluşturma isteğinde `checkout.session` zorunludur: `subscription` bloğu bunu değiştirmez. [Ödeme oturumu oluşturma](/tr/reference/checkout-sessions/create-checkout-session) ile bir oturum oluşturun ve tanımlayıcısını `checkout.session` olarak gönderin.
+
+<div className="nowrap-col1-table dense-table">
+
+| Alan                   | Tür     | Zorunlu                      | Açıklama                                                                                                                                     |
+| :--------------------- | :------ | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| `frequency.type`       | string  | Evet                         | Faturalandırma sıklığı birimi. Bu yolda kabul edilen tek değer `MONTH` değeridir, diğer sıklıklar [Abonelik oluşturma](/reference/subscriptions/create-subscription) isteğinde mevcuttur. |
+| `frequency.value`      | integer | Evet (tahsilattan sonra kontrol edilir) | Tahsilatlar arasında kaç `type` birimi olduğu. `{"type": "MONTH", "value": 1}` aylık, `"value": 3` üç aylık faturalandırır. Her zaman gönderin: eksik olması baştan yakalanmaz, abonelik oluşturulurken daha sonra başarısız olur. Yalnızca tam sayılar: kesirli bir değer baştan reddedilmez ve tahsilattan sonra başarısız olur. |
+| `frequency.execution`  | string  | Evet                         | Yinelemeyi kimin yürüttüğü. `YUNO` gönderin. Bkz. [`execution` kimin faturalandıracağını belirler](#execution-decides-who-bills).            |
+| `availability.start_at`| string  | Hayır                        | Aboneliğin etkin penceresinin ne zaman açıldığı, UTC [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Gelecekte olmalıdır.                 |
+| `availability.finish_at`| string | Hayır                        | Pencerenin ne zaman kapandığı, UTC ISO 8601. `start_at` değerinden sonra olmalıdır, `start_at` değerini çıkarırsanız çağrı anından sonra olmalıdır. |
+| `amount.value`         | number  | Evet                         | Her yinelenen tahsilatın tutarı. `amount.type` değeri `FIXED` olduğunda ödemenin `amount.value` değerine eşit olmalıdır: farklı bir değer herhangi bir tahsilattan önce reddedilir. |
+| `amount.currency`      | string  | Evet                         | ISO 4217 para birimi kodu (3 karakter). Ödemenin `amount.currency` değeriyle eşleşmelidir: farklı bir para birimi herhangi bir tahsilattan önce reddedilir. Bkz. [Ülke referansı](/reference/country-reference). |
+| `amount.type`          | string  | Evet                         | `FIXED` veya `VARIABLE`.                                                                                                                      |
+| `billing_cycles.total` | number  | Hayır                        | Abonelik tamamlanmadan önce faturalandırılacak toplam döngü sayısı. `1` veya daha büyük olmalıdır.                                            |
+| `billing_cycles.current`| number | Hayır                        | API tarafından kabul edilir ancak abonelik oluşturulurken **yok sayılır**: ilk döngü her zaman 1. döngüdür. Bir aboneliği yaşamının ortasında başlatmak için kullanmayın. |
+| `id`                   | string  | Yalnızca mevcut abonelik için | Mevcut bir aboneliğin UUID değeri. Yeni bir abonelik oluştururken çıkarın, bkz. [Mevcut bir aboneliği tahsil etme](#charging-an-existing-subscription). |
+
+</div>
+
+Satır içi koşullarda `availability` nesnesinin kendisi zorunludur, ancak içindeki iki alan da isteğe bağlıdır: aboneliğin şimdi başlamasını ve siz iptal edene kadar sürmesini istiyorsanız `{}` gönderin. `plan_id` ile `availability` tamamen isteğe bağlıdır, bkz. [`plan_id` ile gönderebileceğiniz alanlar](#fields-you-can-send-with-plan_id).
+
+<Warning>
+**Bu akış için `customer_payer` zorunludur**
+
+Bir abonelik her zaman bir müşteriye aittir, bu nedenle bir `subscription` bloğu gönderdiğinizde bir `customer_payer` nesnesi bulunmalıdır. Mevcut bir müşteriyi `customer_payer.id` ile tanımlayabilir veya müşteriyi satır içi (`email`, `merchant_customer_id`, `document`) gönderip Yuno’nun onu oluşturmasına izin verebilirsiniz: `id` zorunlu değildir. Tanımlayıcıyı kendiniz tutmayı tercih ederseniz müşteriyi önceden [Müşteri oluşturma](/reference/customers/create-customer) ile oluşturun.
+</Warning>
+
+<Warning>
+**`billing_cycles` ve `availability.finish_at` birbirini etkiler**
+
+İkisini de ayarlarsanız abonelik, hangisi önce gelirse, son faturalandırma döngüsünde veya `finish_at` değerinde `COMPLETED` durumuna ulaşır. İkisini de ayarlamazsanız Yuno, siz iptal edene kadar tahsilat yapmaya devam eder.
+</Warning>
+
+### Tam örnek {#complete-example}
+
+```json Create Payment with a new subscription
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90218",
+  "description": "Streaming Pro — monthly",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 2000
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "checkout": {
+    "session": "0e2a4b0d-59a5-4b0e-8b6a-71a7c0e2f9c3"
+  },
+  "payment_method": {
+    "type": "CARD",
+    "token": "8a7f2c11-0d94-4b3e-8f2a-1c5b7e9d0a44"
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "YUNO"
+    },
+    "availability": {
+      "finish_at": "2027-05-23T20:17:30.277678Z"
+    },
+    "amount": {
+      "value": 2000,
+      "currency": "BRL",
+      "type": "FIXED"
+    },
+    "billing_cycles": {
+      "total": 12
+    }
+  }
+}
+```
+
+`payment_method.token`, checkout oturumunun müşterinin az önce girdiği kart için ürettiği tek kullanımlık token’dır: bu yolda kayıt aracı budur. `vaulted_token` değerini yalnızca kart zaten saklıysa kullanın, [Mevcut bir aboneliği tahsil etme](#charging-an-existing-subscription) bölümündeki gibi.
+
+Yanıt, bir ek alanı doldurulmuş normal bir ödeme nesnesidir:
+
+```json Response (excerpt) — illustrative
+{
+  "id": "8f2c1d24-2b0a-4f7e-a1a2-b0a1d2c3e4f5",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "subscription_code": "1c9f0b2e-7d5a-4c3b-8e1f-9a0b1c2d3e4f"
+}
+```
+
+<Note>
+Açıklayıcıdır: bu akış için henüz satıcı yüzeyinden alınmış bir görüntü yoktur. Alan adları ve iç içe geçme yapısı bu yolun eklediği olanlardır, değerler yer tutucudur.
+</Note>
+
+`subscription_code` değerini saklayın: bu, aboneliğin `id` değeridir ve [Alma](/reference/subscriptions/retrieve-subscription), [Duraklatma](/reference/subscriptions/pause-subscription), [Sürdürme](/reference/subscriptions/resume-subscription) ve [İptal etme](/reference/subscriptions/cancel-subscription) isteklerine ilettiğiniz değerdir.
+
+## `execution` kimin faturalandıracağını belirler {#execution-decides-who-bills}
+
+`frequency.execution`, her yinelenen tahsilatı oluşturmaktan kimin sorumlu olduğunu Yuno’ya bildirir. Satır içi koşullarda zorunludur: varsayılan yoktur. `plan_id` ile varsayılan değer `YUNO` olur.
+
+* **`YUNO`**: takvimin sahibi Yuno’nun motorudur. İlkinden sonraki her tahsilatı oluşturur ve döngü başına `payment.purchase` webhook’larını yayınlar. **Bu akış için istediğiniz budur.**
+* **`MERCHANT`**: takvimin sahibi sizsiniz. Yuno aboneliği anlaşmanın kaydı olarak saklar ancak onun üzerinden hiç tahsilat yapmaz: her yeniden faturalandırmayı satıcı tarafından başlatılan bir ödeme olarak kendiniz gönderirsiniz. Yalnızca Yuno tarafından yürütülen bir takvimde anlamlı olan yaşam döngüsü işlemleri ([Duraklatma](/reference/subscriptions/pause-subscription), [Sürdürme](/reference/subscriptions/resume-subscription), [Güncelleme](/reference/subscriptions/update-subscription), [Yeniden deneme](/reference/subscriptions/retry-subscription) ve [Plan değiştirme](/reference/subscriptions/change-subscription-plan)) `400 BAD_REQUEST` ile reddedilir.
+
+<Note>
+**Yeniden denemeler, “aynı abonelik nesnesi” kuralının tek istisnasıdır**
+
+Satır içi koşullarda, Ödeme oluşturma üzerindeki `subscription` bloğu hiçbir `retries` nesnesi okumaz, bu nedenle bu şekilde oluşturulan bir abonelik `retry_on_decline: false` ile başlar: reddedilen bir yenileme, her iki `execution` değerinde de yeniden denenmez. `plan_id` ile bkz. [Plandan abonelik oluşturma](#create-a-subscription-from-a-plan). [Akıllı yeniden denemeleri](/tr/docs/payment-features/subscriptions/retries) sonradan [Aboneliği güncelleme](/reference/subscriptions/update-subscription) ile açın.
+</Note>
+
+<Warning>
+**`MERCHANT` abonelikleri kendiliğinden hiç faturalandırılmaz**
+
+Yuno’nun gelecek ay müşteriden tahsilat yapmasını bekleyerek `"execution": "MERCHANT"` gönderirseniz hiçbir şey olmaz: abonelik oluşturulur, sağlıklı görünür ve hiçbir tahsilat oluşturulmaz. Faturalandırmayı Yuno yapacaksa `"execution": "YUNO"` gönderin.
+
+Yinelemeyi gerçekten kendiniz yürütmek istiyorsanız hiç abonelik gerekmez: [Saklanan kimlik bilgilerini](/docs/payment-features/stored-credentials) kullanın ve her yeniden faturalandırmayı `stored_credentials.reason = SUBSCRIPTION` ile bir ödeme olarak gönderin.
+</Warning>
+
+## İlk tahsilatta kimlik doğrulama {#authentication-on-the-first-charge}
+
+İlk tahsilat, ödeme yüzeyinde müşteri tarafından başlatılan bir işlemdir (CIT); bu nedenle 3DS için uygundur, oysa [Abonelik oluşturma](/reference/subscriptions/create-subscription) yeniden faturalandırması uygun değildir: bu endpoint bir `vaulted_token` alır ve bir takvim başlatır, bağlı bir müşteri oturumu ve bir doğrulama sunacak yüzey yoktur.
+
+<Warning>
+**Şimdilik yalnızca sürtünmesiz**
+
+Bu yol yalnızca **sürtünmesiz** kimlik doğrulama için belgelenmiştir. 3DS doğrulaması gerektiren bir ödeme, müşteri kimlik doğruladıktan sonra eşzamansız olarak tamamlanır ve tek çağrı + doğrulama gidiş dönüşü uçtan uca doğrulanmamıştır: abonelik kaydını henüz buna dayandırmayın. İlk tahsilatı sürtünmesiz tutun veya bir doğrulama bekleniyorsa iki çağrılı akışı kullanın ([Ödeme oluşturma](/tr/reference/payments/create-payment), ardından ortaya çıkan `vaulted_token` ile [Abonelik oluşturma](/reference/subscriptions/create-subscription)). Bkz. [3DS yapılandırması ve test etme](/tr/docs/direct-integration-use-cases/3ds-configuration-and-testing).
+</Warning>
+
+<Warning>
+**Yeniden faturalandırmalarda kimlik bilgisi kullanımı**
+
+İlk tahsilat bir CIT’dir. Yuno’nun bundan sonra oluşturduğu her tahsilat, aynı saklanan kimlik bilgisine karşı satıcı tarafından başlatılan bir işlemdir. Yuno bunu bu yolda sizin için ayarlar, ancak iki çağrılı akışı elle kurarsanız (önce CIT ödemesi, ardından ortaya çıkan token ile Abonelik oluşturma), kimlik bilgisi kullanımını o CIT ödemesinde kendiniz ayarlamalısınız: `payment_method.detail.card.stored_credentials.usage` (bir Apple Pay veya Google Pay CIT için `payment_method.detail.wallet.stored_credentials.usage`) ve Abonelik oluşturma çağrısında düz `payment_method.card.usage: "USED"` ([Abonelik oluşturma](/reference/subscriptions/create-subscription) sayfasına bakın), aksi halde yeniden faturalandırmalar CIT olarak gönderilir ve reddedilir. Bkz. [Saklanan kimlik bilgileri](/docs/payment-features/stored-credentials).
+</Warning>
+
+## İlk tahsilatı sonradan bulma {#finding-the-first-charge-later}
+
+Tek çağrıda yaptığınız ödeme, aboneliğin yanında duran bağımsız bir işlem değildir: aboneliğin ilk faturalandırma döngüsü olarak kaydedilir. Bu raporlama için önemlidir: bağlı olmasaydı yinelenen gelir rakamlarınız her aboneliğin ilk ayını kaçırırdı.
+
+Bağlantıyı izlemenin iki yolu:
+
+* **Ödemeden**: ödeme nesnesindeki `subscription_code`, aboneliğin `id` değeridir. Ödeme oluşturma yanıtında ve [Ödemeyi alma](/reference/payments/retrieve-payment-by-id) yanıtında bulunur.
+* **Abonelikten**: [Abonelik ödemelerini listeleme](/reference/subscriptions/list-subscription-payments) aboneliğin tahsilat geçmişini döndürür ve tek çağrıdaki ödeme orada aboneliğin ilk faturalandırma döngüsü olarak bağlanır, çağrıdan geri aldığınız aynı ödeme `id` değerini taşır.
+
+<Note>
+**Yenileme webhook’ları**
+
+`subscription.active` bir kez tetiklenir: abonelik ilk kez etkin olduğunda. Sonraki yenilemelerde yeniden gönderilmez. Bunun yerine her yenilemeyi döngü başına `payment.purchase` webhook’u üzerinden izleyin. Bkz. [Abonelikler](/tr/docs/payment-features/subscriptions/index#renewal-events).
+</Note>
+
+## Plandan abonelik oluşturma {#create-a-subscription-from-a-plan}
+
+Zaten bir [planınız](/tr/docs/payment-features/subscriptions/plans) varsa, bir müşteriyi ilk ödemesini alan aynı çağrıda ona kaydedebilirsiniz. Planın `id` değerini Ödeme oluşturma isteğinde `subscription.plan_id` olarak gönderin. Abonelik fiyatını, sıklığını ve denemesini plandan alır, bu nedenle `subscription` bloğunun içinde `amount` veya sıklık göndermezsiniz.
+
+Bu, kartlar ve Pix Automático dahil planın izin verdiği her ödeme yöntemiyle çalışır:
+
+* **Kart:** kart ödemesini [tam örnekteki](#complete-example) gibi gönderin, `subscription` bloğundaki tek alan `plan_id` olsun. Planın bir denemesi veya başka aşamaları olamaz: Pix Automático dışındaki bir ödeme yönteminde, aşamaları olan bir plan `400 INVALID_PARAMETERS` ile reddedilir.
+* **[Pix Automático](/docs/payment-features/subscriptions/pix-automatico#signing-up-from-a-plan-with-the-first-payment):** ödeme yetki kurulumudur ve müşterinin neyi onayladığına plan karar verir. Ücretsiz denemeli planlar desteklenir.
+
+<Warning>
+**Bir planla abonelik, müşteri ödeme yapmadan önce vardır**
+
+`plan_id` ile Yuno, plan kontrolleri geçer geçmez aboneliği tahsilattan **önce** oluşturur. İlk yanıt, ödeme hâlâ beklemedeyken bile zaten `subscription_code` taşır. Bu sayfanın geri kalanındaki “tahsilat tamamlanmadıkça abonelik yoktur” kuralı burada geçerli değildir. Neyin temizleneceği için bkz. [İlk ödeme başarısız olursa](#if-the-first-payment-fails).
+</Warning>
+
+### İstek {#the-request}
+
+```json Create Payment from a plan
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90220",
+  "description": "Streaming BR — monthly",
+  "country": "BR",
+  "workflow": "DIRECT",
+  "amount": {
+    "currency": "BRL",
+    "value": 49.90
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "plan_id": "14898a9d-5a75-433d-ba17-f2ea5b33620c"
+  }
+}
+```
+
+Ödemenin `amount` değeri, ödemenin `country` değeri için planın fiyatına eşit olmalı ve aynı para biriminde olmalıdır. Yuno bu fiyatı şu sırayla belirler: ülke için normal aşamanın fiyatı, ardından planın o ülke için `country_prices` girdisi, ardından planın `base_amount` değeri. Ücretsiz denemeli bir planda yine normal fiyatı gönderirsiniz; önce neyin tahsil edileceğine deneme karar verir.
+
+### `plan_id` ile gönderebileceğiniz alanlar {#fields-you-can-send-with-planid}
+
+<div className="nowrap-col1-table dense-table">
+
+| Alan                   | Zorunlu  | Açıklama    |
+| :--------------------- | :------- | :---------- |
+| `plan_id`              | Evet     | Hesabınızdaki etkin bir planın UUID (v4) değeri. |
+| `frequency.execution`  | Hayır    | `YUNO` veya `MERCHANT`. Varsayılan `YUNO`. `frequency` içinde yalnızca `execution` gönderilebilir: `type` ve `value` değerlerinin sahibi plandır. |
+| `availability`         | Hayır    | Satır içi koşullardaki ile aynı. |
+| `billing_cycles.total` | Hayır    | Faturalandırılacak toplam döngü sayısı. `1` veya daha büyük olmalıdır, daha düşük bir değer baştan `400 INVALID_REQUEST` ile reddedilir. |
+| `metadata`             | Hayır    | Abonelikte saklanan metadata. [Abonelik oluşturma](/reference/subscriptions/create-subscription) ile aynı biçimde. |
+
+</div>
+
+**Yeniden denemeler plandan gelir.** Plan kendi yeniden deneme yapılandırmasını tanımladığında abonelik onu alır ve bu çağrıda gönderilen bir `retries` nesnesi yok sayılır, hatalı biçimlendirilmiş olan yine `400` ile reddedilir. Yeniden deneme yapılandırması olmayan bir plan, burada gönderilen `retries` değerini alır. Pix Automático zamanlaması etkin olan kuruluşlar için Yuno’nun yürüttüğü bir Pix Automático aboneliğinde [Pix yeniden deneme basamakları](/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder) uygulanır (`retry_on_decline: true`).
+
+### `plan_id` ile gönderemeyeceğiniz alanlar {#fields-you-cannot-send-with-planid}
+
+Plan bu alanları zaten tanımlar, bu nedenle her biri değeri `null` olsa bile `400 INVALID_REQUEST` ile reddedilir:
+
+`id`, `amount`, `frequency.type`, `frequency.value`, `billing_date`, `trial`, `trial_period`, `phases`
+
+Hata mesajı alanı belirtir:
+
+```json plan_id with a forbidden field
+{
+  "code": "INVALID_REQUEST",
+  "messages": [
+    "The field 'subscription.amount' cannot be sent with 'subscription.plan_id'"
+  ]
+}
+```
+
+`frequency.type` ve `frequency.value` için mesaj şöyledir: “Only 'subscription.frequency.execution' can be sent with 'subscription.plan_id'”.
+
+### Yanıtın eklediği alanlar {#what-the-response-adds}
+
+Ödeme yanıtı bu yol için üç alan taşır:
+
+* `subscription_code`: yeni aboneliğin `id` değeri.
+* `plan_id`: bu ödeme oluşturulduğunda aboneliğin planı.
+* `plan_assigned_at`: planın aboneliğe atandığı zaman.
+
+Aynı üç alan [Ödemeyi alma](/reference/payments/retrieve-payment-by-id) yanıtında ve ödeme webhook’larında bulunur. Yuno’nun abonelik için oluşturduğu yenileme ödemeleri de `plan_id` ve `plan_assigned_at` taşır. Plansız yapılan bir ödemede `plan_id` ve `plan_assigned_at` `null` değil, yoktur.
+
+Ücretsiz denemeli bir planda ödeme, `amount.value` içinde normal fiyatı gösterirken işlemi `0.00` tutarındadır: bu, hiçbir şey tahsil etmeyen yetki kurulumudur. Bu ödemenin iadesi, hiçbir şey tahsil edilmediği için `400 INVALID_PARAMETERS` ile reddedilir.
+
+### İlk ödeme başarısız olursa {#if-the-first-payment-fails}
+
+* **Ücretsiz denemeli plan:** bkz. [Pix Automático](/docs/payment-features/subscriptions/pix-automatico#while-a-free-trial-setup-awaits-approval). Reddedilen bir kurulum aboneliği otomatik olarak iptal eder.
+* **Denemesiz plan:** reddedilen bir ilk ödeme aboneliği `CREATED` durumunda bırakır. Hiç faturalandırılmaz, ancak iptal de edilmez: [Aboneliği iptal etme](/reference/subscriptions/cancel-subscription) ile iptal edin. Süresi dolmuş bir ilk ödeme farklıdır: müşterinin bankası QR kodunun süresi dolduktan sonra da bir onay iletebilir; bu ödemeyi tamamlar ve aboneliği etkinleştirir. Bunu yalnızca istemiyorsanız iptal edin.
+
+### Plandan kaynaklanan hatalar {#errors-from-a-plan}
+
+İstek kontrolleri, herhangi bir şey oluşturulmadan önce `400` ile başarısız olur. Plan kontrolleri, sağlayıcı çağrılmadan önce `400` ile başarısız olur: para hareket etmez, abonelik oluşturulmaz ve ödeme `ERROR` durumuyla saklanır.
+
+<div className="nowrap-col1-table dense-table">
+
+| Koşul | Kod |
+| :-------- | :--- |
+| `plan_id` geçerli bir UUID v4 değil, onunla birlikte yasaklı bir alan gönderilmiş veya `billing_cycles.total` değeri `1` değerinden düşük | `INVALID_REQUEST` |
+| Plan mevcut değil veya başka bir hesaba ait | `PLAN_NOT_FOUND` |
+| Plan etkin değil (örneğin iptal edilmiş) | `INVALID_STATE` |
+| Ödeme yöntemine plan izin vermiyor | `INCORRECT_PAYMENT_METHOD_TYPE` |
+| Ödemenin `amount` veya para birimi, planın ülke için fiyatından farklı | `INVALID_PARAMETERS` |
+| Fiyatlı denemesi olan veya denemesi normal aşamadan farklı bir sıklıkta olan Pix Automático planı | `INVALID_PARAMETERS` |
+| Kendi yeniden denemelerini tanımlayan bir plandaki Pix Automático aboneliği | `INVALID_PARAMETERS` |
+| Aşamaları olan (örneğin bir deneme) bir plan ve Pix Automático dışında bir ödeme yöntemi | `INVALID_PARAMETERS` |
+
+</div>
+
+## Mevcut bir aboneliği tahsil etme {#charging-an-existing-subscription}
+
+Aynı `subscription` bloğunun üçüncü bir biçimi vardır: zaten var olan bir aboneliğin UUID değeriyle `id` gönderin, ödeme yeni bir abonelik oluşturmak yerine o aboneliğe eklenir. Bu biçimde `frequency`, `availability` ve `amount` alanlarını çıkarırsınız: abonelik bunları zaten tanımlar.
+
+```json Create Payment for an existing subscription
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90219",
+  "description": "Streaming Pro — monthly",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 2000
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "checkout": {
+    "session": "0e2a4b0d-59a5-4b0e-8b6a-71a7c0e2f9c3"
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "6d3f7b3c-4c1e-4d1b-9a6a-2f6d1a5f7c88"
+  },
+  "subscription": {
+    "id": "1c9f0b2e-7d5a-4c3b-8e1f-9a0b1c2d3e4f"
+  }
+}
+```
+
+<Warning>
+**Abonelik oluştururken `billing_date` sessizce yok sayılır**
+
+Ödeme yüzeyindeki blok bir `billing_date` nesnesi kabul eder, ancak yalnızca zaten var olan bir aboneliğin `id` değeriyle birlikte. Yeni bir abonelik *oluştururken* gönderirseniz reddedilmez: kabul edilir, bırakılır ve yeni abonelik onsuz oluşturulur. `201` alırsınız ve istediğiniz faturalandırma gününün atıldığını size hiçbir şey söylemez.
+
+Faturalandırma gününü abonelik yüzeyinde [Abonelik oluşturma](/reference/subscriptions/create-subscription) veya [Aboneliği güncelleme](/reference/subscriptions/update-subscription) ile ayarlayın, birini oluşturan ödeme tarafındaki blokta değil. Bu yüzey kendi alan biçimini ve kendi `type` değerleri kümesini kullanır; bunlar ödeme tarafındaki nesneden farklıdır: bir ödemeden bir `billing_date` nesnesini abonelik çağrısına kopyalamayın.
+</Warning>
+
+## Hatalar {#errors}
+
+Bu bölüm, koşullarını çağrıda gönderdiğiniz bir aboneliği kapsar (`frequency`, `availability` ve `amount`). `plan_id` için bkz. [Plandan kaynaklanan hatalar](#errors-from-a-plan).
+
+Hatalı bir `subscription` bloğu iki farklı anda başarısız olabilir ve fark önemlidir: biri müşteriden tahsilat yapılmadan önce, diğeri sonra gerçekleşir.
+
+### Herhangi bir tahsilattan önce reddedilenler {#rejected-before-any-charge}
+
+Bunlar istek doğrulanırken yakalanır, böylece çağrı `400` ile başarısız olur, para hareket etmez ve abonelik oluşturulmaz:
+
+* `frequency.execution` eksik veya `YUNO` / `MERCHANT` dışında bir değer.
+* `frequency.type` değerinin `MONTH` dışında bir şeye ayarlanması.
+* `amount.type` değerinin `FIXED` / `VARIABLE` dışında bir şeye ayarlanması.
+* `amount.value` veya `amount.currency` eksik ya da geçerli bir ISO 4217 kodu olmayan bir para birimi.
+* `subscription.amount.currency` değerinin ödemenin `amount.currency` değerinden farklı olması.
+* `subscription.amount.type` = `FIXED` iken `subscription.amount.value` değerinin ödemenin `amount.value` değerinden farklı olması.
+* Yeni bir abonelik oluşturulurken `frequency`, `availability` veya `amount` eksik (`id` veya `plan_id` göndermediğiniz sürece üçü de zorunludur).
+* `customer_payer` eksik: bir ödeme her zaman bir ödeyen gerektirir, bu nedenle bu, herhangi bir tahsilattan önce reddedilir.
+
+### Abonelik oluşturulurken doğrulananlar {#validated-when-the-subscription-is-created}
+
+Bunlar, tahsilattan *sonra* gerçekleşen abonelik oluşturma anında kontrol edilir:
+
+* Geçmişte olan `availability.start_at` veya `start_at` değerinde ya da öncesinde olan `finish_at`.
+* `billing_cycles.total` değerinin `0` veya negatif bir sayıya ayarlanması.
+* `frequency.value` eksik ya da kesirli bir sayıya ayarlanmış.
+
+<Warning>
+**Bu noktada ödeme zaten başarılı olmuş olabilir**
+
+Bunlardan biri başarısız olursa tahsilat geri alınmaz. **Ödeme geçerli kalır ve abonelik oluşturulmaz**: başarılı bir tek seferlik ödemeniz var ve yineleme yok. Ödeme yanıtı `subscription_code: null` ile döner.
+
+Bu kontrolü yalnızca ödeme nihai bir duruma ulaştığında uygulayın. Ödeme `PENDING` olarak dönerse abonelik **henüz** oluşturulmamıştır ve sonuç hâlâ açık olduğu için `subscription_code` değeri `null` olur: herhangi bir şey yapmadan önce nihai durumu bekleyin.
+
+Nihai ve başarılı bir ödemede `subscription_code: null` değerini mutabakat yapma sinyali olarak değerlendirin: ya ödemeyi iade edin ya da aboneliği [Abonelik oluşturma](/reference/subscriptions/create-subscription) ile ayrıca oluşturun. Özgün çağrıyı yeniden denemeyin, bkz. [Çağrıyı yeniden deneme](#retrying-the-call). Bu alanları çağrıyı göndermeden önce kendi tarafınızda kontrol etmek pencereyi daraltır, bu yüzden yapmaya değer.
+</Warning>
+
+Tam liste için bkz. [HTTP yanıt kodları](/reference/getting-started/response-codes).

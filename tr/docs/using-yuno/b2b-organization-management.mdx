@@ -1,0 +1,116 @@
+---
+title: "B2B kuruluş yönetimi"
+description: "Whitelabel ortaklıkları için hesap gruplarını, hesapları ve kullanıcıları nasıl yöneteceğinizi öğrenin."
+---
+
+Yuno, birden fazla alt kuruluşu ve kullanıcılarını yönetmesi gereken platformlar ve whitelabel ortakları için tasarlanmış bir B2B Kuruluş Yönetimi API’leri paketi sunar. Bu API’ler, Hesap Grupları, Hesaplar ve Kullanıcılardan oluşan hiyerarşik bir yapı oluşturarak satıcılarınızın onboarding sürecini otomatikleştirmenizi sağlar.
+
+<Note>
+  **Ön koşullar**
+  Bu API’leri kullanmak için kuruluşunuzda Yuno Dashboard’unda **whitelabel** özelliği etkin olmalıdır. Bu özelliği etkinleştirmek için Yuno hesap yöneticinizle iletişime geçin.
+</Note>
+
+## Temel yönetim akışı {#core-management-flow}
+
+Yeni bir satıcı ortamı kurmak için bu adımları izleyin.
+
+<Steps>
+  <Step title="Hesap grubu oluşturun">
+    Hesap grubu, satıcınız için üst varlık görevi görür ve ilgili hesapların yönetimini merkezileştirir. Bu grubu başlatmak için [Create Account Group](/reference/organizations/create-account-group) endpoint’ini kullanın.
+
+    ```bash
+    curl --request POST \
+      --url https://api-sandbox.y.uno/v1/organizations/account-groups \
+      --header 'PRIVATE-SECRET-KEY: <YOUR_PRIVATE_SECRET_KEY>' \
+      --header 'PUBLIC-API-KEY: <YOUR_PUBLIC_API_KEY>' \
+      --header 'Content-Type: application/json' \
+      --data '{
+        "name": "Acme Payments",
+        "merchant_id": "acme_001"
+      }'
+    ```
+
+    **Çıktı ve sonraki adımlar**: Yanıt, Hesap Grubu için benzersiz bir `id` içerir. Sonraki adımda belirli satıcı hesaplarını oluşturmak için buna ihtiyacınız olacağından bu ID’yi saklayın.
+  </Step>
+
+  <Step title="Hesap oluşturun">
+    Yeni oluşturulan hesap grubunun içinde bir veya daha fazla hesap oluşturabilirsiniz. Bu yapı, aynı satıcı için iş mantığını, bölgeleri veya iş kollarını ayırmanızı sağlar. [Create Account](/reference/organizations/create-account) endpoint’ini kullanın.
+
+    ```bash
+    curl --request POST \
+      --url https://api-sandbox.y.uno/v1/organizations/account-groups/{account_group_id}/accounts \
+      --header 'PRIVATE-SECRET-KEY: <YOUR_PRIVATE_SECRET_KEY>' \
+      --header 'PUBLIC-API-KEY: <YOUR_PUBLIC_API_KEY>' \
+      --header 'Content-Type: application/json' \
+      --data '{
+        "name": "Acme Production"
+      }'
+    ```
+
+    **Çıktı ve sonraki adımlar**: Satıcı hesabı için bir `id` alırsınız. Bu ID, ödemeleri, oturumları ve yapılandırmaları özellikle bu satıcı ortamına göre kapsamlandırmak için kullanılır.
+  </Step>
+
+  <Step title="Kullanıcı oluşturun ve izinleri atayın">
+    Son olarak gerçek bir kullanıcı oluşturun ve ona hesaba veya hesap grubunun tamamına erişim verin. Rolleri (`merchant-admin` gibi) atamak, kullanıcının satıcı Dashboard’unu yönetmek için gerekli izinlere sahip olmasını sağlar. [Create User](/reference/organizations/create-user) endpoint’ini kullanın.
+
+    ```bash
+    curl --request POST \
+      --url https://api-sandbox.y.uno/v1/organizations/users \
+      --header 'PRIVATE-SECRET-KEY: <YOUR_PRIVATE_SECRET_KEY>' \
+      --header 'PUBLIC-API-KEY: <YOUR_PUBLIC_API_KEY>' \
+      --header 'Content-Type: application/json' \
+      --data '{
+        "email": "admin@acmepay.com",
+        "first_name": "John",
+        "last_name": "Doe",
+        "account_group_permissions": [
+          {
+            "account_group_id": "{account_group_id}",
+            "role_id": "merchant-admin"
+          }
+        ]
+      }'
+    ```
+
+    **Çıktı ve sonraki adımlar**: Kullanıcı sistemde oluşturulur. whitelabel portalınızda oturum açmasına izin vermek için güvenli bir erişim token’ı oluşturmak üzere [Authenticate Whitelabel User](/reference/organizations/authenticate-whitelabel-user) endpoint’ini kullanın.
+  </Step>
+</Steps>
+
+## Hesap gruplarını iç içe yerleştirme {#nest-account-groups}
+
+Hesap grupları, kuruluşunuzun yapısını yansıtacak şekilde iç içe yerleştirilebilir: bir grup hesapları ve alt grupları barındırabilir, bir alt grup da kendi gruplarını barındırabilir. Her grubun en fazla bir üst grubu vardır ve bir grup kendi alt ağacının içine yerleştirilemez.
+
+Bir grup her zaman kök olarak oluşturulur. Onu iç içe yerleştirmek için [Update Account Group](/reference/organizations/update-account-group) üzerinde `parent_code` değerini ayarlayın; grubu ayırıp yeniden kök yapmak için `parent_code: null` gönderin. Her hesap grubu yanıtı üst grubu `parent_code` altında bildirir (kök için `null`).
+
+```bash
+curl --request PATCH \
+  --url https://api-sandbox.y.uno/v1/organizations/account-groups/{account_group_id} \
+  --header 'PRIVATE-SECRET-KEY: <YOUR_PRIVATE_SECRET_KEY>' \
+  --header 'PUBLIC-API-KEY: <YOUR_PUBLIC_API_KEY>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "parent_code": "{parent_account_group_id}"
+  }'
+```
+
+İç içe yerleştirme yalnızca yapısaldır: bir grubu taşımak hiçbir şey vermez ve hiçbir şeyi geri almaz, dolayısıyla mevcut kullanıcı izinleri değişmez. Hâlâ alt grupları veya hesapları olan bir grup silinemez: önce onları taşıyın veya [kaldırın](/reference/organizations/remove-account-from-group).
+
+## Sağlayıcıları API üzerinden yönetme {#manage-providers-through-the-api}
+
+Satıcılarınız oturum açabildiğinde, white-label Dashboard’unuzun **Providers** sekmesi hangi ödeme sağlayıcılarına bağlanabileceklerini ve bunu yaparken kullanıcılarınızın ne okuyacağını belirler. Bu katman API üzerinden yapılandırılabilir: hangi sağlayıcıları sunduğunuz ve her biri için gösterilen ad, bağlantı talimatları, dokümantasyon bağlantısı ve logo.
+
+Ortak sözleşme ve endpoint’ler için [White-label Providers Overview](/reference/organizations/whitelabel/overview) sayfasına bakın.
+
+## Ortam kullanılabilirliği {#environment-availability}
+
+B2B Kuruluş Yönetimi API’leri hem **Sandbox** hem de **Production** ortamlarında kullanılabilir. API anahtarlarınızı ve temel URL’leri nasıl yöneteceğiniz hakkında daha fazla bilgi için [Ortamlar](/tr/docs/using-yuno/environments) sayfasını ziyaret edin.
+
+## Sonraki adımlar {#next-steps}
+
+Daha gelişmiş yönetim seçenekleri için tam API referansını keşfedin:
+
+- [Hesap Grupları Referansı](/reference/organizations/list-account-groups)
+- [Hesaplar Referansı](/reference/organizations/list-accounts)
+- [Kullanıcılar Referansı](/reference/organizations/list-users)
+- [Kullanıcı İzinleri Referansı](/reference/organizations/retrieve-user-account-permissions)
+- [White-label Providers Referansı](/reference/organizations/whitelabel/overview)
