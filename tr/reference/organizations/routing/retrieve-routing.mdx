@@ -1,0 +1,134 @@
+---
+title: "Yönlendirmeyi alın"
+description: "Bir yönlendirmenin güncel canlı yapılandırmasını, routing_id ile tanımlanarak döndürür."
+openapi: "/openapi/tr/organizations/routing/retrieve-routing.json GET /routing/{routing_id}"
+---
+
+Yönlendirmenin güncel canlı yapılandırmasını, [Yönlendirme oluşturun](/tr/reference/organizations/routing/create-routing) ve [Yönlendirmeyi güncelleyin](/tr/reference/organizations/routing/update-routing) tarafından kabul edilen yapıyla aynı biçimde döndürür; böylece sonucu bir `PATCH` isteğinde geri gönderebilirsiniz. Bir istek gövdesiyle karşılaştırıldığında yanıt ayrıca şunları taşır:
+
+- Her çıktıda `retry` (ayarlanmamışsa `false`).
+- `DECLINE_GROUP`, `MAC_CODE_GROUP` ve `ISO_CODE_GROUP` çıktılarında `group_id`, `group_name` ve `decline_types` (`ISO_CODE_GROUP` çıktısında `decline_types`, grubun ISO 8583 yanıt kodlarını içerir; bkz. [ISO kod grupları](/tr/reference/organizations/routing/routing-resource-shape#iso-code-groups)); `SUCCEEDED_GROUP` çıktılarında `group_id` ve `group_name`.
+- Eylem adımlarında `action` ve `action_delay`, bunlarda ayrıca `output: []`.
+- Her sağlayıcı adımında `provider_type` ve `timeout`, ödeme adımlarında `network_token_enable` ve `network_token_on`, 3DS adımlarında `three_d_secure_exemptions`, dolandırıcılık adımlarında `fraud` ve akıllı yönlendirme adımlarında `smart_routing`.
+- `output[].status` alanında, yalnızca 3DS sağlayıcı adımlarına ait olan `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED` ve `LIABILITY_NOT_REPORTED` dahil yönlendirme durumlarının herhangi biri (bkz. [Liability shift çıktıları](/tr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)), her biri kendi `next` değeriyle.
+- `TIME_PERIOD` ve `VOLUME_PAYMENTS_LIMIT` koşullarının zamanlama ve limit alanları.
+- Giriş bölünmüşse `start_split`, bir fallback bölünmüşse `output[].next_split`; ikisi de aksi halde atlanır.
+- Değeri olmayan alanlar `null` olarak gelir (`next`, `decline_types`, `key`, `currency`); aşağıdaki örnekler kısalık için bunları dışarıda bırakır.
+
+Bir yönlendirmenin API’nin ifade edemediği kısımları yanıtın dışında bırakılır ve güncellemede olduğu gibi korunur. Bkz. [API’nin göstermedikleri](/tr/reference/organizations/routing/routing-resource-shape#what-the-api-does-not-show).
+
+### Yol parametreleri {#path-parameters}
+
+<ParamField path="routing_id" type="string" required>
+  [Yönlendirme oluşturun](/tr/reference/organizations/routing/create-routing) tarafından döndürülen ID. API anahtarınızın kapsadığı hesaba ait olmalıdır.
+</ParamField>
+
+### Yanıt {#response}
+
+<ResponseField name="id" type="string">
+  Yönlendirmenin benzersiz tanımlayıcısı.
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  Hesabın benzersiz tanımlayıcısı.
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  Bu yönlendirmenin uygulandığı ödeme yöntemi (örn. `CARD`).
+</ResponseField>
+<ResponseField name="name" type="string">
+  Yönlendirmenin etiketi.
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  Varsayılan yönlendirme mantığı. `steps[]` ve `output[]` alanlarının tümü için bkz. [Yönlendirme kaynağı yapısı](/tr/reference/organizations/routing/routing-resource-shape).
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  İsteğe bağlı koşullu mantık.
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  ISO 8601 zaman damgası.
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  ISO 8601 zaman damgası.
+</ResponseField>
+<ResponseField name="warnings" type="string[]">
+  Engelleyici olmayan orkestrasyon uyarılarının isteğe bağlı listesi (örn. `MONITOR_REDISTRIBUTION_DEFERRED`).
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X GET 'https://api.y.uno/v1/routing/8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>'
+```
+
+```json 200 OK
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing — Stripe primary, Adyen fallback",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "APPROVED",       "next": 3, "retry": false },
+          { "status": "DECLINE_GROUP",  "group_id": 1044, "group_name": "Soft declines",
+            "decline_types": ["DECLINED_BY_BANK", "RESTRICTED_BY_BANK"], "next": 2, "retry": true },
+          { "status": "MAC_CODE_GROUP", "group_id": 4542, "group_name": "Do not retry",
+            "decline_types": ["NO_RETRY_POLICY", "NO_RETRY_SECURITY"], "retry": false },
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      {
+        "index": 2,
+        "provider_id": "ADYEN",
+        "connection_id": "b2c4d5e6-1a2b-3c4d-5e6f-7a8b9c0d1e2f",
+        "output": [
+          { "status": "APPROVED",        "next": 3, "retry": false },
+          { "status": "SUCCEEDED_GROUP", "group_id": 430, "group_name": "Pending review", "next": 4, "retry": false }
+        ]
+      },
+      { "index": 3, "action": "CAPTURE", "action_delay": "PT5M", "output": [] },
+      { "index": 4, "action": "HOLD_FOR_REVIEW", "output": [] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "Business hours via Adyen",
+      "conditions": [
+        { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+          "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+          "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-...", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-12T14:30:00Z"
+}
+```
+
+```json 404 Not Found
+{
+  "code": "ROUTING_NOT_FOUND",
+  "messages": ["Routing '...' was not found"]
+}
+```
+</CodeGroup>
+
+### Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `404` | `ROUTING_NOT_FOUND` | Bilinmeyen `routing_id` veya ID başka bir hesaba ait. |
+| `401` | `NOT_AUTHENTICATED` | `public-api-key` veya `private-secret-key` başlığı eksik. |
+| `401` | `INVALID_CREDENTIALS` | Yanlış anahtar çifti veya bir Dashboard **Customized API key** kullanıldı. Bunun yerine bir hesap anahtarı veya organizasyon anahtarı kullanın. |
+
+</div>

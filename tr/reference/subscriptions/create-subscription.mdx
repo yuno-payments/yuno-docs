@@ -1,0 +1,83 @@
+---
+title: "Abonelik oluşturun"
+openapi: "/openapi/tr/subscriptions/create-subscription.json POST /subscriptions"
+description: "Faturalandırma döngüleri, deneme dönemleri ve saklanan ödeme kimlik bilgileriyle yinelenen bir abonelik planı oluşturur."
+---
+
+<Note>
+**Aboneliği ilk ödemesiyle birlikte oluşturma**
+
+Bu endpoint, elinizde zaten bulunan bir `vaulted_token` üzerinden abonelik başlatır. Müşteri aynı anda kaydolup ödeme yapıyorsa bunun yerine [Ödeme oluşturun](/tr/reference/payments/create-payment) isteğinde bir `subscription` bloğu gönderebilirsiniz: tek bir çağrı kartı tahsil eder ve aboneliği aynı tahsilattan oluşturur. Bu yol yalnızca sürtünmesiz kart ödemeleri için belgelenmiştir. Bkz. [İlk ödemeyle abonelik başlatma](/tr/docs/payment-features/subscriptions/start-with-payment).
+</Note>
+
+<Note>
+**Abonelik oluşturulurken promosyon uygulama**
+
+Plana eklenmiş bir promosyonu uygulamak için `id` veya `code` ile `promotion` gönderin. İlk tahsilat indirimi taşır. Abonelik, promosyonun eklendiği bir planda olmalıdır. Abonelik, promosyonun kendi kopyasını saklar ve bu kopya sonradan düzenlenmez. Bkz. [Abonelik planlarında promosyonlar](/tr/docs/payment-features/subscriptions/promotions).
+
+```json
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+Plana eklenmiş bir `AUTOMATIC` promosyon, abonelik o planda oluşturulduğunda kendiliğinden uygulanır. İstek ayrıca bir `promotion` gönderirse daha büyük indirim kazanır; ikisi birleşmez.
+</Note>
+
+<Warning>
+**Abonelik tamamlanması**
+
+`billing_cycles` ve `availability.finish_at` alanları birbirini etkiler. Abonelik oluşturulurken ikisi de doldurulursa abonelik, bu alanlarda tanımlanan en yakın olaya, yani faturalandırma döngüsüne ya da ilgili `finish_at` değerine ulaşıldığında `COMPLETED` durumuna geçer.
+</Warning>
+
+<Warning>
+**Önceki CIT için kimlik bilgisi kullanımı**
+
+Aboneliği oluşturmadan *önce* bir CIT ödemesi (ör. Apple Pay veya kart) oluşturur ve ortaya çıkan vault’ta saklanan token’ı aboneliğe iletirseniz, bunun ilk mi yoksa sonraki bir kullanım mı olduğunu belirtmek için `payment_method.card.usage` alanını **mutlaka** eklemelisiniz. Bu olmadan yeniden faturalandırmalar CIT olarak değerlendirilir ve sağlayıcı tarafından reddedilir.
+
+Yeni abonelikler için gerekli payload:
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "card": {
+      "usage": "USED"
+    }
+  }
+}
+```
+</Warning>
+
+## Promosyon hataları {#promotion-errors}
+
+`promotion` ile abonelik oluşturmak aşağıdaki kodlarla başarısız olabilir. Her durumda hiçbir şey oluşturulmaz.
+
+| HTTP | `code` | Ne zaman |
+| :--- | :----- | :--- |
+| `404` | `PROMOTION_NOT_FOUND` | `promotion` ID’si veya kodu bilinmiyor ya da başka bir hesaba ait. |
+| `422` | `PROMOTION_NOT_ATTACHED_TO_PLAN` | Promosyon plana eklenmemiş. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | Promosyon uygulanamıyor. `reason` nedenini söyler, örneğin `USAGE_LIMIT_REACHED`, `EXPIRED` veya organizasyonunuz için promosyonlar açık değilse `PROMOTIONS_NOT_ENABLED`. |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | Promosyon hizmeti yanıt vermedi. İsteği yeniden deneyin. |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | Promosyon hizmeti zamanında yanıt vermedi. İsteği yeniden deneyin. |
+
+Plana eklenmiş bir `AUTOMATIC` promosyon farklı ele alınır. Devre dışı olduğu, süresi dolduğu veya kalan kullanımı kalmadığı için uygulanamıyorsa abonelik onsuz oluşturulur ve istek yine başarılı olur. Promosyon hizmeti eklenmiş promosyonu bulamadığında da aynısı olur. Yalnızca bir `503` veya `504` oluşturmayı durdurur.
+
+Olası hata sonuçları için [HTTP yanıt kodları](/tr/reference/getting-started/response-codes) bölümüne bakın.
+
+## İade kuralı belirleme {#setting-a-refund-rule}
+
+`refund_rule`, sonradan yapılan bir iptal isteği kendi `refund_amount` değerini taşımadığında bir `CUSTOM` iadenin nasıl boyutlandırılacağını yapılandırmak için oluşturma sırasında ayarlanabilir:
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 8000, "currency": "COP" } } }
+```
+</CodeGroup>
+
+`PERCENT` ve `FIXED` birbirini dışlar: bir `PERCENT` kuralı yalnızca `percent` (0 ile 100 arası), bir `FIXED` kuralı yalnızca `amount` taşır. Bir `FIXED` kuralın `amount.currency` değeri aboneliğin kendi para birimine eşit olmalıdır.
+
+Daha sonra [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription#setting-a-refund-rule) isteğinde değiştirilebilir veya temizlenebilir ve [Abonelik nesnesinde](/tr/reference/subscriptions/the-subscription-object) açıklanır. Nasıl kullanıldığını görmek için [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#custom) sayfasına bakın. Bunun için etkinleştirilmiş organizasyonlarda kullanılabilir; Yuno ile iletişime geçin. Diğerlerinde `refund_rule` göndermek sessizce yok sayılır ve hiçbir şey saklanmaz.

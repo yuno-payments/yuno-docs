@@ -1,0 +1,300 @@
+---
+title: "Yönlendirmeyi güncelleyin"
+description: "Mevcut bir yönlendirmenin tüm yapılandırmasını, routing_id ile belirlenen şekilde değiştirir."
+openapi: "/openapi/tr/organizations/routing/update-routing.json PATCH /routing/{routing_id}"
+---
+
+Yönlendirmenin tüm yapılandırmasını değiştirir. Gövde, [Yönlendirme oluşturun](/tr/reference/organizations/routing/create-routing) ile aynı şekle sahiptir: yeni `default_route` ve `condition_sets[]`, önceki canlı durumun yerini tamamen alır. **Alan düzeyinde birleştirme yoktur.**
+
+`account_id` ve `payment_method`, `routing_id` değerine sabitlenmiştir: oluşturma sırasında ayarlanır ve `PATCH` ile değiştirilemez. İkisi de gövdede hâlâ zorunludur ve yönlendirmeyle eşleşmelidir.
+
+Bu, yüzdeli bölmeler için de geçerlidir: `start_split` olmadan gönderilen bir koşul kümesi 1. adımda tek bir girişe geri döner ve `next_split` olmadan gönderilen bir çıktı yalnızca bildirdiği `next` değerini korur. Zaten sahip olduğu bölmeleri korumak istiyorsanız önce yönlendirmeyi alın.
+
+Gövdenin dışarıda bıraktığı her şey kaldırılmaz. İstekte atlanan her bölüme ne olduğu:
+
+| İstekte atlanan | Sonuç |
+|---|---|
+| Bir çıktıdaki `retry` | O konum için saklandığı gibi korunur. Yeniden denemeyi kapatmak için `retry: false` gönderin. |
+| Kaydedilmiş bir `CAPTURE` veya `HOLD_FOR_REVIEW` adımı, bağlı olduğu çıktı `next` olmadan gönderildiğinde | Korunur ve yeniden bağlanır. Adımı atlamak otomatik tahsilatı **kaldırmaz**; bunun yerine o çıktıyı başka bir adıma yönlendirin. |
+| Bir `CAPTURE` adımındaki `action_delay` | Saklandığı gibi korunur. Değiştirmek için adımı yeni `action_delay` değeriyle gönderin. |
+| Bir dolandırıcılık adımındaki `fraud` | Saklandığı gibi korunur. Birlikte gönderildiğinde altı alan değiştirilir. |
+| Bir ödeme adımındaki `network_token_on` | Saklandığı gibi korunur. Kapatmak için `network_token_on: false` gönderin. Saklanan değeri geri göndermek yeniden doğrulanmaz; yalnızca değiştirilmiş bir değer network token kontrollerinden geçer. |
+| Bir 3DS adımındaki `three_d_secure_exemptions` | Saklandığı gibi korunur. Temizlemek için `three_d_secure_exemptions: []` gönderin. |
+| Kaydedilmiş bir smart routing adımı | **Kaldırılır.** Smart routing adımı isteğin bir parçasıdır: onu taşımayan bir gövde, örneğin smart routing bu API’de görünür hale gelmeden önce alınmış bir gövde, adımı siler. Önce yönlendirmeyi alın ve adımı geri gönderin. |
+| Bir `CANCEL` veya `REVERT` adımı | Gövdenin taşımadığı diğer adımlar gibi kaldırılır. |
+| `start_split` / `next_split` | Sıfırlanır: `start_split` olmadan gönderilen bir koşul kümesi 1. adımda tek bir girişe geri döner, `next_split` olmadan gönderilen bir çıktı yalnızca kendi `next` değerini korur. |
+| API’nin döndürmediği bölümler (`REFUND`, `DECLINE` ve `END` eylemleri, monitörler) | Tam olarak saklandığı gibi korunur; bu nedenle [Yönlendirmeyi alın](/tr/reference/organizations/routing/retrieve-routing) isteğinin size verdiğini geri göndermek yönlendirmeyi olduğu gibi tutar. Bu bölümleri dashboard’da değiştirin. Bkz. [API’nin göstermedikleri](/tr/reference/organizations/routing/routing-resource-shape#what-the-api-does-not-show). |
+
+### Yol parametreleri {#path-parameters}
+
+<ParamField path="routing_id" type="string" required>
+  [Yönlendirme oluşturun](/tr/reference/organizations/routing/create-routing) isteğinin döndürdüğü ID.
+</ParamField>
+
+### Gövde {#body}
+
+<ParamField body="account_id" type="string (UUID)" required>
+  Yönlendirmenin ait olduğu hesap. Yönlendirmenin hesabıyla eşleşmelidir.
+</ParamField>
+
+<ParamField body="payment_method" type="enum" required>
+  Yönlendirmenin `payment_method` değeriyle eşleşmelidir.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Serbest biçimli etiket.
+</ParamField>
+
+<ParamField body="default_route" type="object" required>
+  Hiçbir `condition_sets[]` eşleşmediğinde kullanılan yönlendirme.
+  <Expandable title="özellikler">
+    <ParamField body="start_split" type="object[]">
+      İsteğe bağlı. Yönlendirmenin girişini, `[{ "index": 1, "percentage": 45 }, { "index": 2, "percentage": 55 }]` biçiminde, yüzdeye göre birkaç adıma böler. Yüzdeler tam sayıdır ve toplamı `100` olmalıdır. Her ödemeyi 1. adımda başlatmak için atlayın. Bkz. [Yüzdeli bölmeler](/tr/reference/organizations/routing/routing-resource-shape#percentage-splits).
+    </ParamField>
+    <ParamField body="steps" type="object[]" required>
+      Her adım ya tek bir sağlayıcı denemesi ya da bir [eylem adımıdır](/tr/reference/organizations/routing/routing-resource-shape#action-steps). `index` değerleri 1’den başlayarak ardışıktır.
+      <Expandable title="öğe">
+        <ParamField body="index" type="integer" required>
+            Adım sıra numarası.
+        </ParamField>
+        <ParamField body="provider_id" type="string">
+            Sağlayıcı adımlarında (bir ödeme, dolandırıcılık, 3DS veya kimlik doğrulama sağlayıcısı) zorunludur, smart routing adımında `SMART_ROUTING` olmalıdır; eylem adımında atlayın. Bağlantının sağlayıcısıyla eşleşmelidir.
+        </ParamField>
+        <ParamField body="connection_id" type="UUID">
+            Sağlayıcı adımlarında zorunludur; eylem ve smart routing adımlarında atlayın. `ACTIVE` olmalı ve `payment_method` değerini desteklemelidir.
+        </ParamField>
+        <ParamField body="fraud" type="object">
+            Bir dolandırıcılık sağlayıcısı adımının yapılandırması: `rules`, `blocklists`, `allowlists`, `reviewlists`, `preset` (dashboard’dan kopyalanan kodlar, verildiği gibi saklanır) ve `report_only`. Yalnızca `FRAUD` sağlayıcılarında. Bkz. [Sağlayıcı adımı türleri](/tr/reference/organizations/routing/routing-resource-shape#provider-step-kinds).
+        </ParamField>
+        <ParamField body="network_token_on" type="boolean">
+            Yalnızca bir `CARD` yönlendirmesinin ödeme sağlayıcısı adımlarında geçerlidir. `true`, kartın network token’ı varsa ödemeyi onunla yapar. Organizasyonun network token’lara onboard edilmiş olması ve sağlayıcının bunları desteklemesi gerekir (yanıttaki `network_token_enable`), aksi halde `400 NETWORK_TOKEN_NOT_ONBOARDED` veya `400 NETWORK_TOKEN_NOT_SUPPORTED` döner. Atlandığında saklanan değer korunur; kapatmak için `false` gönderin. Bkz. [Sağlayıcı adımı ayarları](/tr/reference/organizations/routing/routing-resource-shape#provider-step-settings).
+        </ParamField>
+        <ParamField body="three_d_secure_exemptions" type="string[]">
+            Yalnızca 3DS sağlayıcısı adımlarında geçerlidir. Bu adımın uygulayabileceği [SCA muafiyetleri](/tr/docs/payment-features/sca-exemptions#allowed-values), ör. `["LOW_VALUE", "TRANSACTION_RISK_ANALYSIS"]`. Atlandığında saklanan liste korunur; temizlemek için `[]` gönderin. Bkz. [Sağlayıcı adımı ayarları](/tr/reference/organizations/routing/routing-resource-shape#provider-step-settings).
+        </ParamField>
+        <ParamField body="smart_routing" type="object">
+            Adımı bir smart routing adımı yapar: `type` (`COSTS` veya `LATENCY`), `providers` (iki ila dört `{ provider_id, connection_id, network_token_on }` ödeme sağlayıcısı), `no_retry_decline_types` ve `no_retry_decline_group_ids` (ISO kod grupları dahil, ret grubu ID’leri). Yalnızca kart yönlendirmeleri, yönlendirme başına bir tane. Bkz. [Smart routing adımları](/tr/reference/organizations/routing/routing-resource-shape#smart-routing-steps).
+        </ParamField>
+        <ParamField body="action" type="enum">
+            Adımı bir eylem adımı yapar: `CANCEL` ödemeyi reddeder, `CAPTURE` yetkilendirmeyi tahsil eder, `HOLD_FOR_REVIEW` ödemeyi manuel inceleme için beklemede bırakır, `REVERT` ödemeden sonra çalışan bir dolandırıcılık taramasının ardından ödemeyi geri alır. `CAPTURE` ve `HOLD_FOR_REVIEW` yalnızca bir ödeme veya smart routing adımının `APPROVED` ya da `SUCCEEDED_GROUP` çıktılarından, `REVERT` yalnızca ödemeden sonra çalışan bir dolandırıcılık adımının çıktılarından erişilir ve `CANCEL` hiçbir zaman bir onaydan erişilmez. Bir eylem adımında `provider_id`, `connection_id` veya `output` yoktur. Bkz. [Eylem adımları](/tr/reference/organizations/routing/routing-resource-shape#action-steps).
+        </ParamField>
+        <ParamField body="action_delay" type="string">
+            Yalnızca `action = CAPTURE` ile geçerlidir. Onay ile tahsilat arasındaki ISO-8601 süresi, en az `PT1M` ve en fazla `P7D` (ör. `PT5M`, `PT3H`, `P2D`). Atlandığında saklanan gecikme korunur; bu alan olmadan oluşturulan yeni bir adım, onay işlenir işlenmez tahsilat yapar.
+        </ParamField>
+        <ParamField body="output" type="object[]">
+          Bu adımın olası her sonucunun nasıl ele alınacağını tanımlar. Bir eylem adımında izin verilmez.
+          <Expandable title="öğe">
+            <ParamField body="status" type="string" required>
+              Bu kuralı tetikleyen sonuç durumu: `APPROVED`, `DECLINED`, `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP` (yalnızca kart ödemeleri, bkz. [ISO kod grupları](/tr/reference/organizations/routing/routing-resource-shape#iso-code-groups)), `SUCCEEDED_GROUP`, `PENDING` (yalnızca dolandırıcılık, 3DS ve kimlik doğrulama adımları), `INTERNAL_ERROR` veya `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED` ve `LIABILITY_NOT_REPORTED` (yalnızca 3DS sağlayıcısı adımları; bunlar `APPROVED` değerini kimlik doğrulamanın liability shift durumuna göre ayrıntılandırır ve eşleşen değer adımda yoksa `APPROVED` değerine döner, bkz. [Liability shift çıktıları](/tr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)).
+            </ParamField>
+            <ParamField body="group_id" type="integer">
+              [Ret gruplarını listeleyin](/tr/reference/organizations/routing/list-decline-groups) veya [Başarılı grupları listeleyin](/tr/reference/organizations/routing/list-succeeded-groups) isteğinden alınan, hesaba ait bir grubun ID’si. `status` değeri `MAC_CODE_GROUP` veya `SUCCEEDED_GROUP` olduğunda zorunludur; `DECLINE_GROUP` ve `ISO_CODE_GROUP` için isteğe bağlıdır; aksi halde izin verilmez. `MAC_CODE_GROUP` bir Merchant Advice Code grubu alır; `DECLINE_GROUP` bir ret grubu veya Merchant Advice Code grubu alır; `ISO_CODE_GROUP` yalnızca bir ISO kod grubu alır (bkz. [Sonuç grupları](/tr/reference/organizations/routing/routing-resource-shape#outcome-groups)).
+            </ParamField>
+            <ParamField body="decline_types" type="string[]">
+              Ret alt durumları (ör. `INSUFFICIENT_FUNDS`, `DECLINED_BY_BANK`) veya `ISO_CODE_GROUP` üzerinde ISO 8583 yanıt kodları (ör. `51`, `9G`); her biri kırpıldıktan sonra 1 ila 30 karakter olmalı ve büyük/küçük harf ayrımı olmadan karşılaştırılır. `DECLINE_GROUP` ve `ISO_CODE_GROUP` üzerinde, `group_id` gönderilmedikçe zorunludur; `group_id` ile birlikte grubun üyeleriyle aynı olmalıdır. `SUCCEEDED_GROUP` üzerinde izin verilmez.
+            </ParamField>
+            <ParamField body="retry" type="boolean">
+              `true`, bu sonuç gerçekleştiğinde `next` izlenmeden önce aynı sağlayıcıyı bir kez daha dener. Yalnızca `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` ve `ISO_CODE_GROUP` üzerinde geçerlidir; `MAC_CODE_GROUP` `retry: true` değerini reddetmeye devam eder. Atlandığında saklanan değer korunur. Merchant Advice Code grubundaki `DECLINE_GROUP` girişleri için bkz. [Retry](/tr/reference/organizations/routing/routing-resource-shape#retry).
+            </ParamField>
+            <ParamField body="next" type="integer">
+              Yürütülecek sonraki adımın `index` değeri. Yedek gerekmiyorsa atlayın. `next_split` ile birlikte isteğe bağlıdır; ikisi de gönderilirse ilk `next_split` girişi olmalıdır.
+            </ParamField>
+            <ParamField body="next_split" type="object[]">
+              Yedeği, `[{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }]` biçiminde, yüzdeye göre birkaç adıma böler. En az iki giriş, toplamı `100` olan tam sayı yüzdeler. Bununla birlikte `next` gerekmez.
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="condition_sets" type="object[]">
+  İsteğe bağlı. `sort_number` değerine göre sıralanır: eşleşen ilk küme kazanır.
+  <Expandable title="öğe">
+    <ParamField body="sort_number" type="integer" required>
+        Koşul kümesinin önceliği.
+    </ParamField>
+    <ParamField body="name" type="string" required>
+        Kümenin etiketi.
+    </ParamField>
+    <ParamField body="conditions" type="object[]" required>
+        Eşleşmesi gereken [Koşullar](/tr/reference/organizations/routing/routing-conditions) listesi. `condition_type`, `conditional`, `values`, `key` ve `currency` dışında, bir `TIME_PERIOD` koşulu zamanlama alanlarını, bir `VOLUME_PAYMENTS_LIMIT` koşulu `limit_by`, `payments_count` ve dönem alanlarını, bir `ORDER_ITEMS_AMOUNT` koşulu ise `item_values` alanını taşır.
+    </ParamField>
+    <ParamField body="route" type="object" required>
+        Bu küme eşleşirse yürütülecek adımlar. `default_route` ile aynı şekil; `start_split`, `output[].next_split` ve eylem adımları dahil.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Yanıt {#response}
+
+<ResponseField name="id" type="string">
+  Yönlendirmenin benzersiz tanımlayıcısı.
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  Hesabın benzersiz tanımlayıcısı.
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  Bu yönlendirmenin uygulandığı ödeme yöntemi (ör. `CARD`).
+</ResponseField>
+<ResponseField name="name" type="string">
+  Yönlendirmenin etiketi.
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  Varsayılan yönlendirme mantığı, [Yönlendirmeyi alın](/tr/reference/organizations/routing/retrieve-routing) bölümünde açıklanan şekilde.
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  İsteğe bağlı koşullu mantık.
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  ISO 8601 zaman damgası.
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  ISO 8601 zaman damgası.
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X PATCH 'https://api.y.uno/v1/routing/8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Idempotency-Key: <UUID>' \
+  -d '{
+    "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+    "payment_method": "CARD",
+    "name": "Card routing v2 — business-hours rule and monthly limit",
+    "default_route": {
+      "steps": [
+        {
+          "index": 1,
+          "provider_id": "STRIPE",
+          "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+          "output": [
+            { "status": "DECLINED",       "next": 2, "retry": false },
+            { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+          ]
+        },
+        {
+          "index": 2,
+          "provider_id": "ADYEN",
+          "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        }
+      ]
+    },
+    "condition_sets": [
+      {
+        "sort_number": 1,
+        "name": "First USD 50,000 of the month via dLocal",
+        "conditions": [
+          { "condition_type": "VOLUME_PAYMENTS_LIMIT", "conditional": "LESS_OR_EQUAL_THAN", "values": ["50000"],
+            "currency": "USD", "limit_by": "VOLUME", "payments_count": "ALL",
+            "time_period_repeat_amount": 1, "time_period_repeat_frequency": "MONTHLY", "timezone": "-03:00" }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-2b3c-4d5e-8f6a-7b8c9d0e1f2a" }
+          ]
+        }
+      },
+      {
+        "sort_number": 2,
+        "name": "Business hours via Adyen",
+        "conditions": [
+          { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+            "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+            "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+            "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f" }
+          ]
+        }
+      }
+    ]
+  }'
+```
+
+```json 200 OK — Updated
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing v2 — business-hours rule and monthly limit",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "First USD 50,000 of the month via dLocal",
+      "conditions": [
+        { "condition_type": "VOLUME_PAYMENTS_LIMIT", "conditional": "LESS_OR_EQUAL_THAN", "values": ["50000"],
+          "currency": "USD", "limit_by": "VOLUME", "payments_count": "ALL",
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "MONTHLY", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-2b3c-4d5e-8f6a-7b8c9d0e1f2a", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    },
+    {
+      "sort_number": 2,
+      "name": "Business hours via Adyen",
+      "conditions": [
+        { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+          "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+          "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-13T09:18:42Z"
+}
+```
+
+```json 400 — Immutable Payment Method
+{
+  "code": "ROUTING_PAYMENT_METHOD_IMMUTABLE",
+  "messages": ["payment_method cannot be changed once the routing is created. Stored payment_method='CARD', requested='PIX'."]
+}
+```
+
+```json 400 — Group of the wrong kind
+{
+  "code": "INVALID_ROUTE_CONFIGURATION",
+  "messages": ["output.group_id=1044 is a DECLINE_GROUP group and cannot be used with status MAC_CODE_GROUP"]
+}
+```
+</CodeGroup>
+
+### Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` |
+| --- | --- |
+| `404` | `ROUTING_NOT_FOUND`<br />Bilinmeyen `routing_id` veya ID farklı bir hesaba ait. |
+| `400` | `INVALID_PARAMETERS`<br />Bir alan eksik veya geçersiz bir değere sahip: ne `provider_id` ne de `action` içeren bir adım, enum’larının dışında bir `status` veya `action`, `CAPTURE` olmayan bir adımda `action_delay`, hatalı biçimlendirilmiş bir `group_id`. `messages`, sorunlu alanı belirtir. |
+| `400` | `INVALID_FORMAT`<br />Bir alanın türü veya biçimi yanlış: `HH:mm:ss` olmayan `time_period_start_time` / `time_period_end_time`, bir `TIME_PERIOD` koşulunun `values` alanında ISO-8601 olmayan bir tarih, tam sayı olmayan `time_period_repeat_amount` veya `sort_number`, boolean olmayan `retry`. `messages` alanı belirtir. |
+| `400` | `INVALID_ROUTE_CONFIGURATION`<br />Yönlendirme kuralı ihlali: ardışık olmayan adım indeksleri, eksik bir adıma giden `next` veya bölme dalı, toplamı 100 olmayan veya bir adımı erişilemez bırakan bölme, yalnızca `APPROVED` çıktısından erişilmeyen bir `CAPTURE` veya `HOLD_FOR_REVIEW` adımı, 1 dakikanın altında veya 7 günün üzerinde bir `action_delay`, bunu desteklemeyen bir durumda ya da saklanan yönlendirmenin zaten yeniden denemediği bir Merchant Advice Code grubunda `retry` (bkz. [Retry](/tr/reference/organizations/routing/routing-resource-shape#retry)), bilinmeyen, başka bir hesaba ait veya yanlış türde bir `group_id`, gruba uymayan `decline_types`, 3DS sağlayıcısı adımı olmayan bir adımda ya da `group_id`, `decline_types` veya `retry: true` ile birlikte `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED` veya `LIABILITY_NOT_REPORTED` (bkz. [Liability shift çıktıları](/tr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)), kendi `condition_type` kuralını bozan bir koşul veya hesap ve sağlayıcı için bulunamayan bir `connection_id`. `messages` hangi kuralın ihlal edildiğini açıklar. |
+| `400` | `INVALID_VOLUME_LIMIT_CURRENCY`, `INVALID_VOLUME_LIMIT_PERIOD`, `UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`<br />Geçersiz para birimi, dönem veya saat dilimi içeren bir `VOLUME_PAYMENTS_LIMIT` koşulu. Bkz. [Hacim ve adet limitleri](/tr/reference/organizations/routing/routing-conditions#volume-and-count-limits-volume_payments_limit). |
+| `400` | `INVALID_PROVIDER_ID`<br />`provider_id` geçersiz bir biçime sahip. |
+| `400` | `ROUTING_PAYMENT_METHOD_IMMUTABLE`<br />Gövdedeki `payment_method`, yönlendirmenin `payment_method` değeriyle eşleşmiyor. |
+| `409` | `ROUTING_VERSION_CONFLICT`<br />Eşzamanlı başka bir `PATCH`, yayın yarışını kazandı. |
+| `401` | `NOT_AUTHENTICATED`<br />`public-api-key` veya `private-secret-key` başlığı eksik. |
+| `401` | `INVALID_CREDENTIALS`<br />Yanlış anahtar çifti veya bir Dashboard **Customized API key** kullanıldı. Bunun yerine bir hesap anahtarı veya organizasyon anahtarı kullanın. |
+
+</div>

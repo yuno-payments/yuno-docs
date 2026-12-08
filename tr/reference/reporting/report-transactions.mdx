@@ -1,0 +1,105 @@
+---
+title: "Yuno dışı işlemleri bildirin"
+openapi: "/openapi/tr/reporting/report-transactions.json POST /reporting/transactions"
+description: "Sağlayıcılarınızla doğrudan işlenen işlemleri, dashboard, listeler ve analizler dahil Yuno’da ödeme olarak görünmeleri için bildirir."
+---
+
+Bu endpoint, **sağlayıcılarınızla doğrudan**, Yuno’nun işlem yolunun dışında işlediğiniz trafik üzerinde Yuno’ya görünürlük sağlar. Kabul edilen her olay, `origin` alanıyla ayrıştırılan **normal bir Yuno ödemesi** olarak kalıcı hale getirilir:
+
+- `origin: YUNO`: Yuno tarafından işlenen ödemeler (mevcut tüm ödemeler).
+- `origin: REPORTED`: bu API üzerinden gelen ödemeler.
+
+Bildirilen ödemeler dashboard’da, `GET /v1/payments` içinde ve analizlerde (`origin` ile filtrelenerek) görünür, ancak Yuno bunları **asla işlemez**: yönlendirme, sağlayıcı çağrısı, yeniden deneme ve para hareketi yoktur. Para zaten sağlayıcınızda hareket etti; Yuno olguyu kaydeder.
+
+<Note>
+**Organizasyon bazında etkinleştirilir**
+
+Bu API, organizasyonunuz için etkinleştirme gerektirir. Etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin.
+</Note>
+
+## Nasıl çalışır {#how-it-works}
+
+1. Bir işlemi doğrudan sağlayıcınızla işlersiniz (örneğin kendi Adyen hesabınızda bir satın alma).
+2. Burada bildirirsiniz: tek bir olay veya en fazla 500 olaylık bir grup. Gecikmeye duyarlı entegrasyonlar için en fazla 100 olaylık gruplar önerilir. 500 olaylık tam grup eşzamanlı işlenir ve birkaç saniye sürebilir.
+3. Kabul edilen her olay, `result` değerinden ve olay türünden türetilen durumla **bir işlem içeren bir ödeme** oluşturur:
+   - `SUCCEEDED` sonucuyla bir `PURCHASE`, ödemeyi `SUCCEEDED` olarak oluşturur.
+   - `SUCCEEDED` sonucuyla bir `AUTHORIZE`, ödemeyi `AUTHORIZED` alt durumuyla `PENDING` olarak oluşturur. Onaylanmış bir yetkilendirme tahsil edilmiş para değildir; Yuno tarafından işlenen yetkilendirmelerin davranışını yansıtır.
+   - `SUCCEEDED` sonucuyla bir `VERIFY`, ödemeyi `VERIFIED` alt durumuyla `SUCCEEDED` olarak oluşturur. Doğrulama tamamlandı ve para hareket etmez; Yuno tarafından işlenen doğrulamaların nasıl kalıcı hale getirildiğini yansıtır.
+   - `DECLINED` sonucu `DECLINED` olarak, `ERROR` sonucu `ERROR` olarak oluşur.
+
+Bu sürümde desteklenen işlemler `PURCHASE` (varsayılan), `AUTHORIZE` ve `VERIFY` işlemleridir. Bir `VERIFY`, kart doğrulamasını (sıfır tutarlı yetkilendirme) bildirir ve genellikle `amount.value: 0` ile bildirilir. Yaşam döngüsü olayları (tahsilatlar, iadeler, ters ibraz işlemleri) yol haritasındadır.
+
+## Yeniden denemeler ve tekilleştirme {#retries-and-deduplication}
+
+Bu endpoint’te **idempotency başlığı yoktur ve gerekmez**. Her olay için ürettiğiniz `report_id` tekilleştirme anahtarıdır. `report_id` değeri daha önce alınmış bir olay `duplicates` içinde sayılır ve ne zaman veya hangi grupta gelirse gelsin asla iki kez alınmaz. Ağ hatasından sonra bir grubun tamamını yeniden denemek her zaman güvenlidir.
+
+Yalnızca `report_id` belirleyici olduğundan, daha önce alınmış bir `report_id` değerini *farklı* bir payload ile yeniden kullanan bir olay da yinelenen sayılır ve sessizce atılır: bir `report_id` değerini farklı işlemler arasında asla yeniden kullanmayın.
+
+Grup **olay başına** işlenir: geçersiz bir olay nedeniyle birlikte `rejected[]` içine yazılır ve grubun geri kalanı etkilenmez.
+
+## BIN düzeyinde yönlendirme istatistikleri için kart BIN’i {#card-bin-for-bin-level-routing-statistics}
+
+`CARD` olaylarında kartın BIN’ini `payment_method_details.card.bin` içinde gönderebilirsiniz: kart numarasının ilk **6 veya 8 hanesi**, tam olarak. BIN kart sahibi verisi değildir: kartı değil, kartı çıkaran bankayı ve kart aralığını tanımlar.
+
+Mevcut olduğunda Yuno bunu bildirilen ödemede saklar (işlemde `payment_method.detail.card.card_data.iin`) ve istatistiklerinizi [Yönlendirme önerileri API’sinde](/tr/reference/organizations/routing/get-routing-recommendations) BIN bazında bölmek için kullanır; böylece aynı BIN üzerindeki bir ödeme, ülke genelindeki geçmiş yerine o BIN’in kendi geçmişine göre sıralanabilir.
+
+- `payment_method_details`, ödeme yöntemi türüne göre anahtarlanır: bugün yalnızca `card` ve yalnızca `payment_method_type` değeri `CARD` olan olaylarda. Başka türdeki bir olayda `card.bin` veya başka bir anahtara sahip bir kapsayıcı olayı reddeder.
+- BIN tam olarak 6 veya 8 haneli olmalıdır. 7 haneli bir değer, daha uzun bir değer veya tamamı rakam olmayan herhangi bir değer olayı `INVALID_EVENT` ile reddeder.
+- `payment_method_details` alanını atlamak veya boş göndermek (`{}` ya da `{"card": {}}`) olayı tamamen eskisi gibi bırakır: BIN saklanmaz ve olay yalnızca ülke ile ödeme yöntemi istatistiklerini besler.
+
+## Başlatma düzeyinde yönlendirme istatistikleri için CIT / MIT başlatma {#cit--mit-initiation-for-initiation-level-routing-statistics}
+
+Her işlemin nasıl başlatıldığını, olay düzeyinde `initiation` göndererek Yuno’ya bildirebilirsiniz: `CIT` (kart sahibi tarafından başlatılan: müşteri checkout’ta hazır bulunuyordu) veya `MIT` (satıcı tarafından başlatılan, örn. abonelik yenilemesi). CIT ve MIT onay oranları sağlayıcıya göre çok farklıdır; bu nedenle bildirilen geçmişinizi başlatma türüne göre bölmek, [Yönlendirme önerileri API’sinin](/tr/reference/organizations/routing/get-routing-recommendations) bir ödemeyi kendi başlatma türünün geçmişine göre sıralamasını sağlar.
+
+- `initiation` isteğe bağlıdır ve `token_type_used` gibi olay düzeyinde düzdür. Yalnızca `CIT` veya `MIT` kabul eder; başka herhangi bir değer o olayı `INVALID_EVENT` ve `The field 'initiation' must be CIT or MIT.` mesajıyla reddeder.
+- `initiation` alanını atlamak olayı tamamen eskisi gibi bırakır: yalnızca başlatma dışı istatistikleri besler ve `payment.initiation` taşımayan bir öneri isteği etkilenmez.
+
+## Sonuç ilişkilendirmesi için Recommendation ID {#recommendation-id-for-outcome-attribution}
+
+Yönlendirmeyi [Yönlendirme önerileri API’si](/tr/reference/organizations/routing/get-routing-recommendations) ile yapıyorsanız, bildirdiğiniz olayda ödeme için döndürdüğü `recommendation_id` değerini gönderin. Yuno bunu, `merchant_order_id` ile eşleştirmek yerine bildirilen sonucu tam olarak o öneriye atfetmek için kullanır.
+
+- `recommendation_id` isteğe bağlıdır ve `initiation` gibi olay düzeyinde düzdür. Döndürüldüğü gibi gönderin: küçük harfli bir UUID v4. Boş dize dahil başka herhangi bir değer, o olayı `INVALID_EVENT` ve `The field 'recommendation_id' must be a UUID.` mesajıyla reddeder.
+- Yuno yalnızca biçimi kontrol eder. Önerinin var olduğunu veya hesabınıza ait olduğunu doğrulamaz; bu nedenle bilinmeyen bir değer saklanır ancak hiçbir şeye atfedilmez.
+- Olayın ilk bildirimiyle birlikte gönderin. Zaten alınmış bir `report_id` değerini yeniden göndermek yinelenen sayılır ve `recommendation_id` değerini eklemez veya değiştirmez.
+- `recommendation_id` alanını atlamak veya `null` göndermek olayı tamamen eskisi gibi bırakır.
+
+## Ham sağlayıcı yanıtı {#the-raw-provider-response}
+
+`raw_provider_response` alanını (sağlayıcının yanıt payload’u, olduğu gibi, en fazla 64 KB) eklerseniz Yuno bunu savunma amaçlı kart verisi maskelemesi uygulanarak saklar: birincil hesap numaraları ve güvenlik kodları, herhangi bir şey kalıcı hale getirilmeden önce kaldırılır. Hiçbir API tarafından asla döndürülmez.
+
+Göndermeniz önerilir: Yuno’nun, sizden yeni bir şey istemeden bildirilen ödemeyi daha sonra zenginleştirmesini (ağ işlem referansları, ret nedenleri) sağlar.
+
+<Warning>
+**Olay alanlarında asla kart verisi göndermeyin.** Bildirilen olaylar referansları ve sonuçları taşır, kart sahibi verisini değil. `payment_method_details.card.bin` içindeki BIN, kabul edilen tek karttan türetilmiş değerdir ve bir kart numarası değildir. Bir kart numarasının geçebileceği tek yer, alımda maskelendiği `raw_provider_response` içidir.
+</Warning>
+
+## Bildirilen ödemeler üzerindeki işlemler {#operations-on-reported-payments}
+
+Bildirilen ödemeler Yuno üzerinden işlenemez: `origin: REPORTED` olan bir ödemede iade veya tahsilat isteği `403 OPERATION_NOT_ALLOWED_FOR_REPORTED_PAYMENT` döndürür. İşlemi sağlayıcınızda yapın ve yaşam döngüsü olayları kullanılabilir hale geldiğinde yeni bir olay olarak bildirin.
+
+## Hatalar {#errors}
+
+Hatalar bir `code` ve bir `messages` dizisi döndürür.
+
+| HTTP | `code` | Ne zaman |
+| ---- | ------ | ---- |
+| 400 | `INVALID_REQUEST` | Hatalı biçimli gövde, eksik zorunlu alan veya 500 olaydan büyük bir grup. |
+| 400 | `INVALID_ACCOUNT_ID` | `account_id` mevcut değil veya organizasyonunuza ait değil. |
+| 401 | `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` | Eksik veya geçersiz `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` başlıkları. |
+| 403 | `PRODUCT_NOT_ENABLED` | “The Transaction Reporting API is enabled per organization. Contact your Key Account Manager (KAM) to activate it.” |
+
+### Olay başına retler: `INVALID_EVENT` {#per-event-rejections-invalidevent}
+
+`INVALID_EVENT` bir HTTP hatası değildir: grubun kendisi kabul edilir (`202`) ve her geçersiz olay, bu kod ve nedeniyle `rejected[]` içinde ayrı ayrı döndürülürken grubun geri kalanı normal şekilde alınır:
+
+```json
+{
+  "accepted": 2,
+  "duplicates": 0,
+  "rejected": [
+    { "report_id": "merchant-rpt-000124", "code": "INVALID_EVENT", "messages": ["The field 'event_type' must be one of: PURCHASE, AUTHORIZE, VERIFY."] }
+  ]
+}
+```
+
+Nedenler: geçersiz enum değeri, yanlış alan türü, bilinmeyen alan, tam olarak 6 veya 8 haneli olmayan (veya `CARD` olmayan bir olayda gönderilen) bir `payment_method_details.card.bin` ya da 64 KB’ı aşan `raw_provider_response`.

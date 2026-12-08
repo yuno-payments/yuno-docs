@@ -1,0 +1,499 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "payment-api-increment-authorization",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your public-api-key>",
+        "name": "public-api-key"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your private-secret-key>",
+        "name": "private-secret-key"
+      },
+      "sec2": {
+        "type": "apiKey",
+        "in": "header",
+        "x-default": "<Your X-Idempotency-Key>",
+        "name": "X-Idempotency-Key"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": [],
+      "sec2": []
+    }
+  ],
+  "paths": {
+    "/payments/{payment_id}/transactions/{transaction_id}/increment": {
+      "post": {
+        "summary": "Yetkilendirmeyi artırın",
+        "description": "Mevcut bir yetkilendirme blokajını bir delta tutarıyla artırır. Her artış, artış bazında sonucu olan kendi `AUTHORIZE_INCREMENT` işlemini oluşturur.",
+        "operationId": "increment-authorization",
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "description": "Ödemenin benzersiz tanımlayıcısı (UUID, 36 karakter).",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "transaction_id",
+            "in": "path",
+            "description": "Artırılacak orijinal AUTHORIZE işleminin benzersiz tanımlayıcısı (UUID, 36 karakter).",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "amount",
+                  "merchant_reference"
+                ],
+                "properties": {
+                  "amount": {
+                    "type": "object",
+                    "description": "Mevcut yetkilendirilen tutara EKLENECEK tutar (yeni toplam değil, bir delta). Para birimi orijinal yetkilendirmeyle eşleşmelidir.",
+                    "required": [
+                      "value",
+                      "currency"
+                    ],
+                    "properties": {
+                      "value": {
+                        "type": "number",
+                        "description": "Mevcut yetkilendirilen tutara eklenecek delta.",
+                        "example": 50.0
+                      },
+                      "currency": {
+                        "type": "string",
+                        "description": "Üç harfli ISO 4217 para birimi kodu. Orijinal yetkilendirmeyle eşleşmelidir.",
+                        "example": "EUR"
+                      }
+                    }
+                  },
+                  "merchant_reference": {
+                    "type": "string",
+                    "description": "Bu artış için referans."
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "Artışın isteğe bağlı açıklaması."
+                  }
+                }
+              },
+              "examples": {
+                "Increment by 50": {
+                  "value": {
+                    "amount": {
+                      "value": 50.0,
+                      "currency": "EUR"
+                    },
+                    "merchant_reference": "session-8842-inc-2",
+                    "description": "EV charging session top-up"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "201",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Artış işleminin benzersiz tanımlayıcısı (UUID)."
+                    },
+                    "type": {
+                      "type": "string",
+                      "description": "İşlem türü.",
+                      "example": "AUTHORIZE_INCREMENT"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "SUCCEEDED",
+                        "DECLINED",
+                        "PENDING",
+                        "ERROR"
+                      ],
+                      "description": "Artış bazında sonuç. `SUCCEEDED`: blokaj artırıldı. `DECLINED`: kartı çıkaran banka veya sağlayıcı bu artışı reddetti; önceki yetkilendirilen tutar geçerli kalır. `PENDING`: sağlayıcı artışları eşzamansız işler; nihai sonuç webhook ile iletilir. `ERROR`: artış işlenemedi."
+                    },
+                    "amount": {
+                      "type": "object",
+                      "description": "Bu artışla eklenen delta.",
+                      "properties": {
+                        "value": {
+                          "type": "number",
+                          "example": 50.0
+                        },
+                        "currency": {
+                          "type": "string",
+                          "example": "EUR"
+                        }
+                      }
+                    },
+                    "merchant_reference": {
+                      "type": "string",
+                      "description": "İstekte gönderilen referans."
+                    },
+                    "parent_transaction_id": {
+                      "type": "string",
+                      "description": "Bu artışın ait olduğu orijinal AUTHORIZE işleminin `transaction_id` değeri."
+                    },
+                    "response_code": {
+                      "type": "string",
+                      "description": "Bu artış için Yuno yanıt kodu: sağlayıcı bir alt durum döndürüyorsa işlemin alt durumu, aksi halde işlem durumu (örneğin `SUCCEEDED`, `PENDING_PROVIDER_CONFIRMATION`, `AUTHORIZATION_NOT_INCREMENTABLE`). Bir ISO 8583 kartı çıkaran banka kodu değildir. `AUTHORIZATION_NOT_INCREMENTABLE`, sağlayıcının artışı reddettiğini gösterir: ya orijinal yetkilendirme `PRE_AUTHORIZATION` olarak oluşturulmamıştır ya da sağlayıcının artış sınırları aşılmıştır (örneğin Revolut’ta 10’dan fazla artış veya ilk tutarın 5 katından fazla toplam)."
+                    },
+                    "response_message": {
+                      "type": "string",
+                      "description": "Sonucun insan tarafından okunabilir ayrıntısı."
+                    },
+                    "provider_data": {
+                      "type": "object",
+                      "description": "Bu artış için ham sağlayıcı tanımlayıcıları ve durumu."
+                    },
+                    "payment": {
+                      "type": "object",
+                      "description": "Bu artıştan sonraki üst ödeme.",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "description": "Ödemenin benzersiz tanımlayıcısı (UUID)."
+                        },
+                        "status": {
+                          "type": "string",
+                          "example": "AUTHORIZED"
+                        },
+                        "amount": {
+                          "type": "object",
+                          "description": "Üst ödemenin tutarları. Artışlar `value` değerini değiştirmez; `authorized` değerini yükseltir.",
+                          "properties": {
+                            "value": {
+                              "type": "number",
+                              "description": "Orijinal ödeme tutarı. Artışlardan etkilenmez.",
+                              "example": 100.0
+                            },
+                            "authorized": {
+                              "type": "number",
+                              "description": "Toplam yetkilendirilen tutar: orijinal yetkilendirme artı tüm `SUCCEEDED` artışlar. Sağlayıcı artışları eşzamansız işlediğinde (Revolut) artış bu yanıtta hâlâ `PENDING` olduğundan `authorized` henüz onu içermez; artırılan toplam, artış başarılı olduğunda yansır.",
+                              "example": 150.0
+                            },
+                            "currency": {
+                              "type": "string",
+                              "example": "EUR"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Approved Increment": {
+                    "value": {
+                      "id": "8f2f4bce-1d2f-4f6e-9a3b-0c1e5d3a7b21",
+                      "type": "AUTHORIZE_INCREMENT",
+                      "status": "SUCCEEDED",
+                      "amount": {
+                        "value": 50.0,
+                        "currency": "EUR"
+                      },
+                      "merchant_reference": "session-8842-inc-2",
+                      "parent_transaction_id": "1a71c7b7-80c2-4ba5-b601-4d34d48c0e18",
+                      "response_code": "SUCCEEDED",
+                      "response_message": "Approved",
+                      "provider_data": {
+                        "id": "prov-ref-001",
+                        "status": "..."
+                      },
+                      "payment": {
+                        "id": "d19205be-1a70-4c13-a4e6-8b7a9f3e2c11",
+                        "status": "PENDING",
+                        "sub_status": "AUTHORIZED",
+                        "amount": {
+                          "value": 100.0,
+                          "authorized": 150.0,
+                          "currency": "EUR"
+                        }
+                      }
+                    }
+                  },
+                  "Pending Increment (async provider)": {
+                    "value": {
+                      "id": "8f2f4bce-1d2f-4f6e-9a3b-0c1e5d3a7b21",
+                      "type": "AUTHORIZE_INCREMENT",
+                      "status": "PENDING",
+                      "amount": {
+                        "value": 50.0,
+                        "currency": "EUR"
+                      },
+                      "merchant_reference": "session-8842-inc-2",
+                      "parent_transaction_id": "1a71c7b7-80c2-4ba5-b601-4d34d48c0e18",
+                      "response_code": "PENDING_PROVIDER_CONFIRMATION",
+                      "response_message": "Increment in progress; final result delivered via webhook",
+                      "provider_data": {
+                        "id": "prov-ref-001",
+                        "status": "..."
+                      },
+                      "payment": {
+                        "id": "d19205be-1a70-4c13-a4e6-8b7a9f3e2c11",
+                        "status": "PENDING",
+                        "sub_status": "AUTHORIZED",
+                        "amount": {
+                          "value": 100.0,
+                          "authorized": 100.0,
+                          "currency": "EUR"
+                        }
+                      }
+                    }
+                  },
+                  "Declined Increment": {
+                    "value": {
+                      "id": "8f2f4bce-1d2f-4f6e-9a3b-0c1e5d3a7b21",
+                      "type": "AUTHORIZE_INCREMENT",
+                      "status": "DECLINED",
+                      "amount": {
+                        "value": 50.0,
+                        "currency": "EUR"
+                      },
+                      "merchant_reference": "session-8842-inc-2",
+                      "parent_transaction_id": "1a71c7b7-80c2-4ba5-b601-4d34d48c0e18",
+                      "response_code": "DECLINED",
+                      "response_message": "Insufficient funds",
+                      "provider_data": {
+                        "id": "prov-ref-001",
+                        "status": "..."
+                      },
+                      "payment": {
+                        "id": "d19205be-1a70-4c13-a4e6-8b7a9f3e2c11",
+                        "status": "PENDING",
+                        "sub_status": "AUTHORIZED",
+                        "amount": {
+                          "value": 100.0,
+                          "authorized": 100.0,
+                          "currency": "EUR"
+                        }
+                      }
+                    }
+                  },
+                  "Not Incrementable": {
+                    "value": {
+                      "id": "8f2f4bce-1d2f-4f6e-9a3b-0c1e5d3a7b21",
+                      "type": "AUTHORIZE_INCREMENT",
+                      "status": "DECLINED",
+                      "amount": {
+                        "value": 50.0,
+                        "currency": "EUR"
+                      },
+                      "merchant_reference": "session-8842-inc-2",
+                      "parent_transaction_id": "1a71c7b7-80c2-4ba5-b601-4d34d48c0e18",
+                      "response_code": "AUTHORIZATION_NOT_INCREMENTABLE",
+                      "response_message": "The provider rejected the increment (not a pre-authorization, or the provider's increment limits were exceeded)",
+                      "provider_data": {
+                        "id": "prov-ref-001",
+                        "status": "..."
+                      },
+                      "payment": {
+                        "id": "d19205be-1a70-4c13-a4e6-8b7a9f3e2c11",
+                        "status": "PENDING",
+                        "sub_status": "AUTHORIZED",
+                        "amount": {
+                          "value": 100.0,
+                          "authorized": 100.0,
+                          "currency": "EUR"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "400",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Invalid request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "Invalid request"
+                      ]
+                    }
+                  },
+                  "Payment or transaction not found": {
+                    "value": {
+                      "code": "TRANSACTION_NOT_FOUND",
+                      "messages": [
+                        "Payment or transaction not found"
+                      ]
+                    }
+                  },
+                  "Transaction not an active authorization": {
+                    "value": {
+                      "code": "INVALID_STATUS_WITH_FORMAT",
+                      "messages": [
+                        "The payment is not in an authorized hold state, the authorization is not SUCCEEDED (already captured, voided, or expired), or another increment is already in progress"
+                      ]
+                    }
+                  },
+                  "Currency mismatch": {
+                    "value": {
+                      "code": "INVALID_CURRENCY",
+                      "messages": [
+                        "Currency does not match the original authorization"
+                      ]
+                    }
+                  },
+                  "Target transaction is not an authorization": {
+                    "value": {
+                      "code": "INVALID_TRANSACTION_TYPE",
+                      "messages": [
+                        "The target transaction is not an AUTHORIZE transaction. Use the transaction_id of the original authorization, not a capture or purchase transaction."
+                      ]
+                    }
+                  },
+                  "Invalid amount": {
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "Invalid amount. The increment amount (delta) must be greater than zero."
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_REQUEST"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "example": "Invalid request"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "401",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "code": "UNAUTHORIZED",
+                      "messages": [
+                        "Invalid credentials"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_REQUEST"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "example": "Invalid request"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "403",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Result": {
+                    "value": {
+                      "code": "FORBIDDEN",
+                      "messages": [
+                        "Forbidden"
+                      ]
+                    }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "example": "INVALID_REQUEST"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string",
+                        "example": "Invalid request"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "deprecated": false
+      }
+    }
+  },
+  "x-readme": {
+    "headers": [
+      {
+        "key": "charset",
+        "value": "utf-8"
+      }
+    ],
+    "explorer-enabled": true,
+    "proxy-enabled": true
+  }
+}
