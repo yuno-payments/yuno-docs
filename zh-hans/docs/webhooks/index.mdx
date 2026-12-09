@@ -101,7 +101,7 @@ Yuno 不会对 `404 Not Found` 进行重试。如果您的 webhook URL 路径错
 
 ### 推荐的处理方式 {#recommended-handling}
 
-对于 v2 payload，请将您已成功处理的事件专属键与账户和事件的 `type_event` 一起存储，并在处理传入事件之前对照该存储进行检查：
+对于 v2 payload，请将您已成功处理的事件专属键与账户和事件的 `type_event` 一起存储，并在处理传入事件之前对照该存储进行检查。请在处理事件之前先占用该键，以免同时到达的两次投递都被处理，并在处理失败时释放该键：
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,13 +117,20 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  if (await store.has(key)) {
-    // Already processed, acknowledge and skip.
+  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
+  const claimed = await store.addIfAbsent(key);
+  if (!claimed) {
+    // Already processed or in progress, acknowledge and skip.
     return;
   }
 
-  await processEvent(event);
-  await store.add(key);
+  try {
+    await processEvent(event);
+  } catch (error) {
+    // Release the key so a retry can process the event again.
+    await store.remove(key);
+    throw error;
+  }
 }
 ```
 

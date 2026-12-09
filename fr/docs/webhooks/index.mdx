@@ -101,7 +101,7 @@ Chaque payload v2 inclut aussi un champ `retry` de premier niveau avec le nombre
 
 ### Traitement recommandé {#recommended-handling}
 
-Pour les payloads v2, stockez la clé propre à l'événement que vous avez traitée avec succès, avec le compte et le `type_event` de l'événement, et comparez les événements entrants à ce stockage avant d'agir :
+Pour les payloads v2, stockez la clé propre à l'événement que vous avez traitée avec succès, avec le compte et le `type_event` de l'événement, et comparez les événements entrants à ce stockage avant d'agir. Réservez la clé avant de traiter l'événement, pour que deux livraisons arrivées en même temps ne soient pas toutes les deux traitées, et libérez-la si le traitement échoue :
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,13 +117,20 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  if (await store.has(key)) {
-    // Already processed, acknowledge and skip.
+  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
+  const claimed = await store.addIfAbsent(key);
+  if (!claimed) {
+    // Already processed or in progress, acknowledge and skip.
     return;
   }
 
-  await processEvent(event);
-  await store.add(key);
+  try {
+    await processEvent(event);
+  } catch (error) {
+    // Release the key so a retry can process the event again.
+    await store.remove(key);
+    throw error;
+  }
 }
 ```
 
