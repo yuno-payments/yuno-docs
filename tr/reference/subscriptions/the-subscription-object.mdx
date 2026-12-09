@@ -1,0 +1,825 @@
+---
+title: "Abonelik nesnesi"
+description: "Abonelik nesnesinin özniteliklerini belgeler: faturalandırma döngüleri, sıklık ve ödeme yöntemi."
+---
+
+## Öznitelikler {#attributes}
+
+Bu nesne, bir müşteriyle ilişkilendirilebilen bir aboneliği temsil eder.
+
+<Note>
+**Yuno’nun hesapladığı alanlar**
+
+`billing_cycles.scheduling_date`, `retries.stopped`, `retries.attempts_made`, `retries.outcome` ve `retries.next_retry_at`, Yuno tarafından aboneliğin kendi durumundan hesaplanır. Salt okunurdur: bunları göndermek [Abonelik oluşturun](/tr/reference/subscriptions/create-subscription) ve [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) isteklerinde yok sayılır ve geri okuduğunuz değerler her zaman Yuno’nun değerleridir.
+</Note>
+
+<ParamField body="id" type="string">
+  Aboneliğin benzersiz tanımlayıcısı (MAX 64 ; MIN 36).
+
+  Örnek: 7304911d-5df9-429e-8488-ad41abea1a4c
+</ParamField>
+
+<ParamField body="name" type="string">
+  Abonelik adı (MAX 255; MIN 3).
+
+  Örnek: sub_001
+</ParamField>
+
+<ParamField body="description" type="string">
+  Abonelik açıklaması (MAX 255; MIN 3).
+
+  Örnek: Servicio de streaming
+</ParamField>
+
+<ParamField body="account_id" type="string">
+  Abonelik planını kullanıma sunacak hesabın benzersiz tanımlayıcısı (MAX 64 ; MIN 36).
+
+  Örnek: 2404911d-5df9-429e-8488-ad41abea1a4b
+</ParamField>
+
+<ParamField body="merchant_reference" type="string">
+  Abonelik planının tanımlayıcısı (MAX 255; MIN 3).
+
+  Örnek: 001_marzo_23
+</ParamField>
+
+<ParamField body="soft_descriptor" type="string">
+  Kart sahibinin banka ekstresinde görünen ekstre açıklaması (MAX 255). Ayarlandığında, abonelik motorunun oluşturduğu her yeniden faturalandırma ödemesine aktarılır. Uzunluk ve biçimlendirme sınırları sağlayıcıya göre değişir, bkz. [Yinelenen ödemelerde ekstre açıklaması](/tr/docs/payment-features/subscriptions/soft-descriptor).
+
+  Örnek: ACME SUBSCRIPTION
+</ParamField>
+
+<ParamField body="country" type="string">
+  Aboneliğin ülkesi.
+
+  Örnek: CO
+</ParamField>
+
+<ParamField body="status" type="enum">
+  Aboneliğin durumu.
+
+  Olası değerler:
+  - `CREATED` = İlk ödeme henüz işlenmediği sürece geçerli olan geçici durum. Yalnızca abonelik `initial_payment_validation: true` ile oluşturulduğunda görülür; ilk ödeme başarılı olduğunda `ACTIVE` durumuna geçer (başarısız olur ve yeniden denemeler tükenirse `CANCELED` durumuna).
+  - `ACTIVE` = Abonelik ilişkilendirilmiş bir müşteriyle oluşturuldu ve zaten aktif.
+  - `TRIALING` = Abonelik, bir planın başlangıçtaki deneme aşamasında (bkz. `plan_id`/`current_phase`). Deneme sona erdiğinde otomatik olarak `ACTIVE` durumuna geçer, bu geçiş diğer durum değişiklikleri gibi webhook ile bildirilir.
+  - `PAST_DUE` = Yinelenen bir tahsilat başarısız oldu ve abonelik kurtarılmayı bekliyor. Faturalandırmaya devam eder ve yine de iptal edilebilir; bir sonraki başarılı tahsilat aboneliği `ACTIVE` durumuna, deneme aşaması hâlâ sürüyorsa `TRIALING` durumuna döndürür ve her geçiş webhook ile bildirilir. Durum hesabınız için etkinleştirilmemişse, başarısız bir tahsilat bunun yerine yeniden denemeler çalışırken aboneliği `ACTIVE` durumunda bırakır. Bkz. [Yeniden denemeler](/tr/docs/payment-features/subscriptions/retries).
+  - `PAUSED` = Abonelik duraklatıldı ve yeniden etkinleştirilebilir.
+  - `COMPLETED` = Abonelik, bitiş tarihine ve saatine ulaştığı için tamamlandı.
+  - `CANCELED` = Abonelik iptal edildi. Neyin tetiklediği için `cancellation_source` alanına bakın.
+</ParamField>
+
+<ParamField body="cancellation_source" type="enum">
+  Aboneliğin iptal edilmesine neyin neden olduğu. Yalnızca abonelik `CANCELED` durumuna ulaştığında ayarlanır; aksi halde `null`.
+
+  Olası değerler:
+  - `MERCHANT` = [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription) çağrısıyla veya dashboard üzerinden aboneliği siz iptal ettiniz.
+  - `SYSTEM` = Yuno aboneliği otomatik olarak iptal etti. Buna, `initial_payment_validation: true` ile oluşturulan ve ilk ödemesi başarılı olmayan bir abonelik de dahildir.
+  - `PLAN_CHANGE` = Abonelik, bir [plan değişikliği](/tr/reference/subscriptions/change-subscription-plan) kapsamında değiştirildi. Yeni bir abonelik, müşterinin faturalandırmasını yeni plan altında sürdürür.
+  - `RETRIES_EXHAUSTED` = Abonelikte `retries.cancel_on_exhausted_retries` değeri `true` iken, bir faturalandırma döngüsünün yeniden denemeleri başarılı bir ödeme olmadan sona erdi. Bkz. [Yeniden denemeler](/tr/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+  <Note>
+  Bu alanı açık uçlu kabul edin. Yuno yeni iptal davranışları ekledikçe yeni değerler eklenebilir, bu nedenle yukarıdaki liste üzerinde kapsamlı bir switch kullanmak yerine tanınmayan bir değeri sorunsuz biçimde işleyin. `RETRIES_EXHAUSTED` en son eklenen değerdir.
+  </Note>
+</ParamField>
+
+<ParamField body="plan_id" type="string">
+  Bu aboneliğin oluşturulduğu [planın](/tr/reference/plans/the-plan-object) varsa benzersiz tanımlayıcısı (MAX 64; MIN 36). Yalnızca abonelik bir plana bağlıyken bulunur, `plan_id` yerine ham `amount`/`frequency` ile oluşturulan aboneliklerde yoktur (`null` değil, alan hiç yoktur).
+
+  Örnek: 00000000-0000-4000-8000-000000000001
+</ParamField>
+
+<ParamField body="plan_assigned_at" type="Timestamp">
+  Abonelik bir plana bağlandığında, planın eklendiği an: bir plandan oluşturma, bir plana geçiş veya bir plan değişikliği sırasında. Yalnızca plana bağlı aboneliklerde bulunur.
+</ParamField>
+
+<ParamField body="previous_subscription_id" type="string">
+  Bu abonelik bir [plan değişikliği](/tr/reference/subscriptions/change-subscription-plan) ile oluşturulduğunda (mevcut bir aboneliğin farklı bir plana geçirilmesi), değiştirdiği aboneliğin `id` değeridir. Yalnızca bu durumda bulunur.
+
+  [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) ile planlanan bir `plan_change`, ister sonraki faturalandırma döngüsünde devreye girsin ister aynı çağrıda `IMMEDIATE` olarak uygulansın, aynı aboneliğe uygulanır ve bu alanı hiçbir zaman ayarlamaz. `CANCELED` veya `COMPLETED` durumundaki bir aboneliği yeniden etkinleştirmek de bu alanı hiçbir zaman ayarlamaz: yeniden etkinleştirme, ardıl bir abonelik oluşturmak yerine aynı aboneliği aktif duruma döndürür.
+</ParamField>
+
+<ParamField body="phases" type="array of objects">
+  Bağlı planın aşama tanımları, planın bildirdiği haliyle. Yalnızca planı aşamalara sahip, plana bağlı aboneliklerde bulunur.
+
+  Bu, planın sıralamasıdır, bu abonenin sıralaması değildir. `billing_phases` alanından farklı olarak son `REGULAR` aşamasını içerir ve oluşturma sırasında anlık görüntüsü alınmak yerine plandan okunur, dolayısıyla planın bugünkü halini yansıtır. `REGULAR` satırında `duration`, `frequency` ve `amount` alanlarının hepsi `null` olur: bu aşama abonelik bitene kadar sürer ve fiyatı her faturalandırmada plandan çözümlenir.
+
+  Bu aboneliğin gerçekte ne kadar tahsil edileceği için `billing_phases`, arkasındaki planı tanımlamak için `phases` kullanın.
+
+  <Expandable title="properties">
+    <ParamField body="order" type="int" />
+    <ParamField body="name" type="string" />
+    <ParamField body="type" type="enum">
+      `TRIAL` veya `REGULAR`.
+    </ParamField>
+    <ParamField body="duration" type="object">
+      Aşamanın ne kadar sürdüğü, `type` ve `value` olarak. `REGULAR` aşamasında `null`.
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      Aşamanın ne sıklıkla faturalandırıldığı, `type` ve `value` olarak. `REGULAR` aşamasında `null`.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      Aşama fiyatı, `currency` ve `value` olarak. `REGULAR` aşamasında `null`.
+    </ParamField>
+    <ParamField body="total_payments" type="int">
+      Aşamanın kaç tahsilatı kapsadığı. `REGULAR` aşamasında `null`.
+    </ParamField>
+    <ParamField body="country_prices" type="array of objects">
+      Aşama fiyatının ülke bazlı geçersiz kılmaları, her biri bir `country` ve bir `amount` içerir. Aşamada yoksa boştur.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_phase" type="enum">
+  Aboneliğin şu anda bağlı planın deneme sıralamasının hangi aşamasında olduğu. Yalnızca plana bağlı aboneliklerde bulunur. Abonelik `skip_trial: true` ile bir [plan değişikliği](/tr/reference/subscriptions/change-subscription-plan) tarafından oluşturulduğunda da bulunmaz: bu abonelik plana bağlıdır ve planının aşamaları vardır, ancak sıralamaya hiçbir zaman girmez.
+
+  Olası değerler: `TRIAL`, `REGULAR`.
+</ParamField>
+
+<ParamField body="current_phase_end" type="Timestamp">
+  `current_phase` ile adlandırılan aşamanın bir sonrakine geçtiği an: denemedeki bir abonelik için, normal fiyata geçtiği an. Aşamanın kapsadığı son faturalandırma döneminin sonudur, dolayısıyla bir denemenin son döneminde `current_period_end` ile eşittir.
+
+  Bir aşamanın içinde olmayan aboneliklerde `null` olur: planı olmayanlar ve sıralamadan zaten çıkmış, planın normal fiyatında olan plana bağlı olanlar.
+
+  Örnek: 2023-03-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_phases" type="array of objects">
+  Planın başlangıçtaki TRIAL aşamaları, oluşturma sırasında bu abonenin ülkesi için anlık görüntüsü alınmış halde. Yalnızca planı aşamalara sahip, plana bağlı aboneliklerde bulunur. Abonelik `skip_trial: true` ile bir [plan değişikliği](/tr/reference/subscriptions/change-subscription-plan) tarafından oluşturulduğunda da bulunmaz: bu abonelik plana bağlıdır ve planının aşamaları vardır, ancak sıralamaya hiçbir zaman girmez.
+
+  <Warning>**Son REGULAR aşaması buraya hiçbir zaman dahil edilmez.** Fiyatı oluşturma sırasında sabitlenmez, her faturalandırmada plandan çözümlenir; böylece plan fiyatı değişiklikleri çalışan aboneliklere ulaşır. `current_phase` değeri `REGULAR` olduğunda sıralama tükenmiştir ve abonelik planın normal fiyatını faturalandırır; bu dizide buna karşılık gelen bir satır yoktur.</Warning>
+
+  <Expandable title="properties">
+    <ParamField body="order" type="int" />
+    <ParamField body="type" type="enum">
+      Her zaman `TRIAL`, yukarıdaki nota bakın.
+    </ParamField>
+    <ParamField body="name" type="string">
+      Aşamanın kendi zorunlu `name` değerini yansıtır.
+    </ParamField>
+    <ParamField body="amount" type="object">
+      <Expandable title="properties">
+        <ParamField body="currency" type="string" />
+        <ParamField body="value" type="number" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      <Expandable title="properties">
+        <ParamField body="type" type="enum">
+          `DAY`, `WEEK`, `MONTH` veya `YEAR`.
+        </ParamField>
+        <ParamField body="value" type="int" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="start_cycle" type="int" />
+    <ParamField body="end_cycle" type="int" />
+  </Expandable>
+</ParamField>
+
+<ParamField body="amount" type="object">
+  Değer ve para birimini içeren abonelik tutarı nesnesini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="currency" type="enum">
+      Ödemeyi yapmak için kullanılan para birimi (MAX 3; MIN 3; <a href="/tr/reference/country-reference">ISO 4217</a>).
+
+      Olası enum değerleri: <a href="/tr/reference/country-reference">Ülke referansı</a> sayfasına bakın.
+    </ParamField>
+
+    <ParamField body="value" type="number">
+      Ödeme tutarı (0.0001’in katı).
+
+      Örnek: 12100.00
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="frequency" type="object">
+  Ödeme aboneliği için tanımlanan sıklık. Ayarlanmazsa varsayılanlar, type için MONTH ve value için 1’dir.
+
+  <Expandable title="properties">
+    <ParamField body="type" type="enum">
+      Aboneliğin zaman içinde sahip olacağı aralık türü. Ayarlanmazsa varsayılan her zaman MONTH’tur.
+
+      Olası enum değerleri: `DAY`, `WEEK`, `MONTH` veya `YEAR`.
+
+      `payment_method.type` değeri `PIX_AUTOMATIC` olan bir abonelikte yalnızca `value` değeri `1` olan `WEEK`, `MONTH` ve `YEAR` kabul edilir, diğer her kombinasyon `400 INVALID_PARAMETERS` ile reddedilir. Bkz. [Pix Automático](/tr/docs/payment-features/subscriptions/pix-automatico#accepted-billing-cadences).
+    </ParamField>
+
+    <ParamField body="value" type="int">
+      Aboneliğin zaman içinde sahip olacağı her aralık arasındaki değer. Ayarlanmazsa varsayılan her zaman 1’dir.
+
+      Örnek: 1
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="billing_cycles" type="object">
+  billing_cycles nesnesini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="total" type="number">
+      Toplam faturalandırma döngüsü sayısı.
+
+      Örnek: 10
+    </ParamField>
+
+    <ParamField body="current" type="number">
+      Tahsil edilecek **bir sonraki** faturalandırma döngüsü, devam etmekte olan döngü değil.
+
+      Abonelikler peşin faturalandırılır: bir döngünün tahsilatı, ödediği dönemin başında tetiklenir ve sayaç, bu tahsilat gönderilir gönderilmez ilerler. Abone, N döngüsünün ödediği dönemin içindeyken bu alan bu nedenle zaten `N + 1` değerini gösterir. Devam eden döngü `current - 1` değeridir. Bir istisna: sayaç son döngüde durur. `current` değeri `billing_cycles.total` değerine ulaştığında veya `availability.finish_at` geçtiğinde abonelik `COMPLETED` olarak işaretlenir ve `current`, o son dönemin tamamı boyunca `total` değerinde sabitlenir; dolayısıyla orada devam eden döngü `current - 1` değil `current` değeridir.
+
+      İki döngülük denemesi olan bir abonelik, ilk deneme döneminin tamamı boyunca `current: 2`, ikinci dönem boyunca `current: 3` gösterir: `current` deneme döngüsü sayısını aşmış olsa bile deneme hâlâ sürmektedir. `current_period_start` ve `current_period_end` mevcut dönemin *ne zaman* sürdüğünü söyler, aboneliğin hâlâ denemede olup olmadığını söylemez. Denemeyi bulmak için devam eden döngüyü (`current - 1`) `trial_period.billing_cycles` ile karşılaştırın: eski `trial_period` abonelikleri deneme sırasında `ACTIVE` kalır ve `current_phase` taşımaz.
+
+      Sayaç, tahsilat başarılı olduğunda değil gönderildiğinde ilerlediği için başarısız bir döngü onu hiçbir zaman geri almaz: `current`, ilk yeniden deneme çalışmadan önce zaten ilerlemiştir ve yeniden denemeler sonunda tahsilat yapsa da yapmasa da orada kalır.
+
+      İlk döngü diğer istisnadır: `initial_payment_validation` değeri `true` olduğunda sayacı yalnızca bu ilk tahsilat başarılı olduktan sonra ilerler. Tahsilat beklemedeyken veya yeniden denenirken `current` değeri `1` olarak kalır; hiç tahsil edilmezse abonelik `current` hâlâ `1` iken iptal edilir. İkinci döngüden itibaren gönderim anı kuralı geçerlidir.
+
+      Örnek: 2
+    </ParamField>
+
+    <ParamField body="next_at" type="Timestamp">
+      Aboneliğin bir sonraki ödeme tarihi. Her zaman bulunur. `current_period_end` döndürüldüğünde bu, aynı andır.
+
+      Örnek: 2023-02-16T20:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="scheduling_date" type="Timestamp">
+      Borçlandırma talimatının Pix altyapısına teslim edildiği an: tam olarak `next_at` eksi dört gün. Yalnızca Yuno’nun yürüttüğü `PIX_AUTOMATIC` aboneliklerinde ve yalnızca dört günlük planlama süresinin etkinleştirildiği kuruluşlar için bulunur; başka her yerde yoktur (`null` değil, alan hiç yoktur). [Aboneliği alın](/tr/reference/subscriptions/retrieve-subscription) yanıtında, [Abonelikleri listeleyin](/tr/reference/subscriptions/list-subscriptions) öğelerinde ve abonelik webhook payload’larında döner. Bkz. [Pix Automático](/tr/docs/payment-features/subscriptions/pix-automatico#the-scheduling-date).
+
+      Örnek: 2026-11-27T00:00:00Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_period_start" type="Timestamp">
+  Devam etmekte olan faturalandırma döneminin başlangıcı: `current_period_end` değerinden bir faturalandırma sıklığı önce. Ödemelerden değil, takvimden türetilir; dolayısıyla bir abonelik, henüz hiçbir tahsilat denenmemişken bile, oluşturulduğu andan itibaren penceresini bildirir.
+
+  Kullanılan sıklık, pencereyi planlayan sıklıktır. Bir plan aşamasının içinde (bir deneme, bir tanıtım fiyatı, bir [planın](/tr/reference/plans/the-plan-object) herhangi bir aşaması) bu, aşamanın kendi adımıdır; böylece plan aylık faturalandırsa bile 14 günlük bir deneme 14 günlük dönemler bildirir. Bir aşama sona erdikten sonraki ilk döngüde pencere, onu planlayan aşamanın sıklığını ölçmeye devam eder.
+
+  `availability.start_at` öncesine hiçbir zaman düşmez: bir aboneliğin ilk dönemi, abonelikle birlikte başlar.
+
+  [Aboneliği alın](/tr/reference/subscriptions/retrieve-subscription) yanıtında, [Abonelikleri listeleyin](/tr/reference/subscriptions/list-subscriptions) yanıtında ve abonelik webhook payload’larında döner.
+
+  Sona ermiş abonelikler `null` olmak yerine son faturalandırma dönemlerini bildirir: `CANCELED` veya `COMPLETED` durumundaki bir abonelik en son sahip olduğu pencereyi korur, tıpkı `PAUSED` durumunun penceresini ilerletmek yerine dondurması gibi. `null`, `current_period_end` ile birlikte yalnızca aboneliğin hiç yinelenen sıklığı olmadığında döner. REST yanıtlarında anahtarlar `null` olarak gönderilmek yerine tamamen atlanabilir, null ile eksik olanı aynı şey olarak değerlendirin.
+
+  Örnek: 2023-01-16T20:00:00.912480Z
+</ParamField>
+
+<ParamField body="current_period_end" type="Timestamp">
+  Devam etmekte olan faturalandırma döneminin sonu, aynı zamanda bir sonraki tahsilatın planlandığı andır. Her zaman `billing_cycles.next_at` değerine eşittir.
+
+  Bu çift, aboneliğin **planlandığı** dönemi tanımlar, mutlaka ödenmiş bir dönemi değil: bir döngünün tahsilatı başarısız olduysa ve yeniden denemeleri hâlâ çalışıyorsa, pencere o tahsilatın açmak üzere olduğu döneme zaten ilerlemiştir. `PAUSED` durumundaki bir abonelik, duraklatıldığı pencereyi ilerletmek yerine korur ve `CANCELED` veya `COMPLETED` durumundaki bir abonelik son penceresini temizlemek yerine korur. Her iki durumda da `current_period_end` geçmişte çok geride olabilir, bu nedenle bunu yaklaşan bir tarih olarak okumadan önce `status` alanını kontrol edin.
+
+  `current_period_start` ile aynı koşullarda `null` olur, ikisi her zaman birlikte döner.
+
+  Örnek: 2023-02-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_date" type="object">
+  [İsteğe bağlı] billing_date nesnesini belirtir. frequency nesnesiyle birlikte kullanılamaz.
+
+  <Expandable title="properties">
+    <ParamField body="type" type="string">
+      Aboneliğin zaman içinde sahip olacağı billing_date türü. PREPAID, POSTDATE, DAY. Ayarlanmazsa varsayılan olarak planın oluşturulma tarihi kullanılır.
+
+      Örnek: DAY
+    </ParamField>
+
+    <ParamField body="day" type="number">
+      Tür DAY olarak ayarlandığında aboneliğin tahsil edileceği ayın günü. Varsayılan her zaman 1’dir.
+
+      Örnek: 2
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="customer_payer" type="object">
+  customer_payer nesnesini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="id*" type="string">
+      Müşterinin benzersiz tanımlayıcısı (MAX 255; MIN 3).
+
+      Örnek: 3t04911d-5df9-429e-8488-ad41abea1a2c
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="payment_method" type="object">
+  payment_method nesnesini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="type" type="enum">
+      Ödeme yönteminin türü.
+
+      Olası enum değerleri: `CARD`, `PAYPAL_ENROLLMENT`, `PIX_AUTOMATIC`
+
+      `PIX_AUTOMATIC`, Brezilya Pix Automático yetkisini faturalandırır, büyük/küçük harfe duyarsız eşleştirilir ve yalnızca yetkinin ifade edebildiği sıklıkları kabul eder, bkz. [Pix Automático](/tr/docs/payment-features/subscriptions/pix-automatico).
+    </ParamField>
+
+    <ParamField body="token" type="string">
+      Yuno SDK tarafından sağlanan tek kullanımlık ödeme yöntemi token’ı (MAX 64; MIN 36).
+
+      Örnek: 9104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="vaulted_token" type="string">
+      Saklanan ödeme yönteminin vaulted token’ı (MAX: 64; MIN: 36).
+
+      Örnek: 6104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="card" type="object">
+      card nesnesini belirtir.
+
+      <Expandable title="properties">
+        <ParamField body="verify" type="boolean">
+          amount = 0 ve verify = true kullanarak, gerçek bir tutarı yetkilendirmeden kullanıcının kartını doğrulayabilirsiniz.
+
+          Olası değerler: `true` veya `false`.
+        </ParamField>
+
+        <ParamField body="card_data" type="object">
+          card_data nesnesini belirtir.
+
+          <Expandable title="properties">
+            <ParamField body="number" type="string">
+              Ayırıcı olmadan kart numarası (MAX 19; MIN 8), yalnızca PCI sertifikalı satıcılar için kullanılabilir.
+
+              Örnek: 4507990000000010
+            </ParamField>
+
+            <ParamField body="expiration_month" type="number">
+              Kartın son kullanma ayı, MM (MAX 2; MIN 2), yalnızca PCI sertifikalı satıcılar için kullanılabilir.
+
+              Örnek: 10
+            </ParamField>
+
+            <ParamField body="expiration_year" type="number">
+              Kartın son kullanma yılı, YYYY (MAX 4; MIN 4), yalnızca PCI sertifikalı satıcılar için kullanılabilir.
+
+              Örnek: 2025
+            </ParamField>
+
+            <ParamField body="security_code" type="number">
+              Kartın güvenlik kodu (MAX 4; MIN 3), yalnızca PCI sertifikalı satıcılar için kullanılabilir.
+
+              Örnek: 123
+            </ParamField>
+
+            <ParamField body="holder_name" type="string">
+              Kart sahibinin kartta göründüğü şekliyle tam adı (MAX 26; MIN 2), yalnızca PCI sertifikalı satıcılar için kullanılabilir.
+
+              Örnek: JOHN DOE
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="trial_period" type="object">
+  trial_period nesnesini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="billing_cycles" type="number">
+      free_trial uygulamasının geçerli olacağı toplam faturalandırma döngüsü sayısı.
+
+      Örnek: 1
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Deneme dönemi için indirilecek tutar.
+
+      <Expandable title="properties">
+        <ParamField body="currency" type="string">
+          Deneme dönemi için kullanılan para birimi. (ISO 4217 MAX 3; MIN 3).
+
+          Örnek: COP
+        </ParamField>
+
+        <ParamField body="value" type="number">
+          Deneme dönemi tutar değeri (0.0001’in katı).
+
+          Örnek: 10
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="availability" type="object">
+  availability nesnesini belirtir. Aboneliğin kullanılabilir olacağı tarihler. null ise başlangıç tarihi oluşturulduğu gün olur ve bitiş tarihi olmaz.
+
+  <Expandable title="properties">
+    <ParamField body="start_at" type="Timestamp">
+      Aboneliğin kullanıma açık olacağı başlangıç tarihi.
+
+      Örnek: 2024-01-16T00:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="finish_at" type="Timestamp">
+      Aboneliğin kullanıma açık olacağı bitiş tarihi.
+
+      Örnek: 2024-05-26T20:00:00.786342Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="retries" type="object">
+  retries nesnesini belirtir. Yuno’da reddedilen işlemleri yeniden denememiz gerekip gerekmediğini ve gerekiyorsa tutarı belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="retry_on_decline" type="bool">
+      İlk reddedilmeden sonra bir ödemenin yeniden denenip denenmeyeceği. Varsayılan olarak false.
+
+      Örnek: true
+    </ParamField>
+
+    <ParamField body="amount" type="number">
+      Abonelik planının tamamlanana kadar yapacağı yeniden deneme sayısı. Maksimum, ortamınızın yapılandırılmış yeniden deneme takviminin uzunluğuna eşittir (canlı ortamda 6). Üst sınırın üzerindeki bir değer `400` ile reddedilir (`Max retries attempts exceeded`). Maks: 6
+
+      Örnek: 4
+    </ParamField>
+
+    <ParamField body="strategy" type="string">
+      Her yeniden denemenin zamanlamasının nasıl belirlendiği. Şunlardan biri:
+
+      - `DEFAULT`: sabit yeniden deneme takvimi.
+      - `SMART`: ikinci yeniden denemeden itibaren uygulanan, makine öğrenimi tabanlı yeniden deneme zamanlaması. Tüm hesaplar için kullanılabilir.
+      - `CUSTOM_SCHEDULE`: sizin sağladığınız, deneme bazında `schedule` dizisi.
+
+      Bu alanı açık uçlu kabul edin. Yuno yeni yeniden deneme davranışları ekledikçe yeni değerler eklenebilir, bu nedenle yukarıdaki liste üzerinde kapsamlı bir switch kullanmak yerine tanınmayan bir değeri sorunsuz biçimde işleyin. `SMART` en son eklenen değerdir.
+
+      Örnek: `SMART`
+    </ParamField>
+
+    <ParamField body="stop_on_hard_decline" type="bool">
+      true olduğunda ve kesin bir ret (hard decline) tespit edildiğinde, yeniden denemeler yalnızca mevcut faturalandırma döngüsü için durur. Tek başına bu durumda abonelik ACTIVE kalır ve faturalandırma bir sonraki döngüye ilerler. `cancel_on_exhausted_retries` de true ise abonelik bunun yerine iptal edilir.
+
+      Örnek: true
+    </ParamField>
+
+    <ParamField body="cancel_on_exhausted_retries" type="bool">
+      true olduğunda, bir faturalandırma döngüsünün yeniden denemeleri başarılı bir ödeme olmadan sona erer ermez abonelik, bir sonraki döngüye ilerlemek yerine iptal edilir. `cancellation_source` değeri `RETRIES_EXHAUSTED` olarak ayarlanır ve tek bir `SUBSCRIPTION.CANCEL` webhook’u gönderilir. Varsayılan false. Yalnızca oluşturma sırasında ayarlanır: sonradan değiştirilemez, [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) farklı bir değeri `400` ile reddeder. İptalin kendisi kalıcıdır, bkz. [Yeniden denemeler](/tr/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out).
+
+      Örnek: true
+    </ParamField>
+
+    <ParamField body="stopped" type="bool">
+      Mevcut döngü için yeniden denemelerin durup durmadığı. Yalnızca abonelik `PAST_DUE` durumundayken veya `cancel_scheduled` beklemedeyken bulunur, aksi halde yoktur.
+
+      <Note>
+        Bu alanın (ve aşağıdaki `attempts_made`, `outcome`, `next_retry_at` alanlarının), abonelik `CANCELED` durumuna ulaştığında son döngünün yeniden deneme anlık görüntüsünü bildirmeye devam edip etmediği ya da o noktada atlanıp atlanmadığı ürün onayı beklemektedir, buna güvenmeden önce canlı bir yanıt üzerinde doğrulayın.
+      </Note>
+    </ParamField>
+
+    <ParamField body="attempts_made" type="int">
+      Mevcut döngü için şimdiye kadar yapılan yeniden deneme sayısı. Yalnızca abonelik `PAST_DUE` durumundayken veya `cancel_scheduled` beklemedeyken bulunur, aksi halde yoktur.
+    </ParamField>
+
+    <ParamField body="outcome" type="enum">
+      Mevcut döngünün yeniden denemelerinin nasıl sonuçlandığı. `RECOVERED`, `EXHAUSTED` veya `ABANDONED` (yeniden denemeler kendiliğinden tükenmeden bir iptalle durduruldu) değerlerinden biri. Yalnızca abonelik `PAST_DUE` durumundayken veya `cancel_scheduled` beklemedeyken bulunur, aksi halde yoktur.
+    </ParamField>
+
+    <ParamField body="next_retry_at" type="Timestamp">
+      Bir sonraki yeniden denemenin planlandığı zaman. Yalnızca abonelik yeniden denemeler hâlâ çalışırken `PAST_DUE` durumundaysa bulunur, aksi halde yoktur.
+    </ParamField>
+
+    <ParamField body="profile" type="enum">
+      Aboneliğin yapılandırılabilir takvim yerine izlediği sabit yeniden deneme sıralaması. Her zaman `PIX_AUTOMATIC`. Yalnızca Yuno’nun yürüttüğü `PIX_AUTOMATIC` aboneliklerinde bulunur; diğer tüm ödeme yöntemlerinde, aşağıdaki `max_attempts`, `min_gap_hours` ve `until` ile birlikte yoktur (`null` değil, alan hiç yoktur). Bkz. [Pix Automático](/tr/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder).
+    </ParamField>
+
+    <ParamField body="max_attempts" type="int">
+      Pix sıralamasının kaç yeniden deneme çalıştırdığı. Her zaman `3`, bu abonelikler için bildirilen `amount` ile eşleşir.
+    </ParamField>
+
+    <ParamField body="min_gap_hours" type="int">
+      Her zaman `24`: bu, gönderim denemeleri arasındaki değil, sıralamanın **borçlandırma tarihleri** arasındaki aralıktır. Sıralamanın borçlandırma tarihleri `D`, `D+1`, `D+2` ve `D+3` olup, bir borçlandırma eşzamanlı olarak reddedildiğinde bir sonraki talimat kısa süre sonra gönderilebilir; bu nedenle gönderim zamanlarını değil borçlandırma tarihlerini karşılaştırın.
+    </ParamField>
+
+    <ParamField body="until" type="Timestamp">
+      Sıralamanın durduğu zaman: `billing_cycles.next_at` artı 7 gün. Döngüyü takip eder, dolayısıyla her yenilemede `next_at` ile birlikte kayar.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="cancel_scheduled" type="object">
+  Bu abonelik için planlanmış iptal, beklemede yoksa `null`. `POST /v1/subscriptions/{id}/cancel` üzerindeki `schedule` bloğuyla bir tane planlayın, `"schedule": null` ile geri alın. Bkz. [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription).
+
+  <Expandable title="properties">
+    <ParamField body="mode" type="enum">
+      Planlama oluşturulurken `after_cycles`/`at` alanlarından hangisi gönderildiyse ona karşılık gelen `AFTER_CYCLES` veya `AT_DATE`.
+    </ParamField>
+
+    <ParamField body="after_cycles" type="int">
+      `mode` değeri `AFTER_CYCLES` olduğunda istenen faturalandırma döngüsü sayısı. `mode` değeri `AT_DATE` olduğunda `null`.
+    </ParamField>
+
+    <ParamField body="at" type="Timestamp">
+      İptalin devreye gireceği çözümlenmiş tarih ve saat.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      İptalin planlandığı zaman.
+    </ParamField>
+
+    <ParamField body="past_due_behavior" type="enum">
+      `EXHAUST_RETRIES` (varsayılan) veya `SKIP_RETRIES`: planlama normalde devreye gireceği anda abonelik `PAST_DUE` durumundaysa ne yapacağı. Bkz. [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running).
+
+      <Note>
+        Bu yansıtmanın kararlı bir dış sözleşme olup olmadığı ürün onayı beklemektedir, bkz. [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running) sayfasındaki not.
+      </Note>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund_rule" type="object">
+  İptal isteği `refund_amount` taşımadığında, iptalde bir `CUSTOM` iadenin boyutunu belirlemek için kullanılan kalıcı kural. Hiçbir kural yapılandırılmamışsa yoktur (`null` değil, alan hiç yoktur). [Abonelik oluşturun](/tr/reference/subscriptions/create-subscription#setting-a-refund-rule) veya [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription#setting-a-refund-rule) ile ayarlayın; temizlemek için güncellemede `"refund_rule": null` gönderin. Bunun için etkinleştirilmiş kuruluşlar tarafından kullanılabilir, Yuno ile iletişime geçin. Nasıl kullanıldığı için bkz. [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#custom).
+
+  <Expandable title="properties">
+    <ParamField body="type" type="enum">
+      `PERCENT` veya `FIXED`. İkisi birbirini dışlar: bir `PERCENT` kuralı yalnızca `percent`, bir `FIXED` kuralı yalnızca `amount` taşır.
+    </ParamField>
+
+    <ParamField body="percent" type="decimal">
+      `type` değeri `PERCENT` olduğunda, tahsil edilen tutarın iade edilecek payı, `0` ile `100` arasında. Döngüde gerçekte tahsil edilen tutara uygulanır, dolayısıyla kendi para birimine ihtiyaç duymaz.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      `type` değeri `FIXED` olduğunda iade edilecek sabit tutar, `value` ve `currency` olarak. Para birimi aboneliğin kendi para birimiyle aynı olmalıdır: ikisinin uyuşmamasına yol açacak bir istek `REFUND_RULE_CURRENCY_MISMATCH` ile reddedilir; buna, eski para biriminde bir `FIXED` kuralı hâlâ saklıyken aboneliğin para birimini değiştiren bir güncelleme de dahildir.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="pause_until" type="Timestamp">
+  Duraklatılmış bir aboneliğin kendiliğinden devam edeceği zaman. Yalnızca `status` değeri `PAUSED` iken ve duraklatmada bir süre verildiyse bulunur; süresiz bir duraklatmada ve diğer tüm durumlarda yoktur (`null` değil, alan hiç yoktur). [Aboneliği duraklatın](/tr/reference/subscriptions/pause-subscription#pause-for-a-set-time) sayfasında `pause_cycles` veya `pause_until` ile ayarlanır: döngü olarak verilen bir süre, duraklatma anında bir kez belirli bir ana çözümlenir ve sonraki her okumada burada bildirilir.
+</ParamField>
+
+<ParamField body="unpaid_cycle" type="object">
+  `PAST_DUE` olan ve henüz kapanmamış mevcut faturalandırma döngüsü. Diğer tüm durumlarda yoktur (`null` değil, alan hiç yoktur).
+
+  <Note>
+    Bu alanın, abonelik `CANCELED` durumuna ulaştığında kapanmamış döngüyü bildirmeye devam edip etmediği ya da o noktada atlanıp atlanmadığı ürün onayı beklemektedir, buna güvenmeden önce canlı bir yanıt üzerinde doğrulayın.
+  </Note>
+
+  <Expandable title="properties">
+    <ParamField body="cycle_number" type="int">
+      Ödenmemiş faturalandırma döngüsü, hesaplandığı andaki `billing_cycles.current` ile eşleşir.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Ödenmemiş döngü için ödenmesi gereken tutar. Abonelik düzeyindeki `amount` ile aynı yapıda.
+    </ParamField>
+
+    <ParamField body="attempts" type="int">
+      Bu döngü için şimdiye kadar yapılan toplam tahsilat denemesi, ilk deneme dahil.
+    </ParamField>
+
+    <ParamField body="last_failure_code" type="string">
+      En son denemeden gelen ret/hata kodu. Yoksa `null`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund" type="object">
+  Son anlık iptalden gelen iade teklifi; hiç hesaplanmadıysa `null`/yok.
+  `POST /v1/subscriptions/{id}/cancel` üzerinde `refund` modu ile istenir, bkz.
+  [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#refund-on-immediate-cancel).
+  Bir kez hesaplandıktan sonra kalıcıdır ve aboneliğin sonraki her okumasında görünmeye devam eder.
+
+  <Expandable title="properties">
+    <ParamField body="mode" type="enum">
+      `PRORATED`, `FULL` veya `CUSTOM`, istenen değeri yansıtır.
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      Hesaplanan (veya `CUSTOM` olarak yansıtılan) iade tutarı. Abonelik düzeyindeki
+      `amount` ile aynı yapıda.
+    </ParamField>
+
+    <ParamField body="unused_days" type="int">
+      Faturalandırma döngüsünün kullanılmamış sayılan günleri. `FULL` için `period_days` değerine eşittir:
+      döngünün tamamı kullanılmamış sayılır.
+    </ParamField>
+
+    <ParamField body="period_days" type="int">
+      Faturalandırma döngüsünün toplam uzunluğu, gün olarak.
+    </ParamField>
+
+    <ParamField body="basis" type="object">
+      İadenin neye göre hesaplandığı.
+
+      <Expandable title="properties">
+        <ParamField body="billing_cycle" type="int">
+          İadenin hesaplandığı faturalandırma döngüsü.
+        </ParamField>
+
+        <ParamField body="charged_amount" type="object">
+          O döngü için gerçekte tahsil edilen tutar, iadenin üst sınırı.
+        </ParamField>
+
+        <ParamField body="payment_id" type="string">
+          Tahsil edilen ödemenin kendi id değeri. Başvurulacak ödemesi olmayan `$0` aşamalı bir teklifte
+          `null`.
+        </ParamField>
+
+        <ParamField body="charged_at" type="Timestamp">
+          Bu ödemenin tahsil edildiği zaman. Başvurulacak ödemesi olmayan `$0` aşamalı bir teklifte
+          `null`.
+        </ParamField>
+      </Expandable>
+    </ParamField>
+
+    <ParamField body="execution" type="string">
+      Her zaman `"MERCHANT"`: teklifi Yuno hesaplar, iadeyi siz yürütürsünüz.
+    </ParamField>
+
+    <ParamField body="quoted_at" type="Timestamp">
+      Bu teklifin hesaplandığı zaman.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="initial_payment_validation" type="bool">
+  Aboneliğin devam etmek için ilk ödemeyi bekleyip beklemeyeceğini belirten işaret. Varsayılan olarak false.
+
+  Örnek: false
+</ParamField>
+
+<ParamField body="pending_plan_change" type="object">
+  Bir sonraki faturalandırma döngüsü için planlanan plan değişikliği, beklemede yoksa `null`. `PATCH /v1/subscriptions/{id}` üzerindeki `plan_change` bloğuyla bir tane planlayın, `"plan_change": null` ile geri alın.
+
+  Planlanan bir değişiklik bu aynı aboneliğe uygulanır: yeni bir abonelik oluşturulmaz ve ne `previous_subscription_id` ne de `cancellation_source: PLAN_CHANGE` ayarlanır.
+
+  <Expandable title="properties">
+    <ParamField body="plan_id" type="string">
+      Hedef planın tanımlayıcısı.
+    </ParamField>
+
+    <ParamField body="plan_name" type="string">
+      Hedef planın adı.
+    </ParamField>
+
+    <ParamField body="direction" type="string">
+      `UPGRADE` veya `DOWNGRADE`. Daha uzun bir faturalandırma sıklığı bir yükseltmedir; aynı sıklıkta, çözümlenen daha yüksek bir fiyat bir yükseltmedir. Yalnızca bilgilendirme amaçlıdır.
+    </ParamField>
+
+    <ParamField body="effective" type="string">
+      Değişikliğin ne zaman uygulandığı. Her zaman `NEXT_BILLING_CYCLE`: burada yalnızca planlanan değişiklikler görünür. Bir `IMMEDIATE` plan değişikliği ([Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) sayfasına bakın) yerinde uygulanır ve hiçbir zaman beklemede olmaz.
+    </ParamField>
+
+    <ParamField body="phases_behavior" type="string">
+      Hedef planın aşamaları olduğunda ne olacağı. `START_FROM_REGULAR` (varsayılan) doğrudan normal aşamaya girer; `HONOR_PHASES` hedef planın aşama takvimi üzerinden girer, bu da `status` değerini `TRIALING`, `current_phase` değerini `TRIAL` yapar ve `billing_phases` alanını yeniden doldurur.
+    </ParamField>
+
+    <ParamField body="applies_at" type="Timestamp">
+      Değişikliğin yürürlüğe gireceği faturalandırma olayı: aboneliğin bir sonraki faturalandırma tarihi.
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      Değişikliğin planlandığı zaman.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="metadata" type="array of objects">
+  metadata dizisini belirtir.
+
+  <Expandable title="properties">
+    <ParamField body="key" type="string">
+      Bu değer, metadata için bir ad veya tanımlayıcı görevi görür. Açıklayıcı bir terim kullanın. (MAX 48; MIN 1).
+
+      Örnek: sub_ext_id
+    </ParamField>
+
+    <ParamField body="value" type="string">
+      Metadata içinde saklamak istediğiniz bilgi. (MAX 512; MIN 1).
+
+      Örnek: AA001
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="subscription_agreement_id" type="string">
+  Bu aboneliği, aynı sözleşme ID’si ile oluşturulan ilk ödemeye bağlar. İzleme, mutabakat ve ters ibraz işlemleri için kullanılır (MAX 255).
+
+  Değer, kaynak ödemede `payment_method.detail.card.stored_credentials.subscription_agreement_id` içinde gönderilen `subscription_agreement_id` ile (kaynak ödeme bir cüzdan CIT’i ise `payment_method.detail.wallet.stored_credentials.subscription_agreement_id` ile) tam olarak eşleşmelidir.
+
+  Örnek: sa_6af2dfcd-44c0-4f16-a331-8bed3ed9c9fa
+</ParamField>
+
+<ParamField body="payments" type="Array of strings">
+  payments dizisini belirtir.
+
+  <Note>
+    Bu dizi şu anda webhook payload’larında her zaman boştur. Tahsilatları izlemek için `payment.*` webhook’larına abone olun. Aboneliğin tam tahsilat geçmişi (tutarlar, sağlayıcı, aşama bağlamı) için bu alan yerine [Abonelik ödemelerini listeleyin](/tr/reference/subscriptions/list-subscription-payments) sayfasını kullanın.
+  </Note>
+
+  Örnek: ["5104911d-5df9-229e-8468-bd41abea1a4s"]
+</ParamField>
+
+<ParamField body="renewal_notification_days" type="int">
+  `subscription.close_to_renewal` webhook’unun gönderildiği, bir sonraki faturalandırma tarihinden önceki gün sayısı. `null`, bu abonelik için yenileme bildirimi gönderilmediği anlamına gelir.
+
+  Örnek: 3
+</ParamField>
+
+<ParamField body="reason" type="string">
+  Aboneliğin mevcut durumu için, kaydedilmişse serbest biçimli neden. Durumu nedensiz değişen aboneliklerde `null`, en fazla 255 karakter.
+
+  Aboneliğin kendi `reason` alanıyla [Abonelik oluşturun](/tr/reference/subscriptions/create-subscription), [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription), [Aboneliği duraklatın](/tr/reference/subscriptions/pause-subscription) ve [Aboneliği devam ettirin](/tr/reference/subscriptions/resume-subscription) sayfalarında ayarlanır: bunların her biri kendi `reason` değerini yazar, dolayısıyla sonraki bir değer öncekinin üzerine yazar. `CANCELED` veya `COMPLETED` durumundaki bir aboneliği yeniden etkinleştirmek bunu tekrar `null` yapar.
+
+  Örnek: "merchant request"
+</ParamField>
+
+<ParamField body="cancellation_time" type="Timestamp">
+  Aboneliğin iptal edildiği zaman (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Yalnızca abonelik `CANCELED` durumuna ulaştığında ayarlanır; aksi halde `null`. Neyin tetiklediği için `cancellation_source` alanına bakın.
+
+  Örnek: 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="ending_time" type="Timestamp">
+  Aboneliğin tamamlandığı veya süresinin dolduğu zaman (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>). Yalnızca abonelik `COMPLETED` durumuna ulaştığında ayarlanır; aksi halde `null`.
+
+  Örnek: 2024-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="created_at" type="Timestamp">
+  Abonelik oluşturma tarihi ve saati (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27).
+
+  Örnek: 2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="updated_at" type="Timestamp">
+  Aboneliğin son güncellenme tarihi ve saati (<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27).
+
+  Örnek: 2023-12-16T21:00:54.786342Z
+</ParamField>
+
+<ParamField body="additional_data" type="object">
+  additional_data nesnesini belirtir. Bu nesne zorunlu değildir. Ancak bu bilgiyi gönderirseniz kullanıcınızın ödeme deneyimi iyileşir.
+
+  <Expandable title="properties">
+    <ParamField body="order" type="object">
+      order nesnesini belirtir.
+
+      <Expandable title="properties">
+        <ParamField body="items" type="array of object">
+          item nesnesini belirtir.
+
+          <Expandable title="properties">
+            <ParamField body="id" type="string">
+              Öğenin benzersiz tanımlayıcısı (MAX 255; MIN 3).
+
+              Örnek: 3214
+            </ParamField>
+
+            <ParamField body="name" type="string">
+              Öğenin adı (MAX 255; MIN 3).
+
+              Örnek: iPhone 12 Pro Max
+            </ParamField>
+
+            <ParamField body="quantity" type="int">
+              Öğenin adedi (MAX 999; MIN 1).
+
+              Örnek: 1
+            </ParamField>
+
+            <ParamField body="unit_amount" type="float">
+              Öğenin birim tutarı (0.0001’in katı).
+
+              Örnek: 550
+            </ParamField>
+
+            <ParamField body="category" type="string">
+              Öğenin kategorisi (MAX 255; MIN 3).
+
+              Olası değerler: <a href="/tr/reference/items-category-list">Öğe kategorisi listesine</a> bakın.
+            </ParamField>
+
+            <ParamField body="brand" type="string">
+              Öğenin markası (MAX 255; MIN 3).
+
+              Örnek: Apple
+            </ParamField>
+
+            <ParamField body="sku_code" type="string">
+              Öğenin stok takip birimi (SKU) (MAX 255; MIN 3).
+
+              Örnek: A2342
+            </ParamField>
+
+            <ParamField body="manufacture_part_number" type="string">
+              Öğenin üretici parça numarası (MAX 255; MIN 3).
+
+              Örnek: 345621234
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>

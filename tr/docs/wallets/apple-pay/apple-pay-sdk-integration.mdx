@@ -1,0 +1,171 @@
+---
+title: "Kurulum ve tek seferlik ödemeler"
+description: "iOS uygulamanıza Apple Pay özelliğini ekleyin, ödeme oturumunu oluşturun ve Yuno SDK ile tek seferlik bir Apple Pay ödemesini işleyin."
+---
+
+Bu kılavuz, Yuno SDK ile hem tek seferlik hem de yinelenen ödemeler için Apple Pay’i entegre etmeye yönelik kapsamlı bir süreç sunar. SDK, ödeme token’ı yönetimini üstlenerek ve yerleşik güvenlik sağlayarak Apple Pay entegrasyonunu basitleştirir.
+
+<Note>
+  **Kurulum gerekli**
+
+  Apple Pay ödemelerini uygulamadan önce [ön koşulları](/tr/docs/wallets/apple-pay/prerequisites-apple-pay) tamamladığınızdan emin olun.
+</Note>
+
+<Note>
+  **Test ortamı**
+
+  Apple Pay, iOS Simulator’da desteklenmez. Apple Pay işlevselliğini test etmek için fiziksel bir iOS cihazı kullanmanız gerekir.
+</Note>
+
+<Note>
+  Web’de Apple Pay yalnızca Safari veya Apple cihazlarla sınırlı değildir. iPhone, iPad ve macOS’taki üçüncü taraf tarayıcılarda ve Windows’taki herhangi bir tarayıcıda Apple’ın cihazlar arası ödeme akışı üzerinden de çalışır. Tam matris için [Desteklenen cihazlar ve tarayıcılar](/docs/apple-pay#supported-devices-and-browsers) bölümüne bakın.
+</Note>
+
+<Note>
+  **Çapraz kaynaklı iframe gömme (Web SDK 1.11.31+)**
+
+  Checkout’u farklı bir alan adında barındırılan bir iframe içine gömerken Safari, Apple Pay satıcı oturumunun en üst düzey ana sayfa alan adına göre doğrulanmasını gerektirir. Web SDK bunu otomatik olarak algılar. En üst düzey alan adı Apple Pay bağlantısında kayıtlı olmalıdır; aksi halde oturum iframe alan adına geri döner. Ana alan adını açıkça belirtebilir veya algılamayı `externalButtons.applePay.topLevelDomain` ile devre dışı bırakabilirsiniz. Bkz. [Web SDK referansı](/tr/docs/sdks/resources/references/web#apple-pay).
+</Note>
+
+## Apple Pay’e genel bakış {#apple-pay-overview}
+
+1. Müşteri, iOS cihazında ödemeyi başlatır
+2. Apple SDK üzerinden `payment_token` alın
+3. Yuno ile bir ödeme oturumu oluşturun
+4. Yuno, yapılandırdığınız sağlayıcı(lar) ile işlemi gerçekleştirir ve bir yanıt döndürür
+5. Yanıt durumunu webhook’lar üzerinden izleyin
+
+## Apple Pay özelliğini ekleme {#add-apple-pay-capability}
+
+iOS uygulamanıza Apple Pay özelliğini eklemek için:
+
+1. Xcode’da gezginde projenizi seçin
+2. Uygulama hedefinizi seçin
+3. **Signing & Capabilities** sekmesine gidin
+4. **\+ Capability** seçeneğine tıklayın ve “Apple Pay” araması yapın
+5. **Apple Pay** özelliğini ekleyin
+6. Apple Pay bölümünde Merchant ID’lerinizi yapılandırın
+
+<Warning>
+  Apple Pay Merchant ID’nizin, Yuno Dashboard sağlayıcı bağlantılarınızda yapılandırılanla eşleştiğinden emin olun.
+</Warning>
+
+## SDK ile tek seferlik ödemeler {#one-time-payments-with-sdk}
+
+### Ödeme oturumu oluşturma {#create-checkout-session}
+
+Tek seferlik Apple Pay işlemleri için bir ödeme oturumu oluşturmak üzere [ödeme oturumu oluşturma](/tr/reference/checkout-sessions/create-checkout-session) endpoint’ini kullanın:
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "payment_description": "Apple Pay one-time payment",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  }
+}
+```
+
+#### Ödeme ekranını özelleştirme (`summary_items`) {#customize-the-payment-sheet-summaryitems}
+
+Ayrıntılı bir fiyat dökümü göstermek veya Apple Pay ödeme ekranında nelerin görüneceğini kontrol etmek için, ödeme oturumunu oluştururken üst düzey bir `summary_items` dizisi ekleyin:
+
+```json
+{
+  "country": "US",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "amount": {
+    "currency": "USD",
+    "value": 115
+  },
+  "summary_items": [
+    {
+      "id": "subtotal",
+      "label": "Subtotal",
+      "amount": { "currency": "USD", "value": 100 }
+    },
+    {
+      "id": "tax",
+      "label": "Tax",
+      "amount": { "currency": "USD", "value": 15 }
+    },
+    {
+      "id": "total",
+      "label": "Your Business Name",
+      "amount": { "currency": "USD", "value": 115 }
+    }
+  ]
+}
+```
+
+iOS ve Web SDK’ları `summary_items` öğesini Apple Pay ödeme ekranına eşler:
+- Önceki öğeler ayrı kalemler olarak görünür.
+- **Son öğe** genel toplamı temsil eder.
+- Apple Pay, toplamın etiketini ekranda doğrudan “Pay” ifadesinden sonra gösterir (örneğin, “Pay Your Business Name”). Ekranın işletmenizi müşteriye açıkça tanıtması için bu etiketi “Total” yerine işletme veya satıcı adınız olarak ayarlayın.
+
+`summary_items` içindeki her öğenin para birimi oturum para birimiyle eşleşmelidir. Cüzdan içi teslimat seçimi de sunuyorsanız, teslimat yöntemi başına `summary_items` yapılandırması için [Fast Checkout Shipping](/tr/docs/payment-features/fast-checkout-shipping) sayfasına bakın.
+
+### Ödemeyi işleme {#process-the-payment}
+
+SDK, Apple Pay akışını otomatik olarak yönetir. Müşteri Apple Pay yetkilendirmesini tamamladığında ödeme hemen işlenir.
+
+### İletişim bilgilerini isteme {#requesting-contact-information}
+
+Apple Pay’in müşteriden hangi iletişim alanlarını isteyeceğini doğrudan [Checkout Builder](/tr/docs/using-yuno/dashboard-overview/checkout-builder#required-fields) üzerinden yapılandırabilirsiniz. Kullanılabilir alanlar:
+
+- Email
+- Telefon
+- Kart sahibi adı
+- Fatura adresi
+- Teslimat adresi
+
+Bu alanlardan herhangi biri Checkout Builder’da zorunlu olarak etkinleştirildiğinde, Apple Pay ödeme ekranı ödemeyi tamamlamadan önce müşteriden bu bilgiyi sağlamasını veya onaylamasını ister. Toplanan veriler daha sonra OTT yanıtına dahil edilir.
+
+<Note>
+  Her ek zorunlu alan Apple Pay ödeme ekranına fazladan bir adım ekler ve müşteri için sürtünmeyi artırır. Bu, dönüşüm oranlarını olumsuz etkileyebilir. Yuno, yalnızca işiniz veya mevzuat gereksinimleriniz için kesinlikle gerekli olan alanların etkinleştirilmesini önerir.
+</Note>
+
+<Note>
+  Kart sahibi adı, varsayılan olarak etkin olan kartların aksine Apple Pay için varsayılan olarak devre dışıdır. Entegrasyonunuz buna ihtiyaç duyuyorsa Checkout Builder’dan etkinleştirin.
+</Note>
+
+| Platform | Minimum sürüm |
+|----------|-----------------|
+| Web      | 1.8.0           |
+| iOS      | 2.15.0          |
+
+#### Apple Pay’in sağlayamadığı bilgiler {#details-apple-pay-cannot-supply}
+
+Bazı sağlayıcılar, Apple Pay ekranının döndüremediği bir alana ihtiyaç duyar; örneğin bir belge numarası (ör. Brezilya’daki CPF). Bu tablo, hesabınız için cüzdan ayrıntıları formu etkinleştirildiğinde her alanın nereden geldiğini gösterir:
+
+| Checkout Builder’da gerekli alan | Nereden geldiği |
+|---|---|
+| Kart sahibi adı, email, telefon, fatura adresi, teslimat adresi | Apple Pay ekranı |
+| Ad, soyad | Apple Pay ekranı: Yuno ekrandan adı ister ve adı ile soyadını ayrı ayrı gönderir |
+| Belge | Apple Pay ekranı açılmadan önceki kısa bir form |
+
+Belge zorunluysa ve bunu ödeme oturumunun `customer` nesnesinde göndermediyseniz Web SDK, Apple Pay düğmesini her zamanki gibi gösterir. Müşteri düğmeye dokunduğunda kısa bir form yalnızca eksik alanları ister ve altında Apple Pay düğmesi yer alır. Bu düğme Apple Pay ekranını açar ve değerler ödemeyle birlikte gönderilir. Bunları zaten gönderdiyseniz müşteri eskisi gibi tek dokunuşla öder. Yuno, sizin veya cüzdanın gönderdiği hiçbir değerin yerine başka bir değer koymaz.
+
+Form olmadan Apple Pay ekranı yine de kart sahibi adını, email’i, telefonu ve adresleri sağlar, ancak ad, soyad ve belge toplanmaz: bunları ödeme oturumunu oluştururken `customer` içinde gönderin.
+
+| Platform | Kullanılabilirlik |
+|----------|--------------|
+| Web 1.11.61 ve üzeri (barındırılan ödeme bağlantıları dahil Full checkout) | Hesap başına etkinleştirilir. Yuno hesap yöneticinizle iletişime geçin. |
+| Web için Yuno SDK 2.9.0 ve üzeri ([`paymentMethodList`](/tr/docs/yuno-sdk/features/payment-methods-list) içindeki cüzdan düğmesi) | Varsayılan olarak açıktır. Kapatmak için hesap yöneticinizden `wallet_missing_details_enabled` değerini `false` olarak ayarlamasını isteyin. |
+| iOS, Android | Kullanılamaz |
+
+## Sonraki adımlar {#next-steps}
+
+- [Yinelenen ödemeler](/tr/docs/wallets/apple-pay/sdk-integration/recurring-payments). Vaulted token ile müşteri tarafından başlatılan ve satıcı tarafından başlatılan işlemler.
+- [Express checkout](/tr/docs/wallets/apple-pay/sdk-integration/express-checkout). Ödeme ekranında sipariş dökümü, teslimat yöntemleri ve teslimat adresi güncellemeleri.
+- [Kart filtreleri ve bilinmesi gerekenler](/tr/docs/wallets/apple-pay/sdk-integration/card-filters-and-good-to-know). Uygun kartları filtreleyin, tek kullanımlık token’dan DPAN BIN değerini okuyun ve iptalleri yönetin.
+
+## İlgili dokümantasyon {#related-documentation}
+
+- [Apple Pay ön koşulları](/tr/docs/wallets/apple-pay/prerequisites-apple-pay)
+- [Apple Pay doğrudan entegrasyonu](/tr/docs/wallets/apple-pay/apple-pay-direct-integration)
+- [Webhook’lar](/tr/docs/webhooks)

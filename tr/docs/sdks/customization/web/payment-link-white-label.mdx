@@ -1,0 +1,99 @@
+---
+title: Payment Link White Label
+description: Yuno’nun barındırılan Payment Link checkout’unu Yuno markası olmadan kendi alan adınız altında sunun.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Varsayılan olarak bir Yuno [Payment Link](/tr/docs/using-yuno/dashboard-overview/payment-links), müşteriyi bir Yuno alan adındaki Yuno barındırmalı checkout’a yönlendirir:
+
+```text
+https://checkout.sandbox.y.uno/payment?session={session_id}
+```
+
+Orada checkout SDK’sı bir `*.y.uno` origin’inden yüklenir ve Yuno hizmetlerini doğrudan çağırır. White-label uygulaması, aynı barındırılan checkout’u Yuno markası kaldırılmış olarak **kendi alan adınız altında** (örneğin `pay.yourbrand.com`) sunmanızı sağlar. Sonraki her istek (SDK paketi, varlıklar, API, WebSocket, 3DS) sizin altyapınız üzerinden yönlendirilir.
+
+<Tip>
+  Bu, SDK düzeyindeki [White Label](/tr/docs/sdks/customization/web/white-label) sayfasının barındırılan checkout karşılığıdır. Aynı `apiUrl` / `assetUrl` geçersiz kılmalarını, doğrudan `<script>` entegrasyonu yerine Payment Link yönlendirmesine uygular.
+</Tip>
+
+## Nasıl çalışır {#how-it-works}
+
+Barındırılan checkout’un alan adınız altında görüntülenmesini iki şey sağlar:
+
+1. **Alan adınız altında bir proxy**: checkout, varlık, API ve WebSocket trafiğini ilgili Yuno yukarı akış sunucularına ileterek tarayıcının yalnızca sizin origin’inizle konuşmasını sağlar. Referans uygulama ve yerel test düzeneği için bkz. [White Label Proxy Server](/tr/docs/sdks/customization/web/white-label-proxy-server).
+2. **Yeniden yazılmış bir yeniden yönlendirme URL’si.** Yuno’nun API’si varsayılan `checkout.<env>.y.uno` URL’sini döndürür; bu nedenle **backend’iniz bu URL’yi yakalar ve yeniden yazar**, ardından müşteriye sunar: alan adını kendinizinkiyle değiştirin ve SDK’ya istekleri nereye yönlendireceğini ve varlıkları nereden yükleyeceğini söyleyen `apiUrl` / `assetUrl` sorgu parametrelerini ekleyin.
+
+```text
+Yuno API returns →  https://checkout.sandbox.y.uno/payment?session={session_id}
+
+Your backend rewrites to →
+  https://pay.yourbrand.com/payment?session={session_id}&apiUrl={your_api_url}&assetUrl={your_asset_url}
+```
+
+## URL yeniden yazma adımları {#url-rewrite-steps}
+
+Bunları **backend**’inizde, Yuno API’sinin döndürdüğü yeniden yönlendirme URL’si üzerinde uygulayın:
+
+1. **API yanıtını yakalayın.** Yuno tarafından oluşturulan varsayılan `checkout.<env>.y.uno` yeniden yönlendirme URL’sini içeren payload’ı yakalayın.
+2. **Temel alan adını değiştirin.** `checkout.<env>.y.uno` değerini white-label alan adınızla (örneğin `pay.yourbrand.com`) değiştirin.
+3. **Gerekli sorgu parametrelerini ekleyin.** `apiUrl` ve `assetUrl` ekleyin. SDK, sonraki tüm ödeme isteklerini yönlendirmek ve görsel varlıkları Yuno’nun değil sizin altyapınız üzerinden yüklemek için bu geçersiz kılmalara dayanır.
+4. **Alan adlarınızı Yuno’ya kaydettirin.** Canlıya geçmeden **önce** Payment Link güvenlik izin listesine eklenebilmesi için checkout alan adınızı, `apiUrl` ve `assetUrl` değerlerinizi Yuno hesap temsilcinize gönderin (bkz. [Güvenlik](#security)).
+
+### Parametre başvurusu {#parameter-reference}
+
+| Parametre | Tür | Açıklama |
+| :--- | :--- | :--- |
+| `session` | String | Payment Link API’sinin oluşturduğu oturum tanımlayıcısı. Değiştirmeden bırakın. |
+| `apiUrl` | String | SDK’nın ödeme isteklerini (REST + WebSocket) ve checkout BFF’yi yönlendirmek ve iletmek için kullandığı temel URL. |
+| `assetUrl` | String | SDK’nın betik paketini, görsellerini, stil sayfalarını ve diğer frontend varlıklarını aldığı temel URL. |
+
+`apiUrl` ve `assetUrl` bir alt yolu destekler (SDK, sonraki her istekte öneki korur); bu nedenle bir yol altında bağlanmış bir proxy’yi gösterebilirler, örneğin `https://pay.yourbrand.com/checkout`.
+
+<Note>
+  Genellikle `apiUrl` ve `assetUrl` aynı origin’dir: alan adınız altındaki proxy. SDK değeri olduğu gibi kullanır; yalnızca `assetUrl` zaten bir sürüm bölümüyle bitmiyorsa kendi sürüm bölümünü (örneğin `…/v1.9/main.js`) ekler.
+</Note>
+
+## Güvenlik {#security}
+
+`apiUrl` / `assetUrl` parametreleri müşterinin tarayıcısına ulaşan bir bağlantının parçasıdır; dolayısıyla saldırgan tarafından etkilenebilirler ve `assetUrl`, SDK **betiğinin** yüklendiği origin’i belirler. Doğrulanmamış bir değer, checkout’a karşı uzaktan betik çalıştırmaya yol açardı. Yuno bunları buna göre denetler:
+
+- **Ana makine izin listesi.** Bir geçersiz kılma yalnızca ana makinesi, Yuno’nun Payment Link’leriniz için onayladığı bir alan adıyla tam olarak eşleşiyorsa dikkate alınır. Bu özellik **varsayılan olarak kapalıdır**: bilinmeyen ana makineler yok sayılır ve checkout Yuno origin’ine geri döner.
+- **Yalnızca `https:`**, tam ana makine eşleşmesi (alt alan adı joker karakteri yok) ve WHATWG URL ayrıştırması (böylece `https://approved@evil.com` gibi hileler `evil.com` olarak çözümlenir ve reddedilir).
+
+<Warning>
+  White-label bağlantıları dağıtmadan **önce** alan adınızı, `apiUrl` ve `assetUrl` değerlerinizi Yuno hesap temsilcinize iletin ve izin listesine alındıklarını doğrulayın. O zamana kadar geçersiz kılmalar yok sayılır (checkout Yuno alan adında kalır) ve bir tarayıcı izin listesinde olmayan yeniden yönlendirmeyi engelleyebilir.
+</Warning>
+
+## Markasızlaştırılan öğeler {#what-gets-de-branded}
+
+Geçerli bir white-label geçersiz kılması etkin olduğunda barındırılan checkout kabuğunun markası kaldırılır:
+
+- Tarayıcı sekmesi `<title>` ve meta bilgileri nötrdür (“Yuno” yok).
+- Yükleyici öğesi ve DOM olayı nötr `sdk-payments-*` yüzeyini kullanır (SDK [White Label](/tr/docs/sdks/customization/web/white-label) yeniden adlandırmasıyla eşleşir).
+- **“Secure by Yuno”** etiketi gizlenir.
+- Sayfadan hiçbir `*.y.uno` isteği çıkmaz: SDK paketi, varlıklar, checkout BFF, REST/WebSocket ve 3DS, `apiUrl` / `assetUrl` origin’iniz üzerinden çözümlenir.
+
+## Gereksinimler {#requirements}
+
+- White-label desteğine sahip barındırılan bir checkout derlemesi (`@yuno-payments/sdk-web` `^1.9.1` veya üzerinde checkout kabuğu; SDK [White Label](/tr/docs/sdks/customization/web/white-label) yeniden adlandırmasını getiren aynı sürüm).
+- Yuno tarafından izin listesine alınmış checkout alan adınız, `apiUrl` ve `assetUrl` değerleriniz.
+- Yuno yukarı akış sunucularına ileten, alan adınız altında bir proxy. Bkz. [White Label Proxy Server](/tr/docs/sdks/customization/web/white-label-proxy-server).
+
+## Kurulumu doğrulama {#verifying-the-setup}
+
+White-label bir Payment Link yükleyin ve tarayıcı DevTools’ta şunları doğrulayın:
+
+1. **Network sekmesi**: hiçbir `*.y.uno` ana makinesine istek yok (SDK paketi, checkout BFF, REST, WebSocket, 3DS). Tüm trafik alan adınıza gider.
+2. Tarayıcı sekmesi başlığı ve yükleyici markasızdır, “Secure by Yuno” etiketi yoktur.
+3. Bir ödeme (varsa 3DS doğrulaması dahil) uçtan uca tamamlanır ve alan adınız altındaki checkout’a geri döner.
+
+## Ayrıca bakın {#see-also}
+
+- [White Label (Web SDK)](/tr/docs/sdks/customization/web/white-label): bunun üzerine kurulduğu `apiUrl` / `assetUrl` geçersiz kılmaları ve markasız SDK yüzeyi.
+- [White Label Proxy Server](/tr/docs/sdks/customization/web/white-label-proxy-server): her iki white-label yüzeyi için referans proxy ve yerel test düzeneği.
+- [Payment Links](/tr/docs/using-yuno/dashboard-overview/payment-links): bunun uygulandığı bağlantıların oluşturulması.

@@ -1,0 +1,63 @@
+---
+title: "Onboarding oluşturun"
+openapi: "/openapi/tr/recipients-for-marketplace/create-onboarding.json POST /recipients/{recipient_id}/onboardings"
+description: "Bölünmüş ödeme payout’ları için bir alıcıyı bir ödeme sağlayıcısına kaydetmek üzere yeni bir onboarding başlatın"
+---
+
+Bir alıcı için onboarding oluşturur.
+
+Bu endpoint, bir alıcı için onboarding oluşturur ve alt satıcıların bölünmüş ödeme senaryolarında ödeme sağlayıcılarıyla entegre edilmesini sağlar. Yeni alt satıcıları kaydetmek veya alıcıları bölünmüş ödemeleri alabilmeleri için hazırlamak üzere bunu kullanın.
+
+## Genel bakış {#overview}
+
+Onboarding, [bölünmüş ödeme marketplace](/tr/docs/payment-features/split-payments-marketplace#/) iş akışının ilk adımıdır. Her alıcının (alt satıcı) bölünmüş ödemeleri alabilmesi için ödeme sağlayıcılarıyla onboarding’inin tamamlanmış olması gerekir.
+
+Onboarding süreci iki akışı destekler:
+
+* **Önceden onboarding’i yapılmış hesaplar**: Sağlayıcılara zaten kayıtlı alt satıcılar için. `type: "PREVIOUSLY_ONBOARDED"` kullanın ve bu tür için zorunlu olan `provider.recipient_id` değerini gönderin. Bkz. [Önceden onboarding’i yapılmış hesaplar](#previously-onboarded-accounts).
+* **Dinamik onboarding**: KYC/KYB (Know Your Customer/Know Your Business) doğrulaması dahil yeni alt satıcı kaydı için. `type: "ONE_STEP_ONBOARDING"` veya `type: "TWO_STEP_ONBOARDING"` kullanın (önceki adıyla `type: "ONBOARD_ONTO_PROVIDER"`).
+
+<Note>
+**İki adımlı onboarding**
+
+`type: "TWO_STEP_ONBOARDING"` akışları için hesap oluşturulduktan sonra KYC sürecini tamamlamak üzere [Onboarding’e devam edin](/tr/reference/recipients-for-marketplace/continue-onboarding) endpoint’ini kullanın.
+</Note>
+
+## Önceden onboarding’i yapılmış hesaplar {#previously-onboarded-accounts}
+
+Alt satıcının sağlayıcıda zaten sahip olduğu bir hesabı bağlamak için `type: "PREVIOUSLY_ONBOARDED"` kullanın; böylece Yuno yeni bir hesap oluşturmaz.
+
+Sağlayıcı hesap ID’lerini, `provider.id` ve `provider.connection_id` ile birlikte `provider` nesnesinde gönderin. Yuno ID’leri sağlayıcı entegrasyonuna tam olarak gönderildiği gibi iletir:
+
+| Alan | Açıklama |
+| --- | --- |
+| `provider.recipient_id` | Alıcının sağlayıcıdaki hesap ID’si. Bu tür için zorunludur. |
+| `provider.recipient_additional_id` | Bir hesabı birden fazla ID ile tanımlayan sağlayıcılar için ek bir hesap ID’si. |
+| `provider.balance_account_id` | Alıcının sağlayıcıdaki bakiye hesabı. |
+| `provider.legal_entity` | Alıcının sağlayıcıdaki tüzel kişiliği. |
+| `provider.recipient_type` | Sağlayıcı için alıcı türü. |
+
+Bu ID’lerden hangilerine bir sağlayıcının ihtiyaç duyduğunu entegrasyonu belirler. Sağlayıcının hesabı tanımlamak için kullandığı her ID’yi gönderin.
+
+Sonrasında ne olacağı, sağlayıcı entegrasyonunun mevcut hesapları devralmayı destekleyip desteklemediğine bağlıdır:
+
+* **Entegrasyon mevcut hesapları devralmayı destekliyor**: Yuno hesabı sağlayıcıya kaydeder. Yanıt `CREATED` durumuyla `201` olur ve onboarding ardından şu durumlardan birine geçer:
+  * Sağlayıcı hesabı kabul ettiğinde `SUCCEEDED`. `onboarding.succeeded` webhook’unu alırsınız.
+  * Sağlayıcı hesabı reddettiğinde `ERROR`, örneğin hesap ID’si sağlayıcıda mevcut olmadığında. Sağlayıcının mesajı `response_message` içindedir ve `onboarding.error` webhook’unu alırsınız. Düzeltmek için hesabı doğru ID’lerle [yeniden kaydedin](/tr/reference/recipients-for-marketplace/update-onboarding#previously-onboarded-accounts).
+* **Diğer her sağlayıcı**: onboarding hemen `SUCCEEDED` olarak kaydedilir ve sağlayıcıya hiçbir çağrı yapılmaz. ID’ler gönderildiği gibi saklanır ve sağlayıcıda doğrulanmaz; bu nedenle doğru olduklarından emin olun.
+
+Hangi sağlayıcıların mevcut hesapları devraldığı, ortam bazında Yuno tarafı yapılandırmasıdır, bir API alanı değildir. Sağlayıcı bağlantınız için kullanılabilir olup olmadığını öğrenmek için Key Account Manager’ınızla iletişime geçin.
+
+## Hız sınırları ve yeniden denemeler {#rate-limits-and-retries}
+
+Yuno kuruluşunuz için bir onboarding oluşturma sınırı etkinleştirdiyse bu sınır, kuruluşun tüm hesapları arasında ve alıcı oluşturma ile onboarding oluşturma arasında paylaşılır. Bu kapasiteyi aşan istekler `TOO_MANY_REQUESTS` koduyla `429` ve beklenecek saniye sayısını içeren bir `Retry-After` başlığı döndürür. Sınırın altında kabul edilen istekler mevcut oluşturma akışını izler.
+
+Kabul reddi, bu deneme bir alıcı veya onboarding oluşturmadan, belge yüklemeden ya da sağlayıcıyla iletişime geçmeden önce gerçekleşir. Aynı isteği yeniden denemeden önce en az `Retry-After` süresi kadar bekleyin ve paralel çalışanların hepsi aynı anda yeniden denemesin diye küçük bir rastgele gecikme ekleyin. Reddedilmeler sürerse yeniden deneme sayısını sınırlayın ve eşzamanlılığı azaltın.
+
+Kabul kontrolü geçici olarak kullanılamıyorsa oluşturma başlamadan önce `INTERNAL_ERROR` koduyla `503` ve `Retry-After` döndürür. Bu, hız sınırının aşılmasından ayrıdır.
+
+<Warning>
+Bu yeniden deneme talimatları, açık kabul reddleri için geçerlidir. Bir zaman aşımı, bağlantı kaybı veya başka bir sunucu hatası sonucu belirsiz bırakabilir. Yeniden göndermeden önce alıcı ve onboarding durumunu kontrol edin; oluşturmanın her hata için idempotent olduğu garanti edilmez.
+</Warning>
+
+Kabul edilen onboarding’ler sonuçlarını mevcut GET endpoint’leri ve `onboarding.*` webhook’ları üzerinden bildirmeye devam eder. Sonuçları okumak ve mevcut bir onboarding’e devam etmek bu oluşturma hakkını tüketmez.

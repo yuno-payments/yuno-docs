@@ -1,0 +1,93 @@
+---
+title: "Fast Checkout teslimatı"
+description: "Müşterilerin cüzdan widget’ı içinde kayıtlı bir teslimat adresi ve teslimat yöntemi seçmesine izin verin ve seçimi ödemeyle birlikte geri alın"
+---
+
+Fast Checkout, müşterinin kayıtlı bir teslimat adresini ve bir teslimat yöntemini **cüzdan widget’ı içinde** seçmesini sağlar, ilk olarak Revolut Pay ile. Ödeme, müşteri bu seçimi yapmadan önce oluşturulduğu için seçim Yuno’ya eşzamansız olarak ulaşır ve daha sonra ödemeye eklenir: seçimi `GET /payments/{id}` yanıtında ve ödeme webhook’larında en üst düzey bir `shipping` düğümü olarak alırsınız.
+
+## Nasıl çalışır {#how-it-works}
+
+1. Sunduğunuz teslimat seçenekleriyle (`shipping_methods`) ödeme oturumunu oluşturursunuz.
+2. Yuno, ödeme oluşturulduğunda bu seçenekleri cüzdana iletir ve widget bunları gösterir.
+3. Müşteri widget içinde kayıtlı bir adres ve bir teslimat yöntemi seçer.
+4. Cüzdan Yuno’yu bilgilendirir; Yuno seçimi ödemeye ekler ve ödeyen kişinin adresi yoksa `customer_payer.shipping_address` alanını doldurur.
+5. Seçimi ödeme webhook’unda ve `GET /payments/{id}` yanıtında alırsınız.
+
+<Info>
+  Teslimat ücreti, **ödeme tutarına zaten dahil olan** sabit bir fiyattır: `payment.amount` seçimle asla değiştirilmez.
+</Info>
+
+## Oturumda teslimat seçeneklerini sunma {#offer-delivery-options-on-the-session}
+
+[Ödeme oturumunu](/tr/reference/checkout-sessions/create-checkout-session) oluştururken `shipping_methods` gönderin. İlk yöntem widget’ta önceden seçilidir ve her yöntem kendi `summary_items` dökümünü gerektirir (cüzdanın gösterdiği fiyat özetini bu belirler). Teslimat yöntemi sunmuyorsanız ancak kalemlere ayrılmış bir döküm göstermek veya cüzdan sayfasının toplamını özelleştirmek istiyorsanız, bunun yerine oturumun kök düzeyinde bağımsız bir `summary_items` dizisi gönderin. Bkz. [Apple Pay](/tr/docs/wallets/apple-pay/sdk-integration/express-checkout) ve [Google Pay](/tr/docs/wallets/google-pay/sdk-integration/express-checkout) için Express checkout.
+
+```json
+{
+  "amount": { "currency": "GBP", "value": 105.00 },
+  "shipping_methods": [
+    {
+      "id": "express",
+      "label": "Express shipping",
+      "detail": "Arrives in 1-2 business days",
+      "amount": { "currency": "GBP", "value": 5.00 },
+      "summary_items": [
+        { "id": "order", "label": "Order", "amount": { "currency": "GBP", "value": 100.00 } },
+        { "id": "shipping", "label": "Express shipping", "amount": { "currency": "GBP", "value": 5.00 } }
+      ]
+    }
+  ]
+}
+```
+
+* `shipping_methods[].id` değerini satıcı belirler; seçim bu değere referans vererek geri döner.
+* Her tutar, oturumun para birimini ana birimlerle kullanır.
+
+## Seçimi ödemede alma {#receive-the-selection-on-the-payment}
+
+Müşteri onayladığında ödeme seçimi taşır. Aynı `shipping` düğümü `GET /payments/{id}` yanıtında ve ödeme webhook’larında (V1 ve V2 payload’ları) döndürülür; alan başvurusu için bkz. [ödeme nesnesi](/tr/reference/payments/the-payment-object), örnekler için [webhook örnekleri](/tr/docs/webhooks/object-and-examples).
+
+```json
+{
+  "id": "3455abae-3f3b-4e30-a6d5-8f28b1e176a3",
+  "status": "SUCCEEDED",
+  "amount": { "currency": "GBP", "value": 105.00 },
+  "customer_payer": {
+    "shipping_address": {
+      "address_line_1": "221B Baker Street",
+      "address_line_2": "Flat 2",
+      "city": "London",
+      "state": "England",
+      "zip_code": "NW1 6XE",
+      "country": "GB"
+    }
+  },
+  "shipping": {
+    "method": {
+      "id": "express",
+      "label": "Express shipping",
+      "amount": { "currency": "GBP", "value": 5.00 }
+    },
+    "address": {
+      "address_line_1": "221B Baker Street",
+      "address_line_2": "Flat 2",
+      "city": "London",
+      "state": "England",
+      "zip_code": "NW1 6XE",
+      "country": "GB"
+    }
+  }
+}
+```
+
+## Davranış ayrıntıları {#behavior-details}
+
+* Ödemede teslimat seçimi yoksa `shipping` anahtarı **atlanır**: Fast Checkout kullanmayan ödemeler etkilenmez.
+* `shipping.method.id`, oturumda gönderdiğiniz `shipping_methods[].id` değerlerinden biriyle her zaman eşleşir; eşleşmeyen bir seçim atılır ve ödeme durumu yine de güncellenir.
+* `customer_payer.shipping_address`, yalnızca ödeyen kişinin henüz bir teslimat adresi yoksa `shipping.address` alanından doldurulur: ödeme isteğinde gönderdiğiniz bir adresin üzerine asla yazılmaz.
+* Seçim idempotent’tir: aynı teslimat bilgisiyle tekrarlanan bildirimler ödemeyi değiştirmez.
+
+## Kullanılabilirlik {#availability}
+
+Fast Checkout teslimatı, `requestShipping` etkinleştirilmiş web SDK entegrasyonlarında **Revolut Pay** için kullanılabilir. Hesabınız için etkinleştirmek üzere Yuno temsilcinizle iletişime geçin.
+
+Müşteri hâlâ seçim yaparken sayfayı güncelleyen cüzdanlar için bkz. [iOS’ta Apple Pay express checkout](/tr/docs/wallets/apple-pay/sdk-integration/express-checkout) ve [Android’de Google Pay express checkout](/tr/docs/wallets/google-pay/sdk-integration/express-checkout).

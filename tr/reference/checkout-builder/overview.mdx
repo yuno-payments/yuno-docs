@@ -1,0 +1,100 @@
+---
+title: "Checkout Builder genel bakış"
+sidebarTitle: "Genel bakış"
+description: "Yuno’nun herkese açık B2B API’si ile bir satıcının Yuno checkout’unu (ödeme yöntemleri, koşullar, zorunlu alanlar ve stil) programatik olarak yapılandırın."
+badge: "Beta"
+---
+
+<Warning>
+**BETA: erişim hesap bazında verilir.** Bu API kapalı betadadır ve hesap bazında etkinleştirilir. Hesabınızın açıkça izin listesine eklenmiş olması gerekir; izin listesinde olmayan bir hesaptan gelen istekler `401` ile reddedilir. Endpoint’lerin yapısı kararlıdır, ancak BETA süresince eklemeli değişikliklere tabidir.
+</Warning>
+
+Bir satıcının Yuno checkout’unu, Yuno Dashboard’un Checkout Builder’ını çalıştıran aynı yapılandırma yüzeyini kullanarak **sunucudan sunucuya** yapılandırın. Bu sayede bir iş ortağı, Yuno arayüzünü kullanmadan satıcılarının checkout’larını programatik olarak yönetebilir:
+
+- **Ödeme yöntemleri**: hangi yöntemlerin hangi görüntülenme sırasıyla gösterileceği
+- **Koşullar**: bir yöntemin ne zaman görüneceğini belirleyen yönteme özel kurallar (para birimi, ülke, tutar, metadata)
+- **Zorunlu alanlar**: hem kayıtlı (kaydedilmiş kart) hem de kayıtsız (ilk kez) akışlar için yönteme özel form alanı yapılandırması (CVV, taksit, fatura adresi vb.)
+- **Genel ayarlar**: ülke bazında kabul edilen belge türleri
+- **Stil ve SDK ayarları**: renkler, yazı tipleri, düğme şekilleri, logolar ve ödeme bağlantısı markalaması
+
+## Temel URL {#base-url}
+
+| Ortam | Temel URL |
+| --- | --- |
+| Canlı ortam | `https://api.y.uno` |
+| Sandbox | `https://api-sandbox.y.uno` |
+
+Bu referanstaki tüm örnekler canlı ortam temel URL’sini kullanır. Sandbox hostu aynı endpoint’leri ve payload yapılarını kabul eder.
+
+## Kimlik doğrulama {#authentication}
+
+Her istek, satıcı API kimlik bilgilerinizle doğrulanır ve tek bir hesapla sınırlandırılır.
+
+<div className="code-nowrap-table dense-table">
+
+| Başlık | Zorunlu | Açıklama |
+| --- | --- | --- |
+| `PUBLIC-API-KEY` | Evet | Satıcının herkese açık API anahtarı. Yuno dashboard’unuzda **Settings → API Keys** altında bulunur. |
+| `PRIVATE-SECRET-KEY` | Evet | Herkese açık anahtarla eşleşen satıcı özel gizli anahtarı. Yalnızca sunucu tarafında kullanılır. Hiçbir zaman istemci tarafı koduna eklemeyin. |
+| `X-Account-Code` | Evet | Satıcı hesabının UUID’si. Hesap **yalnızca** bu başlıktan belirlenir (istek gövdesinden veya yoldan asla) ve beta izin listesinde olmalıdır. |
+| `X-Idempotency-Key` | Hayır | İsteğe bağlı istemci anahtarı, en fazla 64 karakter. En iyi çaba esasıyla çalışır. [Idempotency](#idempotency) bölümüne bakın. |
+| `Content-Type` | Evet (POST/PUT/PATCH) | `application/json` |
+
+</div>
+
+<Note>
+Kuruluş, kimlik bilgilerinizden Yuno tarafından belirlenir. Bir kuruluş başlığı **göndermeyin**. Eksik/geçersiz kimlik bilgileri veya izin listesinde olmayan bir hesap `401` döndürür.
+</Note>
+
+## Endpoint’ler {#endpoints}
+
+Bir **özel checkout**, bir `checkout_code` (UUID) ile tanımlanır. Aynı kaynak üzerinden beş işlemle oluşturulur, listelenir, okunur, yazılır ve yaşam döngüsü yönetilir:
+
+| Yöntem | Yol | Amaç |
+| --- | --- | --- |
+| `POST` | `/v1/checkouts` | Hesabın varsayılan checkout’unun yayınlanmış bir kopyası olarak yeni bir özel checkout oluşturur. |
+| `GET` | `/v1/checkouts` | Hesabın özel checkout’larını listeler (yalnızca özetler): kimlikler, adlar, durumlar, varsayılan bayrağı. Filtreleri ve isteğe bağlı sayfalamayı destekler. |
+| `GET` | `/v1/checkouts/{checkout_code}` | Özel checkout’un tamamını getirir: yapılandırma **ve** stil birlikte. |
+| `PUT` | `/v1/checkouts/{checkout_code}` | Yapılandırmayı ve/veya stili yayınlar. |
+| `PATCH` | `/v1/checkouts/{checkout_code}` | Yaşam döngüsünü yönetir: yeniden adlandırma, yayınlama, yayından kaldırma, arşivleme, geri yükleme veya varsayılana yükseltme. |
+
+`{checkout_code}` geçerli bir UUID olmalıdır; diğer değerler herhangi bir işlem yapılmadan önce `400` ile reddedilir.
+
+<Note>
+Bir `checkout_code` değerini [Checkout oluşturun](/tr/reference/checkout-builder/create-checkout) çağrısıyla (yanıtın üst düzey `id` alanı) veya [Checkout’ları listeleyin](/tr/reference/checkout-builder/list-checkouts) çağrısıyla (her öğenin `id` alanı `checkout_code` değeridir) elde edersiniz. Özel checkout Yuno dashboard’unda / gömülü Checkout Builder’da oluşturulduğunda da bir değer alabilirsiniz.
+</Note>
+
+## Temel davranışlar {#key-behaviors}
+
+<Note>
+**`PUT`, yapılandırma için kısmi bir upsert işlemidir, tam bir değiştirme değildir.** `payment_methods` dizisinde yer almayan ödeme yöntemleri önceki durumlarını korur. Kaldırılmaz veya kapatılmaz. Bir yöntemi kapatmak için `is_active: false` ile birlikte ekleyin.
+</Note>
+
+- **Yapılandırma: kısmi güncelleme.** Yalnızca eklediğiniz ödeme yöntemleri güncellenir; dahil edilmeyen yöntemler önceki durumlarını korur. Yayınlama yalnızca mevcut yöntemleri günceller. API ile **yeni ödeme yöntemleri oluşturulamaz** (yöntem eklemek için Yuno TAM’inizle iletişime geçin).
+- **Stil: kısmi birleştirme.** Dahil etmediğiniz (veya `null` olarak gönderdiğiniz) alanlar korunur; yalnızca eklediğiniz alanlar değişir. Kısmi stil güncellemeleri güvenlidir. Tüm `styles` nesnesini yeniden göndermeniz gerekmez. Stili varsayılanlara sıfırlamak için `flags.force_default_styles` kullanın.
+- **Sıralamayı `order_to_show` belirler**, dizideki konum belirlemez. Düşük değerler önce gösterilir.
+- **Her zorunlu alan için en fazla bir koşul kümesi.** Bir alanda birden fazla koşul kümesi göndermek `400` ile reddedilir (`conditions_to_override must contain at most one condition set`).
+- **Kayıtlı ve kayıtsız akışlar birbirinden bağımsızdır.** CARD için kayıtsız akışı `fields` ile, kayıtlı (kaydedilmiş kart) akışı `enrollment_fields` ile yapılandırın. Bir akışa dokunmamak için o taraf için boş bir dizi gönderin.
+- **Yaşam döngüsü geçişleri bir durum makinesini izler.** Yayınlama yalnızca `NOT_PUBLISHED` durumundan geçerlidir. `ARCHIVED` bir checkout iki adımda geri yüklenir (önce `NOT_PUBLISHED`, sonra `PUBLISHED`). Varsayılan checkout arşivlenemez veya yayından kaldırılamaz. Tüm kurallar için [Checkout yaşam döngüsünü yönetin](/tr/reference/checkout-builder/manage-checkout-lifecycle) sayfasına bakın.
+- **Değişiklikler hemen geçerli olur.** Canlı ortama uygulamadan önce payload’ları sandbox temel URL’sine karşı doğrulayın.
+- Her istek gövdesi bağımsız olarak doğrulanır; herhangi bir kural ihlalinde istek tümüyle tek bir toplu `400` ile reddedilir ve hiçbir şey uygulanmaz. Tam istek yapısı ve izin verilen değerler için [Checkout yapılandırmasını yayınlayın](/tr/reference/checkout-builder/publish-checkout-configuration) endpoint’ine bakın.
+
+## Hatalar {#errors}
+
+Doğrulama hataları, bulunan her sorunu listeleyen tek bir toplu gövdeyle HTTP `400` döndürür:
+
+```json
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "payment_methods[0].order_to_show must be >= 0",
+    "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+  ]
+}
+```
+
+Diğer durumlar arasında `401` (kimlik doğrulama / hesap izin listesinde değil) ve `404` (hesap için checkout bulunamadı veya oluşturma sırasında kopyalanacak varsayılan checkout yok) bulunur. `409`, yinelenen bir checkout adını veya varsayılan checkout’u arşivleme/yayından kaldırma işlemini kapsar. Tam istek/yanıt şeması ve örnek doğrulama mesajları için [Checkout yapılandırmasını yayınlayın](/tr/reference/checkout-builder/publish-checkout-configuration) sayfasına bakın.
+
+## Idempotency {#idempotency}
+
+`X-Idempotency-Key` **en iyi çaba esasıyla** çalışır: başlık kabul edilir ve doğrulanır (en fazla 64 karakter), ancak aynı anahtarla yapılan tekrarların tek işlem olarak ele alınacağı garanti edilmez. Entegrasyonunuzu en az bir kez teslimat için tasarlayın.

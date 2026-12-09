@@ -1,0 +1,124 @@
+---
+title: "创建促销报价"
+openapi: "/openapi/zh-hans/promotions/create-promotion-quote.json POST /promotions/quote"
+description: "在创建支付之前为其定价。当有促销适用时返回已签名的报价，或返回促销码价格的预览。"
+noindex: true
+---
+
+<Warning>
+**促销功能按组织启用**
+
+在 Yuno 为您的组织启用促销功能之前，此 endpoint 会返回 `204`（没有适用的促销）。请联系您的技术客户经理（Technical Account Manager）或关键客户经理（Key Account Manager）。请参阅[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。
+</Warning>
+
+<Note>
+**使用支付链接或 Web SDK？您无需调用此 endpoint**
+
+支付链接的 checkout 页面在识别出客户输入的前几位数字所对应的银行卡后，会自行请求报价，并在订单摘要中更新价格和折扣。Web SDK 也会使用您的公钥自行请求，并将报价交给您的页面。请在直接 API 集成中调用此 endpoint：从您的服务器使用您的私钥调用，或从浏览器使用您的公钥调用。请参阅[促销](/zh-hans/docs/payment-features/promotions)。
+</Note>
+
+## 两种调用方式 {#two-ways-to-call-it}
+
+* **私钥，从您的服务器调用。** 发送 `amount` 和 `account_id`，不发送 `checkout_session`。这是下文描述的流程。
+* **公钥，从浏览器调用。** 发送 `checkout_session` 而不是 `amount`；金额来自该会话。Yuno 从结账会话中获取账户，因此此处 `account_id` 为可选，且您发送的值必须与会话的账户一致。`country` 仍会根据该会话进行验证。该会话必须尚未用于支付，创建时间不超过 2 小时，并且必须属于您的组织。
+
+两种方式都要求提供 `payment_method`。两种方式中，报价在签发后 30 分钟内有效。两种方式中 `code` 均为可选：发送它即可为促销码定价。请参阅[为促销码定价](#price-a-promotion-code)。
+
+```json Secret key (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+```json Public key (browser)
+{
+    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+## 如何使用报价 {#how-to-use-the-quote}
+
+1. 发送您即将创建的支付的上下文。`amount` 是原始金额，即任何促销之前的金额。对于银行卡，请在 `payment_method` 中发送其 `bin`（前 6 到 8 位数字）或令牌（`token` 或 `vaulted_token`），不要同时发送两者。
+2. 返回 `200` 时，向您的客户显示 `charge_amount`。这是他们将要支付的金额。响应包含 `quote_id`、`promotions`（目前只有一项：`id`、`name`、`description`、`discount`、`discount_amount`）、列表之外的三个总额（`original_amount`、`discount_amount`、`charge_amount`）以及 `expires_at`。`quote_id` 很长，约 300 到 730 个字符：请完整存储（最多 1000 个字符）并原样发送。携带 `code` 的请求会得到预览，没有 `quote_id` 和 `expires_at`：请参阅[为促销码定价](#price-a-promotion-code)。
+3. 使用相同的原始 `amount` 和 `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]` 创建支付。请参阅[创建支付](/zh-hans/reference/payments/create-payment)和[促销](/zh-hans/docs/payment-features/promotions)。
+
+**只有**当支付在折扣行上携带该 `quote_id` 时，促销才会适用。没有它的支付按全额收费。
+
+## 规则 {#rules}
+
+* **优惠最大者胜出。** 当两个或更多促销匹配时，报价对应为客户节省最多的那一个，其次是最早的，再其次是 `id` 最小的。每笔支付只适用一个促销；不叠加。`code` 参与同一次选择。
+* **30 分钟。** 报价在 `expires_at` 之前有效，即签发后 30 分钟。在此期间内，支付按报价价格收费，即使促销的结束日期在报价签发后已过，或您在报价签发后停用了该促销。
+* **每个条件必须已经成立。** 只有当促销的所有条件对您发送的上下文都成立时，才会存在报价。
+* **按报价价格支付，否则不创建支付。** 如果报价已过期，或支付的金额、币种或账户与您报价时不同，或支付在报价所绑定的某个细节上不同（国家/地区、支付方式、卡类型，以及在促销条件使用这些信息时的卡 BIN，还有报价时使用的结账会话），Yuno 会以 `422` 和[促销](/zh-hans/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected)中列出的 `PROMOTION_*` 代码之一拒绝该支付。它从不重新定价。请获取新的报价，并使用新的 `X-Idempotency-Key` 发送重试。
+* **不消耗任何内容。** 报价是一次读取。再次请求会得到相同的价格；`expires_at`，以及 `quote_id`，会随您请求的时间而变化，因此请勿将该 ID 用作键。您从未使用的报价无需清理，一个报价可以支持多笔支付。
+* **无匹配不是错误。** 当没有适用的促销时，响应为 `204`。请照常创建支付，折扣行上不带 `quote_id`。`204` 也表示您的组织未启用促销功能或促销功能被 Yuno 暂时停用、Yuno 未能及时为支付定价，或自动促销会使收费变为零（促销绝不会使收费变为零；对于促销码，请参阅[为促销码定价](#price-a-promotion-code)）。如果请求本身失败（`408`、`5xx`、无响应），也请照常创建支付：报价绝不会阻止支付。
+* **在 `payment_method` 内，BIN 或令牌二选一，不要同时发送。** 持有卡号的服务器发送 `payment_method.bin`，即前 6 到 8 位数字。持有令牌的服务器发送 `payment_method.token` 或 `payment_method.vaulted_token`，Yuno 会像处理支付时一样，根据银行卡解析 BIN 和卡类型。`bin`、`token` 和 `vaulted_token` 中任意两个同时出现都会被拒绝，并返回 `400 INVALID_PARAMETERS`，因此请勿复制同时带有两个令牌的创建支付请求的 `payment_method`。带有 `bins` 条件的促销需要 BIN，带有 `card_types` 条件的促销需要 `card_type`（而不是 BIN）；没有它们则不适用。钱包（Apple Pay、Google Pay）在此版本中不是受支持的目标：请暂勿基于钱包报价进行构建。
+* **发送 BIN，切勿发送卡号。** `payment_method.bin` 是银行卡的前 6 到 8 位数字，仅限数字。少于 6 位、多于 8 位（更长的卡前缀或包含完整卡号），或包含数字以外的内容，都会被拒绝并返回 `400 INVALID_PARAMETERS`。
+
+## 为促销码定价 {#price-a-promotion-code}
+
+需要促销码的促销只有在支付携带该促销码时才适用。要在客户支付之前显示折扣，请在 `code` 中连同其余上下文一起发送促销码：
+
+```json Code (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "US",
+    "payment_method": { "type": "CARD" },
+    "code": "SUMMER10"
+}
+```
+
+此 endpoint 不发送幂等性键，因此响应是**预览**：金额与报价相同，但没有 `quote_id` 和 `expires_at`。
+
+```json Preview (200)
+{
+    "promotions": [
+        {
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "name": "Summer 10",
+            "description": null,
+            "discount": { "type": "PERCENTAGE", "value": 10 },
+            "discount_amount": { "currency": "USD", "value": 25.00 }
+        }
+    ],
+    "original_amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "charge_amount": { "currency": "USD", "value": 225.00 }
+}
+```
+
+* **预览只显示价格，仅此而已。** 请向您的客户显示 `charge_amount`。Yuno 不会签名、存储或计数任何内容。预览无法用于支付：没有可放在折扣行上的 `quote_id`。支付本身携带促销码，即 `additional_data.order.discounts: [{ "code": "SUMMER10" }]`。请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#send-the-code-on-the-payment)。
+* **促销码为 3 到 32 个字符：** 字母、数字、`_` 和 `-`。Yuno 匹配时不区分大小写。包含其他字符或其他长度的促销码找不到促销，并返回 `404 PROMOTION_NOT_FOUND`。
+* **`payment_method.type` 仍为必填**，与不带促销码时一样。
+* **预览不计促销码的使用次数。** 当支付携带促销码时，Yuno 才会将其计为一次使用。请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#uses-and-limits)。
+* **不适用的促销码会被拒绝，而不是预览。** 它返回 `404` 或 `422`，而不是 `204`。当账户中没有促销使用该促销码，或使用它的促销尚未开始时，返回 `404 PROMOTION_NOT_FOUND`；当有促销使用该促销码但不适用时，返回带有 `reason` 的 `422 PROMOTION_NOT_APPLICABLE`：`EXPIRED`、`DISABLED`、`USAGE_LIMIT_REACHED`、`CONDITIONS_NOT_MET`、`CURRENCY_MISMATCH`、`ZERO_DISCOUNT` 或 `ZERO_CHARGE`。每种情况的消息请参阅[促销错误代码](/zh-hans/reference/promotions/promotion-error-codes)。
+* **导致收费为零的促销码会返回 `ZERO_CHARGE`。** 当促销码胜出且收费将为零或更少时（100% 折扣，或等于或高于金额的固定折扣），响应为 `422 PROMOTION_NOT_APPLICABLE` 及原因 `ZERO_CHARGE`，与支付时相同。该原因先于 `USAGE_LIMIT_REACHED`。
+* **预览可能针对另一个促销。** 当自动促销为客户节省的金额多于促销码时，预览针对该促销，`promotions[0].id` 是其 ID。会导致收费为零的自动促销返回 `204`。
+* **不带 `code` 的请求保持不变。** 它会得到带有 `quote_id` 和 `expires_at` 的已签名报价。携带促销码的支付使用其 `X-Idempotency-Key` 报价，该报价会被签名并计为一次使用。请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes#uses-and-limits)。
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+## 响应 {#answers}
+
+| 状态 | 含义 |
+| --- | --- |
+| `200` | 有促销适用：返回报价。携带 `code` 的请求会得到预览，没有 `quote_id` 和 `expires_at`。 |
+| `204` | 没有适用的促销（携带 `code` 的请求会得到 `404` 或 `422`）、您的组织未启用促销功能或促销功能被 Yuno 暂时停用、Yuno 未能及时为支付定价，或自动促销会使收费变为零。无响应体。 |
+| `400` | 请求未通过验证（`INVALID_PARAMETERS`、`INVALID_ACCOUNT_ID`、`CHECKOUT_SESSION_NOT_EXISTS` 或 `BAD_REQUEST`，原因见 `messages[]`），或结账会话已被使用或已过期。 |
+| `401` | 凭证缺失或无效。 |
+| `404` | `PROMOTION_NOT_FOUND`：请求携带 `code`，且账户中没有促销使用它，或使用它的促销尚未开始，或促销码包含 `A-Z`、`0-9`、`_` 和 `-` 之外的字符，或长度不在 3 到 32 之间。 |
+| `422` | `PROMOTION_NOT_APPLICABLE`：请求携带的 `code` 有促销使用，但不适用。`reason` 为 `EXPIRED`、`DISABLED`、`USAGE_LIMIT_REACHED`、`CONDITIONS_NOT_MET`、`CURRENCY_MISMATCH`、`ZERO_DISCOUNT` 或 `ZERO_CHARGE`。 |
+| `408` | Yuno 响应时间过长。按 `204` 处理。 |
+| `413` | 请求体大于 16 KiB。 |

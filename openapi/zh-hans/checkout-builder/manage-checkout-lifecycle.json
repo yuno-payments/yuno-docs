@@ -1,0 +1,324 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "checkout-builder",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "publicApiKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PUBLIC-API-KEY",
+        "description": "商户公钥 API 密钥。可在 Yuno Dashboard → Settings → API Keys 中找到。"
+      },
+      "privateSecretKey": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "PRIVATE-SECRET-KEY",
+        "description": "商户私有密钥，与公钥配对使用。切勿嵌入客户端代码。"
+      },
+      "accountCode": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Account-Code",
+        "description": "请求所属商户账户范围的 UUID。租户仅通过此标头解析。"
+      }
+    },
+    "schemas": {
+      "CheckoutMutationResponse": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Checkout 标识符（UUID）。"
+          },
+          "name": {
+            "type": "string",
+            "description": "Checkout 名称。"
+          },
+          "description": {
+            "type": "string",
+            "description": "Checkout 描述。"
+          },
+          "is_default": {
+            "type": "boolean",
+            "description": "是否为账户的默认 checkout。"
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "checkout 是否处于启用状态（正在承载流量）。"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "创建时间戳（ISO-8601）。"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "publicApiKey": [],
+      "privateSecretKey": [],
+      "accountCode": []
+    }
+  ],
+  "paths": {
+    "/checkouts/{checkout_code}": {
+      "patch": {
+        "summary": "管理 Checkout 生命周期",
+        "description": "重命名、发布、取消发布、归档、恢复或提升 checkout。请求体可携带 `name`、`description`、`status` 和 `is_default` 的任意组合；至少需要一个字段（空请求体会以 400 被驳回）。状态转换遵循生命周期状态机：发布（`PUBLISHED`）仅在 `NOT_PUBLISHED` 状态下有效；ARCHIVED 的 checkout 需分两步恢复（先 `status: NOT_PUBLISHED`，再 `status: PUBLISHED`）；更新为当前状态会被驳回。元数据（`name`/`description`）在 ARCHIVED 状态下仍可编辑。`is_default` 仅接受 `true`：它会将该 checkout 提升为账户默认 checkout，无论其处于何种状态都会强制发布，并以原子方式将之前的默认 checkout 降级；当 `is_default: true` 与 `status` 一起发送时，以提升为准，`status` 会被忽略。默认 checkout 不能被归档或取消发布。",
+        "operationId": "manage-checkout-lifecycle",
+        "parameters": [
+          {
+            "name": "checkout_code",
+            "in": "path",
+            "description": "要更新的 checkout 的唯一标识符（UUID，36 个字符）。非 UUID 的值会在处理前以 400 被驳回。",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-Idempotency-Key",
+            "in": "header",
+            "description": "可选的客户端密钥，最多 64 个字符。尽力而为：重复发送相同的密钥不保证会被去重。",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "新的 checkout 名称。在每个账户内唯一（名称重复会以 409 被驳回）。在任何状态下均可编辑，包括 ARCHIVED。"
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "新的 checkout 描述。在任何状态下均可编辑，包括 ARCHIVED。"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "PUBLISHED",
+                      "NOT_PUBLISHED",
+                      "ARCHIVED"
+                    ],
+                    "description": "目标生命周期状态。PUBLISHED 只能从 NOT_PUBLISHED 转换而来；NOT_PUBLISHED 可从 PUBLISHED（取消发布）或 ARCHIVED（恢复）转换而来；ARCHIVED 可从 PUBLISHED 或 NOT_PUBLISHED 转换而来。任何其他转换（包括更新为当前状态）都会以 400 被驳回。未知的值会以 400 被驳回。"
+                  },
+                  "is_default": {
+                    "type": "boolean",
+                    "description": "仅接受 `true`：将此 checkout 提升为账户默认 checkout，无论其处于何种状态都会强制发布，并以原子方式将之前的默认 checkout 降级。`false` 会以 400 被驳回；如需降级，请改为提升另一个 checkout。"
+                  }
+                }
+              },
+              "examples": {
+                "Rename": {
+                  "value": {
+                    "name": "Promo Checkout (renamed)"
+                  }
+                },
+                "Publish": {
+                  "value": {
+                    "status": "PUBLISHED"
+                  }
+                },
+                "Unpublish": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Archive": {
+                  "value": {
+                    "status": "ARCHIVED"
+                  }
+                },
+                "Restore an archived checkout (step 1 of 2)": {
+                  "value": {
+                    "status": "NOT_PUBLISHED"
+                  }
+                },
+                "Promote to default": {
+                  "value": {
+                    "is_default": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的 checkout 摘要。标识符以顶层 `id` 的形式返回。请使用获取 endpoint 读取最终的 `status`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutMutationResponse"
+                },
+                "examples": {
+                  "Updated": {
+                    "value": {
+                      "id": "0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19",
+                      "name": "Promo Checkout (renamed)",
+                      "description": "Seasonal promo storefront",
+                      "is_default": false,
+                      "is_active": true,
+                      "created_at": "2026-07-17T10:02:33.000Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体为空、状态转换无效或与当前状态相同、`status` 值未知、`is_default: false`、`checkout_code` 不是 UUID，或 JSON 请求体格式错误。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Invalid transition (e.g. direct ARCHIVED → PUBLISHED)": {
+                    "value": {
+                      "code": "INVALID_STATUS_TRANSITION",
+                      "messages": [
+                        "Cannot transition from 'ARCHIVED' via this operation"
+                      ]
+                    }
+                  },
+                  "Empty body": {
+                    "value": {
+                      "code": "INVALID_PATCH_BODY",
+                      "messages": [
+                        "body is empty"
+                      ]
+                    }
+                  },
+                  "is_default false": {
+                    "value": {
+                      "code": "INVALID_OPERATION",
+                      "messages": [
+                        "isDefault: false direct demotion is not allowed; promote another checkout instead"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未通过身份验证，或账户不在 beta 允许列表中。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Unauthorized": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Not authenticated"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "在此账户下未找到该 checkout。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "Checkout not found": {
+                    "value": {
+                      "code": "CHECKOUT_NOT_FOUND",
+                      "messages": [
+                        "No Custom Checkout found for checkout_code: 0b28ff66-15f1-44c1-8d1e-bd1fefbc0a19"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "名称重复，或该 checkout 是账户的默认 checkout，不能被归档或取消发布。",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  },
+                  "Archive the default": {
+                    "value": {
+                      "code": "CANNOT_ARCHIVE_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot archive the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  },
+                  "Unpublish the default": {
+                    "value": {
+                      "code": "CANNOT_UNPUBLISH_DEFAULT_CHECKOUT",
+                      "messages": [
+                        "Cannot unpublish the default Custom Checkout. Promote another checkout as default first."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

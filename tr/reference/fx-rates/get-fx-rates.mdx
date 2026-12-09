@@ -1,0 +1,89 @@
+---
+title: "FX kurlarını alın"
+openapi: "/openapi/tr/fx-rates/get-fx-rates.json GET /fx-rates"
+description: "Yuno’nun resmi günlük FX kurunu okuyun: Yuno’nun kendi raporlamasında kullandığı aynı referans. Böylece fiyatlarınız ve mutabakatınız bizimkilerle örtüşür."
+---
+
+Sınır ötesi satış yapan satıcıların, bir para biriminde fiyatlandırıp başka bir para biriminde mutabakat yapmak için tek bir referans kura ihtiyacı vardır. Bu endpoint, **Yuno’nun resmi günlük FX kurunu** döndürür; bu kur, Yuno’nun kendi raporlamasında kullandığı aynı referanstır ve **1 USD karşılığında para biriminin birim sayısı** olarak ifade edilir.
+
+Günde yaklaşık 161 para birimi yayımlanır. `USD` kendisi `1` kuruyla yayımlanır.
+
+<Note>
+**Kuruluş başına etkinleştirilir**
+
+Bu API, kuruluşunuz için etkinleştirme gerektirir. Etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin.
+</Note>
+
+## Bunun ne olduğu ve ne olmadığı {#what-this-is-and-what-it-is-not}
+
+Bu, kapanmış bir gün için günde bir kez yayımlanan bir **referans kurdur**. Yuno bu kurla işlem yapmayı veya takas etmeyi taahhüt etmez.
+
+- Salt okunurdur: teklif verme, kilitleme veya bir ödemeye uygulanan dönüşüm yoktur.
+- Canlı veya gün içi bir kur değildir. Günlük yükleme kapandığında bir günün değeri kesinleşir.
+- Checkout sırasında gerçek bir işlemi dönüştürmek için bunun yerine [Dönüşüm oranı](/tr/reference/conversion-rate/get-conversion-rate) kullanın. Bu farklı bir üründür: tek bir işlem için sağlayıcıdan alınan teklif.
+
+## Ne istediğinizi seçme {#choosing-what-you-ask-for}
+
+Tüm parametreler isteğe bağlıdır ve yanıtın şekli gönderdiğinize göre belirlenir:
+
+| Gönderdiğiniz | Aldığınız |
+| -------- | ------- |
+| Hiçbir şey | Son kullanılabilir gün, tüm para birimleri. |
+| `currency=COP` | Son kullanılabilir gün, yalnızca o para birimi. |
+| `start_date=2026-09-28` | O gün, tüm para birimleri. |
+| `start_date=2026-09-28&end_date=2026-09-30` | O aralık, tüm para birimleri. |
+| `start_date=…&currency=COP` | Gün veya aralık, yalnızca o para birimi. |
+
+`end_date`, eşlik eden bir parametresi olan tek parametredir: `start_date` olmadan kullanılamaz. Diğer her şey tek başına geçerlidir.
+
+**Aralık sınırları:** `currency` atlandığında en fazla 31 gün, tek bir para birimi istendiğinde en fazla 366 gün.
+
+### Son kullanılabilir gün {#the-latest-available-day}
+
+Tarih vermediğinizde, hesaplamanız gereken bir tarih yerine yayımlanmış en son günü alırsınız. Mevcut gün hiçbir zaman sunulmaz: değeri, günlük yükleme kapanana kadar kesin değildir; bu nedenle alabileceğiniz en yeni gün dünündür (UTC).
+
+Günlük bir yükleme gecikirse, bu aynı zamanda sormanın güvenli yoludur: hiç yayımlanmamış bir gün için boş bir yanıt yerine, gerçekten var olan en yeni günü alırsınız.
+
+## Yanıtı okuma {#reading-the-response}
+
+```json
+{
+  "base_currency": "USD",
+  "rates": [
+    { "fx_date": "2026-09-28", "currency": "BRL", "rate": 5.3214 },
+    { "fx_date": "2026-09-28", "currency": "COP", "rate": 3306.859716727782946 },
+    { "fx_date": "2026-09-28", "currency": "USD", "rate": 1 }
+  ]
+}
+```
+
+Her yanıt için üç kural geçerlidir:
+
+1. **Sıralama:** önce `fx_date`, sonra `currency` değerine göre.
+2. **Gün başına, para birimi başına tek değer.** Bir gün için birden fazla kaynak varsa, öncelik belirleme Yuno içinde yapılır ve bu sözleşmenin parçası değildir.
+3. **Var olmayan şey yalnızca yoktur.** Yayımlanmış kuru olmayan bir gün veya para birimi `rates` içinde yer almaz; hiçbir şeyin yayımlanmadığı bir aralık hata değil, boş bir diziyle `200` döndürür. Boş bir `rates` yanıtını asla hata olarak değil, “istediğiniz için hiçbir şey yayımlanmadı” olarak değerlendirin.
+
+<Warning>
+**`rate` değerini ondalık türüyle ayrıştırın.**
+
+Kurlar 15 ondalık basamağa kadar içerir. `3306.859716727782946` değeri double olarak okunursa `3306.859716727783` olur ve aradaki fark mutabakatta ortaya çıkar. Float yerine dilinizin ondalık veya büyük sayı türünü kullanın: Java’da `BigDecimal`, Python’da `decimal.Decimal`, Go’da `shopspring/decimal`, JavaScript’te yalnızca `JSON.parse` yerine bir ondalık kütüphanesi.
+</Warning>
+
+### Para birimi kodları {#currency-codes}
+
+Kodlar çoğunlukla ISO 4217’dir, ancak yayımlanan küme `BTC`, `XAU` (altın) ve `XAG` (gümüş) gibi fiat para birimi olmayan kodları da içerir. İyi biçimlendirilmiş ancak Yuno’nun yayımlamadığı bir kod hata değildir: boş bir `rates` dizisi olarak döner.
+
+## Önbelleğe alma {#caching}
+
+Yayımlanmış bir gün hiçbir zaman değişmez; bu nedenle geçmiş bir güne ait yanıt süresiz olarak önbelleğe alınabilir. Tarihsiz sormak, yanıtı günde bir kez değişen tek istektir.
+
+## Hatalar {#errors}
+
+Hatalar bir `code` ve bir `messages` dizisi döndürür. Mesaj, hataya neden olan parametreyi belirtir.
+
+| HTTP | `code` | Ne zaman |
+| ---- | ------ | ---- |
+| 400 | `INVALID_PARAMETERS` | `start_date` olmadan gönderilen bir `end_date`; `YYYY-MM-DD` biçiminde olmayan veya var olmayan bir tarih; `start_date` değerinden önceki bir `end_date`; dünden (UTC) sonraki bir `end_date`; sınırı aşan bir aralık; üç harfli olmayan bir `currency`. |
+| 401 | `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` | `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` başlıkları eksik veya geçersiz. |
+| 403 | `PRODUCT_NOT_ENABLED` | “FX Rates API kuruluş başına etkinleştirilir. Etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin.” |
+| 503 | `SERVICE_UNAVAILABLE` | Kur kaynağına geçici olarak ulaşılamıyor. Yeniden deneyin; veriler değişmemiştir. |

@@ -1,0 +1,124 @@
+---
+title: "Criar cotação de promoção"
+openapi: "/openapi/pt-br/promotions/create-promotion-quote.json POST /promotions/quote"
+description: "Calcula o preço de um pagamento antes de você criá-lo. Retorna uma cotação assinada quando uma promoção se aplica, ou uma prévia do preço de um código de promoção."
+noindex: true
+---
+
+<Warning>
+**As promoções são ativadas por organização**
+
+Até que a Yuno ative as promoções para a sua organização, este endpoint responde `204` (nada se aplica). Fale com o seu Technical Account Manager ou Key Account Manager. Consulte [Promoções](/pt-br/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+<Note>
+**Usa um link de pagamento ou o Web SDK? Você não chama este endpoint**
+
+A página de checkout de um link de pagamento pede a cotação por conta própria assim que identifica o cartão pelos primeiros dígitos que o cliente digita, e atualiza o preço e o desconto no resumo do pedido. O Web SDK também faz o pedido por conta própria, com a sua chave pública, e entrega a cotação para a sua página. Chame este endpoint em uma integração direta pela API: a partir do seu servidor com a sua chave secreta, ou a partir do navegador com a sua chave pública. Consulte [Promoções](/pt-br/docs/payment-features/promotions).
+</Note>
+
+## Duas formas de chamá-lo {#two-ways-to-call-it}
+
+* **Chave secreta, a partir do seu servidor.** Envie `amount` e `account_id`, e não envie `checkout_session`. Este é o fluxo descrito abaixo.
+* **Chave pública, a partir do navegador.** Envie `checkout_session` em vez de `amount`; o valor vem da sessão. A Yuno obtém a conta da sessão de checkout, então `account_id` é opcional aqui, e um valor que você enviar deve corresponder à conta da sessão. `country` continua sendo validado em relação a essa sessão. A sessão não pode ter sido usada para pagar ainda, deve ter no máximo 2 horas de idade e deve pertencer à sua organização.
+
+`payment_method` é obrigatório nos dois. Uma cotação é válida por 30 minutos depois de emitida, nos dois. `code` é opcional nos dois: envie-o para calcular o preço de um código de promoção. Consulte [Calcular o preço de um código de promoção](#price-a-promotion-code).
+
+```json Secret key (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+```json Public key (browser)
+{
+    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+## Como usar a cotação {#how-to-use-the-quote}
+
+1. Envie o contexto do pagamento que você está prestes a criar. `amount` é o valor original, antes de qualquer promoção. Para um cartão, envie dentro de `payment_method` o seu `bin` (os primeiros 6 a 8 dígitos) ou um token (`token` ou `vaulted_token`), nunca os dois.
+2. Em `200`, mostre `charge_amount` ao seu cliente. É o que ele vai pagar. A resposta inclui `quote_id`, `promotions` (uma entrada hoje: `id`, `name`, `description`, `discount`, `discount_amount`), os três totais fora da lista (`original_amount`, `discount_amount`, `charge_amount`) e `expires_at`. O `quote_id` é longo, cerca de 300 a 730 caracteres: armazene-o inteiro (até 1000 caracteres) e envie-o sem alterações. Uma requisição que leva um `code` recebe uma prévia em vez disso, sem `quote_id` e sem `expires_at`: consulte [Calcular o preço de um código de promoção](#price-a-promotion-code).
+3. Crie o pagamento com o mesmo `amount` original e `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`. Consulte [Criar pagamento](/pt-br/reference/payments/create-payment) e [Promoções](/pt-br/docs/payment-features/promotions).
+
+Uma promoção se aplica **somente** quando o pagamento leva esse `quote_id` em uma linha de desconto. Um pagamento sem ele é cobrado integralmente.
+
+## Regras {#rules}
+
+* **A maior economia vence.** Quando duas ou mais promoções correspondem, a cotação é da que mais economiza para o cliente, depois a mais antiga, depois o menor `id`. Uma promoção por pagamento; sem acúmulo. Um `code` compete na mesma seleção.
+* **30 minutos.** Uma cotação é válida até `expires_at`, 30 minutos depois de emitida. Dentro desse tempo, o pagamento cobra o preço cotado, mesmo que a data de término da promoção tenha passado depois da emissão da cotação, ou que você tenha desativado a promoção depois da emissão da cotação.
+* **Toda condição já deve ser verdadeira.** Uma cotação só existe quando todas as condições da promoção são atendidas para o contexto que você envia.
+* **Preço cotado ou nenhum pagamento.** Se a cotação expirou, ou o valor, a moeda ou a conta do pagamento diferem do que você cotou, ou o pagamento difere em um detalhe ao qual a cotação está vinculada (o país, o meio de pagamento, o tipo de cartão e o BIN do cartão quando as condições da promoção os usam, e a sessão de checkout quando a cotação foi feita com uma), a Yuno rejeita o pagamento com `422` e um dos códigos `PROMOTION_*` listados em [Promoções](/pt-br/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected). Ela nunca recalcula o preço. Obtenha uma nova cotação e envie a nova tentativa com uma nova `X-Idempotency-Key`.
+* **Nada é consumido.** Uma cotação é uma leitura. Pedir de novo dá o mesmo preço; o `expires_at`, e portanto o `quote_id`, mudam com o momento em que você pede, então não use o ID como chave. Uma cotação que você nunca usa não precisa de limpeza, e uma cotação pode sustentar vários pagamentos.
+* **Nenhuma correspondência não é um erro.** A resposta é `204` quando nada se aplica. Crie o pagamento como de costume, sem `quote_id` em uma linha de desconto. Um `204` também significa que as promoções não estão ativadas para a sua organização ou estão temporariamente desativadas pela Yuno, que a Yuno não conseguiu calcular o preço do pagamento a tempo, ou que uma promoção automática tornaria a cobrança zero (uma promoção nunca gera uma cobrança de zero; para um código, consulte [Calcular o preço de um código de promoção](#price-a-promotion-code)). Se a própria requisição falhar (`408`, `5xx`, sem resposta), crie o pagamento como de costume também: uma cotação nunca bloqueia um pagamento.
+* **BIN ou token, nunca os dois, dentro de `payment_method`.** Um servidor que tem o número do cartão envia `payment_method.bin`, os primeiros 6 a 8 dígitos. Um servidor que tem um token envia `payment_method.token` ou `payment_method.vaulted_token`, e a Yuno resolve o BIN e o tipo de cartão a partir do cartão, exatamente como faz no pagamento. Quaisquer dois entre `bin`, `token` e `vaulted_token` juntos são rejeitados com `400 INVALID_PARAMETERS`, então não copie o `payment_method` de uma requisição Criar pagamento que leva os dois tokens. Uma promoção com uma condição `bins` precisa do BIN, e uma com uma condição `card_types` precisa do `card_type` (não do BIN); sem eles, ela não se aplica. As carteiras (Apple Pay, Google Pay) não são um alvo compatível nesta versão: não desenvolva em cima de uma cotação de carteira ainda.
+* **Envie o BIN, nunca o número do cartão.** `payment_method.bin` são os primeiros 6 a 8 dígitos do cartão, somente dígitos. Menos de 6 dígitos, mais de 8 (um prefixo de cartão mais longo ou o número completo do cartão incluído) ou qualquer coisa que não sejam dígitos é rejeitado com `400 INVALID_PARAMETERS`.
+
+## Calcular o preço de um código de promoção {#price-a-promotion-code}
+
+Uma promoção que exige um código só se aplica quando o pagamento leva esse código. Para mostrar o desconto antes de o cliente pagar, envie o código em `code` com o restante do contexto:
+
+```json Code (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "US",
+    "payment_method": { "type": "CARD" },
+    "code": "SUMMER10"
+}
+```
+
+Este endpoint não envia chave de idempotência, então a resposta é uma **prévia**: os mesmos valores de uma cotação, sem `quote_id` e sem `expires_at`.
+
+```json Preview (200)
+{
+    "promotions": [
+        {
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "name": "Summer 10",
+            "description": null,
+            "discount": { "type": "PERCENTAGE", "value": 10 },
+            "discount_amount": { "currency": "USD", "value": 25.00 }
+        }
+    ],
+    "original_amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "charge_amount": { "currency": "USD", "value": 225.00 }
+}
+```
+
+* **Uma prévia mostra o preço e nada mais.** Mostre `charge_amount` ao seu cliente. A Yuno não assina, não armazena nem conta nada. Uma prévia não pode ser paga: não há `quote_id` para colocar em uma linha de desconto. O pagamento leva o próprio código, `additional_data.order.discounts: [{ "code": "SUMMER10" }]`. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#send-the-code-on-the-payment).
+* **O código tem de 3 a 32 caracteres:** letras, dígitos, `_` e `-`. A Yuno o compara sem diferenciar maiúsculas de minúsculas. Um código com outro caractere ou outro tamanho não encontra nenhuma promoção e responde `404 PROMOTION_NOT_FOUND`.
+* **`payment_method.type` continua sendo obrigatório** neste endpoint, como sem um código.
+* **A prévia não conta nenhum uso do código.** A Yuno conta um uso quando um pagamento leva o código. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#uses-and-limits).
+* **Um código que não se aplica é recusado, e não exibido em prévia.** Ele responde `404` ou `422`, e não `204`. A resposta é `404 PROMOTION_NOT_FOUND` quando nenhuma promoção da conta possui o código ou a promoção que o possui ainda não começou, e `422 PROMOTION_NOT_APPLICABLE` com um `reason` quando ela possui o código e ele não se aplica: `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` ou `ZERO_CHARGE`. [Códigos de erro de promoção](/pt-br/reference/promotions/promotion-error-codes) traz a mensagem de cada um.
+* **Um código que deixa uma cobrança de zero responde `ZERO_CHARGE`.** Quando o código vence e a cobrança seria zero ou menos (um desconto de 100% ou um desconto fixo igual ou superior ao valor), a resposta é `422 PROMOTION_NOT_APPLICABLE` com o motivo `ZERO_CHARGE`, como em um pagamento. O motivo vem antes de `USAGE_LIMIT_REACHED`.
+* **A prévia pode ser de outra promoção.** Quando uma promoção automática economiza mais para o cliente do que o código, a prévia é dessa promoção, e `promotions[0].id` é o ID dela. Uma promoção automática que deixaria uma cobrança de zero responde `204`.
+* **Uma requisição sem `code` não muda.** Ela recebe uma cotação assinada, com `quote_id` e `expires_at`. Um pagamento que leva um código é cotado com a sua `X-Idempotency-Key`, e essa cotação é assinada e conta um uso. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#uses-and-limits).
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+## Respostas {#answers}
+
+| Status | Significado |
+| --- | --- |
+| `200` | Uma promoção se aplica: a cotação. Uma requisição com um `code` recebe uma prévia, sem `quote_id` e sem `expires_at`. |
+| `204` | Nada se aplica (uma requisição com um `code` recebe um `404` ou um `422` em vez disso), as promoções não estão ativadas para a sua organização ou estão temporariamente desativadas pela Yuno, a Yuno não conseguiu calcular o preço do pagamento a tempo, ou uma promoção automática tornaria a cobrança zero. Sem corpo. |
+| `400` | A requisição não é validada (`INVALID_PARAMETERS`, `INVALID_ACCOUNT_ID`, `CHECKOUT_SESSION_NOT_EXISTS` ou `BAD_REQUEST`, com o motivo em `messages[]`), ou a sessão de checkout já foi usada ou expirou. |
+| `401` | As credenciais estão ausentes ou são inválidas. |
+| `404` | `PROMOTION_NOT_FOUND`: a requisição leva um `code`, e nenhuma promoção da conta o possui, ou a promoção que o possui ainda não começou, ou o código tem um caractere fora de `A-Z`, `0-9`, `_` e `-` ou um tamanho fora de 3 a 32. |
+| `422` | `PROMOTION_NOT_APPLICABLE`: a requisição leva um `code` que uma promoção possui e que não se aplica. O `reason` é `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` ou `ZERO_CHARGE`. |
+| `408` | A Yuno demorou demais para responder. Trate como um `204`. |
+| `413` | O corpo é maior que 16 KiB. |

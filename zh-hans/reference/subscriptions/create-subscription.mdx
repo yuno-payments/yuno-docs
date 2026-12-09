@@ -1,0 +1,83 @@
+---
+title: "创建订阅"
+openapi: "/openapi/zh-hans/subscriptions/create-subscription.json POST /subscriptions"
+description: "创建包含计费周期、试用期和已存储支付凭证的定期订阅计划。"
+---
+
+<Note>
+**在创建订阅的同时完成首次支付**
+
+此 endpoint 基于您已持有的 `vaulted_token` 启动订阅。如果客户在注册的同时进行支付，您也可以改为在[创建支付](/zh-hans/reference/payments/create-payment)中发送 `subscription` 块：一次调用即可扣款并基于同一笔扣款创建订阅。该方式仅适用于无摩擦的卡支付。请参阅[通过首笔支付开通订阅](/zh-hans/docs/payment-features/subscriptions/start-with-payment)。
+</Note>
+
+<Note>
+**在创建订阅时应用促销**
+
+发送带有 `id` 或 `code` 的 `promotion`，即可应用已附加到该计划的促销。首次扣款将包含该折扣。订阅所在的计划必须已附加该促销。订阅会存储一份自己的促销副本，之后不会再被修改。请参阅[订阅计划促销](/zh-hans/docs/payment-features/subscriptions/promotions)。
+
+```json
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+如果计划附加了 `AUTOMATIC` 促销，在该计划上创建订阅时会自动应用。如果请求同时发送了 `promotion`，则以折扣较大者为准；两者不会叠加。
+</Note>
+
+<Warning>
+**订阅完成**
+
+`billing_cycles` 和 `availability.finish_at` 字段会相互影响。如果在创建订阅时同时填写了这两个字段，订阅将在到达这两个字段所定义的最近事件（无论是计费周期还是对应的 `finish_at`）时转换为 `COMPLETED` 状态。
+</Warning>
+
+<Warning>
+**先前 CIT 的凭证用法**
+
+如果您在创建订阅*之前*创建了一笔 CIT 支付（例如 Apple Pay 或卡支付），并将生成的存储令牌传入订阅，则您**必须**包含 `payment_method.card.usage`，以表明这是首次使用还是后续使用。否则，续订扣款将被视为 CIT，并被服务提供商判定为已拒绝。
+
+新订阅所需的 payload：
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "card": {
+      "usage": "USED"
+    }
+  }
+}
+```
+</Warning>
+
+## 促销错误 {#promotion-errors}
+
+使用 `promotion` 创建订阅时，可能会因以下代码而失败。在任何一种情况下，都不会创建任何内容。
+
+| HTTP | `code` | 触发条件 |
+| :--- | :----- | :--- |
+| `404` | `PROMOTION_NOT_FOUND` | `promotion` ID 或代码未知，或属于其他账户。 |
+| `422` | `PROMOTION_NOT_ATTACHED_TO_PLAN` | 该促销未附加到该计划。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | 无法应用该促销。`reason` 会说明原因，例如 `USAGE_LIMIT_REACHED`、`EXPIRED`，或在您的组织未启用促销时返回 `PROMOTIONS_NOT_ENABLED`。 |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | 促销服务未响应。请重试该请求。 |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | 促销服务未及时响应。请重试该请求。 |
+
+附加到计划的 `AUTOMATIC` 促销的处理方式不同。如果它因已停用、已过期或没有剩余使用次数而无法应用，订阅会在不包含该促销的情况下创建，请求仍然成功。当促销服务找不到已附加的促销时，也是如此。只有 `503` 或 `504` 会中止创建。
+
+有关可能的错误结果，请参阅 [HTTP 响应码](/zh-hans/reference/getting-started/response-codes)部分。
+
+## 设置退款规则 {#setting-a-refund-rule}
+
+可以在创建时设置 `refund_rule`，用于配置当之后的取消请求未携带自己的 `refund_amount` 时，`CUSTOM` 退款的金额如何计算：
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 8000, "currency": "COP" } } }
+```
+</CodeGroup>
+
+`PERCENT` 和 `FIXED` 互斥：`PERCENT` 规则仅携带 `percent`（0 到 100），`FIXED` 规则仅携带 `amount`。`FIXED` 规则的 `amount.currency` 必须与订阅自身的币种一致。
+
+之后可以在[更新订阅](/zh-hans/reference/subscriptions/update-subscription#setting-a-refund-rule)中更改或清除该规则，其说明见[订阅对象](/zh-hans/reference/subscriptions/the-subscription-object)。有关其用法，请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#custom)。仅适用于已启用此功能的组织，请联系 Yuno；对于其他组织，发送的 `refund_rule` 会被静默忽略，且不会存储任何内容。

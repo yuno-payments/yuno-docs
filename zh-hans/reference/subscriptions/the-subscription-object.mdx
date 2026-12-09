@@ -1,0 +1,825 @@
+---
+title: "订阅对象"
+description: "介绍订阅对象的属性，包括计费周期、频率和支付方式。"
+---
+
+## 属性 {#attributes}
+
+此对象表示一个可与客户关联的订阅。
+
+<Note>
+**由 Yuno 计算的字段**
+
+`billing_cycles.scheduling_date`、`retries.stopped`、`retries.attempts_made`、`retries.outcome` 和 `retries.next_retry_at` 由 Yuno 根据订阅自身的状态计算。它们是只读字段：在[创建订阅](/zh-hans/reference/subscriptions/create-subscription)和[更新订阅](/zh-hans/reference/subscriptions/update-subscription)中发送这些字段会被忽略，您读取到的值始终是 Yuno 计算的值。
+</Note>
+
+<ParamField body="id" type="string">
+  订阅的唯一标识符（MAX 64 ; MIN 36）。
+
+  示例：7304911d-5df9-429e-8488-ad41abea1a4c
+</ParamField>
+
+<ParamField body="name" type="string">
+  订阅名称（MAX 255; MIN 3）。
+
+  示例：sub_001
+</ParamField>
+
+<ParamField body="description" type="string">
+  订阅描述（MAX 255; MIN 3）。
+
+  示例：Servicio de streaming
+</ParamField>
+
+<ParamField body="account_id" type="string">
+  可使用该订阅计划的账户的唯一标识符（MAX 64 ; MIN 36）。
+
+  示例：2404911d-5df9-429e-8488-ad41abea1a4b
+</ParamField>
+
+<ParamField body="merchant_reference" type="string">
+  订阅计划的标识（MAX 255; MIN 3）。
+
+  示例：001_marzo_23
+</ParamField>
+
+<ParamField body="soft_descriptor" type="string">
+  显示在持卡人银行对账单上的账单描述符（MAX 255）。设置后，它会传递到订阅引擎生成的每一笔续订支付中。长度和格式限制因服务提供商而异；请参阅[定期支付的账单描述符](/zh-hans/docs/payment-features/subscriptions/soft-descriptor)。
+
+  示例：ACME SUBSCRIPTION
+</ParamField>
+
+<ParamField body="country" type="string">
+  订阅所属的国家/地区。
+
+  示例：CO
+</ParamField>
+
+<ParamField body="status" type="enum">
+  订阅的状态。
+
+  可能的值：
+  - `CREATED` = 初始支付尚未处理时的过渡状态。仅在使用 `initial_payment_validation: true` 创建订阅时出现；首次支付成功后转换为 `ACTIVE`（如果支付失败且重试已用尽，则转换为 `CANCELED`）。
+  - `ACTIVE` = 订阅已创建并关联了客户，且已处于活跃状态。
+  - `TRIALING` = 订阅处于计划的前置试用阶段（请参阅 `plan_id`/`current_phase`）。试用结束后自动转换为 `ACTIVE`，与其他任何状态变更一样会发送 webhook。
+  - `PAST_DUE` = 一笔定期扣款失败，订阅正在等待恢复。订阅会继续计费，并且仍可取消；下一次成功扣款会使其恢复为 `ACTIVE`（如果试用阶段仍在进行，则恢复为 `TRIALING`），每次转换都会发送 webhook。如果您的账户未启用此状态，扣款失败后订阅会在重试期间保持 `ACTIVE`。请参阅[重试](/zh-hans/docs/payment-features/subscriptions/retries)。
+  - `PAUSED` = 订阅已暂停，可以重新激活。
+  - `COMPLETED` = 订阅已到达结束日期和时间，因此已完成。
+  - `CANCELED` = 订阅已取消。有关触发原因，请参阅 `cancellation_source`。
+</ParamField>
+
+<ParamField body="cancellation_source" type="enum">
+  导致订阅被取消的原因。仅在订阅进入 `CANCELED` 后设置；否则为 `null`。
+
+  可能的值：
+  - `MERCHANT` = 您通过[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription)或 Dashboard 取消了订阅。
+  - `SYSTEM` = Yuno 自动取消了订阅。包括使用 `initial_payment_validation: true` 创建但首次支付未成功的订阅。
+  - `PLAN_CHANGE` = 订阅在[计划变更](/zh-hans/reference/subscriptions/change-subscription-plan)中被替换。一个新订阅会在新计划下继续为该客户计费。
+  - `RETRIES_EXHAUSTED` = 在订阅的 `retries.cancel_on_exhausted_retries` 设置为 `true` 时，某个计费周期的重试已结束且没有成功支付。请参阅[重试](/zh-hans/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out)。
+
+  <Note>
+  请将此字段视为开放式字段。随着 Yuno 增加新的取消行为，可能会引入新值，因此请妥善处理无法识别的值，而不要对上述列表做穷尽式的 switch 判断。`RETRIES_EXHAUSTED` 是最新加入的值。
+  </Note>
+</ParamField>
+
+<ParamField body="plan_id" type="string">
+  创建此订阅所依据的[计划](/zh-hans/reference/plans/the-plan-object)的唯一标识符（如有）（MAX 64; MIN 36）。仅在订阅关联到计划时出现；对于使用原始 `amount`/`frequency` 而非 `plan_id` 创建的订阅，该字段不存在（而不是 `null`）。
+
+  示例：00000000-0000-4000-8000-000000000001
+</ParamField>
+
+<ParamField body="plan_assigned_at" type="Timestamp">
+  订阅关联到计划时，计划被关联的时刻：基于计划创建时、迁移到计划时或计划变更时。仅在关联了计划的订阅中出现。
+</ParamField>
+
+<ParamField body="previous_subscription_id" type="string">
+  当此订阅由[计划变更](/zh-hans/reference/subscriptions/change-subscription-plan)（将现有订阅切换到其他计划）创建时，此字段为被替换订阅的 `id`。仅在这种情况下出现。
+
+  通过[更新订阅](/zh-hans/reference/subscriptions/update-subscription)安排的 `plan_change`，无论是稍后在下一个计费周期触发，还是在同一次调用中以 `IMMEDIATE` 方式立即应用，都会应用于同一个订阅，且从不设置此字段。重新激活 `CANCELED` 或 `COMPLETED` 订阅也从不设置此字段：重新激活会让同一个订阅恢复为活跃状态，而不会创建后继订阅。
+</ParamField>
+
+<ParamField body="phases" type="array of objects">
+  所关联计划的阶段定义，与计划声明的完全一致。仅在关联了计划且该计划包含阶段的订阅中出现。
+
+  这是计划的阶梯，而不是该订阅者的阶梯。与 `billing_phases` 不同，它包含终止的 `REGULAR` 阶段，并且是从计划中读取的，而非在创建时生成快照，因此反映的是计划当前的状态。在 `REGULAR` 行中，`duration`、`frequency` 和 `amount` 均为 `null`：该阶段会一直持续到订阅结束，其价格在每次计费时根据计划确定。
+
+  使用 `billing_phases` 查看此订阅实际将被收取的费用，使用 `phases` 描述其背后的计划。
+
+  <Expandable title="属性">
+    <ParamField body="order" type="int" />
+    <ParamField body="name" type="string" />
+    <ParamField body="type" type="enum">
+      `TRIAL` 或 `REGULAR`。
+    </ParamField>
+    <ParamField body="duration" type="object">
+      阶段持续时间，以 `type` 和 `value` 表示。在 `REGULAR` 阶段为 `null`。
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      阶段的计费频率，以 `type` 和 `value` 表示。在 `REGULAR` 阶段为 `null`。
+    </ParamField>
+    <ParamField body="amount" type="object">
+      阶段价格，以 `currency` 和 `value` 表示。在 `REGULAR` 阶段为 `null`。
+    </ParamField>
+    <ParamField body="total_payments" type="int">
+      该阶段涵盖的扣款次数。在 `REGULAR` 阶段为 `null`。
+    </ParamField>
+    <ParamField body="country_prices" type="array of objects">
+      按国家/地区覆盖的阶段价格，每项包含 `country` 和 `amount`。阶段没有覆盖价格时为空。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_phase" type="enum">
+  订阅当前所处的关联计划试用阶梯中的阶段。仅在关联了计划的订阅中出现。当订阅由使用 `skip_trial: true` 的[计划变更](/zh-hans/reference/subscriptions/change-subscription-plan)创建时，也不会出现：该订阅关联了计划，且计划包含阶段，但它从不进入阶梯。
+
+  可能的值：`TRIAL`、`REGULAR`。
+</ParamField>
+
+<ParamField body="current_phase_end" type="Timestamp">
+  `current_phase` 所指阶段交接给下一阶段的时刻：对于处于试用期的订阅，即切换到常规价格的时刻。它是该阶段所涵盖的最后一个计费周期的结束时间，因此在试用的最后一个周期中，它等于 `current_period_end`。
+
+  对于不处于任何阶段的订阅，此字段为 `null`：包括没有计划的订阅，以及已离开阶梯并按计划常规价格计费的关联计划订阅。
+
+  示例：2023-03-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_phases" type="array of objects">
+  计划的前置 TRIAL 阶段，在创建时按该订阅者的国家/地区生成快照。仅在关联了计划且该计划包含阶段的订阅中出现。当订阅由使用 `skip_trial: true` 的[计划变更](/zh-hans/reference/subscriptions/change-subscription-plan)创建时，也不会出现：该订阅关联了计划，且计划包含阶段，但它从不进入阶梯。
+
+  <Warning>**此处从不包含终止的 REGULAR 阶段。** 其价格不会在创建时固定，而是在每次计费时根据计划确定，因此对计划价格的修改会作用于正在运行的订阅。当 `current_phase` 为 `REGULAR` 时，阶梯已用尽，订阅按计划的常规价格计费；此数组中没有与之对应的行。</Warning>
+
+  <Expandable title="属性">
+    <ParamField body="order" type="int" />
+    <ParamField body="type" type="enum">
+      始终为 `TRIAL`，请参阅上方说明。
+    </ParamField>
+    <ParamField body="name" type="string">
+      与该阶段自身的必填字段 `name` 一致。
+    </ParamField>
+    <ParamField body="amount" type="object">
+      <Expandable title="属性">
+        <ParamField body="currency" type="string" />
+        <ParamField body="value" type="number" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="frequency" type="object">
+      <Expandable title="属性">
+        <ParamField body="type" type="enum">
+          `DAY`、`WEEK`、`MONTH` 或 `YEAR`。
+        </ParamField>
+        <ParamField body="value" type="int" />
+      </Expandable>
+    </ParamField>
+    <ParamField body="start_cycle" type="int" />
+    <ParamField body="end_cycle" type="int" />
+  </Expandable>
+</ParamField>
+
+<ParamField body="amount" type="object">
+  指定订阅金额对象，包含金额值和币种。
+
+  <Expandable title="属性">
+    <ParamField body="currency" type="enum">
+      用于支付的币种（MAX 3; MIN 3; <a href="/zh-hans/reference/country-reference">ISO 4217</a>）。
+
+      可能的枚举值：请查看<a href="/zh-hans/reference/country-reference">国家/地区参考</a>。
+    </ParamField>
+
+    <ParamField body="value" type="number">
+      支付金额（0.0001 的倍数）。
+
+      示例：12100.00
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="frequency" type="object">
+  为支付订阅定义的频率。如果未设置，type 默认为 MONTH，value 默认为 1。
+
+  <Expandable title="属性">
+    <ParamField body="type" type="enum">
+      订阅在时间上的间隔类型。如果未设置，默认始终为 MONTH。
+
+      可能的枚举值：`DAY`、`WEEK`、`MONTH` 或 `YEAR`。
+
+      对于 `payment_method.type` 为 `PIX_AUTOMATIC` 的订阅，仅接受 `value` 为 `1` 的 `WEEK`、`MONTH` 和 `YEAR`；其他任何组合都会被驳回并返回 `400 INVALID_PARAMETERS`。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico#accepted-billing-cadences)。
+    </ParamField>
+
+    <ParamField body="value" type="int">
+      订阅在时间上每个间隔的数值。如果未设置，默认始终为 1。
+
+      示例：1
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="billing_cycles" type="object">
+  指定 billing_cycles 对象。
+
+  <Expandable title="属性">
+    <ParamField body="total" type="number">
+      计费周期的总数。
+
+      示例：10
+    </ParamField>
+
+    <ParamField body="current" type="number">
+      **下一个**待扣款的计费周期，而不是当前正在进行的周期。
+
+      订阅采用预付计费：每个周期的扣款在其所支付周期开始时触发，扣款一经发出，计数器就会前进。当订阅者处于由周期 N 支付的周期内时，此字段已显示为 `N + 1`。当前进行中的周期是 `current - 1`。有一个例外：计数器在最后一个周期停止。一旦 `current` 达到 `billing_cycles.total`（或 `availability.finish_at` 已过），订阅就会被标记为 `COMPLETED`，并且在整个最后周期内 `current` 固定为 `total`，因此此时进行中的周期是 `current`，而不是 `current - 1`。
+
+      使用两个周期试用期创建的订阅，在整个第一个试用周期内显示 `current: 2`，在第二个周期内显示 `current: 3`：即使 `current` 已超过试用周期数，试用仍在进行。`current_period_start` 和 `current_period_end` 告诉您当前周期*何时*运行；它们不能告诉您订阅是否仍处于试用期。要确定试用位置，请将进行中的周期（`current - 1`）与 `trial_period.billing_cycles` 进行比较：旧版 `trial_period` 订阅在试用期间保持 `ACTIVE`，并且不携带 `current_phase`。
+
+      由于计数器在扣款发出时前进，而不是在扣款成功时前进，因此失败的周期永远不会使其回退：在第一次重试运行之前，`current` 就已经前进，并且无论重试最终是否收款成功，它都保持不变。
+
+      第一个周期是另一个例外：当 `initial_payment_validation` 为 `true` 时，其计数器仅在首次扣款成功后才前进。在扣款待处理或重试期间，`current` 保持为 `1`；如果始终未能收款，订阅会在 `current` 仍为 `1` 的情况下被取消。从第二个周期起，适用按发出时间计数的规则。
+
+      示例：2
+    </ParamField>
+
+    <ParamField body="next_at" type="Timestamp">
+      订阅下一次支付的日期。始终存在。返回 `current_period_end` 时，它与此字段为同一时刻。
+
+      示例：2023-02-16T20:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="scheduling_date" type="Timestamp">
+      扣款指令提交给 Pix 通道的时间：正好是 `next_at` 减去四天。仅出现在由 Yuno 执行的 `PIX_AUTOMATIC` 订阅中，且仅适用于已启用四天预约提前期的组织；在其他所有情况下不存在（而不是 `null`）。由[检索订阅](/zh-hans/reference/subscriptions/retrieve-subscription)返回，也出现在[列出订阅](/zh-hans/reference/subscriptions/list-subscriptions)的条目中以及订阅 webhook payload 中。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico#the-scheduling-date)。
+
+      示例：2026-11-27T00:00:00Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="current_period_start" type="Timestamp">
+  当前进行中的计费周期的开始时间：比 `current_period_end` 早一个计费间隔。它根据计划安排推算，而不是根据支付推算，因此订阅从创建那一刻起，在尝试任何扣款之前，就会报告其时间窗口。
+
+  所用的计费间隔是安排该窗口时使用的间隔。在计划阶段内（试用、优惠价格或[计划](/zh-hans/reference/plans/the-plan-object)的任何阶段），使用的是该阶段自身的步长，因此即使计划按月计费，14 天的试用也会报告 14 天的周期。在阶段结束后的第一个周期中，窗口仍按安排它的阶段的间隔计算。
+
+  它从不早于 `availability.start_at`：订阅的第一个周期在订阅开始时开始。
+
+  由[检索订阅](/zh-hans/reference/subscriptions/retrieve-subscription)、[列出订阅](/zh-hans/reference/subscriptions/list-subscriptions)以及订阅 webhook payload 返回。
+
+  处于终态的订阅会报告其最后一个计费周期，而不是变为 `null`：`CANCELED` 或 `COMPLETED` 订阅会保留其最后的窗口，就像 `PAUSED` 会冻结其窗口而不是推进它一样。只有当订阅完全没有定期计费间隔时，此字段才会与 `current_period_end` 一起为 `null`。在 REST 响应中，这些键可能会被完全省略，而不是以 `null` 发送：请将 null 和缺失视为相同情况。
+
+  示例：2023-01-16T20:00:00.912480Z
+</ParamField>
+
+<ParamField body="current_period_end" type="Timestamp">
+  当前进行中的计费周期的结束时间，也是下一次扣款的预定时间。始终等于 `billing_cycles.next_at`。
+
+  这对字段描述的是订阅**被安排**进入的周期，而不一定是已付费的周期：如果某个周期的扣款失败且其重试仍在进行，窗口已经移到该扣款本应开启的周期。`PAUSED` 订阅会保留其暂停时所在的窗口而不推进，`CANCELED` 或 `COMPLETED` 订阅会保留其最后的窗口而不清除；在这两种情况下，`current_period_end` 都可能早已过去，因此在将其视为即将到来的日期之前，请先检查 `status`。
+
+  在与 `current_period_start` 相同的条件下为 `null`；两者总是一起返回。
+
+  示例：2023-02-16T20:00:00.786342Z
+</ParamField>
+
+<ParamField body="billing_date" type="object">
+  [可选] 指定 billing_date 对象。与 frequency 对象互斥。
+
+  <Expandable title="属性">
+    <ParamField body="type" type="string">
+      订阅在时间上的 billing_date 类型。PREPAID、POSTDATE、DAY。如果未设置，默认使用计划的创建日期。
+
+      示例：DAY
+    </ParamField>
+
+    <ParamField body="day" type="number">
+      当 type 设置为 DAY 时，每月对订阅扣款的日期。默认始终为 1。
+
+      示例：2
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="customer_payer" type="object">
+  指定 customer_payer 对象。
+
+  <Expandable title="属性">
+    <ParamField body="id*" type="string">
+      客户的唯一标识符（MAX 255; MIN 3）。
+
+      示例：3t04911d-5df9-429e-8488-ad41abea1a2c
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="payment_method" type="object">
+  指定 payment_method 对象。
+
+  <Expandable title="属性">
+    <ParamField body="type" type="enum">
+      支付方式的类型。
+
+      可能的枚举值：`CARD`、`PAYPAL_ENROLLMENT`、`PIX_AUTOMATIC`
+
+      `PIX_AUTOMATIC` 针对巴西 Pix Automático 委托进行计费，匹配时不区分大小写，并且仅接受该委托能够表达的计费间隔，请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico)。
+    </ParamField>
+
+    <ParamField body="token" type="string">
+      由 Yuno SDK 提供的一次性支付方式令牌（MAX 64; MIN 36）。
+
+      示例：9104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="vaulted_token" type="string">
+      已存储支付方式的存储令牌（MAX: 64; MIN: 36）。
+
+      示例：6104911d-5df9-429e-8488-ad41abea1a4b
+    </ParamField>
+
+    <ParamField body="card" type="object">
+      指定 card 对象。
+
+      <Expandable title="属性">
+        <ParamField body="verify" type="boolean">
+          使用 amount = 0 且 verify = true，您可以在不授权实际金额的情况下验证用户的卡片。
+
+          可能的值：`true` 或 `false`。
+        </ParamField>
+
+        <ParamField body="card_data" type="object">
+          指定 card_data 对象。
+
+          <Expandable title="属性">
+            <ParamField body="number" type="string">
+              不含任何分隔符的卡号（MAX 19; MIN 8），仅适用于通过 PCI 认证的商户。
+
+              示例：4507990000000010
+            </ParamField>
+
+            <ParamField body="expiration_month" type="number">
+              卡片的有效期月份，格式为 MM（MAX 2; MIN 2），仅适用于通过 PCI 认证的商户。
+
+              示例：10
+            </ParamField>
+
+            <ParamField body="expiration_year" type="number">
+              卡片的有效期年份，格式为 YYYY（MAX 4; MIN 4），仅适用于通过 PCI 认证的商户。
+
+              示例：2025
+            </ParamField>
+
+            <ParamField body="security_code" type="number">
+              卡片的安全码（MAX 4; MIN 3），仅适用于通过 PCI 认证的商户。
+
+              示例：123
+            </ParamField>
+
+            <ParamField body="holder_name" type="string">
+              卡片上显示的持卡人全名（MAX 26; MIN 2），仅适用于通过 PCI 认证的商户。
+
+              示例：JOHN DOE
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="trial_period" type="object">
+  指定 trial_period 对象。
+
+  <Expandable title="属性">
+    <ParamField body="billing_cycles" type="number">
+      免费试用适用的计费周期总数。
+
+      示例：1
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      试用期内要扣减的金额。
+
+      <Expandable title="属性">
+        <ParamField body="currency" type="string">
+          试用期使用的币种。（ISO 4217 MAX 3; MIN 3）。
+
+          示例：COP
+        </ParamField>
+
+        <ParamField body="value" type="number">
+          试用期的金额值（0.0001 的倍数）。
+
+          示例：10
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="availability" type="object">
+  指定 availability 对象，即订阅可用的日期。如果为 null，开始日期为创建当天，且没有结束日期。
+
+  <Expandable title="属性">
+    <ParamField body="start_at" type="Timestamp">
+      订阅可开始使用的日期。
+
+      示例：2024-01-16T00:00:00.786342Z
+    </ParamField>
+
+    <ParamField body="finish_at" type="Timestamp">
+      订阅可使用的截止日期。
+
+      示例：2024-05-26T20:00:00.786342Z
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="retries" type="object">
+  指定 retries 对象。用于设置是否需要在 Yuno 中重试已拒绝的交易，以及必要时的重试次数。
+
+  <Expandable title="属性">
+    <ParamField body="retry_on_decline" type="bool">
+      首次被拒绝后是否应重试支付。默认为 False。
+
+      示例：true
+    </ParamField>
+
+    <ParamField body="amount" type="number">
+      订阅计划在完成前的重试次数。最大值等于您的环境所配置的重试计划长度（生产环境中为 6）。超过上限的值会被驳回并返回 `400`（`Max retries attempts exceeded`）。最大值：6
+
+      示例：4
+    </ParamField>
+
+    <ParamField body="strategy" type="string">
+      每次重试的时间如何确定。取值之一：
+
+      - `DEFAULT`：固定的重试计划。
+      - `SMART`：基于机器学习的重试时间，从第二次重试开始应用。所有账户均可使用。
+      - `CUSTOM_SCHEDULE`：您提供的按次尝试的 `schedule` 数组。
+
+      请将此字段视为开放式字段。随着 Yuno 增加新的重试行为，可能会引入新值，因此请妥善处理无法识别的值，而不要对上述列表做穷尽式的 switch 判断。`SMART` 是最新加入的值。
+
+      示例：`SMART`
+    </ParamField>
+
+    <ParamField body="stop_on_hard_decline" type="bool">
+      设置为 true 且检测到硬拒绝时，仅停止当前计费周期的重试。单独使用时，订阅保持 ACTIVE，计费推进到下一个周期。如果 `cancel_on_exhausted_retries` 也为 true，则订阅会被取消。
+
+      示例：true
+    </ParamField>
+
+    <ParamField body="cancel_on_exhausted_retries" type="bool">
+      设置为 true 时，一旦某个计费周期的重试结束且没有成功支付，订阅就会被取消，而不是推进到下一个周期。`cancellation_source` 会被设置为 `RETRIES_EXHAUSTED`，并发送一次 `SUBSCRIPTION.CANCEL` webhook。默认为 false。仅可在创建时设置：之后无法更改，[更新订阅](/zh-hans/reference/subscriptions/update-subscription)会以 `400` 驳回不同的值。取消本身是最终的，请参阅[重试](/zh-hans/docs/payment-features/subscriptions/retries#canceling-a-subscription-when-retries-run-out)。
+
+      示例：true
+    </ParamField>
+
+    <ParamField body="stopped" type="bool">
+      当前周期的重试是否已停止。仅在订阅处于 `PAST_DUE` 或有待执行的 `cancel_scheduled` 时出现；否则省略。
+
+      <Note>
+        订阅进入 `CANCELED` 后，此字段（以及下方的 `attempts_made`、`outcome`、`next_retry_at`）是会继续报告上一个周期的重试快照，还是在那时被省略，尚待产品确认。在依赖它之前，请先通过实际响应进行验证。
+      </Note>
+    </ParamField>
+
+    <ParamField body="attempts_made" type="int">
+      当前周期到目前为止已进行的重试次数。仅在订阅处于 `PAST_DUE` 或有待执行的 `cancel_scheduled` 时出现；否则省略。
+    </ParamField>
+
+    <ParamField body="outcome" type="enum">
+      当前周期重试的结果。取值为 `RECOVERED`、`EXHAUSTED` 或 `ABANDONED`（重试在自行用尽之前因取消而停止）之一。仅在订阅处于 `PAST_DUE` 或有待执行的 `cancel_scheduled` 时出现；否则省略。
+    </ParamField>
+
+    <ParamField body="next_retry_at" type="Timestamp">
+      下一次重试的预定时间。仅在订阅处于 `PAST_DUE` 且重试仍在进行时出现；否则省略。
+    </ParamField>
+
+    <ParamField body="profile" type="enum">
+      订阅所遵循的固定重试阶梯，用于代替可配置的重试计划。始终为 `PIX_AUTOMATIC`。仅出现在由 Yuno 执行的 `PIX_AUTOMATIC` 订阅中；对于其他所有支付方式，此字段以及下方的 `max_attempts`、`min_gap_hours` 和 `until` 均不存在（而不是 `null`）。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder)。
+    </ParamField>
+
+    <ParamField body="max_attempts" type="int">
+      Pix 阶梯运行的重试次数。始终为 `3`，与这些订阅报告的 `amount` 一致。
+    </ParamField>
+
+    <ParamField body="min_gap_hours" type="int">
+      始终为 `24`：这是阶梯中各**扣款日期**之间的间隔，而不是各次发出尝试之间的间隔。阶梯的扣款日期为 `D`、`D+1`、`D+2` 和 `D+3`；当一笔扣款被同步拒绝时，下一条指令可能在片刻之后就会发出，因此请比较扣款日期，而不是发送时间。
+    </ParamField>
+
+    <ParamField body="until" type="Timestamp">
+      阶梯停止的时间：`billing_cycles.next_at` 加 7 天。它跟随周期变化，因此在每次续订时都会随 `next_at` 移动。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="cancel_scheduled" type="object">
+  为此订阅安排的取消，没有待执行的取消时为 `null`。使用 `POST /v1/subscriptions/{id}/cancel` 上的 `schedule` 块安排取消；使用 `"schedule": null` 撤销。请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription)。
+
+  <Expandable title="属性">
+    <ParamField body="mode" type="enum">
+      `AFTER_CYCLES` 或 `AT_DATE`，与创建安排时发送的 `after_cycles`/`at` 中的那一个相对应。
+    </ParamField>
+
+    <ParamField body="after_cycles" type="int">
+      当 `mode` 为 `AFTER_CYCLES` 时，所请求的计费周期数。当 `mode` 为 `AT_DATE` 时为 `null`。
+    </ParamField>
+
+    <ParamField body="at" type="Timestamp">
+      取消将触发的确定日期和时间。
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      安排取消的时间。
+    </ParamField>
+
+    <ParamField body="past_due_behavior" type="enum">
+      `EXHAUST_RETRIES`（默认）或 `SKIP_RETRIES`：如果订阅在安排本应触发时处于 `PAST_DUE`，该安排如何处理。请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running)。
+
+      <Note>
+        此回显字段能否作为稳定的外部契约尚待产品确认，请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#behavior-while-retries-are-running)中的说明。
+      </Note>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund_rule" type="object">
+  当取消请求未携带 `refund_amount` 时，用于计算取消时 `CUSTOM` 退款金额的长期规则。未配置规则时省略（而不是 `null`）。可在[创建订阅](/zh-hans/reference/subscriptions/create-subscription#setting-a-refund-rule)或[更新订阅](/zh-hans/reference/subscriptions/update-subscription#setting-a-refund-rule)中设置；在更新时发送 `"refund_rule": null` 可将其清除。仅适用于已启用此功能的组织，请联系 Yuno。有关其用法，请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#custom)。
+
+  <Expandable title="属性">
+    <ParamField body="type" type="enum">
+      `PERCENT` 或 `FIXED`。两者互斥：`PERCENT` 规则仅携带 `percent`，`FIXED` 规则仅携带 `amount`。
+    </ParamField>
+
+    <ParamField body="percent" type="decimal">
+      当 `type` 为 `PERCENT` 时，要退还的已扣款金额比例，介于 `0` 和 `100` 之间。它作用于该周期实际扣取的金额，因此不需要自己的币种。
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      当 `type` 为 `FIXED` 时要退还的固定金额，以 `value` 和 `currency` 表示。其币种必须与订阅自身的币种一致：会导致两者不一致的请求将被驳回并返回 `REFUND_RULE_CURRENCY_MISMATCH`，包括在旧币种的 `FIXED` 规则仍被存储时更改订阅币种的更新。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="pause_until" type="Timestamp">
+  已暂停的订阅将自动恢复的时间。仅在 `status` 为 `PAUSED` 且暂停时指定了时长时出现；对于无限期暂停以及其他所有状态，此字段省略（而不是 `null`）。通过[暂停订阅](/zh-hans/reference/subscriptions/pause-subscription#pause-for-a-set-time)中的 `pause_cycles` 或 `pause_until` 设置：以周期数指定的时长会在暂停时一次性换算为具体时刻，并在之后每次读取时在此报告。
+</ParamField>
+
+<ParamField body="unpaid_cycle" type="object">
+  当前计费周期处于 `PAST_DUE` 且尚未结清时的该周期。在其他所有状态下省略（而不是 `null`）。
+
+  <Note>
+    订阅进入 `CANCELED` 后，此字段是会继续报告未结清的周期，还是在那时被省略，尚待产品确认。在依赖它之前，请先通过实际响应进行验证。
+  </Note>
+
+  <Expandable title="属性">
+    <ParamField body="cycle_number" type="int">
+      未支付的计费周期，与计算时的 `billing_cycles.current` 一致。
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      未支付周期的应付金额。结构与订阅级别的 `amount` 相同。
+    </ParamField>
+
+    <ParamField body="attempts" type="int">
+      到目前为止该周期的扣款尝试总次数，包括最初的尝试。
+    </ParamField>
+
+    <ParamField body="last_failure_code" type="string">
+      最近一次尝试的拒绝/失败代码。不可用时为 `null`。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="refund" type="object">
+  上一次立即取消时的退款报价；如果从未计算过，则为 `null` 或省略。通过
+  `POST /v1/subscriptions/{id}/cancel` 上的 `refund` 模式请求，请参阅
+  [取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#refund-on-immediate-cancel)。
+  一经计算，它就会持续保留，并在之后每次读取该订阅时出现。
+
+  <Expandable title="属性">
+    <ParamField body="mode" type="enum">
+      `PRORATED`、`FULL` 或 `CUSTOM`：回显所请求的模式。
+    </ParamField>
+
+    <ParamField body="amount" type="object">
+      计算得出的（或 `CUSTOM` 回显的）退款金额。结构与订阅级别的
+      `amount` 相同。
+    </ParamField>
+
+    <ParamField body="unused_days" type="int">
+      计费周期中被视为未使用的天数。对于 `FULL`，等于 `period_days`：整个
+      周期都计为未使用。
+    </ParamField>
+
+    <ParamField body="period_days" type="int">
+      计费周期的总天数。
+    </ParamField>
+
+    <ParamField body="basis" type="object">
+      计算退款所依据的内容。
+
+      <Expandable title="属性">
+        <ParamField body="billing_cycle" type="int">
+          计算退款所依据的计费周期。
+        </ParamField>
+
+        <ParamField body="charged_amount" type="object">
+          该周期实际扣取的金额，即退款的上限。
+        </ParamField>
+
+        <ParamField body="payment_id" type="string">
+          已捕获支付自身的 id。对于没有可引用支付的 `$0` 阶段报价，此字段为
+          `null`。
+        </ParamField>
+
+        <ParamField body="charged_at" type="Timestamp">
+          该支付被捕获的时间。对于没有可引用支付的 `$0` 阶段报价，此字段为
+          `null`。
+        </ParamField>
+      </Expandable>
+    </ParamField>
+
+    <ParamField body="execution" type="string">
+      始终为 `"MERCHANT"`：Yuno 计算报价，由您执行退款。
+    </ParamField>
+
+    <ParamField body="quoted_at" type="Timestamp">
+      计算此报价的时间。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="initial_payment_validation" type="bool">
+  用于标识订阅是否应等待首次支付后再继续的标志。默认为 False。
+
+  示例：false
+</ParamField>
+
+<ParamField body="pending_plan_change" type="object">
+  为下一个计费周期安排的计划变更，没有待执行的变更时为 `null`。使用 `PATCH /v1/subscriptions/{id}` 上的 `plan_change` 块安排变更；使用 `"plan_change": null` 撤销。
+
+  安排的变更会应用于同一个订阅：不会创建新订阅，也不会设置 `previous_subscription_id` 或 `cancellation_source: PLAN_CHANGE`。
+
+  <Expandable title="属性">
+    <ParamField body="plan_id" type="string">
+      目标计划的标识符。
+    </ParamField>
+
+    <ParamField body="plan_name" type="string">
+      目标计划的名称。
+    </ParamField>
+
+    <ParamField body="direction" type="string">
+      `UPGRADE` 或 `DOWNGRADE`。计费频率更长即为升级；在相同频率下，确定的价格更高即为升级。仅供参考。
+    </ParamField>
+
+    <ParamField body="effective" type="string">
+      变更生效的时间。始终为 `NEXT_BILLING_CYCLE`：此处只显示已安排的变更。`IMMEDIATE` 计划变更（请参阅[更新订阅](/zh-hans/reference/subscriptions/update-subscription)）会直接应用，从不进入待执行状态。
+    </ParamField>
+
+    <ParamField body="phases_behavior" type="string">
+      目标计划包含阶段时的处理方式。`START_FROM_REGULAR`（默认）直接进入常规阶段；`HONOR_PHASES` 通过目标计划的阶段安排进入，这会将 `status` 设置为 `TRIALING`，将 `current_phase` 设置为 `TRIAL`，并重新填充 `billing_phases`。
+    </ParamField>
+
+    <ParamField body="applies_at" type="Timestamp">
+      变更将生效的计费事件：订阅的下一个计费日期。
+    </ParamField>
+
+    <ParamField body="requested_at" type="Timestamp">
+      安排变更的时间。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="metadata" type="array of objects">
+  指定 metadata 数组。
+
+  <Expandable title="属性">
+    <ParamField body="key" type="string">
+      此值用作 metadata 的名称或标识符。请使用描述性的词语。（MAX 48; MIN 1）。
+
+      示例：sub_ext_id
+    </ParamField>
+
+    <ParamField body="value" type="string">
+      您希望在 metadata 中存储的信息。（MAX 512; MIN 1）。
+
+      示例：AA001
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="subscription_agreement_id" type="string">
+  将此订阅与使用相同协议 ID 创建的初始支付关联起来。用于跟踪、对账和拒付处理（MAX 255）。
+
+  该值必须与原始支付在 `payment_method.detail.card.stored_credentials.subscription_agreement_id` 中发送的 `subscription_agreement_id` 完全一致（当原始支付是钱包 CIT 时，为 `payment_method.detail.wallet.stored_credentials.subscription_agreement_id`）。
+
+  示例：sa_6af2dfcd-44c0-4f16-a331-8bed3ed9c9fa
+</ParamField>
+
+<ParamField body="payments" type="Array of strings">
+  指定 payments 数组。
+
+  <Note>
+    在 webhook payload 中，此数组目前始终为空。请订阅 `payment.*` webhooks 以跟踪扣款。如需获取订阅的完整扣款历史（金额、服务提供商、阶段上下文），请使用[列出订阅支付](/zh-hans/reference/subscriptions/list-subscription-payments)，而不是此字段。
+  </Note>
+
+  示例：["5104911d-5df9-229e-8468-bd41abea1a4s"]
+</ParamField>
+
+<ParamField body="renewal_notification_days" type="int">
+  在下一个计费日期之前多少天发送 `subscription.close_to_renewal` webhook。`null` 表示此订阅不发送续订通知。
+
+  示例：3
+</ParamField>
+
+<ParamField body="reason" type="string">
+  订阅当前状态的自由格式原因（如有记录）。对于状态变更时未记录原因的订阅为 `null`，最多 255 个字符。
+
+  通过[创建订阅](/zh-hans/reference/subscriptions/create-subscription)、[更新订阅](/zh-hans/reference/subscriptions/update-subscription)、[暂停订阅](/zh-hans/reference/subscriptions/pause-subscription)和[恢复订阅](/zh-hans/reference/subscriptions/resume-subscription)中订阅自身的 `reason` 字段设置：这些操作各自写入自己的 `reason`，因此后一次写入会覆盖前一次。重新激活 `CANCELED` 或 `COMPLETED` 订阅会将其清除为 `null`。
+
+  示例："merchant request"
+</ParamField>
+
+<ParamField body="cancellation_time" type="Timestamp">
+  订阅被取消的时间（<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>）。仅在订阅进入 `CANCELED` 后设置；否则为 `null`。有关触发原因，请参阅 `cancellation_source`。
+
+  示例：2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="ending_time" type="Timestamp">
+  订阅完成或过期的时间（<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a>）。仅在订阅进入 `COMPLETED` 后设置；否则为 `null`。
+
+  示例：2024-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="created_at" type="Timestamp">
+  订阅的创建日期和时间（<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27）。
+
+  示例：2023-12-16T20:46:54.786342Z
+</ParamField>
+
+<ParamField body="updated_at" type="Timestamp">
+  订阅的最后更新日期和时间（<a href="https://en.wikipedia.org/wiki/ISO_8601" target="_blank">ISO 8601</a> MAX 27; MIN 27）。
+
+  示例：2023-12-16T21:00:54.786342Z
+</ParamField>
+
+<ParamField body="additional_data" type="object">
+  指定 additional_data 对象。此对象不是必填项。但是，如果您发送这些信息，将改善您的用户的支付体验。
+
+  <Expandable title="属性">
+    <ParamField body="order" type="object">
+      指定 order 对象。
+
+      <Expandable title="属性">
+        <ParamField body="items" type="array of object">
+          指定商品对象。
+
+          <Expandable title="属性">
+            <ParamField body="id" type="string">
+              商品的唯一标识符（MAX 255; MIN 3）。
+
+              示例：3214
+            </ParamField>
+
+            <ParamField body="name" type="string">
+              商品名称（MAX 255; MIN 3）。
+
+              示例：iPhone 12 Pro Max
+            </ParamField>
+
+            <ParamField body="quantity" type="int">
+              商品数量（MAX 999; MIN 1）。
+
+              示例：1
+            </ParamField>
+
+            <ParamField body="unit_amount" type="float">
+              商品单价（0.0001 的倍数）。
+
+              示例：550
+            </ParamField>
+
+            <ParamField body="category" type="string">
+              商品类别（MAX 255; MIN 3）。
+
+              可能的值：请查看<a href="/zh-hans/reference/items-category-list">商品类别列表</a>。
+            </ParamField>
+
+            <ParamField body="brand" type="string">
+              商品品牌（MAX 255; MIN 3）。
+
+              示例：Apple
+            </ParamField>
+
+            <ParamField body="sku_code" type="string">
+              商品的库存单位（SKU）（MAX 255; MIN 3）。
+
+              示例：A2342
+            </ParamField>
+
+            <ParamField body="manufacture_part_number" type="string">
+              商品的制造商零件编号（MAX 255; MIN 3）。
+
+              示例：345621234
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>

@@ -1,0 +1,184 @@
+---
+title: "Abonelik planını değiştirin"
+openapi: "/openapi/tr/subscriptions/change-subscription-plan.json POST /subscriptions/{subscription_id}/plan"
+description: "Bir aboneliği, bir sonraki yenilemesinden itibaren geçerli olmak üzere bir plana taşır."
+---
+
+<Note>
+**Değişiklik bir sonraki yenilemede yürürlüğe girer**
+
+Bu endpoint’i çağırdığınızda ücret alınmaz, hiçbir şey orantılı hesaplanmaz veya iade edilmez.
+Abonelik mevcut takvimiyle faturalanmaya devam eder; yeni planın fiyatı
+bir sonraki yenileme tarihinden itibaren uygulanır.
+</Note>
+
+## Tek endpoint, iki davranış {#two-behaviors-one-endpoint}
+
+Hangisini alacağınız, aboneliğin zaten bir planda olup olmadığına bağlıdır.
+
+| Abonelik | Ne olur | Yanıttaki `id` |
+|---|---|---|
+| Bir planda değil | Plana yerinde eklenir | Değişmez |
+| Zaten bir planda | İptal edilir ve hedef plandaki yeni bir abonelikle değiştirilir | **Yeni**: eski `id`, `previous_subscription_id` içindedir |
+
+Değiştirme durumunda özgün abonelik `CANCELED` durumuna geçer ve `cancellation_source` değeri
+`PLAN_CHANGE` olur; yeni abonelik özgün aboneliğin kalan faturalama döngülerini ve bir sonraki yenileme tarihini
+devralır: yeni abonelikte `availability.start_at` ve
+`billing_cycles.next_at` değerlerinin ikisi de özgün aboneliğin `next_at` değerine eşittir ve
+`billing_cycles.current` değeri yeniden `1` olur. Bu yenileme tarihi zaten geçmişse (örneğin
+uzun süredir duraklatılmış bir abonelikte), yeni abonelik bunun yerine yaklaşık bir dakika sonra
+başlar ve hemen faturalanır.
+
+<Note>
+**Plan değiştiğinde promosyonlar**
+
+Zaten bir planda olan bir abonelikte, özgün aboneliğin promosyonu `end_reason` değeri `CANCELED` ile sona erer ve yeni aboneliğe aktarılmaz. Yeni abonelik, planın bir `AUTOMATIC` promosyonu varsa bunu alır. Bir planda olmayan bir abonelik, yukarıdaki tabloda olduğu gibi yerinde eklenir: hiçbir şey değiştirilmez veya iptal edilmez ve otomatik promosyon eklenmez. Zaten bir planda olan bir aboneliğin mevcut promosyonunu korumak için bunun yerine `promotion_behavior` değeri `KEEP` olan bir plan değişikliği kullanın. Bkz. [Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) ve [Abonelik planlarında promosyonlar](/tr/docs/payment-features/subscriptions/promotions#plan-changes).
+</Note>
+
+<Warning>
+**Plandan plana değişiklikten sonra döndürülen `id` değerini saklayın**
+
+Yeni abonelik farklı bir aboneliktir. Eski `id` değerini tutarsanız sonraki çağrılar
+iptal edilmiş bir abonelik üzerinde işlem yapar.
+</Warning>
+
+## Webhook’lar {#webhooks}
+
+Plandan plana değişiklik üç olay yayınlar:
+
+- `subscription.create` yeni abonelik için.
+- `subscription.cancel` özgün abonelik için, `cancellation_source: PLAN_CHANGE` ile. Bunu
+  churn olarak saymayın.
+- `subscription.plan_changed` yeni abonelik için, `previous_subscription_id` ayarlanmış olarak.
+
+Ekleme durumu bunların hiçbirini yayınlamaz. Tek webhook’u bir durum değişikliğidir ve yalnızca
+planın aşama dizisi aboneliği bu çağrıda `TRIALING` durumuna yükselttiğinde yayınlanır.
+
+## Hedef planın denemesini atlama {#skipping-the-target-plans-trial}
+
+Hedef plan deneme veya tanıtım aşamaları tanımlıyorsa abonelik varsayılan olarak bu aşama dizisinin
+tamamını benimser: yani bir abone deneme sırasında plan değiştirip yeni bir deneme alabilir.
+
+Bunu önlemek için `skip_trial` değerini `true` yapın. Yeni abonelik, hedef planın normal
+fiyatını ilk tahsilattan itibaren faturalar ve durumu `TRIALING` olmak yerine `ACTIVE` kalır.
+
+```json Change plan without granting a new trial
+{
+  "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+  "skip_trial": true
+}
+```
+
+`skip_trial` varsayılan olarak `false` değerindedir ve yalnızca plandan plana değişiklikler için geçerlidir. Bir planda olmayan bir abonelikte
+`skip_trial: true` göndermek `400` döndürür; `false` ile atlanmış bayrak
+eşdeğerdir ve her yerde kabul edilir. Aşaması olmayan bir planda
+hiçbir fark yaratmaz.
+
+<Note>
+**`phases` hâlâ planı tanımlar**
+
+`skip_trial: true` ile yanıt yine de hedef planın `phases` dizisini listeler: bu dizi
+*planı* tanımlar, bu aboneliğin neyle faturalanacağını değil. Abonelik düzeyindeki
+sinyaller, `TRIALING` olmak yerine `ACTIVE` kalan `status` ile `current_phase` ve `billing_phases` alanlarının **yokluğudur**:
+her iki anahtar da yanıttan çıkarılır, `null` olarak
+döndürülmez; bu nedenle `null` değil, yokluğu test edin. Varsayılan bir değişiklik her ikisini de
+dolu olarak döndürür.
+</Note>
+
+## Bunun yerine aynı `id` değerini koruma {#keeping-the-same-id-instead}
+
+[Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) sayfasındaki `plan_change` nesnesi
+bir aboneliğin planını **yerinde** değiştirir: `id` hiçbir zaman değişmez, hiçbir şey iptal edilmez
+ve `subscription.cancel` webhook’u tetiklenmez. Hiçbir mekanizma şimdi tahsilat yapmaz ve her iki durumda da hiçbir şey
+orantılı hesaplanmaz veya iade edilmez. Aralarındaki fark, abonelik kaydına ne olduğudur:
+
+| | Kayıt | Sonraki tahsilat |
+|---|---|---|
+| Bu endpoint, plandan plana | Yeni `id`; özgün abonelik `CANCELED` bırakılır | Özgün aboneliğin bir sonraki yenilemesi, yeni planın fiyatıyla |
+| `plan_change` ile `effective: NEXT_BILLING_CYCLE` | Yenilemeye kadar dokunulmaz, aynı `id` | Bir sonraki yenileme, yeni planın fiyatıyla |
+| `plan_change` ile `effective: IMMEDIATE` | Bu çağrıda yeni plana taşınır, aynı `id` | `billing_cycle_behavior: KEEP` (varsayılan) bir sonraki tahsilat tarihini korur; `RESTART` bunu şimdi artı yeni planın sıklığı olarak yeniden sabitler |
+
+Zaten bir planda olan aboneliklerde plan değiştiriyorsanız ve `id` değerlerini korumak istiyorsanız,
+bu endpoint yerine `effective: IMMEDIATE` ile `plan_change` kullanmayı tercih edin.
+
+`plan_change` genel bir alternatif değildir: zaten bir planda olan ve
+`ACTIVE` veya `TRIALING` durumunda olan bir abonelik gerektirir. Planı olmayan bir aboneliğe plan eklemek veya
+`CREATED` ya da `PAUSED` durumundan plan değiştirmek yalnızca bu endpoint üzerinden mümkündür.
+
+İkisi, geriye dönük uyumluluk nedenleriyle deneme varsayılanında farklılaşır:
+
+| | Varsayılan |
+|---|---|
+| Bu endpoint | Hedef planın aşamalarını benimser (`skip_trial: false`) |
+| Aboneliği güncelleyin sayfasındaki `plan_change` | Bunları atlar (`phases_behavior: "START_FROM_REGULAR"`) |
+
+Deneme davranışı sizin için önemli olduğunda `skip_trial` veya `phases_behavior` değerini her zaman açıkça ayarlayın.
+
+## Tekrarlanan çağrılar {#repeated-calls}
+
+Abonelik kabul edilen bir durumdayken **mevcut** planını yeniden göndermek,
+aboneliği değiştirmeden `200` döndüren idempotent bir işlemsizliktir: yalnızca `skip_trial` değerini
+değiştirdiğinizde ve o plan sonradan iptal edilmiş olduğunda da böyledir.
+
+Plandan plana değişiklik aynı `subscription_id` üzerinde tekrarlanamaz. Başarılı olduğunda
+özgün abonelik `CANCELED` olur; bu nedenle o `id` değerine yeniden göndermek, ilk sonucu yeniden oynatmak yerine `400` `INVALID_STATE` döndürür
+(`The subscription status CANCELED does not support plan changes.`).
+Bu hatayı değişikliğin zaten gerçekleştiğinin onayı olarak değerlendirin ve her
+sonraki çağrıyı yeni abonelik `id` değerine yönlendirin.
+
+Bir çağrı zaman aşımına uğrarsa, körü körüne yeniden denemek yerine `GET /v1/subscriptions/{subscription_id}` ile durumu kontrol edin:
+değişiklik gerçekleştiğinde özgün abonelik `cancellation_source: PLAN_CHANGE` taşır
+ve yeni abonelik, `previous_subscription_id` değeri o
+`id` olan aboneliktir. Özgün abonelik hâlâ değiştirilebilirken gönderilen devam eden bir yeniden deneme güvenlidir: `skip_trial` değişmediği sürece
+tekilleştirilir. Farklı bir `skip_trial` değeri
+farklı bir işlemdir.
+
+## Gereksinimler {#requirements}
+
+Abonelik `CANCELED` veya `COMPLETED` durumunda olmamalıdır: bunlar `400` `INVALID_STATE` döndürür
+(`The subscription status <STATUS> does not support plan changes.`). Bu endpoint,
+Aboneliği güncelleyin sayfasındaki `plan_change` nesnesinin kabul etmediği `CREATED` ve `PAUSED`
+aboneliklerini kabul eder.
+
+Her iki durum da planın `ACTIVE` olmasını ve aboneliğin hesabına ait olmasını gerektirir ve
+hiçbiri `frequency.execution: MERCHANT` ile faturalanan aboneliklerde kullanılamaz.
+
+**Planı olmayan bir aboneliği bir plana eklemek** ayrıca planın sıklığının
+aboneliğinkiyle eşleşmesini ve çözümlenen fiyatın aboneliğin para biriminde olmasını gerektirir.
+Abonelik bir deneme döneminde olmamalı, zaten faturalama aşamalarına sahip olmamalı,
+bir `billing_date` kullanmamalı ve `VARIABLE` tutarlı olmamalıdır.
+
+Abonelik, hedef planın aşama dizisini faturalanmamış bir sonraki döngüsünden itibaren benimser ve bu
+aşama dizisi aboneliğin kalan faturalama döngülerine sığmalıdır. Aşama dizisi, devam eden döngüyü kapsayan bir
+`TRIAL` aşamasıyla başlıyorsa `ACTIVE` bir abonelik bu aynı çağrıda `TRIALING` olur;
+`CREATED` ve `PAUSED` abonelikler bu şekilde yükseltilmez. `skip_trial` bunu engelleyemez:
+bu yalnızca plandan plana değişikliklere özgü bir bayraktır.
+
+**Bir plandan diğerine geçiş** ayrıca aboneliğin en az
+bir faturalama döngüsü kalmasını ve kullanılabilirlik penceresinin bir sonraki yenilemeden önce bitmemesini gerektirir.
+`allowed_payment_methods` alanını kısıtlıyorsa hedef plan, aboneliğin ödeme yöntemi türünü
+kabul etmelidir ve abonelikte vault’ta saklanan bir ödeme yöntemi bulunmalıdır.
+Hedef planın sıklığı ve fiyatı, o planda tanımlandığı şekilde uygulanır.
+
+Aboneliğin beklemede planlanmış bir değişikliği varsa bu çağrı onu
+`subscription.plan_change_canceled` webhook’u olmadan atar; yeni abonelik
+`pending_plan_change: null` ile başlar.
+
+## Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | Hedef plan mevcut değil veya bu hesaba bağlı değil. |
+| `400` | `INVALID_STATE` | Aboneliğin durumu plan değişikliklerini desteklemiyor; hedef plan etkin değil; veya kullanılabilirlik penceresi bir sonraki yenilemeden önce bitiyor. |
+| `400` | `BAD_REQUEST` | Bir planda olmayan bir abonelikte `skip_trial: true`; kalan faturalama döngüsü yok; abonelik `frequency.execution: MERCHANT` ile faturalanıyor. |
+| `400` | `INCORRECT_PAYMENT_METHOD_TYPE` | Hedef plan `allowed_payment_methods` alanını kısıtlıyor ve aboneliğin ödeme yöntemi türü listede yok. |
+| `400` | `INVALID_PARAMETERS` | Abonelik `PIX_AUTOMATIC` ve hedef plan kendi yeniden denemelerini tanımlıyor; Pix Automático, Pix altyapısının sabit yeniden denemelerini korur. |
+| `400` | `PAYMENT_METHOD_NOT_FOUND` | Aboneliğin vault’ta saklanan bir ödeme yöntemi yok. |
+
+</div>
+
+Aboneliğin mevcut planını burada yeniden göndermek `200` döndüren bir işlemsizliktir. Aynı niyetin
+[Aboneliği güncelleyin](/tr/reference/subscriptions/update-subscription) sayfasındaki `plan_change` nesnesi üzerinden ifade edilmesi
+`422` `SAME_PLAN` ile reddedilir.

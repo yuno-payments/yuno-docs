@@ -1,0 +1,110 @@
+---
+title: "Kart filtreleri ve bilinmesi gerekenler"
+description: "Apple Pay ekranında uygun kartları filtreleyin, tek kullanımlık token’dan DPAN BIN değerini okuyun ve iptal edilen bir Apple Pay akışını yönetin."
+---
+
+## Uygun kartları filtreleme {#filter-eligible-cards}
+
+Müşterinin Apple Pay ödeme ekranında seçebileceği kartları sınırlamak için ödeme oturumunu oluştururken `wallet_card_acceptance` gönderin. Eşleşmeyen kartlar gri gösterilir.
+
+```json
+{
+  "country": "BR",
+  "customer_id": "070a34cb-4649-4a4e-b231-065a53060379",
+  "merchant_order_id": "order-123",
+  "payment_description": "Apple Pay one-time payment",
+  "amount": {
+    "currency": "BRL",
+    "value": 100
+  },
+  "wallet_card_acceptance": {
+    "supported_countries": ["BR"],
+    "supported_networks": ["VISA", "MASTERCARD", "ELO"],
+    "supported_funding_types": ["CREDIT"]
+  }
+}
+```
+
+| Alan | Değerler | Ne yapar |
+|-------|--------|--------------|
+| `supported_countries` | ISO 3166-1 alpha-2 kodları | Yalnızca bu ülkelerde çıkarılan kartlar seçilebilir. Müşterinin konumuna göre değil, kartı çıkaran ülkeye göre filtreler: `["BR"]`, ABD’de çıkarılmış bir kartı gri gösterir. |
+| `supported_networks` | Kart ağları, örneğin `VISA`, `MASTERCARD`, `AMEX`, `ELO` | Yalnızca bu ağlardaki kartlar seçilebilir. Varsayılan listenin (`AMEX`, `DISCOVER`, `ELECTRON`, `ELO`, `MASTERCARD`, `VISA`, `MAESTRO`) yerini alır: `["VISA"]` yalnızca Visa’ya izin verir. |
+| `supported_funding_types` | `CREDIT`, `DEBIT` | Yalnızca bu finansman türlerindeki kartlar seçilebilir: `["CREDIT"]` yalnızca kredi kartlarına, `["DEBIT"]` yalnızca banka kartlarına, `["CREDIT", "DEBIT"]` ise her ikisine izin verir. |
+
+- Her alan isteğe bağlıdır. Göndermediğiniz bir alan varsayılan davranışı korur.
+- Değerler büyük harfle yazılmalıdır. Boş bir liste `400 INVALID_PARAMETERS` ile reddedilir.
+- Nesne yalnızca oturum oluşturulurken ayarlanabilir. Oturumu güncellemek onu değiştirmez.
+- Filtreler yalnızca Apple Pay ödeme ekranı için geçerlidir. Kart formuna girilen kartlar etkilenmez.
+
+<Note>
+  Müşterinin hiçbir kartı uygun olmadığında da Apple Pay düğmesi görüntülenmeye devam eder. Müşteri, ödeme ekranında tüm kartları gri görür.
+</Note>
+
+<Note>
+  Hesabınız yalnızca kredi kartlarını işleyecek şekilde ayarlanmışsa, oturumda gönderilen `supported_funding_types` Apple Pay için önceliklidir.
+</Note>
+
+| Platform | Minimum sürüm |
+|----------|-----------------|
+| Web      | 1.11.17         |
+| iOS      | 2.27.0          |
+
+## OTT yanıtından DPAN BIN değerini alma {#obtain-dpan-bin-in-ott-response}
+
+Bir ödeme Apple Pay ile tamamlandığında iOS SDK, OTT (tek kullanımlık token) hizmetinin yanıtının tamamını döndürür. Bu yanıtın içindeki `card_data` nesnesi, Apple Pay ödemesiyle ilişkili kart bilgilerini içerir; buna DPAN BIN (işlemde kullanılan Device Primary Account Number’ın ilk haneleri) de dahildir.
+
+Satıcılar bu nesneyi kullanarak marka, tür, kartı çıkaran banka ve DPAN BIN değerini temsil eden `iin` alanı gibi kart ayrıntılarını alabilir. Bunu BIN tabanlı promosyonları ve indirimleri değerlendirmek ve raporlama için kullanabilirsiniz.
+
+iOS’ta `YunoPaymentDelegate` içinde `yunoCreatePayment(with:)` yerine `yunoCreatePayment(with:information:)` uygulayın. `information` sözlüğü bu yanıttır.
+
+<Note>
+  **Sınırlama**: `iin`, ödeme oluşturulduğunda ödeme ekranında seçili olan varsayılan kartı yansıtır. Müşteri ödeme ekranında kart değiştirirse `iin`, nihai ödemede kullanılan kartla eşleşmeyebilir. Ödeme onaylanana kadar BIN tabanlı promosyonları garanti edilmiş gibi sunmaktan kaçının.
+</Note>
+
+### Örnek OTT yanıtı (iOS SDK) {#example-ott-response-ios-sdk}
+
+Aşağıdaki örnek, `iin` alanıyla birlikte `card_data` nesnesini içeren SDK yanıtını göstermektedir:
+
+```json
+{
+  "vault_on_success": false,
+  "country": "US",
+  "card_data": {
+    "category": "CLASSIC",
+    "lfd": "8880",
+    "fingerprint": null,
+    "issuer_name": "BANK",
+    "security_code_length": 0,
+    "brand": "VISA",
+    "issuer_code": null,
+    "type": "CREDIT",
+    "holder_name": "",
+    "country_code": "US",
+    "iin": "49411598",
+    "number_length": 0
+  },
+  "vaulted_token": null,
+  "installment": null,
+  "token": "0ac7f1c8-aba4-4600-b080-f88e9f328c1f",
+  "type": "CARD"
+}
+```
+
+## Apple Pay iptal akışı {#apple-pay-cancel-flow}
+
+Bir kullanıcı Apple Pay akışını iptal ettiğinde Web SDK `CANCELED_BY_USER` durumunu, iOS SDK ise `Yuno.Result` içinde `userCancelled` değerini bildirir.
+
+### Metadata ve paymentCreated (Web SDK) {#metadata-and-paymentcreated-web-sdk}
+
+`oldClosePaymentFlow` metodu (ve ilgili iptal olayları) artık `paymentCreated` alanını içeren isteğe bağlı bir `metadata` parametresi içerir. Bu, satıcıların kullanıcının akışı iptal etmeden önce backend’de bir ödemenin zaten oluşturulup oluşturulmadığını bilmesini sağlar.
+
+- **`paymentCreated: true`**: Bir ödeme oluşturuldu (örneğin OTT oluşturma aşamasında). Satıcılar ödeme durumunu kontrol etmeli ve gerekirse bir `abandonPayment` çağrısı tetiklemelidir.
+- **`paymentCreated: false`**: İptalden önce hiçbir ödeme oluşturulmadı.
+
+SDK, bekleyen ödemelerin doğru izlenmesini ve terk edilmesini sağlamak için `onvalidatemerchant` aşamasında `paymentCreated = true` değerini otomatik olarak ayarlar.
+
+## İlgili dokümantasyon {#related-documentation}
+
+- [Kurulum ve tek seferlik ödemeler](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Yinelenen ödemeler](/tr/docs/wallets/apple-pay/sdk-integration/recurring-payments)
+- [Express checkout](/tr/docs/wallets/apple-pay/sdk-integration/express-checkout)

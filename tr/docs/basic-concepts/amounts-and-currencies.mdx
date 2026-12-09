@@ -1,0 +1,160 @@
+---
+title: "Tutarlar ve para birimleri"
+sidebarTitle: "Tutarlar ve para birimleri"
+description: "amount.value nasıl gönderilir: ana birimler, ISO 4217 para birimi kodları ve KRW, JPY ve CLP gibi ondalıksız para birimleri için tam sayı kuralı."
+keywords: ["tutar", "para birimi", "ondalıksız", "KRW", "JPY", "CLP", "PYG", "VND", "INVALID_PARAMETERS", "geçersiz tutar", "yuvarlama", "alt birimler"]
+---
+
+Yuno API’sine gönderdiğiniz her tutar, bir `currency` ve bir `value` içeren bir nesnedir. `currency`, ISO 4217 alpha-3 kodudur. `value`, o para biriminin ana birimiyle tutardır: 25 USD için `25` gönderin, `2500` değil.
+
+On altı para biriminin alt birimi yoktur. Bu para birimlerinde `value` tam sayı olmalıdır. Yuno değeri sizin yerinize yuvarlamaz veya kesmez: kesirli bir `value` içeren istek, Yuno herhangi bir şey oluşturmadan önce `400 INVALID_PARAMETERS` döndürür.
+
+```json Request
+"amount": {
+  "currency": "KRW",
+  "value": 11833
+}
+```
+
+## Ondalıksız para birimleri {#zero-decimal-currencies}
+
+| Kod   | Para birimi               |
+| :---- | :------------------------ |
+| `BIF` | Burundi frangı            |
+| `CLP` | Şili pesosu               |
+| `DJF` | Cibuti frangı             |
+| `GNF` | Gine frangı               |
+| `ISK` | İzlanda kronu             |
+| `JPY` | Japon yeni                |
+| `KMF` | Komor frangı              |
+| `KRW` | Güney Kore wonu           |
+| `PYG` | Paraguay guaranisi        |
+| `RWF` | Ruanda frangı             |
+| `UGX` | Uganda şilini             |
+| `VND` | Vietnam dongu             |
+| `VUV` | Vanuatu vatusu            |
+| `XAF` | Orta Afrika CFA frangı    |
+| `XOF` | Batı Afrika CFA frangı    |
+| `XPF` | CFP frangı                |
+
+Diğer tüm para birimleri ondalıklı bir `value` kabul eder. `COP` listede yer almaz, çünkü ISO 4217 Kolombiya pesosuna iki ondalık basamak verir; bu nedenle `COP 11833.2` kabul edilirken `KRW 11833.2` kabul edilmez. Her ülkenin para biriminin ondalık basamakları [Ülke referansı](/tr/reference/country-reference) sayfasında listelenir.
+
+Sondaki sıfırlar kontrolü geçersiz kılmaz: `KRW` için `11833.00` kabul edilir, `11833.2` reddedilir.
+
+## Kuralın uygulandığı yerler {#where-the-rule-applies}
+
+Yuno, bir para birimi koduyla birlikte `value` taşıyan her alanı, işlemi oluşturan istekte ve onu güncelleyen istekte kontrol eder:
+
+* [ödeme oturumlarındaki](/tr/reference/checkout-sessions/create-checkout-session), [ödemelerdeki](/tr/reference/payments/create-payment) ve [ödeme bağlantılarındaki](/tr/reference/payment-links/create-payment-link) `amount`.
+* İadelerdeki `amount`: [Ödeme iadesi](/tr/reference/payments/refund-payment), [Bir ödemeyi iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-a-payment) ve [Bir ödemeyi işlemle iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-payment-with-transaction). Kontrol, Yuno ödemeyi aramadan önce çalışır; bu yüzden bir `KRW` ödemesinin kesirli kısmi iadesi aynı hatayla başarısız olur.
+* `cardholder_currency` karşısında `currency_conversion.cardholder_amount` ve `merchant_currency` karşısında `merchant_amount`.
+* Bölünmüş ödeme tutarları ve bir alıcının bölünme yapılandırmasındaki `fixed_amount`.
+* Abonelik, plan, ölçer, teslimat yöntemi ve payout tutarları.
+
+## Hata {#the-error}
+
+```json Response
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "The field 'amount.value' has an invalid amount."
+  ]
+}
+```
+
+Mesaj, başarısız olan alanı belirtir. Kesirli bir `cardholder_amount` şu yanıtı döndürür: `The field 'currency_conversion.cardholder_amount' has an invalid amount.`
+
+## Siparişi oluştururken bir kez yuvarlayın {#round-once-when-you-build-the-order}
+
+Kataloğunuz ürünleri iki ondalıkla fiyatlandırıyorsa, siparişi oluştururken her satırı fiyatlandırmanızın gerektirdiği yuvarlama kuralıyla tam bir birime yuvarlayın ve yuvarlanmış değerleri saklayın. Aynı tam sayıları ödeme oturumunda, ödemede ve her iadede gönderin.
+
+Her API çağrısında iki ondalıklı değerlerden yuvarlama yapmayın. Bir kez yuvarlanan toplam ile tek tek yuvarlanan satır kalemleri bir birim farklı olabilir; bu da kısmi bir iadenin başarısız olmasına veya iadelerin toplamının tahsil edilen tutarı aşmasına yol açar.
+
+Kısmi iade için, iade `value` değerini saklanan tam birimli satır tutarlarından hesaplayın ve ödemenin tüm iadelerinin toplamının tahsil edilen `amount.value` değerini aşmadığını kontrol edin.
+
+## Örnek {#example}
+
+İlk istek reddedilir, çünkü `value` kesirli bir kısım içerir. İkinci istek, değeri won’a yuvarlanmış aynı siparişin isteğidir.
+
+```bash Rejected
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/checkout/sessions \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "account_id": "{{account-code}}",
+  "customer_id": "{{customer-id}}",
+  "merchant_order_id": "order-kr-0001",
+  "payment_description": "Tickets",
+  "country": "KR",
+  "amount": {
+    "currency": "KRW",
+    "value": 11833.2
+  }
+}
+'
+```
+
+```json Response
+{
+  "code": "INVALID_PARAMETERS",
+  "messages": [
+    "The field 'amount.value' has an invalid amount."
+  ]
+}
+```
+
+```bash Accepted
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/checkout/sessions \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "account_id": "{{account-code}}",
+  "customer_id": "{{customer-id}}",
+  "merchant_order_id": "order-kr-0001",
+  "payment_description": "Tickets",
+  "country": "KR",
+  "amount": {
+    "currency": "KRW",
+    "value": 11833
+  }
+}
+'
+```
+
+Aynı ödemenin kısmi iadesi de aynı kuralı izler:
+
+```bash Partial refund
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments/{{payment-id}}/cancel-or-refund \
+     --header 'X-Idempotency-Key: <Your idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <Your private-secret-key>' \
+     --header 'public-api-key: <Your public-api-key>' \
+     --data '
+{
+  "description": "One ticket refunded",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "order-kr-0001-refund-1",
+  "amount": {
+    "currency": "KRW",
+    "value": 1183
+  }
+}
+'
+```
+
+## İlgili {#related}
+
+* **Referans:** [Sorun giderme](/tr/docs/troubleshooting) bu hatayı diğer yaygın yanıtlarla birlikte listeler.
+* **Referans:** [Ülke referansı](/tr/reference/country-reference) her ülke için para birimini ve ondalık basamaklarını verir.
+* **Kılavuz:** [Ödemeleri iade edin](/tr/docs/direct-integration-use-cases/refund-payments) tam ve kısmi iadeleri kapsar.
+* **Referans:** [Ödeme ayrıntıları](/tr/docs/payment-features/payment-amount-details) bir toplamı ücretlere, teslimata, bahşişlere, vergilere ve indirimlere ayırır.

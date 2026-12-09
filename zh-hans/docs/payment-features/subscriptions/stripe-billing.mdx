@@ -1,9 +1,9 @@
 ---
 title: "使用 Yuno 处理 Stripe Billing 订阅"
-description: "继续使用 Stripe Billing 管理套餐、发票和计费周期，同时由 Yuno 通过您自己的服务提供商和路由规则处理每一笔扣款"
+description: "继续使用 Stripe Billing 管理计划、发票和计费周期，同时由 Yuno 通过您自己的服务提供商和路由规则处理每一笔扣款"
 ---
 
-Stripe Billing 仍是您的套餐、订阅、发票、税费和按比例计费的记录系统。Yuno 执行每一笔订阅支付：首次扣款、每次续订、每次重试和每次退款。Yuno 还会调用 Stripe API 回报每个结果，因此您的 backend 无需调用 Stripe 的支付记录 API。
+Stripe Billing 仍是您的计划、订阅、发票、税费和按比例计费的记录系统。Yuno 执行每一笔订阅支付：首次扣款、每次续订、每次重试和每次退款。Yuno 还会调用 Stripe API 回报每个结果，因此您的 backend 无需调用 Stripe 的支付记录 API。
 
 ## 开始之前 {#before-you-start}
 
@@ -13,7 +13,7 @@ Stripe Billing 仍是您的套餐、订阅、发票、税费和按比例计费�
 * **国家**：您的企业和您的支付服务提供商必须位于 Stripe 在此模式下支持的国家。请参阅 Stripe 的[支持的国家](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing#supported-countries)。
 * **Checkout**：客户通过您的 Yuno checkout 付款。Stripe Checkout、Stripe 托管的发票页面和嵌入式 Stripe 定价表在此模式下不可用。
 * **客户 email**：Stripe 不会为这些支付发送其收入恢复 email。支付失败和卡片更新的 email 由您从自己的系统发送。
-* **重试**：Stripe Smart Retries 不可用。请改为配置自定义重试计划或 Billing 自动化。
+* **重试**：Stripe Smart Retries 不可用。请改为配置自定义重试时间表或 Billing 自动化。
 * **争议和退款**：两者均在 Yuno 中处理。对于并非由 Stripe 处理的支付，Stripe 无法发起退款或管理争议。
 * **费用**：Stripe 会对 Yuno 处理的交易量收取 Billing 费用。请参阅 [Billing 费用](#billing-fees)。
 * **发票**：Yuno 收取 Stripe Billing 订阅的发票。如果 Stripe 要求 Yuno 收取一张不属于任何订阅的发票，Yuno 不会对其扣款，也不会向 Stripe 回报任何内容。如需使用 Yuno 收取一次性发票，请自行使用 `external_invoice` 对象创建支付。请参阅[支付 Stripe 发票（充值）](/zh-hans/docs/payment-features/subscriptions/stripe-billing-top-ups)。
@@ -22,9 +22,9 @@ Stripe Billing 仍是您的套餐、订阅、发票、税费和按比例计费�
 
 | 领域 | Stripe Billing | 您的 backend | Yuno |
 | --- | --- | --- | --- |
-| 套餐、价格、税费、按比例计费 | 负责 | 配置 | 无 |
+| 计划、价格、税费、按比例计费 | 负责 | 配置 | 无 |
 | 订阅和发票生命周期 | 负责 | 读取 webhooks 以管理权益 | 无 |
-| 重试计划 | 运行 | 配置 | 执行每次尝试 |
+| 重试时间表 | 运行 | 配置 | 执行每次尝试 |
 | 首次支付 | 等待回报 | 使用 `external_subscription` 创建 Yuno 支付 | 扣款、存储、向 Stripe 回报 |
 | 续订 | 发送 `invoice.payment_attempt_required` | 无需操作 | 以商户发起交易的方式扣款，向 Stripe 回报 |
 | Stripe 中的支付方式引用 | 存储 | 无需操作 | 创建并设为默认 |
@@ -85,7 +85,7 @@ sequenceDiagram
 * 一个已连接您的服务提供商并已发布路由的 Yuno 账户。
 * 一个已启用 Billing 和第三方支付处理的 Stripe 账户。
 * 一个来自您 Stripe 账户的**受限 API 密钥**，在 onboarding 期间提供给您的 Yuno 联系人。Yuno 使用它注册 webhook endpoint 并回报支付。Yuno 以加密方式存储该密钥，并且仅将其用于您的账户。
-* 一个您在 Stripe Dashboard 的 **Settings → Payment methods → Custom payment methods** 下创建的**自定义支付方式**。请将其 ID（以 `cpmt_` 开头）连同受限密钥一起发送给您的 Yuno 联系人。Yuno 会在您 onboarding 时检查该 ID，并将其用于所有没有自己的自定义支付方式的支付方式的订阅支付。关于 PayPal，请参阅 [PayPal](#paypal)。
+* 一个您在 Stripe Dashboard 的 **Settings → Payment methods → Custom payment methods** 下创建的**自定义支付方式**。请将其 ID（以 `cpmt_` 开头）连同受限密钥一起发送给您的 Yuno 联系人。Yuno 会在您 onboarding 时检查该 ID，并将其用于订阅支付，适用于所有未单独配置自定义支付方式的支付方式。关于 PayPal，请参阅 [PayPal](#paypal)。
 
 ### 受限密钥权限 {#restricted-key-permissions}
 
@@ -186,6 +186,12 @@ Yuno 只在首次支付获得批准后才将其回报给 Stripe。在支付待�
 
 返回待处理状态的续订会立即回报给 Stripe，作为一次没有结果的尝试。支付获得批准后，Yuno 将其回报为已支付。如果待处理的续订最终被拒绝、过期或取消，Yuno 不会回报该结果，也不会对 Stripe 之后为该发票发送的请求扣款。如果发票在有待处理尝试的情况下保持未结状态，请联系您的 Yuno 联系人。
 
+### 先授权，后捕获 {#authorize-now-capture-later}
+
+您可以使用 `capture: false` 发送首次支付，并在之后[捕获](/zh-hans/reference/payments/capture-authorization)。支付仅处于授权状态时，Yuno 不向 Stripe 回报任何内容：发票保持未结状态，订阅保持 `incomplete`。捕获后，Yuno 回报该支付，Stripe 将发票标记为已支付，订阅变为 `active`。如果您改为[取消](/zh-hans/reference/payments/cancel-payment)该授权，Yuno 不回报任何内容，发票保持未结状态。
+
+请在创建订阅后 23 小时内完成捕获。超过该期限后，Stripe 会将订阅转为 `incomplete_expired`，之后再捕获会为 Stripe 中已不存在的订阅向客户扣款。
+
 ### 如果无法创建订阅 {#if-the-subscription-cannot-be-created}
 
 首次支付可能以 `SUCCEEDED` 结束，但背后没有对应的 Stripe 订阅。Yuno 已捕获资金，但无法在 Stripe 中创建或激活订阅。例如，当支付缺少订阅所需的数据、税费报价已过期或未计算税费，或订阅所需的某个 Stripe 对象已不存在时，就会发生这种情况。Yuno 不会自行退还该支付。
@@ -195,11 +201,11 @@ Yuno 通过 [`subscription.creation_failed`](/zh-hans/docs/webhooks/object-and-e
 收到该事件后，请执行以下操作之一：
 
 * **修复原因并重试**：使用 `dead_letter_kind` 找出失败之处，加以纠正（例如申请新的税费报价或重新创建缺失的 Stripe 对象），然后使用新的支付重新执行注册订阅流程。退还原始支付，以免客户被重复扣款。
-* **退款**：如果您不打算重试，请[退还](/reference/payments/refund-payment)该支付，以免客户为其并未拥有的订阅付款。
+* **退款**：如果您不打算重试，请[退还](/zh-hans/reference/payments/refund-payment)该支付，以免客户为其并未拥有的订阅付款。
 
 ## 免费试用 {#free-trials}
 
-当注册订阅开始的是**试用期**时，没有首次扣款。触发点改为注册流程中的 **$0 卡片验证**。照常使用 `trial_end` 创建 Stripe 订阅，然后通过[注册支付方式](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint 注册卡片，并将 `external_subscription` 对象嵌套在 `verify` 中：
+当注册订阅开始的是**试用期**时，没有首次扣款。触发点改为注册流程中的 **$0 卡片验证**。照常使用 `trial_end` 创建 Stripe 订阅，然后通过[注册支付方式](/zh-hans/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint 注册卡片，并将 `external_subscription` 对象嵌套在 `verify` 中：
 
 ```json
 {
@@ -239,13 +245,13 @@ Yuno 对 Stripe 的每个请求只扣款一次。如果 Stripe 再次发送相�
 
 当 Yuno 回报续订失败时，发票保持未结状态，Stripe 将订阅转为 `past_due`。随后 Stripe 会在每次计划的重试时发送新的 `invoice.payment_attempt_required` 事件，Yuno 通过您的路由和服务提供商级联执行每次重试。Yuno 将每次重试回报到该发票现有的支付记录上。
 
-在 Stripe 中通过[自定义重试计划](https://dashboard.stripe.com/revenue-recovery/retries)或 [Billing 自动化](https://docs.stripe.com/billing/automations)配置重试。Stripe 的 Smart Retries 和恢复 email 在第三方处理模式下不可用。两者都是 Stripe 的限制，与 Yuno 的 [Smart Retries](/zh-hans/docs/payment-features/subscriptions/retries) 无关，后者适用于由 Yuno 管理的订阅。
+在 Stripe 中通过[自定义重试时间表](https://dashboard.stripe.com/revenue-recovery/retries)或 [Billing 自动化](https://docs.stripe.com/billing/automations)配置重试。Stripe 的 Smart Retries 和恢复 email 在第三方处理模式下不可用。两者都是 Stripe 的限制，与 Yuno 的 [智能重试](/zh-hans/docs/payment-features/subscriptions/retries) 无关，后者适用于由 Yuno 管理的订阅。
 
 ### 硬拒绝和软拒绝 {#hard-and-soft-declines}
 
-自定义重试计划对每张失败的发票都以相同方式运行。Stripe 看不到拒绝原因，因此被盗卡片或已关闭账户与余额不足会得到相同的重试。卡组织会限制对不可能成功的拒绝进行重试，对其反复重试可能产生卡组织费用。
+自定义重试时间表对每张失败的发票都以相同方式运行。Stripe 看不到拒绝原因，因此被盗卡片或已关闭账户与余额不足会得到相同的重试。卡组织会限制对不可能成功的拒绝进行重试，对其反复重试可能产生卡组织费用。
 
-请保持较短的重试计划，并在 Yuno 中的拒绝原因表明重试不可能成功时，取消订阅或将发票标记为 `uncollectible`。
+请保持较短的重试时间表，并在 Yuno 中的拒绝原因表明重试不可能成功时，取消订阅或将发票标记为 `uncollectible`。
 
 Yuno 不将拒绝区分为硬拒绝或软拒绝，失败的尝试到达 Stripe 时不带原因或代码：只有失败这一事实及其时间。Yuno 也不会在拒绝后跳过重试：它会对 Stripe 要求的每次重试扣款。是否停止重试由您根据 Yuno 中的拒绝原因决定。
 
@@ -284,11 +290,23 @@ Stripe 没有专门的“重试已用尽”事件。在以下情况下，将失�
 
 ### 切换到客户已注册的支付方式 {#switch-to-a-payment-method-the-customer-already-enrolled}
 
-如果客户在 Yuno 中已存储了另一种支付方式，您可以将订阅切换到该支付方式，而无需引导客户回到 checkout。调用 [Change External Subscription Payment Method](/reference/subscriptions/change-external-subscription-payment-method)，在路径中传入 Stripe 订阅 ID，并在 `customer_payer.id` 中发送 Yuno 客户 ID（而不是 Stripe 的 `cus_` ID）以及新的 `vaulted_token`。
+如果客户在 Yuno 中已存储了另一种支付方式，您可以将订阅切换到该支付方式，而无需引导客户回到 checkout。调用 [更改外部订阅支付方式](/zh-hans/reference/subscriptions/change-external-subscription-payment-method)，在路径中传入 Stripe 订阅 ID，并在 `customer_payer.id` 中发送 Yuno 客户 ID 以及新的 `vaulted_token`。此处 `external_customer_id`（Stripe 客户 ID）为可选；发送后，Yuno 会检查它是否为该订阅的 Stripe 客户。
 
 不会进行支付：Yuno 不会向客户扣款，也不会执行 $0 验证或 3DS。Yuno 会在 Stripe 中将新的支付方式设为订阅的默认支付方式，之后的续订将对其扣款。如果 Stripe 未确认此更改，订阅将保留其之前的支付方式，API 会返回 `502` `BILLING_PLATFORM_ERROR`：请使用新的 `X-Idempotency-Key` 重试。
 
-此 API 按账户启用。请联系您的关键客户经理申请访问权限。
+此 API 按账户启用。请联系您的大客户经理申请访问权限。
+
+### 将现有 Stripe 订阅关联到已在 Yuno 中验证的卡片 {#link-an-existing-stripe-subscription-to-a-card-already-verified-in-yuno}
+
+您在集成 Yuno 之前于 Stripe 中创建的订阅并未关联到 Yuno：Stripe 会继续对其扣款。如果其客户已在 Yuno 中注册并验证了卡片，您可以将订阅关联到该卡片，而无需新的验证，这样客户不必再次进行 3DS。请使用相同字段，并加上关联时必需的 `external_customer_id`，调用同一个[更改外部订阅支付方式](/zh-hans/reference/subscriptions/change-external-subscription-payment-method) endpoint。响应返回 `result` `LINKED`。
+
+仅在以下情况下，Yuno 才会关联该订阅：
+
+- Stripe 订阅为 `active` 或 `trialing`，并且自动收款（`collection_method: charge_automatically`）。
+- `external_customer_id` 是该订阅的 Stripe 客户。
+- 该卡片此前已在 Yuno 中验证，例如在注册时进行过 $0 验证。Yuno 使用该验证以商户发起交易的方式对续订扣款。
+
+不会进行支付。Yuno 会在 Stripe 中将该卡片设为订阅的默认支付方式，并对之后的续订扣款。每个请求只关联一个订阅。
 
 ## 客户门户 {#customer-portal}
 
@@ -326,7 +344,7 @@ Stripe 会将 Yuno 处理的交易量计入您的 Stripe Billing 总交易量，
 * **关联您的 sandbox**：使用来自 Stripe 测试模式的受限密钥和自定义支付方式 ID，完成您的 Yuno sandbox 账户的 onboarding。Yuno 处理它们以及 Stripe 测试时钟的发票的方式与真实环境相同。
 * **注册订阅和续订**：在 Stripe [测试时钟](https://docs.stripe.com/billing/testing/test-clocks)上创建订阅，通过您的 Yuno sandbox checkout 支付首张发票，然后将时钟推进到续订日期之后。确认 Yuno 中出现了一笔新支付，并且该发票在 Stripe 中已支付。
 * **重试**：使用会被拒绝的 Yuno 测试卡，然后将时钟推进到 `next_payment_attempt` 之后。如果重试事件没有到达，请再将时钟推进约 1 分钟。
-* **实时催款**：如需按生产环境的运行方式验证催款，请创建一个不使用测试时钟、采用较短自定义重试计划的订阅，并让其运行。
+* **实时催款**：如需按生产环境的运行方式验证催款，请创建一个不使用测试时钟、采用较短自定义重试时间表的订阅，并让其运行。
 
 ## 集成检查清单 {#integration-checklist}
 
@@ -338,7 +356,7 @@ Stripe 会将 Yuno 处理的交易量计入您的 Stripe Billing 总交易量，
     为密钥授予 [Yuno 所需的权限](#restricted-key-permissions)，并将两者发送给您的 Yuno 联系人。Yuno 会注册 webhook endpoint。
   </Step>
   <Step title="Stripe：配置重试">
-    设置较短的自定义重试计划或 Billing 自动化，以及最后一次重试后的最终状态。
+    设置较短的自定义重试时间表或 Billing 自动化，以及最后一次重试后的最终状态。
   </Step>
   <Step title="Stripe：限制客户门户">
     关闭支付方式更新，使续订留在 Yuno。

@@ -1,0 +1,109 @@
+---
+hidden: true
+noindex: true
+title: "Checkout sisteminizi bağlayın"
+description: "Yerel türde checkout sisteminizin POS terminaliyle nasıl konuştuğu: eşleştirme, yaptığı çağrılar, bir çökmeden sonra satışın nasıl kurtarılacağı, iptaller, iadeler, gün sonu kapanışı ve fişler."
+---
+
+Yerel türde checkout sisteminiz yalnızca mağaza içindeki POS terminaliyle konuşur. Acquirer ile asla konuşmaz ve kart verilerine veya PIN’e asla dokunmaz. Bu sayfa checkout sisteminizin ne gönderdiğini, ne aldığını ve bir kart sahibinin iki kez tahsil edilmesini önleyen kuralları listeler.
+
+Aşağıdaki çağrılar doğrudan checkout yazılımınızdan yapılabilir; ham HTTP yerine bir istemci kütüphanesini tercih ediyorsanız platformunuz için Yuno SDK’sı üzerinden de yapılabilir. Checkout sisteminiz zaten bir terminal protokolü konuşuyorsa Yuno Payment App aynı arayüzü sunabilir; böylece checkout yazılımınız mümkün olduğunca az değişir. Aşağıdaki arayüz, Yuno’nun yeni entegrasyonlar için sağladığı arayüzdür.
+
+## Aktarım ve eşleştirme {#transport-and-pairing}
+
+- **Mağaza ağı:** karşılıklı TLS ile POS terminalinin IP adresine, 8443 portundan HTTPS.
+- **Kablo:** aynı mesajları taşıyan USB veya RS-232; her mesaj checkout sisteminin anahtarıyla imzalanır.
+
+Her POS terminali, eşleştirilmiş tek bir checkout sisteminden komut kabul eder. Eşleştirmek için bir süpervizör terminalde **Settings › Pair checkout** ekranını açar; bu ekran altı haneli bir kod ve terminal sertifikasının fingerprint değerinin başlangıcını gösterir. Checkout sisteminiz fingerprint değerini kontrol eder, kodu bir sertifika isteğiyle birlikte gönderir ve geri aldığı istemci sertifikasını saklar. O andan itibaren her çağrı bu sertifikayı kullanır. Yeni bir checkout sistemini eşleştirmek öncekini iptal eder.
+
+## Çağrılar {#the-calls}
+
+| Çağrı | Ne yapar |
+| --- | --- |
+| `POST /pairing` | Bu checkout sistemini POS terminaliyle eşleştirir (kasa hattı başına bir kez) |
+| `GET /status` | Terminal hazır mı? Bir satış sırasında: hangi adımda ve kart sahibi ne görüyor |
+| `POST /sales` | Bir satış başlatır ve sonucu bekler |
+| `POST /sales/abort` | Terminal hâlâ kartı beklerken satışı iptal eder |
+| `POST /voids` | Onaylanmış bir satışı, gün sonu kapanışından önce iptal eder |
+| `POST /refunds` | Bir satışın tamamını veya bir kısmını kartla iade eder |
+| `POST /batches/close` | Terminalin batch’lerini kapatır (mağazanız checkout üzerinden kapatıyorsa) |
+| `GET /transactions?pos_reference=` | Bir satışı referansınızla bulur, örneğin bir çökmeden sonra |
+| `GET /transactions/{payment_id}/receipt` | Yeniden yazdırma için fiş satırları |
+
+## Bir satış {#a-sale}
+
+```json Request · POST /sales
+{
+  "amount": { "value": 125.00, "currency": "USD" },
+  "pos_reference": "ORD-48213",
+  "cashier_id": "0457",
+  "installments": { "count": 6 }
+}
+```
+
+İsteğe bağlı alanlar: müşteri checkout’ta bir plan seçtiğinde `installments` ve bu satışla bir abonelik başlatmak için `subscription` (bir plan ID’si); bkz. [Ödemeler ve olaylar](/tr/docs/in-person/payments-and-events#subscriptions-started-in-store).
+
+Çağrı, müşteri öderken açık kalır (kart için en fazla 120 saniye) ve satış bittiğinde döner. Checkout sisteminizin HTTP zaman aşımını bunun üzerinde ayarlayın, örneğin 150 saniye.
+
+```json Response (approved)
+{
+  "payment_id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "pos_reference": "ORD-48213",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "response_code": "SUCCEEDED",
+  "amount": { "value": 125.00, "currency": "USD" },
+  "installments": { "count": 6 },
+  "card": { "brand": "VISA", "lfd": "4242", "entry_mode": "CHIP", "cardholder_verification": "ONLINE_PIN" },
+  "acquirer": { "code": "ACQUIRER_A", "acquirer_merchant_id": "8012345", "acquirer_terminal_id": "TA104512" },
+  "authorization_code": "004312",
+  "retrieval_reference_number": "627412003812",
+  "receipt": { "cardholder_copy": ["..."], "merchant_copy": ["..."] }
+}
+```
+
+`payment_id`, satış başladığında POS terminali tarafından oluşturulur ve Payments API’de, webhook’larda ve raporlarda gördüğünüz ID ile aynıdır. Siparişinizle birlikte saklayın.
+
+| Sonuç (`status` / `sub_status`) | Ne oldu | Checkout sistemi ne yapar |
+| --- | --- | --- |
+| `SUCCEEDED` / `APPROVED` | Onaylandı | Fişi kapatın, yazdırın |
+| `DECLINED` / `DECLINED` | Reddedildi; `response_code` nedenini söyler | Nedeni gösterin, başka bir kart veya ödeme aracı önerin |
+| `CANCELED` / `ABORTED` | Karttan önce iptal edildi veya zamanında kart yok | Hiçbir şey tahsil edilmedi; hazır olunca yeniden başlayın |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | Acquirer yanıt vermedi; terminal aynı acquirer ile geri aldı | Geçerli bir tahsilat yok; yeniden deneyin, sonraki deneme başka bir acquirer’a gidebilir |
+
+Reddedilen bir satış normal bir `200` yanıtıdır, hata değildir. Hatalar (`TERMINAL_BUSY`, `NOT_PAIRED`, `NO_ACQUIRER_AVAILABLE`…) hiçbir satışın başlatılmadığı anlamına gelir.
+
+## Asla iki kez tahsil etmeyin {#never-charge-twice}
+
+<Frame caption="Checkout sistemi bir satışın yanıtını kaybettiğinde ne yapar.">
+  <img src="/images/in-person/recovery.svg" alt="Kasada kurtarma: hâlâ elinizdeyse aynı idempotency anahtarıyla yeniden deneyin; yoksa referansınızla arayın ve onaylanmış bir satışı yeniden kullanın; yalnızca hiçbiri yoksa yeni bir satış başlatın" />
+</Frame>
+
+- **Her satışla bir idempotency anahtarı gönderin** (`X-Idempotency-Key`) ve fişle birlikte saklayın. Bağlantınız koparsa aynı anahtarla yeniden deneyin: terminal, yenisini başlatmak yerine halihazırda çalışan veya bitmiş satışı döndürür.
+- **Bir çökmeden veya kaybolan yanıttan sonra, tahsil etmeden önce bakın.** `GET /transactions?pos_reference=ORD-48213` çağrısını yapın. Onaylanmış bir satış varsa onu kullanın; yalnızca hiç yoksa veya sonuncusu onay olmadan bittiyse yeni bir satış başlatın.
+- **Referansınızı yeniden kullanmak serbesttir**; ret, iptal veya zaman aşımından sonra (müşteri başka bir kart dener). Yalnızca o referansın zaten onaylanmış bir satışı varsa reddedilir.
+
+## İptaller ve iadeler {#voids-and-refunds}
+
+<Frame caption="Bir satışın ne zaman iptal edilebileceği ve ne zaman yalnızca iade edilebileceği.">
+  <img src="/images/in-person/void-refund-timeline.svg" alt="Zaman çizelgesi: iptal, onaylanan satıştan batch kapanana kadar mümkündür; iade, satıştan itibaren takas ve yatırma boyunca mümkündür" />
+</Frame>
+
+|  | İptal | İade |
+| --- | --- | --- |
+| Ne zaman | Satışın batch’i kapanmadan önce | Satıştan sonra herhangi bir zaman |
+| Nerede | Satışı alan POS terminali | Mağazanın o acquirer ile çalışan herhangi bir POS terminali veya Dashboard ve API |
+| Kart | Gerekmez | Terminalde mevcut olmalı ve orijinaliyle karşılaştırılır; Dashboard veya API’den gerekmez |
+| Tutar | Satışın tamamı | Tamamı veya bir kısmı |
+| Giden yer | Her zaman satışın asıl acquirer’ı | Her zaman satışın asıl acquirer’ı |
+| Sonrasında ödeme | `CANCELED` | `REFUNDED` veya `SUCCEEDED` / `PARTIALLY_REFUNDED` |
+
+İptaller ve iadeler asla yönlendirme kurallarını izlemez: satışı onaylayan acquirer’a giderler. Acquirer reddederse veya yanıt vermezse satış olduğu gibi kalır.
+
+## Gün sonu kapanışı {#batch-close}
+
+Yuno Cloud, terminal ve iş günü başına bir açık batch tutar. Varsayılan olarak mağaza için belirlenen kesinti saatinde her gece kapanır; checkout sisteminiz de onu `POST /batches/close` ile kapatabilir ve kesinti saatinde kapalı olan bir terminal Yuno tarafından onun adına kapatılır. Kapanıştan sonra acquirer batch’i takas eder ve bir satış artık iptal edilemez, yalnızca iade edilebilir.
+
+## Fişler {#receipts}
+
+Terminal fiş satırlarını döndürür ve checkout sisteminiz bunları yazdırır; yazıcılı terminaller de yazdırabilir. Kart sahibi nüshası kart markasını ve son dört haneyi, uygulama etiketini ve AID’yi, giriş modunu, taksit planını, yetkilendirme kodunu ve referansı taşır; tam satıcı veya terminal ID’sini taşımaz. Üst ve alt bilgi metni mağazanın yapılandırmasından gelir.

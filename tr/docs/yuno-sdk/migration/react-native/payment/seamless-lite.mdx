@@ -1,0 +1,98 @@
+---
+title: "Seamless Lite modu"
+description: "React Native Seamless Lite entegrasyonlarını (YunoSdk.startPaymentSeamlessLite) birleşik Transaction API’sine taşıyın."
+---
+
+Seamless Lite, ödeme yöntemini sizin tarafınızda önceden seçiyor ve gerisini SDK’ya bırakıyordu: form, tokenizasyon, ödeme oluşturma, 3DS ve sonuç. `YunoSdk.startPaymentSeamlessLite` nihai `YunoStatus` ile sonuçlanıyordu. Birleşik API’de bu, controller’da `createPayment` olmadığında `Transaction.start(paymentSelected)` çağrısının **varsayılan davranışıdır**: SDK ödemeyi oluşturur ve sonucu `onStatus` üzerinden bildirir.
+
+## Başlamadan önce {#before-you-start}
+
+- `@yuno-payments/yuno-sdk-react-native` paketini 2.0.0 sürümüne yükseltin ve `pod install` çalıştırın. Public API anahtarınız değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Android’de `minSdkVersion` artık 23’tür. `android/build.gradle` dosyanız Compose derleyici eklentisini Yuno modülüne uyguluyorsa (1.x için bir geçici çözüm), bu bloğu kaldırın: 2.0.0 ile derleme “The Compose Compiler requires the Compose Runtime to be on the class path” hatasıyla başarısız olur.
+- Ödeme oturumunu, Seamless Lite için yaptığınız gibi `workflow: "SDK_SEAMLESS"` ile oluşturun. SDK’nın ödemeyi oluşturmasını sağlayan budur; onsuz işlem `INTERNAL_ERROR` ile sonuçlanır. [`workflow` alanına](https://docs.y.uno/tr/reference/checkout-sessions/create-checkout-session#body-workflow) bakın.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Seamless Lite mode
+import { YunoSdk, YunoStatus } from '@yuno-payments/yuno-sdk-react-native';
+
+await YunoSdk.initialize({
+  apiKey: 'your-public-api-key',
+  countryCode: 'CO',
+  yunoConfig: { language: 'en' },
+});
+
+const status = await YunoSdk.startPaymentSeamlessLite({
+  checkoutSession,
+  methodSelected: { paymentMethodType: 'CARD', vaultedToken: savedToken },
+  showPaymentStatus: true,
+  countryCode: 'CO',
+});
+
+if (status === YunoStatus.SUCCEEDED) {
+  console.log('Success');
+}
+```
+
+```tsx After. Unified Transaction
+import { SdkPayments, Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+await SdkPayments.initialize('your-public-api-key');
+
+const transaction = new Transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  language: 'en',
+  showStatusScreen: true,
+  controller: {
+    onStatus: (status) => {
+      if (status.status === 'SUCCEEDED') {
+        console.log('Success');
+      }
+    },
+  },
+});
+
+await transaction.start({ type: 'CARD', vaultedToken: savedToken });
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Seamless Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig, iosConfig, androidConfig })` | `SdkPayments.initialize(apiKey)` | Yeniden adlandırıldı | Artık yalnızca anahtarı alır. Diğer argümanlar `TransactionConfig` içine taşınır veya kalkar (sonraki satırlar). |
+| `initialize` ve `startPaymentSeamlessLite` içindeki `countryCode` | `TransactionConfig.countryCode` | Taşındı | İşlem başına bir kez geçirin. |
+| `yunoConfig.language`, `yunoConfig.saveCardEnabled` | `TransactionConfig.language`, `TransactionConfig.saveCardEnabled` | Taşındı | Başlangıçta bir kez vermek yerine işlem başına geçirin. |
+| `yunoConfig.keepLoader`, `isDynamicViewEnabled`, `cardFormDeployed`, `iosConfig`, `androidConfig`, `CardFlow` enum’u | *(kaldırıldı)* | Kaldırıldı | Silin. `showLoading` uygulamadığınız sürece SDK kendi yükleyicisini tutar ve tek bir kart formu vardır. |
+| `startPaymentSeamlessLite` içindeki `checkoutSession` | `TransactionConfig.checkoutSession` | Taşındı | Çağrının argümanı bir yapılandırma alanına dönüşür. |
+| `startPaymentSeamlessLite` içindeki `showPaymentStatus` | `TransactionConfig.showStatusScreen` | Taşındı | Artık varsayılan olarak kapalıdır: SDK sonuç ekranını korumak için `showStatusScreen: true` ayarlayın. |
+
+### Controller {#controller}
+
+| Seamless Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `startPaymentSeamlessLite` işleminin sonuçlandığı `YunoStatus` | `onStatus(status)` | Taşındı | Sonuç artık işlem başına bir kez controller’da gelir. `status` ve `substatus` backend’den gelir: 1.x’teki `FAILED` ve `PROCESSING` yerine `DECLINED`, `REJECTED`, `ERROR` ve `PENDING` değerlerini, `CANCELLED_BY_USER` yerine `USER_CANCEL` değerini işleyin. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| *(yok)* | `createPayment(token)` | Yeni | Dışarıda bırakın: o olmadan ödemeyi SDK oluşturur, bu da Seamless davranışıdır. Ödemeyi yalnızca bazı yöntemler için backend’inizde oluşturmak istiyorsanız onu uygulayın ve geri kalanlar için `SdkPayments.defaultCreatePayment(token)` döndürün. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın. |
+| *(yok)* | `showLoading`, `showView` | Yeni | İsteğe bağlı. Kendi yükleyicinizi gösterin veya SDK’nın formunu kendi ekranınıza yerleştirin. [Take over the SDK](/docs/yuno-sdk/controllers/take-over-the-sdk) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Seamless Lite | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.startPaymentSeamlessLite({ checkoutSession, methodSelected, showPaymentStatus, countryCode })` | `new Transaction(config).start(paymentSelected)` | Yeniden adlandırıldı | Yapılandırmayı oluşturun, ardından `start` çağırın. Promise, sonuçla değil, işlem başladığında çözümlenir: sonucu `onStatus` içinde okuyun. |
+| `methodSelected: { paymentMethodType, vaultedToken }` | `PaymentMethodSelected`: `{ type, vaultedToken }` | Yeniden adlandırıldı | `paymentMethodType` artık `type` olur. |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | Yeniden adlandırıldı | [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+
+## İlgili {#related}
+
+- [Başlarken](/tr/docs/yuno-sdk/get-started). Birleşik API’nin tam adım adım anlatımı.
+- [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment). Onu dışarıda bırakmanın neden SDK’nın ödemeyi oluşturması anlamına geldiği.
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Değerler ve substatus.

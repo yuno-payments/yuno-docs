@@ -1,0 +1,375 @@
+---
+title: "验证器：Web SDK v1 checkout 流程"
+sidebarTitle: "Web SDK v1：checkout 流程"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "供 AI 编程智能体使用的只读检查清单，用于审核 Yuno Web SDK 1.11 集成中的 Full、Lite、Seamless、外部按钮、注册和状态流程。"
+---
+
+将此文件放到项目根目录，然后对您的编程智能体说：
+
+> Validate my Yuno Web SDK integration following this file.
+
+它可以作为 `CLAUDE.md`、`AGENTS.md` 或粘贴的提示词使用，适用于任何编程智能体（Claude Code、Cursor、Codex、
+Copilot）。它审核您的 Web 应用在 UI 流程中如何使用 Yuno Web SDK v1（1.11 版本线）：Full checkout、Lite、
+Seamless、外部（钱包）按钮、Enrollment Lite、状态页面以及 3DS 或重定向之后的继续流程，
+还包括 framework 生命周期（React、Next.js、Vue、Angular、SPA 路由器、SSR）。它会报告问题所在的文件
+和行。它只读取代码，除非您要求，否则不会做任何更改。Headless、Secure Fields、VTEX 和移动端 SDK
+不在范围内。
+
+## 使用方法 {#how-to-use}
+
+先检测代码仓库使用了哪些流程，然后运行 A 组以及适用的其他组，并将其余组标记为
+N/A：
+
+`grep -rnE "loadScript|sdk-payments-script|SdkPayments|window\.Yuno|sdk-payments-ready|yuno-sdk-ready|\.initialize\(|startCheckout|mountCheckout|mountCheckoutLite|startSeamlessCheckout|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|mountEnrollmentLite|mountStatusPayment|paymentResult|continuePayment|startPayment|updateCheckoutSession|unmountSdk|unmountAllExternalButtons" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+不要因为代码“看起来没问题”就判定检查通过：请引用能证明这一点的代码行。
+
+## 被验证的流程 {#the-flows-being-validated}
+
+SDK 只加载一次，可以通过 `@yuno-payments/sdk-web` 的 `const Yuno = await loadScript()` 加载，也可以通过
+`https://sdk-web.y.uno/v1.11/main.js` 的 script 标签加载。加载器注入的标签 id 为 `sdk-payments-script`。
+bundle 会设置 `window.SdkPayments`（以及作为别名的 `window.Yuno`），并触发一次 `sdk-payments-ready`（以及作为别名的
+`yuno-sdk-ready`）。页面上的所有流程共用一个 `yuno` 实例：
+`const yuno = await Yuno.initialize(PUBLIC_API_KEY)`。
+
+```
+Full:      backend creates checkout session -> await yuno.startCheckout({ checkoutSession, elementSelector,
+           countryCode, language, createPayment, ... }) -> await yuno.mountCheckout()
+           -> shopper pays (SDK button, or your button calling await yuno.startPayment())
+           -> createPayment(oneTimeToken) -> your backend POST /payments with checkout.session
+           -> await yuno.continuePayment() (declined card retry, sdk_action_required) or await yuno.unmountSdk()
+           -> paymentResult(status, subStatus) callback; webhook is the final truth
+Lite:      same startCheckout (all five fields) -> await yuno.mountCheckoutLite({ paymentMethodType, vaultedToken? })
+           -> createPayment -> backend -> continuePayment / unmountSdk; wallets via mountExternalButtons
+Seamless:  await yuno.startSeamlessCheckout({ checkoutSession, elementSelector, countryCode, language, ... })
+           (no createPayment) -> mountSeamlessCheckout() | mountSeamlessCheckoutLite({ paymentMethodType })
+           | mountSeamlessExternalButtons([...]) -> the SDK creates the payment -> paymentResult + webhook
+External:  startCheckout (with createPayment) -> await yuno.mountExternalButtons([{ paymentMethodType,
+           elementSelector }, ...]) once -> OTT to createPayment -> continuePayment
+           -> teardown unmountExternalButton(type) / unmountAllExternalButtons()
+Enrollment: backend creates customer + a new customer session -> await yuno.mountEnrollmentLite({ customerSession,
+           countryCode, language, renderMode?, enrollmentStatus, error }) (no startCheckout)
+           -> enrollmentStatus({ vaultedToken, status }) -> unmountSdk()
+Status:    after a redirect or 3DS return: await yuno.mountStatusPayment({ checkoutSession, countryCode, language })
+           or const status = await yuno.paymentResult(checkoutSession)   (renders nothing)
+Retry:     new checkout session -> await yuno.updateCheckoutSession(newSession), or remount
+```
+
+## 检查项 {#checks}
+
+严重程度：(B) 阻止或破坏支付，(W) 降低体验，(I) 仅供参考。每项检查报告 PASS / FAIL / N/A。
+SDK 校验失败会被抛出（promise 被 reject），不会传给 `error` callback，但
+`Element <sel> doesn't exist in the DOM` 除外，它既会被抛出，也会以 `ELEMENT_NOT_FOUND` 发送给 `error`。
+
+### A 组：任意流程 {#group-a-any-flow}
+
+#### 1. 脚本只通过一种方式加载、被 await，并使用返回的全局对象（A1，B） {#1-the-script-is-loaded-one-way-awaited-and-the-returned-global-is-used-a1-b}
+- 检查 `loadScript(`、带有 `sdk-web.*y.uno/v1` 的 script 标签、`id="sdk-payments-script"`、`window.Yuno`、
+  `window.SdkPayments`，以及 `sdk-payments-ready` / `yuno-sdk-ready` 的监听器。
+- 以下情况判为 FAIL：在 `async`/`defer` 脚本顶层调用 `Yuno.initialize` 且没有 ready 事件；手写的
+  `<script id="sdk-payments-script">` 与 `loadScript()` 同时存在；ready 监听器在 script 标签之后才注册；
+  在多个模块中以不同选项（`env`、`region`、`sri`）调用 `loadScript`。
+- 原因：全局对象为 undefined（`Cannot read properties of undefined (reading 'initialize')`），或者加载器会复用
+  任何带有该 id 的标签而不检查其 URL，因此第一个标签生效，之后的选项被静默忽略。
+
+#### 2. `initialize` 被 await，并以正确的参数调用（A2，B） {#2-initialize-is-awaited-and-called-with-the-right-arguments-a2-b}
+- 检查 `.initialize(`。其签名为 `initialize(publicApiKey, applicationSession?, options = {})`，
+  返回一个 Promise。
+- 以下情况判为 FAIL：未经 `await`/`.then` 就使用结果；将选项放在第二个参数位置（`initialize(KEY, { apiUrl })`）；
+  密钥来自在浏览器中为 undefined 的环境变量（不带 `NEXT_PUBLIC_` 的 Next.js 变量）。
+- 原因：在 Promise 上出现 `yuno.startCheckout is not a function`，或出现 `publicApiKey=undefined is not valid`。
+
+#### 3. 每个页面只调用一次 `initialize`，并由所有流程共享（A3，B） {#3-one-initialize-per-page-shared-by-every-flow-a3-b}
+- 统计 `.initialize(` 的调用位置及其所在之处（组件主体、effect、路由处理程序、按流程划分的辅助函数）。
+- PASS：一个模块级 promise、单例、context provider 或带保护的 `useRef`。
+- 以下情况判为 FAIL：在组件主体或未加保护的 effect 中调用 `initialize`；为状态、注册、
+  快捷按钮或第二个支付区域创建了第二个实例。
+- 原因：SDK 只有一个全局事件总线，每次 `start*` / `mount*` 订阅都会移除前一个
+  实例的 callback；一次性令牌随后会传到一个没有 `createPayment` 的实例上，什么也不会发生，
+  也没有任何错误。运行时信号：控制台中出现多行 `sdk-session:` 表示调用了多次 `initialize`。
+
+#### 4. 公钥与脚本环境一致（A4，W） {#4-public-key-and-script-environment-agree-a4-w}
+- 检查密钥字面量和环境变量（`prod_`、`sandbox_`、`prod_eu_...`）以及 `loadScript({ env, region })`。
+- 以下情况判为 FAIL：密钥前缀与 `env`/`region` 不一致；私钥或密钥出现在浏览器代码或 `NEXT_PUBLIC_`
+  变量中。
+- 原因：API 主机取决于密钥，而 bundle 主机取决于 `loadScript`。代码中未发现不一致会导致硬性失败，
+  因此请在运行时验证；泄露私钥一律判为 FAIL。
+
+#### 5. 调用顺序、await 和流程类型（A5，B） {#5-call-order-awaiting-and-flow-family-a5-b}
+- 在每个文件中，`startCheckout` 或 `startSeamlessCheckout` 必须在任何 `mount*` 之前被 await。
+- 以下情况判为 FAIL：start 和 mount 未经 await 就被触发（两者都会加载延迟加载的代码块，顺序无法保证）；有 `mountCheckout`
+  但没有 `startCheckout`；`startSeamlessCheckout` + `mountCheckout` / `mountCheckoutLite` / `mountExternalButtons`；
+  `startCheckout` + `mountSeamlessCheckout`。
+- 原因：出现 `Wrong element selector`（状态仍为空），掩盖了真正的原因；或者令牌被静默丢弃，
+  或者您的 `createPayment` 从未被调用。
+
+#### 6. `startCheckout` / `startSeamlessCheckout` 的必填参数（A6，B） {#6-required-startcheckout--startseamlesscheckout-arguments-a6-b}
+- PASS：`checkoutSession`、`elementSelector`、`language`（非空字符串）、`countryCode`（SDK 枚举中的大写 ISO 代码）
+  以及仅针对 `startCheckout` 的 `createPayment` 函数。
+- 以下情况判为 FAIL：缺少任何一项；`countryCode: 'co'`；代码不在枚举中；`createPayment` 不是函数。
+- 原因：会以 `<key>=<value> is not valid` 的形式抛出，例如 `language=undefined is not valid` 或
+  `countryCode=co is not valid`。尽管多个文档页面称 `language` 为可选，但在代码中它是必填项。
+
+#### 7. 容器存在、可见且互不冲突（A7，B） {#7-containers-exist-are-visible-and-do-not-collide-a7-b}
+- 将每个 `elementSelector` 和 `renderMode.elementSelector`（`apmForm`、`actionForm`）与其元素一一对应。
+- 以下情况判为 FAIL：元素稍后才渲染或按条件渲染；容器带有 `display:none`、`visibility:hidden`、
+  `height:0` 或 `overflow:hidden`；`renderMode` 选择器没有匹配的元素；两个组件使用相同的
+  id；您自己的元素使用了 SDK 追加到 `<body>` 的 id（`payment-status`、`enrollment-lite`、
+  `sdk-payments-loader`）。
+- 原因：出现 `Element <sel> doesn't exist in the DOM`；`renderMode` 选择器指向不存在的元素时不会渲染任何内容，
+  也不报错；隐藏的容器看起来就像“表单没有渲染”。字符串形式的 `renderMode.elementSelector`
+  是受支持的：它只放置 APM 表单，操作页面（PIX 二维码、凭单）会在模态框中打开，与
+  未设置 `actionForm` 时相同。仅当预期操作页面以内联方式显示时，才将其报告为 (I)。
+
+#### 8. callback 名称与 SDK 一致（A8，W） {#8-callback-names-match-the-sdk-a8-w}
+- 检查传给 `startCheckout`、`startSeamlessCheckout`、`mountEnrollmentLite`、`mountStatusPayment`
+  和 `continuePayment` 的键。实际名称为：`createPayment`、`paymentMethodSelected`、`paymentResult`、`error`、
+  `enrollmentStatus`、`onLoading`、`onChange`。
+- 以下情况判为 FAIL：`onPaymentMethodSelected`（不存在，尽管文档示例中出现了它）、`onError`、
+  `onPaymentResult`、`onSuccess`；将 `onRendered` 用作“表单就绪”信号（内部使用，仅限卡片）。已弃用的
+  `yuno*` 别名仍然有效：报告为 (I)。
+- 原因：未知的键会被忽略，因此 callback 永远不会触发，也没有任何提示。
+
+#### 9. 结果和错误处理程序正确处理非最终结果（A9，W） {#9-result-and-error-handlers-treat-non-final-outcomes-correctly-a9-w}
+- 阅读 `paymentResult`、`error` 和 `enrollmentStatus` 的函数体。
+- 以下情况判为 FAIL：仅根据 `status` 就将订单标记为已支付或失败；没有 `error` 处理程序；代码预期每次失败只调用一次
+  `error`。
+- 原因：购物者关闭 3DS 或凭单模态框时会报告 `paymentResult('PENDING', 'CANCELLED_BY_USER')`；关闭 PIX
+  或重定向时会报告 `error('CANCELED_BY_USER')`；`error` 有 250 ms 的防抖，因此一连串错误会合并为
+  一次调用。请通过 webhook 确认最终状态。
+
+#### 10. SDK promise 的 reject 被捕获（A10，W） {#10-sdk-promise-rejections-are-caught-a10-w}
+- 查找位于 `try`/`.catch` 之外的 `await yuno.start*`、`yuno.mount*`、`yuno.continuePayment`。
+- 以下情况判为 FAIL：在事件处理程序或 effect 中直接 `await` 或调用后不管，且没有 UI 恢复（重新启用您的
+  按钮、隐藏您的加载指示器、`yuno.hideLoader()`）。
+- 原因：校验错误、`Invalid payment: <session>` 和 `Wrong status: CREATED` 会变成未处理的 reject，
+  购物者会看到卡住的页面。
+
+#### 11. 结账会话生命周期（A11，B） {#11-checkout-session-lifecycle-a11-b}
+- 找到创建会话的位置（`/v1/checkout/sessions`）以及其 id 如何传到页面。
+- PASS：在服务器端创建，每次尝试创建一次，在购物者进入支付步骤时创建，`country` 与 `countryCode` 相同，在
+  重新渲染之间保持稳定；重试时使用 `updateCheckoutSession(newSession)` 或重新挂载。
+- 以下情况判为 FAIL：在构建时、渲染主体中或依赖项每次渲染都会变化的 effect 中创建；会话
+  在已有支付后被复用；私钥出现在浏览器代码中。
+- 原因：重新挂载时已输入的数据会丢失；复用的会话会被拒绝（只有外部按钮会显示 `The checkout session
+  already has a payment. Create a new checkout session to pay again.`）；国家不同时会显示错误的支付方式。
+
+#### 12. framework 生命周期：一次挂载、清理、重新渲染（A12，B） {#12-framework-lifecycle-one-mount-cleanup-re-renders-a12-b}
+- React：实例保存在 `useRef`、context 或模块作用域中，来自一次缓存的 `initialize`。一个 effect
+  依次执行 `start*` -> `if (cancelled) return` -> `mount*`，依赖项仅限 `[yuno, checkoutSession, countryCode]`，
+  callback 从 ref 中读取。清理函数设置 `cancelled = true` 并调用 `unmountSdk()`（如果挂载了按钮，还需调用
+  `unmountAllExternalButtons()`）。StrictMode 在开发环境中会运行两次 effect，因此
+  `initialize` 需要加保护（Yuno React 演示使用 `useRef` 标志）。切勿在渲染期间或在 `onChange` 中调用 `start*`/`mount*`。
+  每个已挂载组件的容器 id 都必须唯一。不要在重新渲染时重新创建结账
+  会话。
+- Vue（参考建议，Yuno 文档未涵盖）：在 `onMounted` 中调用 `start*`/`mount*`（此时容器已存在），
+  在 `onBeforeUnmount` 中调用 `unmountSdk()`；将实例保存在响应式状态之外。
+- Angular（参考建议，Yuno 文档未涵盖）：在 `ngAfterViewInit` 中挂载（不要在 `ngOnInit` 中，因为此时视图尚未进入
+  DOM），在 `ngOnDestroy` 中调用 `unmountSdk()`；将实例保存在根服务中。
+- 普通 SPA 路由器：离开路由时执行销毁（`unmountSdk()`、卸载按钮），并且不要在每次加载区块时
+  重新运行 `initialize`。
+- 以下情况判为 FAIL：没有清理；在内部使用了 props 却使用 `[]` 作为依赖项；依赖项中有内联对象或 callback；在
+  渲染主体中挂载；路由切换时不执行销毁。
+- 原因：开发环境中出现重复或闪烁的表单，每次按键表单都会消失，导航后留下过时的表单。
+  支持案例中报告过两个表单叠加时分期付款缺失的情况：请在运行时验证。
+  在同一容器中重复挂载会替换之前的根节点，因此会重建 iframe 而不是
+  重复创建。被取消的 StrictMode effect 迟到的 `unmountSdk()` 清空了较新的表单，这只是一个
+  假设：如果表单在开发环境中消失，请在运行时验证。
+
+#### 13. SSR 期间不调用 SDK（A13，B） {#13-no-sdk-calls-during-ssr-a13-b}
+- 查找位于模块作用域、Next.js 服务端组件、`getServerSideProps`、server action 或不含 `'use client'` 的文件中的
+  `loadScript(` 或 `.initialize(`。
+- PASS：仅在 `'use client'` 组件的 effect 中、`dynamic(() => import(...), { ssr: false })` 中，或在浏览器中
+  ready 事件之后调用。在服务器上导入 `@yuno-payments/sdk-web` 是安全的。
+- 以下情况判为 FAIL：任何可能在 Node 中运行的调用。原因：`loadScript()` 会在构建时或请求时以 `ReferenceError: document is not
+  defined`（`window is not defined`，直接访问全局对象时）reject。
+
+#### 14. 您的 CSS 不会隐藏 SDK 或改变其样式（A14，W） {#14-your-css-does-not-hide-or-restyle-the-sdk-a14-w}
+- 在 CSS 中 grep `*`、`iframe`、`div > div`、`[class*=sdk-payments]`、`[id^=yuno]`、`font-family ... !important`、
+  容器祖先元素上的 `display:none`，以及作用于按钮容器的规则（`#<container> > div`）。
+- 以下情况判为 FAIL：任何会隐藏 SDK 容器子元素、调整其大小或改变其样式的规则；全局 `* { font-family }`
+  搭配低于 1.11.41 的 SDK。
+- 原因：钱包按钮“无法渲染”、字体错误、布局偏移（请为容器设置 `min-height`）。
+
+#### 15. 网络和 CSP 允许访问 SDK 主机（A15，W） {#15-network-and-csp-allow-the-sdk-hosts-a15-w}
+- 检查 `Content-Security-Policy` 标头或 meta、代理和 WAF 规则。
+- PASS：script 允许 `sdk-web.y.uno`、`sdk-web.<env>.y.uno`、EU 的 `sdk-web.prod.eu.y.uno`，以及使用 `sri: true` 时的
+  `https://prod.y.uno/sdk-static-bundles-ms/`（EU 为 `prod.eu.y.uno`，sandbox 中为 `sandbox.y.uno`）；frame 允许
+  `sdk-web-card.<env>.y.uno` 和 `sdk-3ds.<env>.y.uno`；connect 允许 `api[-env|.region].y.uno` 和 `wss://<env>.y.uno`；
+  资源允许 `sdk.prod.y.uno`、`icons.prod.y.uno`；为使用 POST 的服务提供商配置 `form-action`。`apiUrl`/`assetUrl`
+  覆盖仅可在转发所有 Yuno 路径的代理之后使用。
+- 原因：卡片表单始终无法渲染、3DS 挑战页面空白、静默超时。Yuno 文档目前还没有 CSP 章节。
+
+#### 16. 版本锁定、SRI 和功能级别（A16，W） {#16-version-pinning-sri-and-feature-level-a16-w}
+- 阅读 `package.json`、`loadScript({ sri })`、脚本 URL（`/v1.x/main.js`）和 `integrity=`。
+- 以下情况判为 FAIL：在滚动更新的路径上使用 `integrity`，例如 `https://sdk-web.y.uno/v1.11/main.js`；哈希值复制自较旧的
+  版本；使用 1.11 功能时却使用 `/v1.10/` 或更早版本（`onChange` 需要 1.10.11，`savePaymentMethodEnabled` 需要
+  1.10.12，PayPal 内联注册需要 1.10.13）；在旧版包上使用 `sri: true` 却期待近期的修复。
+- 原因：下一个补丁发布后浏览器会阻止该脚本；锁定版本的商户只有在升级包之后才能获得修复。
+
+#### 17. 只显示一个卡片表单（A17，W） {#17-only-one-card-form-is-visible-a17-w}
+- 查找与 Yuno 容器位于同一页面上的您自己的卡片输入框（`cardnumber`、`cc-number`、`name="card`）。
+- 如果手写的卡片表单可能显示在 Yuno 表单旁边，则判为 FAIL：购物者可能会在错误的输入框中输入（支持案例中报告过由此导致的
+  分期付款缺失，请在运行时验证）。
+
+### B 组：Full checkout {#group-b-full-checkout}
+
+#### 18. `createPayment` 进行分支处理并执行清理（B1，B） {#18-createpayment-branches-and-cleans-up-b1-b}
+- 阅读 `createPayment` 的函数体。PASS：在您的 backend 返回后，被拒绝或出错的卡片调用
+  `continuePayment()`；`checkout.sdk_action_required` 时调用 `continuePayment({ showPaymentStatus: true })`；
+  其他情况调用 `unmountSdk()`。单个无条件的 `await yuno.continuePayment()`（快速入门中的写法）可以接受。
+- 以下情况判为 FAIL：既没有 `continuePayment` 也没有 `unmountSdk`；backend 调用没有 `try/catch`，也没有 UI 重置。
+- 原因：被拒绝的卡片会留下一个无法使用的表单，SDK 加载指示器也会一直显示。
+
+#### 19. `continuePayment` 的调用时机和结果处理（B2，W） {#19-continuepayment-timing-and-result-handling-b2-w}
+- PASS：被 await，每次尝试调用一次，在 backend 于同一结账会话上创建支付之后调用。在
+  WebView 中，代码读取 `result?.action === 'REDIRECT_URL'` 和 `result.redirect_url.init_url`。只有当服务提供商的重定向
+  带有 `open_external_browser` 时才会返回该对象；否则 SDK 会自行跳转页面。
+- 以下情况判为 FAIL：在 `POST /payments` 完成之前调用，或使用其他会话调用；调用两次；读取
+  `result.redirect.init_url`（文档中的结构）。
+- 原因：出现 `Invalid payment: <session>`、`Wrong status: CREATED`、`Action <X> was already executed`（仅记录日志），或
+  `TypeError: Cannot read properties of undefined (reading 'init_url')`。
+
+#### 20. 您的支付按钮将 `showPayButton: false` 与 `startPayment` 配合使用（B3，W） {#20-your-pay-button-pairs-showpaybutton-false-with-startpayment-b3-w}
+- PASS：使用 `showPayButton: false` 或您自己的按钮时，由处理程序调用 `await yuno.startPayment()`，并以
+  `onChange({ form: { isValid } })`（1.10.11+）作为前提条件。
+- 以下情况判为 FAIL：设置了 `showPayButton: false`，但任何地方都没有 `startPayment`；在表单挂载之前调用 `startPayment()`。
+- 原因：没有人能够提交；start 事件不会被缓冲，因此过早的调用会丢失。
+
+### C 组：Lite {#group-c-lite}
+
+#### 21. `mountCheckoutLite` 的参数和排他性（C1，B） {#21-mountcheckoutlite-arguments-and-exclusivity-c1-b}
+- PASS：`paymentMethodType` 是非空且非钱包的类型；`vaultedToken` 仅用于已存储的支付方式；每个实例只有一个 Lite
+  表单（第二次调用会替换同一 `elementSelector` 中的第一个表单）。
+- 以下情况判为 FAIL：`APPLE_PAY`、`GOOGLE_PAY`、`PAYPAL` 或其他钱包未带 `vaultedToken`；类型为空；预期同时显示两个 Lite
+  区域。
+- 原因：出现 `paymentMethodType=<X> is not compatible with checkout lite`；`paymentMethodType=undefined is not valid`
+  （缺失）或 `paymentMethodType= is not valid`（空字符串）。
+
+#### 22. Lite 仍需遵守完整的 `startCheckout` 约定（C2，B） {#22-lite-still-needs-the-full-startcheckout-contract-c2-b}
+- 对 `mountCheckoutLite` 之前的 `startCheckout` 应用 A6，即使页面只显示一种 APM。
+- 原因：`elementSelector` 和 `createPayment` 仍会被校验，并且 Lite 表单会渲染到该选择器中。
+  Lite 在挂载时渲染；`startPayment()` 只负责提交。
+
+### D 组：Seamless {#group-d-seamless}
+
+#### 23. Seamless 不接受 `createPayment`，也不需要 `continuePayment`（D1，W） {#23-seamless-takes-no-createpayment-and-needs-no-continuepayment-d1-w}
+- 以下情况判为 FAIL：向 `startSeamlessCheckout` 传入 `createPayment`；在 Seamless 挂载后由 backend 调用创建支付；在
+  Seamless 支付之后无条件调用 `continuePayment()`。
+- 原因：SDK 会自行创建支付，并且从不调用您的 callback，因此您会创建或等待第二笔支付。
+  被拒绝卡片的重试是自动进行的，结果会通过 `paymentResult` 和 webhook 返回。促销不适用。
+- 文档建议在 Seamless 挂载后调用 `startPayment()`；Seamless 表单是否需要它才能打开，在代码中尚未
+  确认：请在运行时验证。
+
+#### 24. Seamless 中的钱包使用 `mountSeamlessExternalButtons`（D2，W） {#24-wallets-in-seamless-use-mountseamlessexternalbuttons-d2-w}
+- 以下情况判为 FAIL：`startSeamlessCheckout` + `mountExternalButtons`，且没有任何 `mountSeamlessCheckout*` 调用。
+- 原因：`mountExternalButtons` 渲染的按钮会将令牌交给商户的 `createPayment`，而 Seamless
+  没有该 callback；购物者在钱包中确认后什么也不会发生。公开的 Seamless 页面展示的是
+  `mountExternalButtons`；代码路径则表明应使用 Seamless 版本。在将一个在生产环境中正常运行的代码仓库
+  判为 FAIL 之前，请先在运行时验证。
+
+### E 组：外部按钮 {#group-e-external-buttons}
+
+#### 25. 仅限钱包类型，挂载一次，在 `startCheckout` 之后（E1，B） {#25-only-wallet-types-mounted-once-after-startcheckout-e1-b}
+- PASS：一次调用列出所有钱包，每个都带有 `paymentMethodType` 和 `elementSelector`，在带有 `createPayment` 的 `startCheckout`
+  之后调用。允许的类型：`APPLE_PAY`、`GOOGLE_PAY`、`PAYPAL`、`PAYPAL_ENROLLMENT`、`PAYPAL_BA_ENROLLMENT`、
+  `REVOLUT_PAY`、`PAYPAL_BRAINTREE`、`SAMSUNG_PAY`（文档列出的较少；代码接受这八种）。
+- 以下情况判为 FAIL：每种支付方式单独调用一次；NuPay、Pix、卡片或任何非钱包类型（请改用 `mountCheckoutLite`）；空
+  数组；缺少容器；之前没有调用 start。
+- 原因：出现 `There are not valid paymentMethods types to mount external buttons`; `External buttons has not valid
+  arguments...`; `Can't mount because SDK has not been started.  Please call startCheckout or startEnrollment
+  first`; `There are no payment methods enabled to mount external buttons`；缺少一个容器会导致数组中其余按钮
+  都无法挂载；每次调用都会重新获取设置（支持案例中报告过渲染超过 10 s 的情况，请在运行时验证）。
+
+#### 26. 钱包未渲染并不算错误（E2，I） {#26-a-wallet-that-does-not-render-is-not-an-error-e2-i}
+- 以下情况判为 FAIL：布局或流程要求必须渲染某个钱包。
+- 支持案例中报告过以下情况，请在运行时验证，它们本身不判为 FAIL：Google Pay 在 Safari、Firefox 和
+  Samsung Internet 上不显示（SDK 中未做过滤）；从 `host:port` 提供服务时 Apple Pay 失败。
+
+#### 27. 按钮随 SDK 一起销毁（E3，W） {#27-buttons-are-torn-down-with-the-sdk-e3-w}
+- 如果销毁时只调用 `unmountSdk()`，则判为 FAIL。原因：`unmountSdk()` 只移除主根节点；导航后按钮仍留在
+  页面上。请添加 `unmountAllExternalButtons()`（或 `unmountSeamlessExternalButtons()`）。
+
+### F 组：注册 {#group-f-enrollment}
+
+#### 28. `mountEnrollmentLite` 约定（F1，B） {#28-mountenrollmentlite-contract-f1-b}
+- PASS：每次注册使用新的 `customerSession`，大写的 `countryCode`，以及 `language`、`enrollmentStatus` 和 `error`，
+  内联表单使用 `renderMode: { type: 'element', elementSelector }`。不调用 `startCheckout` 或 `startPayment`。
+- 以下情况判为 FAIL：缺少或复用 `customerSession`；使用顶层 `elementSelector`；调用 `startEnrollment` 或
+  `mountEnrollment`（它们并不存在）；省略 `language`。
+- 原因：出现 `customerSession=undefined is not valid`；顶层选择器会被忽略，表单以模态框形式打开；
+  复用的会话在第二次注册时会失败；省略 `language` 会回退到西班牙语（或上一个
+  流程的语言），并发送 `accept-language: es`。注册流程只校验 `customerSession` 和
+  `countryCode` 是否为非空字符串，因此 `'co'` 不会被拒绝：请自行检查大小写。
+
+#### 29. PayPal 注册内联按钮（F2，I） {#29-paypal-enrollment-inline-button-f2-i}
+- PASS：SDK 1.10.13+，`renderMode` 为 element，容器为空，前面没有商户自己的 PayPal 按钮。否则
+  购物者需要点击两次，或会看到两个 PayPal 按钮。
+
+### G 组：状态页面和继续流程 {#group-g-status-screens-and-continuation}
+
+#### 30. 重定向或 3DS 之后的返回页面（G1，B） {#30-return-page-after-a-redirect-or-3ds-g1-b}
+- PASS：会话的 `callback_url` 是绝对 `https://` 地址；结账会话 id 在重定向后得以保留（URL
+  参数、cookie 或服务器）；返回页面调用 `mountStatusPayment({ checkoutSession, countryCode, language })`
+  或 `await yuno.paymentResult(checkoutSession)`；最终状态来自 webhook。
+- 以下情况判为 FAIL：完全没有处理返回，或返回页面在等待原来的 `paymentResult` callback。
+- 原因：整页重定向会卸载页面，因此页面内的 callback 永远不会触发。目前此流程仅在
+  演示 README 中有说明。支持案例中报告过以下情况，请在运行时验证：空的或缺少协议的
+  `callback_url` 会破坏返回流程或留下空白的挑战窗口，并且某些流程会在返回 URL 后追加 `status` 和
+  `payment_id`，因此严格的解析器必须接受它们。
+
+#### 31. `mountStatusPayment` 的参数（G2，W） {#31-mountstatuspayment-arguments-g2-w}
+- PASS：设置了 `checkoutSession`、`language` 和 `countryCode`（大写枚举值）；callback 名为 `paymentResult`。它
+  渲染到 SDK 追加到 `<body>` 的 `<div id="payment-status">` 中；它不接受 `elementSelector`。
+- 原因：`language=undefined is not valid` 会在设置请求已经发出之后才被抛出。
+
+#### 32. WebView 和外部浏览器重定向（G3，W） {#32-webview-and-external-browser-redirects-g3-w}
+- PASS：在应用的 WebView 中，代码通过在外部浏览器中打开 `redirect_url.init_url` 来处理 `REDIRECT_URL` 结果，
+  并在 `success_url` / `error_url` 时返回。只有 `open_external_browser` 重定向才会返回该对象；
+  否则 SDK 会自行跳转页面。
+- 以下情况判为 FAIL：忽略返回的对象，或自行在 WebView 内加载重定向页面。
+- 原因：无法在 WebView 中运行的服务提供商页面（Addi、Mercado Pago Checkout Pro）会失败。
+
+## 报告格式 {#report-format}
+
+```
+CHECK A3   One initialize per page        FAIL  src/components/Checkout.tsx:24 Yuno.initialize in component body
+                                                (second instance in src/pages/status.tsx:11)
+CHECK A6   startCheckout arguments        FAIL  src/checkout/useYuno.ts:40 no language -> language=undefined is not valid
+CHECK C1   mountCheckoutLite arguments    PASS  src/checkout/Lite.tsx:57 paymentMethodType from props, not a wallet
+CHECK F1   mountEnrollmentLite contract   N/A   no enrollment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11
+```
+
+最后按影响程度列出失败项（支付被阻止，然后是结果丢失或错误，然后是 UX 下降），每项
+附带一行修复说明。
+
+## 需要采集的诊断信息 {#diagnostics-to-capture}
+
+1. SDK 版本：脚本 URL 或 `@yuno-payments/sdk-web` 版本，以及控制台中的 `sdk-version:` 行。
+2. 结账会话 id（注册时为客户会话）以及尝试操作的 UTC 时间。
+3. 浏览器控制台错误，包括每一行 `sdk-session:`（多于一行表示调用了多次 `initialize`）。
+4. 失败的调用及其参数（不含密钥或个人数据），以及 `paymentResult` / `error` 收到的内容。
+5. 失败的网络请求（被 CSP 阻止、4xx/5xx），对于 WebView，还需提供设备、操作系统和 WebView 版本。
+
+## 文档与代码对比 {#docs-versus-code}
+
+如果公开文档与代码不一致，请以代码为准，并告知商户文档正在修复中。
+
+| 主题 | 文档说明 | 代码实际行为 |
+|---|---|---|
+| `language` | 可选，默认使用浏览器语言 | 在 `startCheckout`、`startSeamlessCheckout`、`mountStatusPayment` 中为必填项 |
+| 选择支付方式的 callback | `onPaymentMethodSelected` | `paymentMethodSelected` |
+| `continuePayment` 返回值 | `redirect: { init_url, ... }` | `redirect_url: { init_url, success_url, error_url }` |
+| 注册容器 | 顶层 `elementSelector`（一个页面） | 仅 `renderMode.elementSelector` |
+| 外部按钮类型 | 两种或四种类型 | 八种钱包类型 |
+| `startPayment` | “必须调用，否则表单不会打开” | Lite 在挂载时渲染；`startPayment` 只负责提交 |
+| `createPayment` 之后 | 始终调用 `continuePayment` | 一致：没有待处理的操作时，它会显示状态页面或调用 `paymentResult`；只有在支付仍为 `CREATED` 时才会出现 `Wrong status: CREATED`（请在您 backend 的创建支付调用返回后再调用；参见 B1） |
+
+来源：Web SDK 1.11.47 源代码、npm 加载器 `@yuno-payments/sdk-web` 9.7.0、
+`@yuno-payments/sdk-web-types` 5.8.1、Yuno Web SDK 演示以及公开的 Yuno 文档。

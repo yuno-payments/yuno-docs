@@ -1,0 +1,84 @@
+---
+title: "Erros do checkout hospedado"
+description: "Erros da cotação de impostos e do pagamento de um link de pagamento hospedado, com o campo e a mensagem a exibir"
+---
+
+Um link de pagamento com `tax_collection` ou `local_pricing` é pago no checkout hospedado. A página cota o imposto para o endereço e o ID fiscal do comprador e, em seguida, paga com as cotações armazenadas na sessão de checkout. Esta página lista os erros dessas duas etapas e como a página exibe cada um deles.
+
+## Formato do erro {#error-shape}
+
+Todo erro contém quatro chaves:
+
+| Chave | Tipo | Descrição |
+| --- | --- | --- |
+| `code` | string | Um código por caso. Um código nunca muda de significado. |
+| `field` | string ou `null` | O campo que o comprador precisa corrigir, pelo nome dentro do seu grupo `ui.required_fields`: `country`, `zip_code`, `business_name`, `tax_id_type` ou `tax_id`. `null` quando o erro não se refere a um campo. |
+| `message_id` | string ou `null` | O id da entrada de `error_messages` desse campo que a página exibe: `invalid`, `unsupported` ou `country_mismatch`. `null` quando `field` é `null`. |
+| `messages` | array de strings | Detalhes técnicos para logs. Não são exibidos ao comprador. |
+
+```json
+{
+  "code": "TAX_LOCATION_INVALID",
+  "field": "zip_code",
+  "message_id": "invalid",
+  "messages": ["postal_code 1414142412 is not a valid US postal code."]
+}
+```
+
+`field` e `message_id` indicam qual campo o comprador precisa corrigir e qual entrada de `error_messages` desse campo se aplica, para que o erro possa ser exibido ao lado do campo no idioma do comprador. Um erro sem `field` é exibido como um aviso.
+
+## Cotação de impostos: erros de campo {#tax-quote-field-errors}
+
+Todos eles respondem `422`.
+
+| `code` | `field` | `message_id` | Quando |
+| --- | --- | --- | --- |
+| `TAX_COUNTRY_UNSUPPORTED` | `country` | `unsupported` | O país de cobrança não é um código ISO de duas letras, ou o imposto não pode ser calculado para esse país. |
+| `TAX_LOCATION_INVALID` | `zip_code` | `invalid` | O país exige um código postal (US e CA) e ele está ausente ou não corresponde ao formato do país: US `12345` ou `12345-6789`, CA `A1A 1A1`. |
+| `BUSINESS_NAME_INVALID` | `business_name` | `invalid` | O comprador compra como empresa e o nome da empresa está em branco ou tem mais de 255 caracteres. |
+| `TAX_ID_INVALID` | `tax_id` | `invalid` | Um tipo de ID fiscal sem ID fiscal (ou o contrário), um ID fiscal longo demais ou um ID fiscal que o provedor de impostos rejeita. |
+| `TAX_ID_TYPE_INVALID` | `tax_id_type` | `invalid` | O tipo de ID fiscal não é um tipo conhecido. |
+| `TAX_ID_COUNTRY_MISMATCH` | `tax_id_type` | `country_mismatch` | O tipo de ID fiscal não é um tipo do país de cobrança, por exemplo `us_ein` com um endereço alemão. |
+
+## Cotação de impostos: outros erros {#tax-quote-other-errors}
+
+`field` e `message_id` são `null`.
+
+| HTTP | `code` | Quando |
+| --- | --- | --- |
+| 400 | `TAX_QUOTE_INVALID_REQUEST` | O provedor de impostos rejeitou a requisição por um motivo que não é nenhum dos campos acima. |
+| 400 | `TAX_COLLECTION_NOT_ENABLED` | O link de pagamento não coleta impostos. |
+| 400 | `TAX_QUOTE_NOT_APPLICABLE` | A sessão de checkout não tem nada a cotar. |
+| 400 | `INVALID_CHECKOUT_SESSION` | A sessão de checkout já foi usada ou expirou. |
+| 400 | `INVALID_ACCOUNT_CODE` | A sessão de checkout pertence a outra conta. |
+| 400 | `MERCHANT_NOT_FOUND` | A conta não tem nenhum provedor de impostos configurado. |
+| 429 | `TOO_MANY_REQUESTS` | Mais de 20 cotações em um minuto para a mesma sessão de checkout. |
+| 502 | `TAX_QUOTE_UNAVAILABLE` | O provedor de impostos falhou ou não respondeu a tempo. Tente novamente. |
+| 502 | `SESSION_UPDATE_FAILED` | Não foi possível armazenar a cotação na sessão de checkout. Tente novamente. |
+
+## Erros de pagamento {#payment-errors}
+
+`field` e `message_id` são `null`. Nenhum pagamento é criado. Em uma cotação expirada, a página cota novamente e pede ao comprador que confirme o novo total.
+
+| HTTP | `code` | Quando |
+| --- | --- | --- |
+| 422 | `TAX_QUOTE_EXPIRED` | A cotação de impostos da sessão de checkout expirou (uma cotação de impostos é válida por 30 minutos). |
+| 422 | `FX_QUOTE_EXPIRED` | A cotação em moeda local da sessão de checkout expirou enquanto o comprador paga na moeda local. |
+| 422 | `TAX_QUOTE_INVALID` | A sessão de checkout não tem cotação de impostos. |
+| 422 | `FX_QUOTE_INVALID` | A sessão de checkout não tem uma cotação em moeda local completa. |
+| 400 | `TAX_QUOTE_INVALID` | A cotação de impostos não corresponde ao link de pagamento: o `amount.value` do link não é o subtotal dos seus preços de `external_subscription`. Crie um novo link com o valor correto. |
+| 4xx | `FX_QUOTE_INVALID` | O pagamento rejeitou a cotação em moeda local da sessão de checkout. |
+
+```json
+{
+  "code": "TAX_QUOTE_EXPIRED",
+  "field": null,
+  "message_id": null,
+  "messages": ["The tax quote of the checkout session expired at 2026-11-06T22:02:02Z. Request a new tax quote."]
+}
+```
+
+## Veja também {#see-also}
+
+- [O objeto de link de pagamento](/pt-br/reference/payment-links/the-payment-link-object)
+- [Criar link de pagamento](/pt-br/reference/payment-links/create-payment-link)

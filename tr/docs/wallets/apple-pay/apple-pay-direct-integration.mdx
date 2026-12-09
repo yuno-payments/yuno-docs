@@ -1,0 +1,259 @@
+---
+title: "Doğrudan entegrasyon"
+description: "Apple Pay’i Yuno’nun API’siyle doğrudan entegre edin: tek seferlik ve yinelenen CIT/MIT ödemeleri."
+---
+
+Bu kılavuz, Apple Pay’in Yuno’nun API’siyle doğrudan nasıl entegre edileceğini açıklar. Doğrudan entegrasyon, ödeme akışı üzerinde tam kontrol sunar ve özel uygulamalara ihtiyaç duyan veya mevcut ödeme sistemleri olan satıcılar için idealdir.
+
+Yuno’nun Apple Pay Direct entegrasyonu tek seferlik ve yinelenen ödemeleri destekler (abonelikler ve diğer düzenli işlemler için kullanışlıdır).
+
+<Note>
+  Apple Pay ödemelerini uygulamadan önce [Apple Pay ön koşullarını](/tr/docs/wallets/apple-pay/prerequisites-apple-pay) tamamladığınızdan emin olun.
+</Note>
+
+## Apple Pay genel bakış {#apple-pay-overview}
+
+1. Müşteri ödemeyi iOS cihazında başlatır
+2. Apple SDK üzerinden `payment_token` alın
+3. Dizeye dönüştürülmüş token ile Yuno’da [ödeme oluşturun](/tr/reference/payments/create-payment)
+4. Yuno, yapılandırdığınız sağlayıcı veya sağlayıcılarla işler ve bir yanıt döndürür
+5. Yanıt durumunu [webhooks](/tr/docs/webhooks) üzerinden izleyin
+
+## İstek alanları {#request-fields}
+
+Apple Pay için [ödeme oluşturma](/tr/reference/payments/create-payment) isteği aşağıdaki alanları kullanır. Zorunluluk akış bazında gösterilir: tek seferlik, CIT (yinelenen serinin ilk ödemesi) ve MIT (sonraki yinelenen ödemeler).
+
+| Alan | Tek seferlik | CIT | MIT |
+| --- | --- | --- | --- |
+| `account_id` | Zorunlu | Zorunlu | Zorunlu |
+| `description` | Zorunlu | Zorunlu | Zorunlu |
+| `country` | Zorunlu | Zorunlu | Zorunlu |
+| `merchant_order_id` | Zorunlu | Zorunlu | Zorunlu |
+| `amount.currency`, `amount.value` | Zorunlu | Zorunlu | Zorunlu |
+| `workflow` | Zorunlu: `"DIRECT"` | Zorunlu: `"DIRECT"` | Zorunlu: `"DIRECT"` |
+| `payment_method.type` | Zorunlu: `"APPLE_PAY"` | Zorunlu: `"APPLE_PAY"` | Zorunlu: `"CARD"` (`"APPLE_PAY"` da kabul edilir) |
+| `payment_method.detail.wallet.payment_token` | Zorunlu | Zorunlu | Gönderilmez |
+| `payment_method.vaulted_token` | Gönderilmez | Gönderilmez | Zorunlu |
+| `payment_method.vault_on_success` | İsteğe bağlı | Zorunlu: `true` | Gönderilmez |
+| `payment_method.detail.wallet.stored_credentials` | Gönderilmez | Zorunlu: `usage: "FIRST"` | Gönderilmez |
+| `payment_method.detail.card.stored_credentials` | Gönderilmez | Gönderilmez | Zorunlu: `usage: "USED"` |
+| `customer_payer` | İsteğe bağlı | Vaulting için zorunlu: `customer_payer.id` | İsteğe bağlı |
+| `soft_descriptor` (`detail.wallet` içinde, MIT için `detail.card` içinde) | İsteğe bağlı | İsteğe bağlı | İsteğe bağlı |
+
+<Note>
+  * `payment_token`, JSON dizesi olarak (dizeye dönüştürülmüş) gönderilen eksiksiz Apple Pay SDK yanıtıdır.
+  * `workflow: "DIRECT"` göndermezseniz API bunun yerine bir `checkout.session` gerektirir.
+  * `vault_on_success` için `customer_payer.id` gerekir. `customer_payer.id`, mevcut bir müşteriye referans vermelidir (önce [Müşteri oluşturun](/tr/reference/customers/create-customer) ile oluşturun). Bu olmadan ödeme yine başarılı olur ancak hiçbir şey vault’a kaydedilmez: yanıt boş bir `vaulted_token` taşır ve hata içermez.
+  * Mükerrer tahsilatları önlemek için her ödeme oluşturma çağrısında `X-Idempotency-Key` başlığını gönderin.
+  * Apple Pay için gerekli alanlar her sağlayıcı için aynıdır. Hiçbir sağlayıcı Apple Pay için ek müşteri veri alanları gerektirmez.
+</Note>
+
+## Tek seferlik ödemeler {#one-time-payments}
+
+Çevrimiçi bir satın alma gibi tek bir işlemi entegre etmek için Yuno’nun API’sini kullanarak [ödeme oluşturun](/tr/reference/payments/create-payment). Bunun için, müşteri ödemeyi onayladığında oluşturulan Apple SDK yanıtından bazı bilgileri almanız gerekir.
+
+### Örnek Apple Pay yanıtı {#example-apple-pay-response}
+
+Apple Pay SDK aşağıdaki örneğe benzer bir nesne döndürür, bu yanıtı `payment_token` olarak adlandırıyoruz.
+
+```json
+{
+  "paymentMethod": {
+    "type": "credit",
+    "displayName": "Visa 3748",
+    "network": "Visa"
+  },
+  "paymentData": {
+    "data": "B5NSQI0TdXuLwqadBCL0yOwtik/rJx7v41xxE8rNSlFBTHR2W88iRck7a6bH...",
+    "signature": "MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...",
+    "header": {
+      "publicKeyHash": "YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf/1gBMM=",
+      "ephemeralPublicKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...",
+      "transactionId": "87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f"
+    },
+    "version": "EC_v1"
+  }
+}
+```
+
+### Örnek tek seferlik ödeme isteği {#example-one-time-payment-request}
+
+Aşağıda, Yuno’nun Direct API’siyle yapılan tek seferlik bir Apple Pay ödeme isteği örneği yer almaktadır. İstek, Apple Pay SDK’dan alındığı şekliyle Apple Pay yanıtının **dizeye dönüştürülmüş** halini `payment_token` içinde, tutar, para birimi ve hesap bilgileri gibi zorunlu alanlarla birlikte içerir. Değerleri entegrasyonunuza göre ayarlayın.
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 20cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: '\
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0954",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST"
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay one-time payment",
+    "merchant_order_id": "order-123"
+}'
+```
+
+## Direct API ile yinelenen ödemeler {#recurring-payments-with-direct-api}
+
+Direct entegrasyonla yinelenen Apple Pay ödemeleri, Müşteri Tarafından Başlatılan İşlemlerin (CIT) ve Satıcı Tarafından Başlatılan İşlemlerin (MIT) uygulanmasını gerektirir.
+
+* **Müşteri Tarafından Başlatılan İşlem (CIT):** Müşterinin yinelenen ödemeleri onayladığı ilk işlemdir. Gelecekte kullanılmak üzere bir `vaulted_token` oluşturur.
+
+* **Satıcı Tarafından Başlatılan İşlem (MIT):** Müşteri etkileşimi olmadan `vaulted_token` kullanılarak yapılan sonraki otomatik işlemlerdir.
+
+### Müşteri Tarafından Başlatılan İşlem (CIT) {#customer-initiated-transaction-cit}
+
+Müşteri aboneliği onayladığında ve elinizde Apple SDK’dan bir yanıt olduğunda, CIT’i oluşturmak için dizeye dönüştürülmüş `payment_token` değerini Yuno’nun [ödeme oluşturma API’sinde](/tr/reference/payments/create-payment) kullanın.
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 30cc2a07-9170-47d7-88ff-c4d3ee48274e' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vault_on_success": true,
+        "type": "APPLE_PAY",
+        "detail": {
+            "wallet": {
+                "payment_token": "{\r\n   \"paymentMethod\":{\r\n      \"type\":\"credit\",\r\n      \"displayName\":\"Visa 3748\",\r\n      \"network\":\"Visa\"\r\n   },\r\n   \"paymentData\":{\r\n      \"data\":\"B5NSQI0TdXuLwqadBCL0yOwtik\/rJx7v41xxE8rNSlFBTHR2W88iRck7a6b...\",\r\n      \"signature\":\"MIAGCSqGSIb3DQEHAqCAMIACAQExDTALBglghkgBZQMEAgEwgAYJKoZIhvcN...\",\r\n      \"header\":{\r\n         \"publicKeyHash\":\"YK8kdoBXLGqBQKBtCZOl0DQTUHOWidRCxgOgf\/1gBMM=\",\r\n         \"ephemeralPublicKey\":\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEVv32VVJYlg+E0zMsthvBald...\",\r\n         \"transactionId\":\"87a03c4cc1b242a25d74257d4bc990a6473b9866392850e584a9f680dcdf3d0f\"\r\n      },\r\n      \"version\":\"EC_v1\"\r\n   }\r\n}",
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "FIRST"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### CIT için temel parametreler {#key-parameters-for-cit}
+
+* **`vault_on_success: true`**: Bunun yinelenen bir ödeme kurulumu olduğunu belirtir ve sonraki MIT işlemleri için vaulted token oluşturur
+* **`detail.wallet.stored_credentials.usage: FIRST`**: Bunun yinelenen serideki ilk işlem olduğunu belirtir
+* **`detail.wallet.payment_token`**: Dizeye dönüştürülmüş Apple SDK yanıtı, yani `payment_token` olmalıdır
+
+### CIT yanıtını işleme {#cit-response-handling}
+
+CIT başarılı olduğunda, `vaulted_token` içeren bir yanıt alırsınız. Bu token sonraki işlemlerde kullanılabilir. Depolanırken şifreli saklayın ve erişimi yalnızca MIT tahsilatlarını oluşturmak için buna ihtiyaç duyan sistemlerle sınırlayın.
+
+<Note>
+  `vaulted_token` yalnızca ödeme yanıtında döndürülür. Cüzdan kaynaklı vault kayıtları, [Kayıtlı ödeme yöntemlerini getirin](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) sonucuna bilerek dahil edilmez; bu nedenle token’ı yeniden bulmak için müşterinin ödeme yöntemleri listesine güvenmeyin: CIT başarılı olduğunda token’ı (ihtiyaç duyduğunuz görüntüleme meta verileriyle birlikte) kendi tarafınızda saklayın. Saklanan bir token yine de [Kayıtlı ödeme yöntemini ID ile getirin](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) ile tek tek çözümlenebilir. Saklanan cüzdan token’larının etiketleme kuralları için bkz. [Saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay).
+</Note>
+
+```json
+{
+  "id": "61533a3b-f971-422f-a839-9af61f8ec9ab",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "id": "7a2f1c44-3d57-4a9c-9ef0-3c0b5a8d2e1f",
+    "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6"
+  }
+}
+```
+
+### Satıcı Tarafından Başlatılan İşlem (MIT) {#merchant-initiated-transaction-mit}
+
+MIT işlemleri, CIT’ten alınan `vaulted_token` kullanılarak yinelenen faturalandırma için otomatik olarak işlenir.
+
+#### Örnek MIT isteği {#example-mit-request}
+
+```json
+curl --location 'https://api-sandbox.y.uno/v1/payments' \
+--header 'X-idempotency-key: 4793b6aa-b2b3-4296-8477-37316f27c287' \
+--header 'public-api-key: ' \
+--header 'private-secret-key: ' \
+--header 'Keep-Alive: timeout=5, max=1000' \
+--header 'Content-Type: application/json' \
+--data-raw '{
+    "country": "US",
+    "amount": {
+        "currency": "USD",
+        "value": 2000
+    },
+    "customer_payer": {
+        "id": "24e25748-6ab3-4d43-bb8b-eb0204bb0951",
+        "email": "customer@example.com",
+        "first_name": "John",
+        "last_name": "Doe"
+    },
+    "workflow": "DIRECT",
+    "payment_method": {
+        "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6",
+        "type": "CARD",
+        "detail": {
+            "card": {
+                "soft_descriptor": "TEST",
+                "stored_credentials": {
+                    "reason": "SUBSCRIPTION",
+                    "usage": "USED"
+                }
+            }
+        }
+    },
+    "account_id": "fe14c7c6-c75e-43b7-bdbe-4c87ad52c482",
+    "description": "Apple Pay recurring setup",
+    "merchant_order_id": "recurring-setup-123"
+}'
+```
+
+#### MIT için temel parametreler {#key-parameters-for-mit}
+
+* **`vaulted_token`**: CIT sırasında oluşturulan vaulted token
+* **`detail.card.stored_credentials.usage: "USED"`**: Bunun yinelenen serideki sonraki bir işlem olduğunu belirtir
+* **`payment_token` gerekmez**: Bunun yerine saklanan `vaulted_token` kullanılır
+
+## Sorun giderme {#troubleshooting}
+
+* **Satıcı doğrulaması başarısız oldu**: Apple Pay sertifikalarını ve merchant ID yapılandırmasını doğrulayın
+* **Geçersiz veya süresi dolmuş Apple token’ı**: Apple SDK’dan yeni bir token alın ve dizeye dönüştürüldüğünden emin olun
+* **Desteklenmeyen ağ veya ülke**: sağlayıcınızın istenen para birimi/ülke için Apple Pay’i desteklediğini doğrulayın
+* **Mükerrer tahsilatlar**: ödeme oluşturma çağrılarında her zaman bir `X-Idempotency-Key` gönderin
+
+## İlgili dokümantasyon {#related-documentation}
+
+* [Apple Pay ön koşulları](/tr/docs/wallets/apple-pay/prerequisites-apple-pay)
+* [Apple Pay SDK entegrasyonu](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [Ödeme oluşturma API’si](/tr/reference/payments/create-payment)
+* [Abonelik yönetimi](/tr/docs/payment-features/subscriptions)
+* [Webhooks](/tr/docs/webhooks)

@@ -1,0 +1,337 @@
+---
+title: "Visa Tap to Add (Android)"
+sidebarTitle: "Visa Tap to Add (Android)"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno Tap SDK veya full checkout ile Android’de NFC üzerinden temassız Visa kartlarını kaydedin."
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+*Visa Tap to Add*, müşterilerin temassız kartlarını Android cihazlarındaki NFC antenine dokundurarak kaydetmelerini sağlar.
+
+<p align="center">
+  <img className="doc-shot" src="/images/sdks/card-enrollment/visa-tap-to-add-hero.png" alt="Visa Tap to Add genel bakış" width="400" />
+</p>
+
+Dokunma etkileşimi arka planda Visa’nın Thin Client Tap SDK’sını kullanır: kart bilgileri doğrudan NFC üzerinden okunur, cihazda şifrelenir ve Yuno’ya güvenli şekilde gönderilir. Satıcı uygulaması açık Birincil Hesap Numaralarına (PAN) hiçbir zaman erişmez veya bunları işlemez.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Customer
+    participant MerchantApp as Merchant App / Yuno SDK
+    participant TapSDK as Yuno Tap SDK (Visa Thin Client)
+    participant Yuno as Yuno Backend
+    participant MerchantServer as Merchant Backend
+
+    Customer->>MerchantApp: Selects "Tap to Add"
+    MerchantApp->>MerchantServer: Request customer session
+    MerchantServer->>Yuno: Create Customer Session (POST /v1/customers/sessions)
+    Yuno-->>MerchantServer: customer_session
+    MerchantServer-->>MerchantApp: customer_session
+    MerchantApp->>TapSDK: Start Tap Session (YunoTapTransaction.start)
+    TapSDK->>Customer: Display animated tap UI & prompt NFC tap
+    Customer->>TapSDK: Taps contactless card on NFC antenna
+    TapSDK->>TapSDK: Encrypt card payload on device
+    TapSDK->>Yuno: Submit encrypted card payload
+    Yuno-->>TapSDK: Enrollment response
+    TapSDK-->>MerchantApp: TapOutcome.Added(paymentMethodCode, paymentAccountReference, merchantCardAlias)
+    MerchantApp->>Customer: Display enrollment success
+```
+
+---
+
+## Ön koşullar ve gereksinimler {#prerequisites--requirements}
+
+Android projeniz aşağıdaki donanım, sistem ve araç zinciri gereksinimlerini karşılamalıdır:
+
+* **Donanım ve işletim sistemi**: Etkin bir NFC antenine ve Host Card Emulation (HCE) desteğine sahip Android 11.0 (API düzeyi 30) veya üzeri.
+* **Hizmetler**: Cihazda Google Play Services bulunmalıdır.
+* **Mimari**: 64 bit (`arm64-v8a`) veya 32 bit (`armeabi-v7a`) ARM mimarisi. (x86 / x86_64 emülatörleri temassız NFC işlemleri için desteklenmez).
+* **Araç zinciri gereksinimleri**:
+  * **Compile SDK**: `compileSdk 35`
+  * **Java**: Java 17
+  * **Kotlin**: 2.1.0 veya üzeri
+  * **Android Gradle Plugin (AGP)**: 8.6.0 veya üzeri
+  * **Gradle**: 8.7 veya üzeri
+  * **Hilt**: 2.56 veya üzeri (bağımlılık enjeksiyonu kullanılıyorsa)
+  * **Room**: 2.7.0-alpha13 veya üzeri (projenizde Room kullanılıyorsa)
+
+<Note>
+**Desteklenen markalar**: Şu anda *Tap to Add*, Visa’nın Tap SDK’sı ile çalışır. Mastercard ve diğer kart şemaları için destek sonraki sürümlerde sunulacaktır.
+</Note>
+
+---
+
+## Entegrasyon yolları {#integration-paths}
+
+Tap to Add’i iki şekilde entegre edebilirsiniz:
+
+1. **A yolu: Yuno Android SDK 3.x ile otomatik kayıt (önerilir)**: Android için Yuno’nun Full Checkout SDK’sını zaten kullanıyorsanız `yuno-tap` bağımlılığını eklemek, hiç arayüz kodu yazmadan kayıt formunda Tap to Add giriş noktasını otomatik olarak etkinleştirir.
+2. **B yolu: Bağımsız Yuno Tap SDK**: Özel kayıt ekranları veya headless arayüz geliştiriyorsanız `com.yuno.payments:yuno-tap` bileşenini doğrudan, hazır `YunoTapToAddButton` ile veya `YunoTapTransaction.start` çağıran kendi düğmenizle entegre edin.
+
+---
+
+## A yolu: Full Checkout ile otomatik kayıt {#path-a-automatic-full-checkout-enrollment}
+
+Yuno Android Universal SDK (`3.0.0` veya üzeri) ile entegrasyon yaptığınızda SDK, `yuno-tap` bileşeninin çalışma zamanı classpath’inde bulunup bulunmadığını otomatik olarak denetler. Bulunursa ve cihaz NFC’yi destekliyorsa SDK, **Tap to Add** seçeneğini doğrudan kart kayıt formunda gösterir.
+
+<Warning>
+**Yalnızca kayıt**: Tap to Add yalnızca kart kaydı ve ödeme yöntemlerini bir müşteri hesabına kaydetmek için desteklenir. Checkout, tek seferlik ödeme akışları veya doğrudan satın alma ekranları sırasında **asla** sunulmaz.
+</Warning>
+
+### 1. Bağımlılıkları ekleyin {#1-add-dependencies}
+
+Yuno Android SDK’yı ve Yuno Tap artifact’ını modülünüzün `build.gradle.kts` dosyasına ekleyin:
+
+```kotlin
+dependencies {
+    // Yuno Android SDK
+    implementation("com.yuno.payments:android-sdk:3.0.0")
+
+    // Yuno Tap SDK for Tap to Add
+    implementation("com.yuno.payments:yuno-tap:0.4.0")
+}
+```
+
+### 2. API 30’un altındaki cihazlar için manifest’i yapılandırın {#2-configure-manifest-for-devices-below-api-30}
+
+Yuno Tap SDK, `minSdk = 30` koşulunu zorunlu kılar. Ana uygulamanız daha düşük bir `minSdkVersion` hedefliyorsa (örneğin `minSdk = 24`), `AndroidManifest.xml` dosyanıza bir `tools:overrideLibrary` bildirimi ekleyerek manifest birleştiricisinin ilerlemesine izin verin:
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-sdk tools:overrideLibrary="com.yuno.payments.tap" />
+
+    <application>
+        <!-- Application components -->
+    </application>
+</manifest>
+```
+
+Android 10 (API 29) veya daha düşük sürümü çalıştıran cihazlarda Yuno SDK platform sürümünü sorunsuz biçimde algılar, Tap to Add seçeneğini gizler ve manuel kart girişine geri döner.
+
+### Görsel akış {#visual-flow}
+
+<Steps>
+  <Step title="Kayıt formu giriş noktası">
+    `yuno-tap` projeye eklendiğinde kart kayıt formu, manuel kart girişinin üzerinde **Tap to add** giriş noktasını gösterir.
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-card-form.png" alt="Tap to Add kart formu giriş noktası" width="340" />
+    </p>
+  </Step>
+
+  <Step title="Temassız NFC istemi">
+    **Tap to add** seçildiğinde, müşteriden temassız kartını cihazın arkasına tutmasını isteyen animasyonlu NFC dokunma arayüzü açılır.
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-nfc-prompt.png" alt="NFC dokunma istemi" width="340" />
+    </p>
+  </Step>
+
+  <Step title="Başarı onayı">
+    Kart verileri okunup cihazda şifrelendikten sonra Yuno kaydı güvenli şekilde tamamlar ve bir başarı onayı döndürür.
+
+    <p align="center">
+      <img className="doc-shot" src="/images/sdks/card-enrollment/tap-to-add-success.png" alt="Kart eklendi onayı" width="340" />
+    </p>
+  </Step>
+</Steps>
+
+---
+
+## B yolu: Bağımsız Yuno Tap SDK {#path-b-standalone-yuno-tap-sdk}
+
+Kendi kart yakalama arayüzünüzü yönetiyorsanız veya Tap to Add eyleminin yerleşimini özelleştirmek istiyorsanız bağımsız `yuno-tap` kitaplığını kullanın.
+
+### 1. Bağımlılığı ekleyin {#1-add-dependency}
+
+`yuno-tap` bileşenini `build.gradle.kts` dosyanıza ekleyin:
+
+```kotlin
+dependencies {
+    implementation("com.yuno.payments:yuno-tap:0.4.0")
+}
+```
+
+### 2. Müşteri oturumu alın {#2-obtain-customer-session}
+
+Dokunma akışını başlatmadan önce backend’inizin, Yuno’nun sunucudan sunucuya API’sini kullanarak bir müşteri oturumu oluşturması gerekir:
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/customers/sessions \
+  -H "public-api-key: YOUR_PUBLIC_API_KEY" \
+  -H "private-secret-key: YOUR_PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "country": "US",
+    "customer_id": "cust_12345"
+  }'
+```
+
+Yanıt bir `customer_session` kimliği döndürür. Bunu Android uygulamanıza iletin. SDK müşteri oturumu oluşturmaz; yalnızca birini kullanır.
+
+### 3. Bir YunoTapController uygulayın ve bir YunoTapConfig oluşturun {#3-implement-a-yunotapcontroller-and-build-a-yunotapconfig}
+
+`YunoTapController`, SDK’nın uygulamanıza geri bildirimde bulunmak için kullandığı arayüzdür. `onStatus`, her işlemin tek ve nihai `TapStatus` değerini alır. `showLoading` isteğe bağlıdır ve SDK’nın tek seferlik ısınmasını yansıtır:
+
+```kotlin
+import com.yuno.payments.tap.YunoTapConfig
+import com.yuno.payments.tap.YunoTapController
+import com.yuno.payments.tap.YunoTapTransaction
+import com.yuno.payments.tap.model.TapStatus
+
+val controller =
+    object : YunoTapController {
+        override fun onStatus(status: TapStatus) {
+            handleTapStatus(status)
+        }
+
+        override fun showLoading(loading: Boolean) {
+            addCardButton.isEnabled = !loading
+        }
+    }
+
+val transaction =
+    YunoTapTransaction(
+        YunoTapConfig(
+            customerSession = customerSession,
+            controller = controller,
+            publicApiKey = "SANDBOX_us_your_public_api_key",
+        ),
+    )
+```
+
+SDK, ortamı ve bölgeyi herkese açık API anahtarı önekinden seçer, bu nedenle bir ortam parametresi yoktur: `PROD_…` canlı ortam, `SANDBOX_…` sandbox’tır ve önekten sonraki bölüm bölgedir (örneğin `PROD_us_…`).
+
+Uygulamanız süreçte daha önce `YunoTap.initialize(context, publicApiKey)` çağırdıysa `publicApiKey` isteğe bağlıdır. Eksikse ve SDK hiç başlatılmadıysa işlem `NOT_INITIALIZED` ile `ERROR` bildirir.
+
+### 4. Seçenek 1: Hazır YunoTapToAddButton {#4-option-1-drop-in-yunotaptoaddbutton}
+
+En basit bağımsız arayüz entegrasyonu, Visa Tap to Add girişini gösteren ve basıldığında akışı başlatan bir Jetpack Compose composable’ı olan `YunoTapToAddButton` bileşenini kullanır:
+
+```kotlin
+import com.yuno.payments.tap.ui.YunoTapToAddButton
+
+YunoTapToAddButton(
+    transaction = transaction,
+    activity = this,
+    requestCvv = false, // true only if Yuno enabled CVV2 capture for your account
+    modifier = Modifier.padding(horizontal = 16.dp),
+)
+```
+
+Sonuç aynı `YunoTapController` üzerinden gelir. Varsayılan olarak düğme, dokunamayan cihazlarda hiçbir şey göstermez (`hideWhenNotEligible = true`). Yalnızca Compose’a özeldir: View tabanlı bir ekranda bunu bir `ComposeView` içinde barındırın veya Seçenek 2’yi kullanın.
+
+### 4. Seçenek 2: Akışı kendi düğmenizden başlatın {#4-option-2-start-the-flow-from-your-own-button}
+
+Özel bir tetikleyici için işlemde `start` çağırın. `activity` bir `ComponentActivity` olmalıdır:
+
+```kotlin
+import com.yuno.payments.tap.model.TapFlow
+
+findViewById<Button>(R.id.btnCustomTap).setOnClickListener {
+    transaction.start(activity = this, flow = TapFlow.Add())
+}
+```
+
+`start`, cihaz uygunluğunu denetler, Visa SDK’yı ilk kullanımda başlatır, kendi güvenli arayüzünü gösterir, kartı NFC üzerinden okur ve sonucu `onStatus` aracılığıyla bildirir. Aynı anda yalnızca bir işlem çalışabilir. Devam eden bir işlemi kapatmak için `transaction.cancel()` çağırın; `onStatus` bu durumda `CANCELED` alır.
+
+---
+
+## Sonuç yönetimi ve çıktılar {#result-handling--outcomes}
+
+`onStatus`, her `start()` için tam olarak bir kez, ana thread üzerinde, bir `TapStatus` ile çağrılır. `status` değeri bir `TapStatusCode`’dur ve koda bağlı olarak bir `outcome` (`TapOutcome`) ve/veya bir `error` (`YunoTapError`) taşır:
+
+```kotlin
+import com.yuno.payments.tap.model.TapOutcome
+import com.yuno.payments.tap.model.TapStatus
+import com.yuno.payments.tap.model.TapStatusCode
+
+fun handleTapStatus(status: TapStatus) {
+    when (status.status) {
+        TapStatusCode.SUCCEEDED -> {
+            val added = status.outcome as TapOutcome.Added
+            val paymentMethodCode = added.paymentMethodCode
+            val par = added.paymentAccountReference // May be null depending on issuer support
+            val alias = added.merchantCardAlias // From yuno-tap 0.4.0; pass it to your fraud engine with paymentMethodCode
+        }
+        TapStatusCode.CANCELED -> {
+            if (status.outcome is TapOutcome.ManualEntryRequested) openManualCardForm()
+        }
+        TapStatusCode.NOT_ELIGIBLE -> showManualCardEntryOnly()
+        TapStatusCode.FAILED -> showMessage(status.error?.message)
+        TapStatusCode.ERROR -> logTapError(status.error?.code)
+    }
+}
+```
+
+| `TapStatusCode` | `outcome` / `error` | Anlamı | Ne yapılmalı |
+| :--- | :--- | :--- | :--- |
+| `SUCCEEDED` | `outcome` değeri `TapOutcome.Added` | Kart eklendi. | `paymentMethodCode` değerini saklayın ve müşterinin kayıtlı kartlarını yenileyin. |
+| `FAILED` | Visa veya backend koduyla `error` | Bir kart, Visa veya backend iş hatası, örneğin reddedilen bir kart. | `error.message` değerini gösterin ve müşterinin aynı veya başka bir kartla yeniden denemesine izin verin. |
+| `CANCELED` | `outcome` değeri `null` veya `TapOutcome.ManualEntryRequested` | Müşteri akışı kapattı, uygulamanız `cancel()` çağırdı veya müşteri **Enter card manually** seçeneğini seçti. | Önceki ekranınıza dönün; `ManualEntryRequested` durumunda manuel kart formunuzu açın. Hata değildir. |
+| `NOT_ELIGIBLE` | `outcome` değeri `TapOutcome.NotEligible(reasons)` | Cihaz veya uygulama dokunma işlemini yapamaz. Hiçbir arayüz gösterilmedi. | Tap to Add seçeneğini gizleyin ve manuel kart girişini kullanın. |
+| `ERROR` | `YunoTapErrorCodes` içinden `error.code` | Kart hatası değil, bir SDK veya entegrasyon hatası. | `error.code` değerini günlüğe kaydedin; bkz. [Hata kodları](#error-codes). |
+
+`TapOutcome.Added` şu özellikleri taşır:
+
+| Özellik | Açıklama |
+| :--- | :--- |
+| `paymentMethodCode: String` | Kaydedilen ödeme yöntemi. |
+| `paymentAccountReference: String?` | Visa Payment Account Reference (PAR). Token’lar arasında temel hesabı tanımlar ve kartı çıkaran bankaya bağlı olarak `null` olabilir. |
+| `last4: String?` | Yuno’nun bildirdiği şekliyle dokundurulan kartın son dört hanesi. Bilinmiyorsa `null`. |
+| `issuerName: String?` | Yuno’nun bildirdiği şekliyle dokundurulan kartı çıkaran banka. Bilinmiyorsa `null`. |
+| `merchantCardAlias: String?` | Yuno kayıt sırasında endpoint’inizi çağırdığında kendi endpoint’inizin bu kart için döndürdüğü takma ad. Endpoint’iniz çağrıldığında kod henüz mevcut olmadığından, bu çıktı takma adın `paymentMethodCode` ile birlikte geldiği tek yerdir; bu nedenle ikisini de dolandırıcılık motorunuza burada iletin. Yuno bir takma ad alamadıysa `null`; bu yine de başarılı bir kayıttır. |
+
+`last4`, `issuerName` ve `merchantCardAlias`, yuno-tap 0.4.0 sürümünden itibaren kullanılabilir. `TapOutcome.Confirmed` Tap to Confirm için ayrılmıştır ve `TapFlow.Add` tarafından asla üretilmez.
+
+---
+
+## Hata kodları {#error-codes}
+
+`ERROR` durumunda `error.code`, `YunoTapErrorCodes` değerlerinden biridir:
+
+| Hata kodu | Anlamı |
+| :--- | :--- |
+| `NOT_INITIALIZED` | `YunoTapConfig` üzerinde `publicApiKey` yok ve `YunoTap.initialize` hiç çağrılmadı. |
+| `TAP_IN_PROGRESS` | Başka bir işlem zaten çalışıyor. Bitmesini bekleyin veya üzerinde `cancel()` çağırın. |
+| `INIT_TIMEOUT` | Visa SDK 30 saniye içinde başlatmayı tamamlayamadı. |
+| `SDK_ERROR` | Visa SDK bir istisna oluşturdu. |
+| `NETWORK_ERROR` | Yuno backend’ine yapılan bir çağrı başarısız oldu. |
+| `TRANSACTION_INTERRUPTED` | Dokunma kesintiye uğradı, örneğin uygulama arka plana geçti veya okuma sırasında NFC bağlantısı koptu. |
+| `UNEXPECTED_RESULT` | Visa SDK beklenmeyen bir sonuç döndürdü. |
+| `NOT_AVAILABLE` | İstenen akış henüz kullanılabilir değil. |
+
+Makul bir varsayılan: `NETWORK_ERROR`, `INIT_TIMEOUT` ve `TRANSACTION_INTERRUPTED` için müşterinin yeniden denemesine izin verin, diğerleri için manuel kart girişine geri dönün.
+
+`FAILED` durumunda `error.code`, backend veya Visa kodunu olduğu gibi taşır:
+
+| Hata kodu | Ne zaman oluşur | Ne yapılmalı |
+| :--- | :--- | :--- |
+| `TAP_TO_ADD_CARD_VERIFICATION_FAILED` | Visa, karttan okunan çip verilerini doğrulayamadı. | Müşteriden kartı yeniden dokundurmasını isteyin. |
+| `TAP_TO_ADD_CARD_DECLINED` | Kartı çıkaran banka veya Visa kartın tanımlanmasını reddetti. | Başka bir kart isteyin veya manuel girişi kullanın. |
+| `TAP_TO_ADD_CARD_NOT_SUPPORTED` | Kart, ağ token’ı tanımlamaya uygun değil. | Başka bir kart isteyin veya manuel girişi kullanın. |
+| `TAP_TO_ADD_SESSION_EXPIRED` | Dokunma oturumu, tanımlama tamamlanmadan önce sona erdi. | Yeni bir dokunma başlatın. |
+| `TAP_TO_ADD_PROVISIONING_FAILED` | Sağlayıcı hatası veya zaman aşımı gibi diğer tüm sağlayıcı hataları. | Bir kez yeniden deneyin, ardından başka bir kart isteyin. |
+| `TAP_TO_ADD_CONFIGURATION_INCOMPLETE` | Tap to Add bu hesap veya ülke için etkin değil. | Yuno desteğiyle iletişime geçin; yeniden denemek aynı şekilde başarısız olur. |
+| `3009` | NFC, Android ayarlarında kapalı. | Müşteriden NFC’yi açmasını isteyin. |
+| `3010` | Kart desteklenmiyor, örneğin Visa olmayan bir kart. | Temassız bir Visa kartı isteyin veya manuel girişi kullanın. |
+
+---
+
+## ProGuard ve R8 yapılandırması {#proguard--r8-configuration}
+
+ProGuard ve R8 koruma kuralları `yuno-tap` artifact’ının içinde gelir ve release derlemenize otomatik olarak uygulanır, bu nedenle herhangi bir kural eklemeniz gerekmez. Visa Tap SDK, `yuno-tap` içine gömülüdür: Visa’nın AAR dosyasını ayrıca eklemeyin.
+
+---
+
+## Yakında gelecek özellikler {#upcoming-features}
+
+* **Tap to Confirm**: Checkout işlemleri sırasında temassız kart kimlik doğrulaması desteği gelecekteki SDK sürümleri için planlanmaktadır. Şu anda yalnızca kart kaydı için **Tap to Add** (`TapFlow.Add`) etkindir.

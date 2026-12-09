@@ -1,0 +1,273 @@
+---
+title: Web kayıt
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "full-checkout ile Web’de ödeme yöntemlerini kaydedin, kayıt formunu bağlayın ve callback’leri yönetin"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Web SDK, ödeme yöntemlerini bir müşteri hesabına kaydetmeye yönelik kayıt akışlarını uygulamayı kolaylaştırır.
+
+Kitaplığı projenize [ödeme akışlarındaki](/docs/sdks/full-checkout/web-payments#include-the-library-in-your-project) adımların aynısını izleyerek ekleyin. Böylece [1. adımı](#step-1-include-the-library-in-your-project) tamamlamış olursunuz ve aşağıdaki kayıt akışıyla devam edebilirsiniz.
+
+## Ek kaynaklar {#additional-resources}
+
+* Yuno, SDK’yı tamamlayan bir [TypeScript kitaplığı](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) sunar.
+
+* Hangi akışı izleyeceğinizden emin değilseniz [Size uygun entegrasyonu seçin](/tr/docs/sdks/overview/choose-integration) sayfasına bakın.
+
+* Eksiksiz bir uygulama için [Demo uygulamasına](https://github.com/yuno-payments/yuno-sdk-web) bakın (depodan klonlayın).
+
+## Gereksinimler {#requirements}
+
+* Yuno’da oluşturulmuş bir [müşteri](/tr/reference/customers/create-customer), bir [müşteri oturumu](/tr/reference/customer-sessions-enrollment/create-customer-session) ve bir [kayıt ödeme yöntemi nesnesi](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout): backend’inizi kurarken her bir API’ye başvurun.
+* Herkese açık API anahtarı ([Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials** bölümünden alın)
+
+## Parametreler {#parameters}
+
+Parametrelerin ve callback’lerin tam listesi için [Web SDK ortak referansına](/tr/docs/sdks/resources/references/web) bakın.
+
+| Parametre              | Açıklama                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------ |
+| `customerSession`      | Backend’inizden gelen müşteri oturumu kimliği (Create customer session API). Zorunludur. |
+| `countryCode`          | ISO ülke kodu (örneğin `US`).                                                  |
+| `language`             | Arayüz için dil kodu (örneğin `en`). İsteğe bağlıdır.                          |
+| `showLoading`          | Yükleme göstergesini gösterir. İsteğe bağlıdır.                                |
+| `onLoading`            | Callback: yükleme durumu güncellemeleri. İsteğe bağlıdır.                      |
+| `elementSelector`      | Kayıt formunun bağlanacağı CSS seçicisi. İsteğe bağlıdır. `renderMode: { type: "element", elementSelector }` içinde iletin; üst düzeyde SDK bunu yok sayar. |
+| `card`                 | Kart formu seçenekleri. İsteğe bağlıdır.                                       |
+| `enrollmentStatus` | Callback: kayıt sona erdi; `vaultedToken` ve `status` alır.                    |
+| `issuersFormEnable`    | Kartı çıkaran banka listesini gösterir. İsteğe bağlıdır.                       |
+| `texts`                | Özel düğme/etiket metni. İsteğe bağlıdır.                                      |
+
+## full-checkout kayıt (Web) {#full-checkout-enrollment-web}
+
+Bu akış, hazır bir kayıt formu oluşturan ve güncel Web SDK’sındaki kayıt yöntemi olan `mountEnrollmentLite` yöntemini kullanır. Kaydı aşağıdaki gibi uygulayın.
+
+### Adım 1: Kitaplığı projenize ekleyin {#step-1-include-the-library-in-your-project}
+
+Kitaplığı projenize ekleme işlemi, [ödeme akışlarındakiyle](/docs/sdks/full-checkout/web-payments#include-the-library-in-your-project) aynı şekilde yapılır.
+
+### Adım 2: SDK’yı başlatın {#step-2-initialize-the-sdk}
+
+Başlatma için [Hızlı başlangıç kılavuzuna](/tr/docs/sdks/overview/quickstart#web-sdk-integration) bakın.
+
+### Adım 3: Müşteri oturumu ve kayıt ödeme yöntemi nesnesi oluşturun {#step-3-create-a-customer-session-and-an-enrollment-payment-method-object}
+
+Özel API anahtarlarınızı güvende tutmak için **sunucu tarafında** bir [müşteri oturumu](/tr/reference/customer-sessions-enrollment/create-customer-session) ve bir [kayıt ödeme yöntemi nesnesi](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout) oluşturun. Ödeme yöntemi nesnesini oluştururken müşterinin hangi ödeme yöntemini kaydedebileceğini belirleyin.
+
+#### Sunucu tarafı örneği {#server-side-example}
+
+Backend’inizde bir müşteri oturumu ve kayıt ödeme yöntemi oluşturun. Bu, özel API anahtarlarınızı güvende tutar.
+
+```javascript
+// 1. Create customer session
+const customerSession = await fetch(
+  "https://api-sandbox.y.uno/v1/customers/sessions",
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "public-api-key": PUBLIC_API_KEY,
+      "private-secret-key": PRIVATE_SECRET_KEY,
+    },
+    body: JSON.stringify({
+      account_id: ACCOUNT_ID,
+      customer_id: "your-customer-id",
+      country: "US",
+    }),
+  }
+).then((res) => res.json());
+
+// 2. Create enrollment payment method
+const enrollment = await fetch(
+  `https://api-sandbox.y.uno/v1/customers/sessions/${customerSession.customer_session}/payment-methods`,
+  {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "public-api-key": PUBLIC_API_KEY,
+      "private-secret-key": PRIVATE_SECRET_KEY,
+      "X-Idempotency-Key": crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      account_id: ACCOUNT_ID,
+      payment_method_type: "CARD",
+      country: "US",
+    }),
+  }
+).then((res) => res.json());
+
+// Return the customer session ID to your client
+return customerSession.customer_session;
+```
+
+#### İstemci tarafı örneği {#client-side-example}
+
+Sunucunuzdan `customerSession` değerini aldıktan sonra Yuno SDK’yı başlatın ve kayıt formunu istemci tarafında bağlayın.
+
+```javascript
+// Initialize Yuno SDK
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+
+// Mount the enrollment form
+await yuno.mountEnrollmentLite({
+  customerSession, // Received from your server
+  countryCode: "US",
+  language: "en",
+  showLoading: true,
+  onLoading: (args) => {
+    console.log(args);
+  },
+});
+```
+
+Kartları kayıttan önce doğrulamak için (sıfır tutarlı yetkilendirme), sunucuda ödeme yöntemi nesnesini tanımlarken `verify` yapısını ekleyin.
+
+### Adım 4: Kaydı bağlayın {#step-4-mount-the-enrollment}
+
+Aşağıdaki parametrelerle `await yuno.mountEnrollmentLite()` kullanın.
+
+| Parametre                         | Açıklama                                                                                                                                                                                                                                       |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`                 | Geçerli kaydın [müşteri oturumunu](/tr/reference/customer-sessions-enrollment/create-customer-session) belirtir. Örnek: `e15648b0-fcd5-4799-a14c-cc463ae8a133`.                                                                                                              |
+| `countryCode`                     | Ödeme işlemi için ülke. Bir `ENUM` değeri kullanın; bkz. [Ülke kapsamı](/tr/docs/sdks/resources/country-coverage).                                                                                                                                                   |
+| `language`                        | Ödeme formları için dil. [Desteklenen diller](/tr/docs/sdks/resources/languages-supported) bölümünde listelenen herhangi bir kodu kullanın. Örnek: `en`. Mümkün olduğunda varsayılan olarak tarayıcı dili kullanılır.                                                                                     |
+| `showLoading`                     | Ödeme işlemi sırasında Yuno yükleme/gösterge sayfasının görünürlüğünü kontrol eder.                                                                                                                                                                                                  |
+| `onLoading`                       | Sunucu çağrıları veya yükleme olaylarıyla ilgili bildirimleri almak için gereklidir.                                                                                                                                                                           |
+| `elementSelector`                 | Yuno SDK’nın bağlandığı HTML öğesi. `renderMode: { type: "element", elementSelector }` içinde iletin; üst düzeyde SDK bunu yok sayar.                                                                                                                                                                                                       |
+| `card`                            | Kredi kartı formu için belirli ayarları tanımlar.                                                                                                                                                                                                |
+| `enrollmentStatus`            | Kayıt sona erdikten sonra çağrılan callback; `vaultedToken` ve `status` alır. Durum seçenekleri: `CREATED`, `EXPIRED`, `REJECTED`, `READY_TO_ENROLL`, `ENROLL_IN_PROCESS`, `UNENROLL_IN_PROCESS`, `ENROLLED`, `DECLINED`, `CANCELED`, `ERROR`, `UNENROLLED`. |
+| `issuersFormEnable`               | Kartı çıkaran banka formunu (banka listesi) etkinleştirir.                                                                                                                                                                                                             |
+| `texts`                           | Ödeme formu düğmeleri için uygulamanızın diline veya markanıza uygun özel metin.                                                                                                                                                            |
+| `card.isCreditCardProcessingOnly` | İsteğe bağlıdır. Kart işlemlerinin yalnızca kredi olarak işlenmesini zorunlu kılar; kartların hem kredi hem banka kartı olarak çalıştığı yerlerde kullanışlıdır.                                                                                                                                     |
+
+Sonraki kod bloğu, Kayıt parametre yapılandırmasının ve bağlamanın bir örneğini sunar.
+
+```javascript
+await yuno.mountEnrollmentLite({
+  customerSession: 'e15648b0-fcd5-4799-a14c-cc463ae8a133',
+  /**
+   * The complete list of country codes is available on /docs/sdks/resources/country-coverage
+   */
+  countryCode: country,
+  /**
+  - Language for payment forms (see Supported languages)
+  - Defaults to browser language when available
+  */
+  language: 'en',
+  /**
+   * Hide or show the Yuno loading/spinner page
+   * Default is true
+   * @optional
+   */
+  showLoading: true,
+  /**
+   * Required if you'd like to be informed if there is a server call
+   * @param { isLoading: boolean, type: 'DOCUMENT' | 'ONE_TIME_TOKEN'  } data
+   * @optional
+   */
+  onLoading: (args) => {
+    console.log(args);
+  },
+  /**
+   *  API card
+   *  @optional
+   */
+  card: {
+    /**
+     * Mode render card can be step or extends
+     * Default extends
+     */
+    type: "extends",
+    /**
+     * Write custom CSS to style the card form. Your CSS will be injected into the iframe.
+     * Example:
+     * `@import url('https://fonts.googleapis.com/css2?family=Luckiest+Guy&display=swap');
+     *  .Yuno-front-side-card__name-label {
+     *    color: red !important;
+     *    font-family: 'Luckiest Guy' !important;
+     *   }`
+     */
+    styles: '',
+    /**
+     * Show checkbox for save/enroll card
+     * Default is false
+     */
+    cardSaveEnable: false,
+    /**
+     * Custom texts in Card forms buttons
+     * Example:
+     *
+     *  texts: {
+     *    cardForm?: {
+     *      enrollmentSubmitButton?: string;
+     *       paymentSubmitButton?: string;
+     *     }
+     *     cardStepper?: {
+     *       numberCardStep?: {
+     *         nextButton?: string;
+     *       },
+     *       cardHolderNameStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       },
+     *       expirationDateStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       },
+     *       cvvStep?: {
+     *         prevButton?: string;
+     *         nextButton?: string;
+     *       }
+     *     }
+     *  }
+     */
+    texts: {},
+    /**
+     * Hide or show the document fields into card form
+     * Default is true
+     * @optional
+     */
+    documentEnable: true,
+  },
+  /**
+   * Call back is called with the following object
+   * @param {{
+   *  status: 'CREATED'
+   *    | 'EXPIRED',
+   *    | 'REJECTED',
+   *    | 'READY_TO_ENROLL',
+   *    | 'ENROLL_IN_PROCESS',
+   *    | 'UNENROLL_IN_PROCESS',
+   *    | 'ENROLLED',
+   *    | 'DECLINED',
+   *    | 'CANCELED',
+   *    | 'ERROR',
+   *    | 'UNENROLLED',
+   *  vaultedToken: string,
+   * }}
+   */
+  enrollmentStatus: ({ status, vaultedToken}) => {
+    console.log('status', { status, vaultedToken})
+  },
+  /**
+   * If this is called the SDK should be mounted again
+   * @param { error: 'CANCELED_BY_USER' | any }
+   * @optional
+   */
+  error: (error) => {
+    console.log('There was an error', error)
+  },
+});
+```
+
+Yukarıda açıklanan `card.isCreditCardProcessingOnly` seçeneği kısalık için bu örnekte yer almaz; ayrıntılar için parametreler tablosuna bakın.
+
+## Ortak referans {#common-reference}
+
+Parametrelerin ve özelleştirmenin tüm ayrıntıları için [Web SDK ortak referansına](/tr/docs/sdks/resources/references/web) bakın.

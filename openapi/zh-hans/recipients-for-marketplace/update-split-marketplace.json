@@ -1,0 +1,615 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Recipients API",
+    "version": "1.0.0",
+    "description": "Replace the split_marketplace of a transaction that is already paid, before the provider settles it."
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "example": "INVALID_REQUEST"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "example": "Invalid request"
+            }
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/payments/{payment_id}/transactions/{transaction_id}/split-marketplace": {
+      "put": {
+        "summary": "更新已支付交易的拆分",
+        "description": "在提供商处和 Yuno 中，替换已成功的购买交易的整个 `split_marketplace`。发送的分账项将成为新的拆分；未发送的分账项会被移除。支付和交易保持其状态；不会创建新交易。\n\n只有在提供商仍然允许时才会接受更新：在结算之前，并且支付没有退款（包括等待重试的退款）、拒付或转账撤销。更新进行中或审核期间，该支付的退款会被拒绝，并返回 `400` `OPERATION_IN_PROCESS`。可用性取决于提供商；请联系 Yuno 为您的连接启用。",
+        "operationId": "update-split-marketplace",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "payment_id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "支付的唯一标识符（MAX 64；MIN 36）。"
+          },
+          {
+            "in": "path",
+            "name": "transaction_id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "要替换其拆分的购买交易的唯一标识符（最多 64，最少 36）。"
+          },
+          {
+            "in": "header",
+            "name": "X-Idempotency-Key",
+            "schema": {
+              "type": "string"
+            },
+            "required": true,
+            "description": "必填。此次更新的唯一标识符（最多 64）。请求超时不代表失败：使用相同的键重复请求，即可获得第一次尝试的结果。相同的键搭配不同的请求体会被拒绝，并返回 `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT`。在第一次尝试仍在运行时发送的重复请求会返回 `400` `OPERATION_IN_PROCESS`，且不会产生任何变更：请等待几秒钟，然后使用相同的键再次重复请求。"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "split_marketplace"
+                ],
+                "properties": {
+                  "split_marketplace": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "新的拆分：更新后交易必须具备的每一个分账项。",
+                    "items": {
+                      "properties": {
+                        "recipient_id": {
+                          "type": "string",
+                          "description": "收款方在 Yuno 系统中的唯一标识符。每个分账项都必须使用 [`recipient_id`](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)（由 Yuno 生成）或 `provider_recipient_id`（外部提供商的 ID）来指定其收款方，不能同时使用两者。"
+                        },
+                        "provider_recipient_id": {
+                          "type": "string",
+                          "description": "外部支付提供商提供的收款方 ID。每个分账项都必须使用 `provider_recipient_id` 或 [`recipient_id`](/zh-hans/reference/recipients-for-marketplace/create-recipient-1)（由 Yuno 生成）来指定其收款方，不能同时使用两者。"
+                        },
+                        "description": {
+                          "type": "string",
+                          "description": "拆分的描述。（MAX 255; MIN 3）。"
+                        },
+                        "type": {
+                          "type": "string",
+                          "description": "拆分的类型。对于 `PURCHASE` 和 `MARKETPLACE`，`recipient_id` 为必填项。",
+                          "enum": [
+                            "PURCHASE",
+                            "PAYMENTFEE",
+                            "VAT",
+                            "COMMISSION",
+                            "MARKETPLACE",
+                            "SHIPPING"
+                          ]
+                        },
+                        "merchant_reference": {
+                          "type": "string",
+                          "description": "拆分交易的可选唯一标识符（MAX 255; MIN 3）。"
+                        },
+                        "recipient_type": {
+                          "type": "string",
+                          "description": "服务提供商的收款方类型。",
+                          "enum": [
+                            "MEAL",
+                            "FOOD",
+                            "MULTI_BENEFITS",
+                            "FLEET"
+                          ],
+                          "example": "MEAL"
+                        },
+                        "amount": {
+                          "type": "object",
+                          "description": "分账项的金额。更新时必填：原始交易的金额不属于此请求，因此不会根据 `split_configuration` 计算任何内容。",
+                          "required": [
+                            "value",
+                            "currency"
+                          ],
+                          "properties": {
+                            "value": {
+                              "type": "number",
+                              "description": "拆分金额（0.0001 的倍数）。",
+                              "format": "float"
+                            },
+                            "currency": {
+                              "type": "string",
+                              "description": "支付的币种（最多 3，最少 3；ISO 4217）。可选；省略时使用支付币种。其他币种会被拒绝。"
+                            }
+                          }
+                        },
+                        "liability": {
+                          "type": "object",
+                          "description": "关于收款方承担费用和拒付责任的可选信息。",
+                          "properties": {
+                            "processing_fee": {
+                              "type": "string",
+                              "description": "表示由谁承担交易手续费。",
+                              "enum": [
+                                "MERCHANT",
+                                "RECIPIENT",
+                                "SHARED"
+                              ]
+                            },
+                            "chargebacks": {
+                              "type": "boolean",
+                              "description": "发生拒付时由收款方负责。"
+                            }
+                          }
+                        }
+                      },
+                      "required": [
+                        "type",
+                        "amount"
+                      ],
+                      "type": "object"
+                    }
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "更新说明（最多 255，最少 3）。"
+                  },
+                  "metadata": {
+                    "type": "array",
+                    "description": "随更新一起存储的自定义键值对。",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "Replace the split with one recipient": {
+                  "value": {
+                    "split_marketplace": [
+                      {
+                        "provider_recipient_id": "4c036fbdd2a44786815c331e9c011367",
+                        "type": "MARKETPLACE",
+                        "amount": {
+                          "value": 6,
+                          "currency": "BRL"
+                        }
+                      }
+                    ],
+                    "description": "Same-day split replacement",
+                    "metadata": [
+                      {
+                        "key": "reason",
+                        "value": "same-day redistribution"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "拆分已被替换。响应是支付对象，格式与[按 ID 检索支付](/zh-hans/reference/payments/retrieve-payment-by-id)相同；请在 `transactions.split_marketplace` 中读取新的拆分。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "description": "支付对象。参见[支付对象](/zh-hans/reference/payments/the-payment-object)。"
+                },
+                "examples": {
+                  "Split replaced": {
+                    "value": {
+                      "id": "d49f0691-55de-4045-a668-c17f338cd1a3",
+                      "idempotency_key": "496E09AE-D453-491C-9179-9FC1EDEDAD02",
+                      "origin": "YUNO",
+                      "account_code": "4be68036-738e-4841-8eb5-7a5927591a1b",
+                      "account_id": "4be68036-738e-4841-8eb5-7a5927591a1b",
+                      "description": "pay-test purchase",
+                      "country": "BR",
+                      "status": "SUCCEEDED",
+                      "sub_status": "APPROVED",
+                      "merchant_order_id": "pt-1789681395403",
+                      "created_at": "2026-09-17T21:43:16.119879Z",
+                      "updated_at": "2026-09-17T21:43:18.860706Z",
+                      "amount": {
+                        "captured": 0.0,
+                        "currency": "BRL",
+                        "currency_conversion": null,
+                        "refunded": 0.0,
+                        "value": 10.0
+                      },
+                      "checkout": {
+                        "session": "",
+                        "sdk_action_required": false
+                      },
+                      "customer_payer": null,
+                      "additional_data": {
+                        "airline": null,
+                        "transportations": null,
+                        "lodgings": null,
+                        "order": null,
+                        "seller_details": null,
+                        "device": null,
+                        "payer_risk_data": null
+                      },
+                      "taxes": null,
+                      "transactions": [
+                        {
+                          "id": "77b11fef-5c38-4ecf-9607-015594ee0bc4",
+                          "type": "PURCHASE",
+                          "status": "SUCCEEDED",
+                          "category": "CARD",
+                          "amount": 10.0,
+                          "provider_id": "ZOOP",
+                          "payment_method": {
+                            "vaulted_token": "",
+                            "type": "CARD",
+                            "vault_on_success": false,
+                            "vault_on_decline": false,
+                            "token": "",
+                            "parent_payment_method_type": null,
+                            "otp": {
+                              "length": 0,
+                              "retries": {}
+                            },
+                            "detail": {
+                              "card": {
+                                "verify": false,
+                                "capture": true,
+                                "installments": 1,
+                                "installments_plan_id": null,
+                                "first_installment_deferral": 0,
+                                "installments_type": "",
+                                "installment_amount": null,
+                                "installments_total_amount": null,
+                                "soft_descriptor": "",
+                                "authorization_code": "133937",
+                                "retrieval_reference_number": "20180510122911535",
+                                "voucher": null,
+                                "card_data": {
+                                  "holder_name": "YUNO TESTER",
+                                  "iin": "42424242",
+                                  "lfd": "4242",
+                                  "number_length": 16,
+                                  "security_code_length": 3,
+                                  "brand": "VISA",
+                                  "scheme": "VISA",
+                                  "issuer_name": "STRIPE PAYMENTS UK",
+                                  "issuer_code": null,
+                                  "country_code": "GB",
+                                  "category": "CLASSIC",
+                                  "type": "CREDIT",
+                                  "three_d_secure": {
+                                    "version": null,
+                                    "electronic_commerce_indicator": null,
+                                    "cryptogram": null,
+                                    "transaction_id": null,
+                                    "directory_server_transaction_id": null,
+                                    "pares_status": null,
+                                    "acs_id": null
+                                  },
+                                  "fingerprint": "4a4c0ff4-6e9e-455d-a104-3e771579a536",
+                                  "expiration_month": 3,
+                                  "expiration_year": 30
+                                },
+                                "stored_credentials": null,
+                                "verification_services": {
+                                  "address_line_1_check": "UNCHECKED",
+                                  "zip_code_check": "UNCHECKED",
+                                  "card_holder_name_check": "UNCHECKED",
+                                  "card_security_code_check": "UNCHECKED"
+                                }
+                              }
+                            }
+                          },
+                          "response_code": "SUCCEEDED",
+                          "response_message": "Transaction successful",
+                          "reason": null,
+                          "description": "pay-test purchase",
+                          "merchant_reference": "pt-1789681395403",
+                          "provider_data": {
+                            "id": "ZOOP",
+                            "transaction_id": "af8fd4e75b614591a03b2125b53907a4",
+                            "account_id": "",
+                            "status": "succeeded",
+                            "sub_status": "",
+                            "status_detail": "",
+                            "response_message": null,
+                            "response_code": "00",
+                            "raw_request": "\"{\\\"payment_type\\\":\\\"credit\\\",\\\"source\\\":{\\\"card\\\":{\\\"card_number\\\":\\\"a198286a-f433-4603-842b-e7dfc2ec0801\\\",\\\"security_code\\\":\\\"e2056811-39fc-444a-a355-41aa514c277f\\\",\\\"holder_name\\\":\\\"YUNO TESTER\\\",\\\"expiration_month\\\":\\\"3\\\",\\\"expiration_year\\\":\\\"2030\\\"},\\\"usage\\\":\\\"single_use\\\",\\\"amount\\\":1000,\\\"currency\\\":\\\"BRL\\\",\\\"type\\\":\\\"card\\\"},\\\"on_behalf_of\\\":\\\"4a8418ddc83f4b4fbd6f442902a4e3b3\\\",\\\"capture\\\":true,\\\"description\\\":\\\"pay-test purchase\\\",\\\"reference_id\\\":\\\"77b11fef-5c38-4ecf-9607-015594ee0bc4\\\",\\\"split_rules\\\":[{\\\"recipient\\\":\\\"3258673725454c5cafaec0210674eb8d\\\",\\\"liable\\\":false,\\\"charge_processing_fee\\\":false,\\\"amount\\\":600}]}\"",
+                            "raw_request_details": {
+                              "headers": {
+                                "Authorization": [
+                                  "[REDACTED]"
+                                ],
+                                "X-Account-Integration-Code": [
+                                  "[REDACTED]"
+                                ],
+                                "X-Dynamic-Mtls": [
+                                  "[REDACTED]"
+                                ],
+                                "x-api-key": [
+                                  "[REDACTED]"
+                                ]
+                              },
+                              "method": "POST",
+                              "url": "/v1/marketplaces/7fcca632f35f4efa8143238d28a89cd9/transactions"
+                            },
+                            "raw_response_details": {
+                              "http_status_code": 201
+                            },
+                            "third_party_transaction_id": "",
+                            "third_party_account_id": "",
+                            "iso8583_response_code": null,
+                            "iso8583_response_message": null,
+                            "retrieval_reference_number": null,
+                            "merchant_advice_code": null,
+                            "merchant_advice_code_message": null,
+                            "reason_code": null,
+                            "reason_description": null
+                          },
+                          "connection_data": {
+                            "id": "99d88722-2c77-4281-ad92-f74df11bc8b9",
+                            "name": "zoop"
+                          },
+                          "created_at": "2026-09-17T21:43:16.232391Z",
+                          "updated_at": "2026-09-17T21:43:18.778608Z",
+                          "split_marketplace": [
+                            {
+                              "recipient_id": null,
+                              "recipient_type": null,
+                              "provider_recipient_id": "4c036fbdd2a44786815c331e9c011367",
+                              "type": "MARKETPLACE",
+                              "merchant_reference": null,
+                              "amount": {
+                                "value": 6,
+                                "currency": "BRL"
+                              },
+                              "liability": null,
+                              "description": null
+                            }
+                          ],
+                          "merchant_advice_code": null,
+                          "merchant_advice_code_message": null
+                        }
+                      ],
+                      "split_marketplace": [],
+                      "workflow": "DIRECT",
+                      "fraud_screening": null,
+                      "metadata": [],
+                      "shipping": null,
+                      "payment_link_code": "",
+                      "routing_rules": {
+                        "smart_routing": false,
+                        "monitors": false,
+                        "condition": {
+                          "id": 279053,
+                          "name": null,
+                          "description": null
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求无效，您的账户下找不到该支付或交易，或该支付的另一项操作仍在进行（`OPERATION_IN_PROCESS`，请使用相同的键在几秒后重试）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "Legs above the transaction amount": {
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "Invalid parameters: list - [The split_marketplace amounts add up to more than the transaction amount.]"
+                      ]
+                    }
+                  },
+                  "Missing idempotency key": {
+                    "value": {
+                      "code": "INVALID_PARAMETERS",
+                      "messages": [
+                        "The header 'x-idempotency-key' is required."
+                      ]
+                    }
+                  },
+                  "Transaction not found": {
+                    "value": {
+                      "code": "TRANSACTION_NOT_FOUND",
+                      "messages": [
+                        "Transaction of a payment not found."
+                      ]
+                    }
+                  },
+                  "Payment not found": {
+                    "value": {
+                      "code": "PAYMENT_NOT_FOUND",
+                      "messages": [
+                        "Payment not found."
+                      ]
+                    }
+                  },
+                  "Operation in process": {
+                    "value": {
+                      "code": "OPERATION_IN_PROCESS",
+                      "messages": [
+                        "Operation over the same payment is already in process. Try again in a few seconds."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "请求中的某个 `recipient_id` 未知，或尚未在该交易的提供商处完成 onboarding。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "Recipient not found": {
+                    "value": {
+                      "code": "RECIPIENT_NOT_FOUND",
+                      "messages": [
+                        "Recipient not found or not ready for the provider of the transaction: Recipient IDs not found: '11111111-2222-4333-8444-555555555555'"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "无法更新此交易，或与另一次更新冲突。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "Not allowed": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_NOT_ALLOWED",
+                      "messages": [
+                        "The split of this transaction cannot be updated: the payment has a refund"
+                      ]
+                    }
+                  },
+                  "Window closed": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_WINDOW_CLOSED",
+                      "messages": [
+                        "The provider no longer accepts split changes for this transaction. The split was not changed."
+                      ]
+                    }
+                  },
+                  "Limit reached": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_LIMIT_REACHED",
+                      "messages": [
+                        "The provider limit of split changes for this transaction was reached. The split was not changed."
+                      ]
+                    }
+                  },
+                  "Update in progress": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_IN_PROGRESS",
+                      "messages": [
+                        "Another split update of this transaction is in progress. Try again in a few seconds."
+                      ]
+                    }
+                  },
+                  "Idempotency conflict": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_IDEMPOTENCY_CONFLICT",
+                      "messages": [
+                        "The idempotency key was already used with a different split update request."
+                      ]
+                    }
+                  },
+                  "Under review": {
+                    "value": {
+                      "code": "SPLIT_UPDATE_NOT_ALLOWED",
+                      "messages": [
+                        "The split of this transaction cannot be updated: a previous split update of this transaction is under review"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "提供商未确认结果。该拆分正在由 Yuno 审核；请勿使用新的键重试。使用相同的键重试，在审核完成之前会返回相同的响应。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                },
+                "examples": {
+                  "Provider error": {
+                    "value": {
+                      "code": "PROVIDER_ERROR",
+                      "messages": [
+                        "The split update failed at the provider: the split could not be confirmed and is under review"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-readme": {
+    "headers": [
+      {
+        "key": "charset",
+        "value": "utf-8"
+      }
+    ],
+    "explorer-enabled": true,
+    "proxy-enabled": true
+  },
+  "x-readme-fauxas": true
+}

@@ -1,0 +1,136 @@
+---
+title: "Ödeme yöntemlerini kaydetme"
+description: "Yinelenen tahsilatları ve sağlayıcılar arası yeniden denemeleri mümkün kılmak için müşterinin ödeme yöntemini Yuno’nun vault’unda saklayın"
+---
+
+Kayıt (enrollment), bir müşterinin ödeme yöntemini ileride kullanmak üzere Yuno’nun vault’unda güvenli bir şekilde saklamanıza olanak tanır. Bir ödeme yöntemini kaydettiğinizde Yuno, hassas bilgileri açığa çıkarmadan ödeme ayrıntılarına referans veren bir `vaulted_token` üretir. Bu, PCI uyumluluğunu korurken yinelenen ödemeleri, abonelikleri ve sağlayıcılar arası yeniden denemeleri mümkün kılar.
+
+<Note>
+**Vaulted Token**
+
+Vaulted Token, bir ödeme yöntemi kaydedilip müşteri bilgileriyle birlikte saklandığında oluşturulur. Oluşturulan Vaulted Token’ı gelecekteki ödemelerde ödeme yöntemini tanımlamak için kullanabilirsiniz.
+</Note>
+
+## Kayıt için kullanılabilir ödeme yöntemleri {#available-payment-methods-for-enrollment}
+
+| Ödeme yöntemi              | Tür                    |
+| -------------------------- | ---------------------- |
+| **Kartlar**                  | `CARD`                 |
+| **Nupay**                  | `NU_PAY_ENROLLMENT`    |
+| **PayPal**                 | `PAYPAL_ENROLLMENT`    |
+| **Daviplata**              | `DAVIPLATA_ENROLLMENT` |
+| **MercadoPago Wallet**     | `WALLET_CONNECT`       |
+| **dLocal Yape**            | `YAPE_ENROLLMENT`      |
+| **dLocal Smart PIX**       | `SMART_PIX`            |
+| **Astropay**               | `ASTROPAY_ENROLLABLE`  |
+| **Nequi**\*                | `NEQUI`                |
+| **Bancolombia Tokenbox**\* | `BANCOLOMBIA_TOKENBOX` |
+| **Adyen PIX Biométrico**   | `PIX_BIOMETRICO`       |
+| **DolarApp**               | `DOLARAPP`             |
+| **KCP KakaoPay**\*\*       | `KAKAO_PAY`            |
+| **KCP PAYCO**\*\*          | `KCP_PAYCO`            |
+
+(\*) Yalnızca SDK. Entegrasyon ayrıntıları için [SDK dokümantasyonuna](/tr/docs/sdks/overview/quickstart) bakın.
+(\*\*) Yalnızca Web SDK. Entegrasyon ayrıntıları için [Lite Web kayıt dokümantasyonuna](/tr/docs/sdks/lite-web/enrollment) bakın.
+
+## Gereksinimler {#requirements}
+
+* [API kimlik bilgilerinizi](/tr/docs/using-yuno/settings/developers-credentials) [Yuno Dashboard’undan](https://dashboard.y.uno/developers) toplayın:
+  * `public-api-key`
+  * `private-secret-key`
+  * `account_id`
+* Yuno Dashboard’unuzda [bağlantıları kurun](/tr/docs/using-yuno/dashboard-overview/connections). Kayıt gerektiren bir ödeme yöntemi ekleyin.
+* Ödeme yönteminin nasıl işleneceğini tanımlamak için [bir yönlendirme oluşturun](/tr/docs/using-yuno/dashboard-overview/routing#configuring-the-dynamic-routing).
+* Bağlı ödemelerinizi kullanılabilir hale getirmek için [checkout builder’ı yapılandırın](/tr/docs/using-yuno/dashboard-overview/checkout-builder).
+
+## Adımların özeti {#steps-summary}
+
+Bir ödeme yöntemini müşteri hesabına kaydetmek için:
+
+1. [Müşteri oluşturun](/tr/reference/customers/create-customer)
+2. [Müşteri oturumu oluşturun](/tr/reference/customer-sessions-enrollment/create-customer-session) (yalnızca Checkout iş akışı için)
+3. (İsteğe bağlı) Kayıt için kullanılabilir ödeme yöntemlerini alın: [Checkout iş akışı](/tr/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout)
+4. Ödeme yöntemini kaydedin: [Checkout iş akışı](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout)/[Direct iş akışı](/tr/reference/payment-methods-direct-workflow/enroll-payment-method-api)
+5. Ödeme yöntemlerini alın: [Direct iş akışı](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api)
+
+## Ödeme yöntemini kaydetme {#enroll-a-payment-method}
+
+### 1. Adım: Müşteri oluşturma {#step-1-create-a-customer}
+
+Müşteri bilgilerini [Create Customer](/tr/reference/customers/create-customer) endpoint’i üzerinden kaydedin. Ayrıca, müşterinin sisteminizde kullanılan benzersiz tanımlayıcısı olan `merchant_customer_id` değerini de sağlayın.
+
+<Note>
+**Müşteri tamamlayıcı bilgileri**
+
+Telefon, fatura adresi ve teslimat adresi gibi isteğe bağlı ayrıntılar bir ödeme yöntemini kaydetmek için gerekli değildir, ancak bazı sağlayıcılar bunları dolandırıcılık kontrolleri için kullanır. Bu alanları eklerseniz, bazı alt alanlar zorunlu hale gelir.
+</Note>
+
+Müşteriyi oluşturduktan sonra, onu Yuno’da tanımlayan bir `id` alırsınız. Müşterinizin zaten bir `id` değeri varsa bu adımı atlayın.
+
+### 2. Adım: Müşteri oturumu oluşturma {#step-2-create-a-customer-session}
+
+<Warning>
+**İş akışı gereksinimleri**
+
+Kayıt iş akışı, ödeme yöntemi türüne göre değişir:
+
+* **Checkout iş akışı**: Çoğu ödeme yöntemi için müşteri oturumu gerektirir (Cards, Nupay, PayPal, Daviplata, dLocal yöntemleri, Astropay, Adyen PIX Biométrico)
+* **Direct iş akışı**: Yalnızca kartlar için kullanılabilir (PCI uyumlu satıcılar). 1. Adım’da oluşturulan müşteri `id` değerini kullanarak doğrudan 3. Adım’a geçin.
+* **SDK iş akışı**: Nequi ve Bancolombia Tokenbox gibi ödeme yöntemleri SDK uygulaması gerektirir. WALLET\_CONNECT (MercadoPago) hem SDK hem de Checkout iş akışlarını destekler. Ayrıntılar için [SDK dokümantasyonuna](/tr/docs/sdks/overview/quickstart) bakın.
+* **SDK Seamless iş akışı**: Ödemeyi oluştururken `vault_on_success: true` ayarlayarak seamless ödeme akışı sırasında ödeme yöntemlerini kaydedebilirsiniz. Ödeme başarılı olursa ödeme yöntemi otomatik olarak kaydedilir. Cüzdanlar (Apple Pay / Google Pay) için ödeme aracı gizli bir kayıt olarak vault’a alınır: `vaulted_token` ödeme yanıtında döndürülür ancak müşterinin ödeme yöntemleri listesinde görünmez; [5. Adım](#step-5-retrieve-payment-methods) içindeki nota bakın.
+</Warning>
+
+Müşterinin ödeme tercihlerini saklamak için [Create Customer Session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’ini kullanarak bir müşteri oturumu oluşturun. 1. Adım’daki `id` değerini `customer_id` olarak kullanın.
+
+Yanıt, ödeme yöntemini kaydetmek için kullanacağınız bir `customer_session` döndürür.
+
+### 3. Adım: Kayıt için ödeme yöntemlerini alma {#step-3-retrieve-payment-methods-to-enroll}
+
+Bu **isteğe bağlı adım**, müşterinin kaydedebileceği tüm kullanılabilir ödeme yöntemlerini listeler. Hangi ödeme yöntemini kaydedeceğinizi zaten biliyorsanız [4. Adım](#step-4-enroll-a-payment-method)’a geçin.
+
+Kullanılabilir ödeme yöntemlerini listelemek için Retrieve Payment Methods To Enroll endpoint’ini kullanın. [Checkout iş akışı](/tr/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout) için istekte `customer_session` değerini ekleyin. Direct iş akışı şu anda kayıt için ödeme yöntemlerinin alınmasını desteklemez.
+
+Yanıt, kaydedilebilecek tüm kullanılabilir ödeme yöntemlerini içeren bir `payment_methods` dizisi döndürür. Bu yanıttaki `type` alanını bir sonraki adımda kullanın.
+
+<Note>
+**Kullanılabilir ödeme yöntemleri**
+
+Yanıtta yalnızca bağladığınız, yönlendirdiğiniz ve checkout’unuza eklediğiniz ödeme yöntemleri görünür.
+</Note>
+
+### 4. Adım: Ödeme yöntemini kaydetme {#step-4-enroll-a-payment-method}
+
+Ödeme yöntemini aşağıdaki endpoint’lerden birini kullanarak kaydedin:
+
+* [**Checkout iş akışı**](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout): Ödeme yöntemi `type` değerini `payment_method_type` parametresine iletin. Desteklenen türler: `CARD`, `NU_PAY_ENROLLMENT`, `PAYPAL_ENROLLMENT`, `DAVIPLATA_ENROLLMENT`, `WALLET_CONNECT`, `YAPE_ENROLLMENT`, `SMART_PIX`, `ASTROPAY_ENROLLABLE`, `PIX_BIOMETRICO`.
+* [**Direct iş akışı**](/tr/reference/payment-methods-direct-workflow/enroll-payment-method-api): Ödeme yöntemi `type` değerini `type` parametresine iletin. (Yalnızca PCI uyumlu satıcıların kullandığı `CARD` ödeme yöntemleri için kullanılabilir)
+* [**SDK iş akışı**](/tr/docs/sdks/overview/quickstart): `NEQUI` ve `BANCOLOMBIA_TOKENBOX` gibi ödeme yöntemleri SDK uygulaması gerektirir. `WALLET_CONNECT` (MercadoPago) hem SDK hem de Checkout iş akışlarını destekler.
+
+Kayıt yanıtı, ödeme sağlayıcısı sayfasına giden bir yeniden yönlendirme URL’si içerir. 5. Adım, bunu nerede bulacağınızı ve kaydı nasıl tamamlayacağınızı açıklar.
+
+### 5. Adım: Ödeme yöntemlerini alma {#step-5-retrieve-payment-methods}
+
+Müşterinin ödeme sağlayıcısı sayfasında yetkilendirme vermesi gerekir. Yetkilendirme URL’sini iş akışınıza göre alın:
+
+* **Checkout iş akışı**: Kayıt URL’si, 4. Adım’daki kayıt yanıtında görünür. Onu `provider.redirect.init_url` içinde bulun.
+* **Direct iş akışı**: Nihai durumu 4. Adım’da alırsınız (yalnızca kartlar).
+
+Yetkilendirmeyi tamamlaması için kullanıcıyı yeniden yönlendirin. Kayıt tamamlandığında bir sonraki adıma geçin.
+
+Kaydı doğrulamak için kayıtlı ödeme yöntemlerini alın ve `status` değerinin `ENROLLED` olduğunu doğrulayın.
+
+<Note>
+**Cüzdanla vault’a alınan ödeme araçları listelenmez**
+
+Bir cüzdan ödemesi aracılığıyla vault’a alınan ödeme araçları (`vault_on_success: true` ile Apple Pay / Google Pay) gizli kayıtlar olarak saklanır: `vaulted_token` değerleri geçerli ve tahsil edilebilir olsa bile kayıtlı ödeme yöntemleri listesinde görünmezler. Bu token’ı ödeme yanıtından saklayın ve gerekirse [Retrieve Enrolled Payment Method by ID](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) ile tek tek çözümleyin. Bkz. [Stored Credentials](/tr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay).
+</Note>
+
+<Note>
+**Parmak izi**
+
+Bir kredi kartı kaydedildiğinde yanıt, müşterinizin kartını kuruluşunuz genelinde temsil eden bir `fingerprint` alanı içerir. Bir müşteri aynı kartı birden fazla kez kaydederse birden fazla `vaulted_token` değeri üretilir, ancak `fingerprint` aynı kalır; bu da kendi tarafınızda tekilleştirme yapmanıza olanak tanır. Bkz. [Card Fingerprint](/tr/docs/security-and-compliance/fingerprint).
+
+Parmak izi kayıttan sonra kullanılabilir, ancak bazı sağlayıcılar için `null` olabilir. Tekilleştirme için kullanmadan önce her zaman varlığını kontrol edin.
+
+Parmak izi, bir işlem kayıtlı bir kredi kartı kullandığında ödeme yanıtlarında da görünür.
+</Note>

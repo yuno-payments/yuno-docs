@@ -1,0 +1,38 @@
+---
+title: "Atualizar destinatário"
+openapi: "/openapi/pt-br/recipients-for-marketplace/update-recipient-1.json PATCH /recipients/{recipient_id}"
+description: "Atualize os dados de um destinatário existente do marketplace, identificado pelo seu recipient_id."
+---
+
+Atualiza um destinatário existente. Apenas os campos especificados serão atualizados.
+
+## Atualizações de conta bancária {#bank-account-updates}
+
+Para onboardings da Zoop e da Pagar.me com um ID de destinatário no provedor, uma atualização explícita de `withdrawal_methods.bank` aguarda o resultado do provedor. Os demais campos do destinatário mantêm o comportamento de atualização atual.
+
+Sem `onboarding_id`, a Yuno combina os campos bancários que você envia com a conta bancária salva do destinatário para formar uma única conta para os onboardings elegíveis. Ela não combina sua requisição com a conta bancária diferente de cada provedor. Envie uma conta completa se a conta salva não fornecer os campos que faltam. Os tipos de conta aceitos são `CHECKINGS` e `SAVINGS`.
+
+Com `onboarding_id`, a atualização bancária afeta apenas aquele onboarding e mantém inalterados o padrão do destinatário e os demais onboardings. Os campos omitidos vêm da conta salva do onboarding, ou do padrão do destinatário se o onboarding não tiver um registro bancário salvo. Se o onboarding não mostrar nenhuma conta bancária, envie uma conta completa.
+
+Por exemplo, uma loja altera sua conta de payout de A para B. A Zoop confirma B, mas a Pagar.me não confirma a alteração. A Yuno mantém B para a Zoop, preserva a conta salva anterior da Pagar.me e atualiza o padrão do destinatário para B. A requisição retorna um erro descrevendo os resultados. **Um erro não significa que nenhum provedor foi alterado.** As alterações bem-sucedidas nos provedores não são revertidas.
+
+O padrão do destinatário avança depois que pelo menos um provedor confirma a atualização. Se todos os provedores tentados recusarem ou tiverem um resultado desconhecido, o padrão antigo permanece. Quando não há um destino elegível vinculado a um provedor, a conta pode ser salva localmente. Ler uma conta salva na Yuno não é uma confirmação independente de um resultado desconhecido do provedor.
+
+As atualizações bancárias não se aplicam a onboardings em `ERROR`, `BLOCKED`, `CANCELLED`, `INACTIVE`, `TRANSFERRED` ou `TERMINATED`. Direcionar a atualização a um deles (com `onboarding_id`, [Atualizar onboarding](/pt-br/reference/recipients-for-marketplace/update-onboarding) ou [Continuar onboarding](/pt-br/reference/recipients-for-marketplace/continue-onboarding)) retorna `400 INVALID_STATE`; uma atualização no nível do destinatário sem `onboarding_id` os ignora e mantém a conta anterior deles.
+
+## Erros bancários e novas tentativas {#bank-errors-and-retries}
+
+| Resposta | Significado | Ação |
+| --- | --- | --- |
+| `400 INVALID_PARAMETERS` | A conta está incompleta ou inválida, ou um provedor a recusou explicitamente. Uma requisição com vários provedores ainda pode ter sido aplicada a outro provedor. | Leia todas as mensagens de resultado e corrija os campos indicados. |
+| `400 INVALID_STATE` | O onboarding de destino está em um status que não aceita atualizações bancárias. Nenhuma requisição é enviada ao provedor. | Não tente novamente a atualização bancária neste onboarding. |
+| `400 REQUEST_CANNOT_BE_PROCESSED` | A admissão da atualização bancária estava indisponível e nenhuma requisição foi enviada ao provedor, ou pelo menos um provedor confirmou a conta bancária (listado como `APPLIED` nas mensagens) e uma atualização não bancária posterior falhou. | Se um provedor estiver listado como `APPLIED`, não reenvie a conta bancária; reenvie apenas as alterações não bancárias restantes. Caso contrário, tente novamente a mesma requisição pretendida. |
+| `400 OPERATION_NOT_SUPPORTED_BY_PROVIDER` | Sem `onboarding_id`, o destinatário também tem um onboarding cujo provedor não suporta atualizações bancárias. Os provedores suportados listados como `APPLIED` foram atualizados. | Leia as mensagens de resultado. Para alterar apenas um provedor suportado, envie `onboarding_id`. |
+| `409 PROVIDER_TIMEOUT_AMBIGUOUS` | Pelo menos um resultado não foi confirmado. Isso pode incluir recusas do provedor que o conector não consegue distinguir de uma gravação incerta. | Leia primeiro as mensagens de resultado. Se elas disserem que o provedor criou a conta, mas não a definiu como conta de liquidação, ou que a conta de liquidação mudou, corrija isso no provedor em vez de reenviar. Caso contrário, verifique a conta no provedor antes de enviar uma conta bancária diferente e reenvie a mesma conta pretendida após o período de espera de aproximadamente três minutos. |
+| `409 ONBOARDING_OPERATION_IN_PROGRESS` | Outra operação está usando a conta, ou um ou mais destinos não puderam ser tentados. | Siga as orientações da resposta e tente novamente a mesma requisição pretendida. |
+
+O período de espera reduz operações sobrepostas; ele não garante que uma gravação tardia do provedor tenha terminado. Não tente novamente de forma automática com uma conta diferente. As mensagens de diagnóstico podem identificar nomes de campos seguros e omitir detalhes sensíveis do provedor.
+
+Em uma requisição que contém tanto campos bancários quanto outros campos do destinatário, a Yuno processa primeiro a conta bancária. Quando há tentativas de atualização nos provedores, os demais campos são processados somente depois que pelo menos um provedor confirma a conta bancária. A Yuno ainda pode retornar um erro para os provedores restantes. As alterações bancárias confirmadas não são revertidas se uma atualização não bancária posterior falhar.
+
+Os resultados bancários, por si só, não alteram o status do ciclo de vida do onboarding. Os provedores podem enviar eventos de onboarding de forma independente após uma alteração bancária, portanto um webhook de onboarding ainda pode chegar.

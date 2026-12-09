@@ -5,11 +5,11 @@ description: "将 Android Full 集成（Activity.startCheckout + Activity.startP
 
 Full 模式过去将整个 UI 交给 SDK：您调用 `startCheckout(…)` 来连接启动器，然后调用 `startPayment(showPaymentStatus = …)`，SDK 会展示支付方式列表、表单和结果页面，并通过您的 lambda 回传结果。
 
-在统一 API 中，支付方式列表不再是隐式的。`Transaction.start(activity, paymentSelected)` 始终需要一个非空的 `PaymentMethodSelected`，因此 Full 的等效方案是一个两步流程：使用 `transaction.getPaymentMethodsViews(…)` 向 SDK 请求列表，在 `onPaymentSelected` 中捕获用户的选择，然后从您自己的 Pay 按钮调用 `start(paymentSelected = selection)`。
+在统一 API 中，支付方式列表不再是隐式的。`Transaction.start(activity, paymentSelected)` 始终需要一个非空的 `PaymentMethodSelected`，因此 Full 的等效方案是一个两步流程：使用 `transaction.getPaymentMethodsViews(…)` 向 SDK 请求列表，在 `onPaymentSelected` 中获取用户的选择，然后从您自己的 Pay 按钮调用 `start(paymentSelected = selection)`。
 
 ## 开始之前 {#before-you-start}
 
-- 将 `com.yuno.sdk.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*`（对照代码中列出了它们）。您的公共 API 密钥以及您的 backend 创建的结账会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 将 `com.yuno.sdk.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*`（“代码对照”一节已列出）。您的公共 API 密钥以及您的 backend 创建的结账会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
 - 决定由谁创建支付。结账会话的 `workflow` 必须与该决定一致：
 
 | 由谁创建支付 | 在 Full 中您的做法 | 在统一 API 中 | 会话 `workflow` |
@@ -18,10 +18,10 @@ Full 模式过去将整个 UI 交给 SDK：您调用 `startCheckout(…)` 来连
 | SDK | 未实现 `callbackOTT` / `callBackTokenWithInformation` | 不覆盖 | `SDK_SEAMLESS` |
 
 <Warning>
-使用默认 workflow 且未覆盖 `createPayment` 的会话会以 `INTERNAL_ERROR` 结束：backend 会拒绝 SDK 创建支付。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。
+使用默认工作流且未覆盖 `createPayment` 的会话会以 `INTERNAL_ERROR` 结束：backend 会拒绝 SDK 创建支付。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。
 </Warning>
 
-## 对照 {#side-by-side}
+## 代码对照 {#side-by-side}
 
 <CodeGroup>
 
@@ -156,7 +156,7 @@ class CheckoutActivity :
 | Full | 统一 API | 变更 | 操作 |
 |---|---|---|---|
 | 传给 `startCheckout` 的 lambda（`callbackOTT`、`callbackPaymentState`、`callBackTokenWithInformation`） | `TransactionController` + `PaymentListController` | 重命名 | 三个独立的 lambda 合并为 `TransactionController` 接口；您只需实现所需的方法。列表事件会发送到 `PaymentListController`，您可以在同一个类中实现它，如上方示例所示。将其作为 `TransactionConfig.controller` 以及 `getPaymentMethodsViews` 的 `controller` 传入。SDK 不会持有它：请在整个交易期间保持其存活。 |
-| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | 重命名 | 仍是唯一的结果 callback，每个交易调用一次，SDK 显示其结果页面时也会调用。原始的 `(state, subState)` 对变为 `TransactionStatus` 对象：`status` 和 `substatus` 来自 backend，与 backend 返回的值一致。不再发出旧版的 `REJECT`、`FAIL` 和 `PROCESSING` 字符串：请改为处理 `DECLINED`、`REJECTED`、`ERROR` 和 `PENDING`。`CANCELED_BY_USER` 现在是 `USER_CANCEL`。SDK 本身只会发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。请参阅 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | 重命名 | 仍是唯一的结果 callback，每笔交易触发一次，SDK 显示其结果页面时也是如此。原始的 `(state, subState)` 对变为 `TransactionStatus` 对象：`status` 和 `substatus` 来自 backend，与 backend 返回的值一致。不再发出旧版的 `REJECT`、`FAIL` 和 `PROCESSING` 字符串：请改为处理 `DECLINED`、`REJECTED`、`ERROR` 和 `PENDING`。`CANCELED_BY_USER` 现在是 `USER_CANCEL`。SDK 本身只会发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。请参阅 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
 | `callbackOTT` / `callBackTokenWithInformation` | `createPayment(token: Map<String, Any>)` | 重命名 | 可选。在 Full 中，它们仅在 headless 变体中触发。如果您使用过它们，请覆盖该方法：一个处理程序替代两个 lambda，`token` 是以 map 形式表示的完整一次性令牌。创建支付后返回；SDK 随后轮询状态，在需要时运行 3DS，并调用 `onStatus`。如果处理程序抛出异常，流程将停止且不会调用 `onStatus`，因此请自行显示错误。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment) 和 [Headless 迁移](/zh-hans/docs/yuno-sdk/migration/android/payment/headless)。 |
 | *（选择保留在 SDK 内部）* | `PaymentListController` 上的 `onPaymentSelected(paymentSelected)` | 新增 | 必需。保存它提供给您的 `PaymentMethodSelected`，不要在那里启动交易：`start` 需要从您自己的 Pay 按钮获取它（请参阅“入口点”）。 |
 

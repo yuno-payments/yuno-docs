@@ -1,0 +1,96 @@
+---
+title: "生成网络令牌加密凭证"
+openapi: "/openapi/zh-hans/network-tokens/generate-network-token-cryptogram.json POST /network-tokens/cryptograms"
+description: "为已存储的卡片生成新的一次性网络令牌加密凭证，以便在外部 PSP 上进行授权。"
+---
+
+此 endpoint 为已存储的卡片按需返回一个**网络令牌加密凭证**，并默认返回该卡片当前的网络令牌（DPAN）。仅凭卡片的网络令牌无法授权支付。卡组织要求每笔交易使用一次性加密凭证，而只有 Yuno 能够请求该加密凭证，因为 Yuno 持有 Token Requestor ID。如果您想获取 Yuno 网络令牌并在您自己的 PSP 上授权交易，请使用此 endpoint。
+
+您通过卡片的 `vaulted_token` 来标识卡片，这与您在[创建支付](/zh-hans/reference/payments/create-payment)中使用的标识符相同。Yuno 会在内部解析卡片当前的网络令牌并处理令牌轮换，因此您始终会收到一组一致且最新的 `(DPAN, cryptogram, ECI)`。
+
+<Warning>
+**DPAN 需要 PCI 认证：加密凭证则不需要**
+
+完整的网络令牌（DPAN）属于等同于 PAN 的数据，因此包含该数据的默认响应仅向通过 PCI 认证的商户提供。加密凭证本身不等同于 PAN：它是一次性的、有效期短，并且绑定到特定的 DPAN，因此无法单独授权任何交易。
+
+如果您的组织未通过 PCI 认证，请发送 `include_network_token: false`，仅接收加密凭证。请参阅下文的[仅加密凭证模式](#cryptogram-only-mode)。如需启用该产品，请联系您的大客户经理（KAM）。
+</Warning>
+
+<Warning>
+**始终提交一致的配对。** 加密凭证绑定到特定的网络令牌。请将**同一响应**中返回的 `network_token.number`（DPAN）与其 `cryptogram` 和 `eci` 一起提交。切勿将返回的加密凭证与之前存储的 DPAN 配对。令牌轮换后，存储的 DPAN 将不再匹配。在[仅加密凭证模式](#cryptogram-only-mode)下，同样的规则通过代理适用：请求加密凭证后立即转发，以确保代理解析出的 DPAN 正是生成该加密凭证时对应的 DPAN。
+</Warning>
+
+## 工作原理 {#how-it-works}
+
+1. 在授权之前立即请求加密凭证。每次调用都会从卡组织生成一个**全新的一次性**加密凭证：不存在幂等性，重复调用会返回新的加密凭证（不会发生资金流动）。
+2. 将 `network_token.number`（DPAN）、`cryptogram` 和 `eci` 作为网络令牌交易提交给您的 PSP。
+3. 如果授权已拒绝并且您要重试，请先请求一个**新的**加密凭证。已使用或过期的加密凭证无法重放。
+
+## 仅加密凭证模式 {#cryptogram-only-mode}
+
+发送 `include_network_token: false` 后，响应将完全省略 `network_token.number`（DPAN）和 `network_token.token_data`。`network_token` 对象会保留其不等同于 PAN 的元数据（`network`、`status`、`par`、`network_token_id`），响应照常包含 `cryptogram` 和 `eci`。由于不会返回等同于 PAN 的数据，此模式不需要 PCI 认证。
+
+将其与 [Forward Proxy](/zh-hans/docs/security-and-compliance/pci-proxy/forward-proxy) 结合使用，即可端到端地执行网络令牌交易，而等同于 PAN 的数据永远不会进入您的系统：
+
+1. 使用 `include_network_token: false` 请求加密凭证。
+2. 在目标方需要 DPAN 的位置，使用 `{{vaulted_token.<TOKEN>.network_token_number}}` 表达式（以及 `network_token_expiration_*` 表达式）构建转发请求。直接在请求体中包含 `cryptogram` 值，因为加密凭证按交易生成，代理不会将其作为表达式解析。
+3. **立即**通过代理发送：代理在转发时解析卡片当前的 DPAN，而加密凭证绑定到特定的 DPAN。在转发之前立即请求加密凭证可以保持配对一致。如果延迟期间发生令牌轮换，两者将不匹配。
+
+完整的条件矩阵：
+
+| 您的组织 | `include_network_token` | 结果 |
+| --- | --- | --- |
+| 已通过 PCI 认证 | `true` / 省略 | 完整响应（网络令牌 + 加密凭证） |
+| 已通过 PCI 认证 | `false` | 仅加密凭证响应 |
+| 未通过 PCI 认证 | `false` | 仅加密凭证响应 |
+| 未通过 PCI 认证 | `true` / 省略 | `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED` |
+
+最后一行是有意设计的明确错误：期望响应中包含 `network_token` 的集成方会收到清晰的拒绝，而不会收到被静默降级的响应结构。
+
+## 要求 {#requirements}
+
+要使用此 endpoint，您的组织必须：
+
+- 已为您的组织**启用该产品**。
+- 已针对卡片品牌和所请求的 `country` **完成网络令牌接入**。
+- 若要在响应中接收网络令牌（DPAN），必须是**通过 PCI 认证的商户**。[仅加密凭证模式](#cryptogram-only-mode)（`include_network_token: false`）不需要 PCI 认证。
+
+`vaulted_token` 所引用的卡片必须是您组织的**已注册卡片**，并且已拥有**有效的网络令牌**。
+
+支持的卡组织：**Visa** 和 **Mastercard**。
+
+<Note>
+**何时不需要此 endpoint。** 定期的商户发起交易（MIT）使用网络令牌和存储的 `network_transaction_id` 进行授权，**不**需要加密凭证。此 endpoint 适用于需要全新加密凭证的客户发起交易。
+</Note>
+
+## 加密凭证有效期 {#cryptogram-lifetime}
+
+加密凭证是一次性的。请在授权之前立即请求，并且不要缓存。
+
+`expires_at` 是卡组织接受该加密凭证的最晚时间。它是**加密凭证**的有效期，而不是网络令牌或卡片的有效期。
+
+- **时间戳**（目前为 Mastercard）：请将其视为硬性期限。在 `expires_at` 之后提交的加密凭证会被拒绝。
+- **`null`**（目前为 Visa）：卡组织未公布此加密凭证的有效期。这并不表示它永不过期。请立即使用。
+
+在这两种情况下，请为每次授权尝试（包括重试）请求新的加密凭证。
+
+## 错误 {#errors}
+
+错误会返回 `code` 和 `messages` 数组。每个 `code` 对应的确切 `messages` 值：
+
+| HTTP | `code` | `messages` |
+| --- | --- | --- |
+| 404 | `PAYMENT_METHOD_NOT_FOUND` | "Payment method not found." |
+| 400 | `INSTRUMENT_NOT_TOKENIZABLE` | "Payment method is not a card." |
+| 400 | `PAYMENT_METHOD_NOT_ENROLLED` | "Payment method is not enrolled." |
+| 400 | `NETWORK_TOKEN_NOT_FOUND` | "Payment method has no network token." |
+| 400 | `TOKEN_NOT_ACTIVE` | "Network token is not active." |
+| 400 | `NETWORK_NOT_SUPPORTED` | "Network token brand is not supported." |
+| 400 | `COUNTRY_NOT_SUPPORTED` | "Country is not supported for this organization." |
+| 400 | `INVALID_REQUEST` | 具体的无效字段，例如 "The field 'vaulted_token' must be a valid uuid v4." |
+| 403 | `PCI_MERCHANT_REQUIRED` | "This endpoint is only available to PCI-certified merchants." |
+| 403 | `NETWORK_TOKEN_RETURN_NOT_ALLOWED` | "Returning the network token requires PCI certification. Send include_network_token: false to receive the cryptogram only, or contact your Key Account Manager (KAM)." |
+| 403 | `PRODUCT_NOT_ENABLED` | "The Network Token Cryptogram API is enabled per organization. Contact your Key Account Manager (KAM) to activate it." |
+| 502 | `PROVIDER_ERROR` | "The network token cryptogram service is temporarily unavailable, please retry." |
+
+不存在的 `vaulted_token` 与属于其他组织的令牌都会返回相同的 `PAYMENT_METHOD_NOT_FOUND`，因此不会泄露其是否存在。

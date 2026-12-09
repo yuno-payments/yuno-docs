@@ -34,6 +34,8 @@ Revisa estos puntos según tu caso de uso antes de integrar:
 
 Para cobrar el pago de una factura específica de Stripe, como una recarga de saldo, consulta [Pagar una factura de Stripe (recargas)](/es/docs/payment-features/subscriptions/stripe-billing-top-ups).
 
+Para cobrar el primer pago en la moneda local del cliente y con el impuesto de su dirección, consulta [Precio local e impuestos](/es/docs/payment-features/subscriptions/local-price-and-taxes).
+
 ## Cómo funciona {#how-it-works}
 
 El modo de [procesamiento de pagos de terceros](https://docs.stripe.com/billing/subscriptions/third-party-payment-processing) de Stripe permite que un procesador externo ejecute los cobros de las suscripciones de Billing. Yuno es ese procesador.
@@ -93,8 +95,8 @@ Da a la clave restringida estos permisos para los pagos de suscripción, renovac
 | --- | --- | --- | --- |
 | Webhook Endpoints | Write | `webhook_write` | Registra el endpoint de webhook cuando haces el onboarding. |
 | Accounts | Read | `connected_account_read` | Lee tu cuenta cuando haces el onboarding. |
-| Métodos de pago | Write | `payment_method_write` | Verifica tu método de pago personalizado cuando haces el onboarding, luego crea la referencia del método de pago y la asocia al cliente. |
-| Suscripciones | Write | `subscription_write` | Lee la suscripción y establece su método de pago predeterminado. |
+| Payment Methods | Write | `payment_method_write` | Verifica tu método de pago personalizado cuando haces el onboarding, luego crea la referencia del método de pago y la asocia al cliente. |
+| Subscriptions | Write | `subscription_write` | Lee la suscripción y establece su método de pago predeterminado. |
 | Invoices | Write | `invoice_write` | Lee la factura y le asocia cada pago. |
 | Payment Records | Write | `payment_records_write` | Informa pagos, reintentos y reembolsos. |
 | Credit Notes | Write | `credit_note_write` | Crea la nota de crédito de cada reembolso. |
@@ -183,6 +185,12 @@ Una clave restringida revocada, o sin un permiso que Yuno necesita, hace que los
 Yuno informa un primer pago a Stripe solo cuando es aprobado. Mientras está pendiente, y si termina rechazado, expirado o cancelado, Yuno no informa nada a Stripe y la factura permanece abierta.
 
 Una renovación que queda pendiente se informa a Stripe de inmediato, como un intento sin resultado. Cuando el pago es aprobado, Yuno lo informa como pagado. Si la renovación pendiente termina rechazada, expirada o cancelada, Yuno no informa ese resultado y no cobra las solicitudes posteriores que Stripe envíe para esa factura. Si una factura permanece abierta con un intento pendiente, contacta a tu contacto en Yuno.
+
+### Autoriza ahora y captura después {#authorize-now-capture-later}
+
+Puedes enviar el primer pago con `capture: false` y [capturarlo](/es/reference/payments/capture-authorization) después. Mientras el pago solo está autorizado, Yuno no informa nada a Stripe: la factura permanece abierta y la suscripción sigue `incomplete`. Cuando lo capturas, Yuno informa el pago, Stripe marca la factura como pagada y la suscripción pasa a `active`. Si en cambio [cancelas](/es/reference/payments/cancel-payment) la autorización, Yuno no informa nada y la factura permanece abierta.
+
+Captura dentro de las 23 horas de creada la suscripción. Después, Stripe la expira como `incomplete_expired`, y una captura posterior le cobra al cliente una suscripción que ya no existe en Stripe.
 
 ### Si no se puede crear la suscripción {#if-the-subscription-cannot-be-created}
 
@@ -282,11 +290,23 @@ Usa este flujo para cambiar la tarjeta de una suscripción, incluida una `past_d
 
 ### Cambia a un método de pago que el cliente ya inscribió {#switch-to-a-payment-method-the-customer-already-enrolled}
 
-Si el cliente ya tiene otro método de pago almacenado en el vault en Yuno, puedes mover la suscripción a ese método sin llevar al cliente de vuelta al checkout. Llama a [Cambiar el método de pago de una suscripción externa](/es/reference/subscriptions/change-external-subscription-payment-method) con el ID de la suscripción de Stripe en la ruta, y envía el ID de cliente de Yuno en `customer_payer.id` (no el ID `cus_` de Stripe) y el nuevo `vaulted_token`.
+Si el cliente ya tiene otro método de pago almacenado en el vault en Yuno, puedes mover la suscripción a ese método sin llevar al cliente de vuelta al checkout. Llama a [Definir el método de pago de una suscripción externa](/es/reference/subscriptions/change-external-subscription-payment-method) con el ID de la suscripción de Stripe en la ruta, y envía el ID de cliente de Yuno en `customer_payer.id` y el nuevo `vaulted_token`. `external_customer_id` (el ID de cliente de Stripe) es opcional en este caso; si lo envías, Yuno verifica que sea el cliente de Stripe de la suscripción.
 
 No se realiza ningún pago: Yuno no cobra al cliente y no ejecuta una verificación de $0 ni 3DS. Yuno establece el nuevo método de pago como predeterminado de la suscripción en Stripe, y las próximas renovaciones lo cobran. Si Stripe no confirma el cambio, la suscripción conserva su método de pago anterior y la API devuelve `502` `BILLING_PLATFORM_ERROR`: reintenta con un nuevo `X-Idempotency-Key`.
 
 Esta API se habilita por cuenta. Contacta a tu Key Account Manager para solicitar acceso.
+
+### Vincula una suscripción de Stripe existente a una tarjeta ya verificada en Yuno {#link-an-existing-stripe-subscription-to-a-card-already-verified-in-yuno}
+
+Una suscripción que creaste en Stripe antes de integrar Yuno no está vinculada a Yuno: Stripe la sigue cobrando. Si su cliente ya inscribió y verificó una tarjeta en Yuno, puedes vincular la suscripción a esa tarjeta sin una nueva verificación, así el cliente no vuelve a pasar por 3DS. Llama al mismo endpoint [Definir el método de pago de una suscripción externa](/es/reference/subscriptions/change-external-subscription-payment-method) con los mismos campos y además `external_customer_id`, que es obligatorio para vincular. La respuesta devuelve `result` `LINKED`.
+
+Yuno vincula la suscripción solo cuando:
+
+- La suscripción de Stripe está `active` o `trialing` y se cobra automáticamente (`collection_method: charge_automatically`).
+- `external_customer_id` es el cliente de Stripe de la suscripción.
+- La tarjeta se verificó antes en Yuno, por ejemplo con una verificación de $0 al inscribirla. Yuno cobra las renovaciones como iniciadas por el comercio con esa verificación.
+
+No se realiza ningún pago. Yuno establece la tarjeta como predeterminada de la suscripción en Stripe, y Yuno cobra las próximas renovaciones. Vincula una suscripción por solicitud.
 
 ## Portal del cliente {#customer-portal}
 
@@ -296,7 +316,7 @@ El portal del cliente de Stripe funciona con estas suscripciones. Los clientes p
   El portal permite a los clientes cambiar a un **método de pago admitido por Stripe**. Stripe procesa ese método de pago por sí mismo, por lo que las renovaciones de la suscripción dejan de pasar por Yuno. Para mantener cada renovación en Yuno, desactiva las actualizaciones del método de pago en la [configuración de tu portal](https://dashboard.stripe.com/settings/billing/portal) y envía a los clientes a tu página de actualización de tarjeta de Yuno.
 </Warning>
 
-El portal tampoco puede agregar un descuento a una suscripción con un método de pago personalizado cuando el comportamiento de prorrateo de la sesión del portal es `always_invoice`.
+El portal además no puede agregar un descuento a una suscripción con un método de pago personalizado cuando el comportamiento de prorrateo de la sesión del portal es `always_invoice`.
 
 ## Qué ves en Stripe {#what-you-see-in-stripe}
 

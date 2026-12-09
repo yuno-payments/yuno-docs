@@ -9,11 +9,11 @@ La funcionalidad de pago dividido depende de la compatibilidad del proveedor de 
 
 ## Características principales {#key-features}
 
-Las características principales de split payments marketplace incluyen:
+Las características principales de los pagos divididos para marketplaces incluyen:
 
 * **Pagos divididos**: Define cómo se distribuye el monto total del pago entre los distintos destinatarios.
 * **Configuración flexible**: Admite divisiones basadas en montos absolutos y divisiones con cálculo automático.
-* **Auto Split Configuration**: Define reglas a nivel de destinatario (porcentaje, fijo o mixto) para automatizar el cálculo de las divisiones sin especificar montos en cada solicitud de pago.
+* **Configuración de división automática**: Define reglas a nivel de destinatario (porcentaje, fijo o mixto) para automatizar el cálculo de las divisiones sin especificar montos en cada solicitud de pago.
 * **Integración con proveedores**: Las divisiones pueden ser ejecutadas por proveedores de pago que admitan esta funcionalidad.
 * **Manejo detallado de tarifas**: El sistema permite ajustar con precisión cómo se gestionan las tarifas de transacción y los contracargos. En cada entrada de la división, el objeto `liability` define quién paga la tarifa de transacción (`processing_fee`: `MERCHANT`, `RECIPIENT` o `SHARED`) y si el destinatario es responsable de los contracargos (`chargebacks`). Consulta [Integración de pagos divididos](#3-payment-split-integration).
 * **Transferencia de onboarding**: Permite transferir onboardings entre distintos destinatarios.
@@ -97,7 +97,7 @@ El flujo de trabajo de onboarding sigue un proceso estructurado que garantiza qu
 
 5. **Procesamiento de la división**: El proveedor de pago ejecuta la división según la distribución definida y transfiere a cada destinatario la parte que le corresponde.
 
-## 2. Auto Split Configuration {#2-auto-split-configuration}
+## 2. Configuración de división automática {#2-auto-split-configuration}
 
 Yuno te permite definir **reglas de división automática** a nivel de destinatario. Cuando se crea un pago sin un `amount` explícito para un destinatario en el arreglo `split_marketplace`, Yuno usa estas reglas para calcular la división automáticamente.
 
@@ -561,7 +561,7 @@ Una conexión de fallback es elegible solo cuando **cada destinatario de la divi
 Tu ruta configurada tiene prioridad:
 
 - Se sigue un paso siguiente configurado antes de considerar otro proveedor inicial. Una vez que inicia el fallback de destinatario, un paso de pago que no puede resolver a todos los destinatarios en su conexión se rechaza localmente; su ruta configurada puede continuar con el siguiente paso.
-- Un grupo de rechazo coincidente o un código de consejo del comercio (merchant advice code) coincidente sigue siendo una detención.
+- Un grupo de rechazo coincidente o un Merchant Advice Code coincidente sigue siendo una condición de detención.
 - Para las rutas con porcentajes de asignación configurados, cuando la ruta de un proveedor inicial terminaría de otro modo, Yuno puede seleccionar un proveedor elegible y aún no intentado entre las conexiones del primer paso de la ruta, dentro del mismo conjunto de condiciones. Si la ruta comienza con un paso de fraude o 3DS, Yuno no busca otro proveedor mediante este fallback. No recorre rutas anidadas ni ramas a las que solo se llega por errores. Se excluyen las conexiones en pausa, las conexiones marcadas por un monitor de enrutamiento y las conexiones con asignación de cero por ciento. Si varias conexiones califican, Yuno prueba primero la de mayor asignación.
 
 El fallback conserva el orden, los IDs de destinatario de Yuno y las asignaciones de la división. Yuno resuelve los IDs de destinatario del proveedor para la conexión seleccionada. Por ejemplo, un pago de BRL 100 dividido en BRL 60/40 sigue siendo BRL 60/40 cuando pasa a otro proveedor elegible.
@@ -570,13 +570,15 @@ El intento rechazado permanece en las transacciones del pago con el estado `DECL
 
 Este comportamiento no se aplica a las divisiones que contienen entradas sin un `recipient_id` de Yuno, incluidas las entradas que usan solo `provider_recipient_id`, ni a la verificación, la captura, el reembolso, la cancelación o la inscripción. No transfiere un pago aceptado a otro proveedor. Un token del proveedor que cambia la conexión seleccionada también impide el fallback a través de esa selección.
 
-### Actualizar el split de una transacción pagada {#update-the-split-of-a-paid-transaction}
+### Actualizar la división de una transacción pagada {#update-the-split-of-a-paid-transaction}
 
 Cuando una orden cambia después del pago (por ejemplo, la entrega otro vendedor), puedes reemplazar la división de la transacción pagada con [Actualizar la división de una transacción pagada](/es/reference/recipients-for-marketplace/update-split-marketplace) en lugar de reembolsar y volver a cobrar. Las partes que envíes reemplazan toda la división anterior.
 
 <Note>
   El plazo para cambiar una división lo define el proveedor, no Yuno. Con Zoop, la división se puede cambiar hasta el final del día calendario del pago. Después de que se cierra el plazo, la actualización se rechaza con `409` `SPLIT_UPDATE_WINDOW_CLOSED` y la división no cambia. La actualización se habilita por conexión de proveedor; contacta a Yuno para habilitarla en la tuya.
 </Note>
+
+Para los flujos de autorización y captura, [el éxito de la captura y la asociación de la división tienen resultados independientes](/es/docs/direct-integration-use-cases/capture-payments#capture-with-marketplace-splits). La actualización de la división se aplica solo a compras exitosas, por lo que no puede reparar una asociación de división fallida en una captura.
 
 ## 3. Transferencia de onboarding {#3-onboarding-transfer}
 
@@ -625,12 +627,19 @@ Un flujo de transferencia independiente pasa por varios estados según la respue
 | ----------- | --------------------------------------------------------- | --------- |
 | `CREATED`   | Flujo de transferencia creado, aún no enviado al proveedor. | No        |
 | `PENDING`   | Enviado al proveedor, a la espera de confirmación.        | No        |
-| `SUCCEEDED` | La transferencia directa se completó correctamente.       | No        |
-| `DECLINED`  | El proveedor rechazó la transferencia.                    | Sí        |
-| `ERROR`     | Error del proveedor durante el procesamiento.             | Sí        |
+| `SUCCEEDED` | La transferencia directa se completó correctamente. Puede pasar a `DECLINED` si el proveedor devuelve la transferencia más tarde. | No        |
+| `DECLINED`  | El proveedor rechazó o devolvió la transferencia.         | Sí        |
+| `ERROR`     | Error del proveedor durante el procesamiento. Puede pasar a `SUCCEEDED` o `DECLINED` cuando el resultado del proveedor llega más tarde. | No        |
 | `REVERSED`  | La transacción de reversión se completó correctamente.    | Sí        |
 
 </div>
+
+<Note>
+Algunos proveedores informan el resultado de la transferencia después de su creación. Por ejemplo, una transferencia `TABAPAY` se crea como `PENDING` y pasa a `SUCCEEDED` cuando TabaPay informa que el ACH fue enviado, o a `DECLINED` cuando es rechazado. Cada cambio envía el webhook de transferencia.
+
+- Una transferencia `SUCCEEDED` puede pasar más tarde a `DECLINED` cuando el banco devuelve el ACH, lo que puede ocurrir días después de que la transferencia se completó. Yuno envía de nuevo el webhook de transferencia para la misma transferencia. Este cambio no es una reversión y Yuno no mueve fondos por él.
+- Una transferencia `ERROR` puede pasar más tarde a `SUCCEEDED` o `DECLINED` cuando el proveedor agotó el tiempo de espera en la creación y su resultado llega después, por lo que `ERROR` no siempre es definitivo.
+</Note>
 
 ### Transacciones y reversiones {#transactions-and-reversals}
 

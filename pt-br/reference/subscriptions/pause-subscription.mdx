@@ -1,0 +1,71 @@
+---
+title: "Pausar assinatura"
+openapi: "/openapi/pt-br/subscriptions/pause-subscription.json POST /subscriptions/{subscription_id}/pause"
+description: "Pausa uma assinatura ativa, permitindo que ela seja retomada ou cancelada depois."
+---
+
+Chamar este endpoint muda o `status` da assinatura para PAUSED. Esse status pode ser alterado para ACTIVE ou CANCELED.
+
+## Pausar por um tempo definido {#pause-for-a-set-time}
+
+Por padrão, uma pausa não tem prazo: a assinatura fica `PAUSED` até você retomá-la. Enviar um corpo com uma duração agenda a retomada com antecedência, e a assinatura volta sozinha quando esse momento chega.
+
+Informe a duração de uma de duas formas, nunca as duas:
+
+- `pause_cycles`: um inteiro de 1 a 3, contado a partir da pausa na própria frequência da assinatura.
+- `pause_until`: um instante RFC 3339. Ele deve estar no futuro e cair antes de `availability.finish_at` quando a assinatura tiver esse campo.
+
+`billing_cycle_behavior` é opcional e define a data de cobrança quando a assinatura é retomada, com os mesmos significados de `KEEP`/`RESTART` de [Retomar assinatura](/pt-br/reference/subscriptions/resume-subscription#keep-and-restart-compared): `KEEP` (o padrão) mantém a data de cobrança original, `RESTART` reancora a partir da retomada. Enviá-lo sem `pause_cycles` nem `pause_until` é aceito: é uma pausa sem prazo que apenas registra o comportamento para quando a assinatura for retomada depois.
+
+`reason` é uma string livre opcional, com no máximo 255 caracteres, armazenada no campo `reason` da assinatura. Um `GET` posterior na assinatura a devolve, e ela permanece até que algo a sobrescreva, por exemplo uma retomada que envie seu próprio `reason`.
+
+<CodeGroup>
+```json Pause for two cycles
+{ "pause_cycles": 2 }
+```
+
+```json Pause until a date
+{ "pause_until": "2026-09-22T15:47:04.964Z" }
+```
+
+```json Pause and re-anchor on resume
+{ "pause_cycles": 1, "billing_cycle_behavior": "RESTART" }
+```
+
+```json Pause with a reason
+{ "pause_cycles": 1, "reason": "customer requested a break" }
+```
+</CodeGroup>
+
+`pause_cycles` é resolvido uma única vez, no momento da pausa: o instante resolvido é o instante da pausa mais `pause_cycles` × a frequência da assinatura. A assinatura passa então a trazer esse instante como `pause_until` em toda leitura posterior enquanto continuar pausada; uma pausa informada em ciclos e uma informada como data ficam indistinguíveis depois disso. Por exemplo, `{ "pause_cycles": 1 }` em uma assinatura mensal pausada em `2026-09-15T15:54:18Z` resolve para `pause_until: "2026-10-15T15:54:22.780166Z"`.
+
+### O que acontece durante a pausa e quando ela termina {#what-happens-while-it-is-paused-and-when-it-returns}
+
+Nenhum ciclo é cobrado durante a pausa. Enquanto uma duração está em curso, a assinatura traz `pause_until` em toda leitura; ela volta sozinha ao status em que estava sendo cobrada, cerca de um minuto depois desse instante, e chega um webhook `subscription.resume` com `resume_reason: SCHEDULED`. Uma retomada manual antes desse instante cancela o agendamento: chame [Retomar assinatura](/pt-br/reference/subscriptions/resume-subscription) você mesmo a qualquer momento para encerrar a pausa antes. Se a retomada automática não puder ser concluída após as novas tentativas, a assinatura continua `PAUSED` e um evento [`subscription.auto_resume_failed`](/pt-br/docs/webhooks/object-and-examples#subscription-auto_resume_failed) é enviado.
+
+<Note>
+**Disponibilidade**
+
+A pausa por um tempo definido e o campo `reason` estão disponíveis para organizações habilitadas para isso; entre em contato com a Yuno.
+</Note>
+
+### Erros {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `pause_cycles` e `pause_until` são enviados juntos: `"pause_cycles cannot be combined with pause_until."` |
+| `400` | `BAD_REQUEST` | `pause_until` não está no futuro: `"pause_until must be in the future."` |
+| `400` | `BAD_REQUEST` | `pause_until` cai em ou depois de `availability.finish_at`: a mensagem cita os dois instantes. |
+| `400` | `BAD_REQUEST` | `pause_cycles` é enviado em uma assinatura sem cadência de cobrança recorrente. |
+| `400` | `BAD_REQUEST` | A organização não está habilitada para `pause_cycles`/`pause_until` e um deles é enviado: a mensagem cita o campo. |
+| `400` | `BAD_REQUEST` | Um campo não reconhecido é enviado e recusado no gateway: `"Bad request"` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` não é `KEEP` nem `RESTART`: `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `INVALID_PARAMETERS` | `pause_cycles` está fora do intervalo de 1 a 3: `"The field 'pause_cycles' has a value greater than allowed."` |
+| `400` | `BAD_REQUEST` | O corpo da requisição é um JSON malformado, recusado no gateway: `"The field '' wrong data type."` |
+| `400` | `INVALID_STATE` | O status da assinatura não permite pausa. |
+
+</div>
+
+Não enviar corpo nenhum gera uma pausa sem prazo e nunca é rejeitado por nenhum dos casos acima.

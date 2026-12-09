@@ -1,0 +1,264 @@
+---
+title: Taksit
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Müşteri Web, iOS ve Android’de kart formunda bir taksit seçeneği seçtiğinde bildirim alın"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Sepet toplamınızı müşterinin kart formunda seçtiği taksit planıyla senkronize tutmak için isteğe bağlı `onInstallmentSelected` callback’ini kaydedin. SDK, varsayılan bir taksit önceden seçildiğinde ve müşteri seçimi her değiştirdiğinde sizi bilgilendirir. Plan yeniden hesaplandığında da (örneğin bir BIN değişikliğinden sonra) sizi bilgilendirir.
+
+Callback tüm platformlarda isteğe bağlıdır: kaydetmezseniz SDK davranışı değişmez. Callback’iniz içinde oluşan istisnalar SDK tarafından yakalanır ve ödeme akışını asla kesintiye uğratmaz.
+
+| Platform | Kullanılabildiği sürüm | Nerede kaydedilir |
+| -------- | -------------- | ----------------- |
+| Web      | SDK `1.6.7`    | `startCheckout` içinde `card.onInstallmentSelected` |
+| iOS      | SDK `2.21.0`   | `YunoPaymentDelegate` üzerinde `onInstallmentSelected(_:)` |
+| Android  | SDK `2.20.0`   | `startCheckout` içinde `onInstallmentSelected` parametresi |
+
+## Uygulama {#implementation}
+
+<Tabs>
+<Tab title="Web">
+
+### `onGetInstallments` ile kendi taksit seçeneklerinizi sağlayın {#supply-your-own-installment-options-with-ongetinstallments}
+
+Web SDK **1.6.7** sürümünden itibaren kullanılabilir. `onGetInstallments` değerini `card` seçeneklerinin içinde iletin; SDK, kartın BIN’ini öğrenir öğrenmez bunu çağırır ve döndürdüğünüz her şeyi taksit seçicide gösterir. Callback’in 10 saniyelik bir zaman aşımı vardır; zaman aşımına uğrarsa, hata verirse veya boş bir dizi, `undefined` ya da hiçbir şey döndürürse SDK, Yuno’da yapılandırılmış taksit planlarına geri döner.
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session.checkout_session,
+  elementSelector: '#payment-form',
+  countryCode: 'BR',
+  card: {
+    onGetInstallments: async ({ bin, brand, cardType, amount, currency }) => {
+      const plans = await fetch(`/api/installments?bin=${bin}&amount=${amount}`).then((r) => r.json())
+      return plans.map((plan) => ({
+        installment: plan.count,
+        label: plan.label,
+        amount: { currency, value: plan.value, total_value: plan.total },
+      }))
+    },
+  },
+  // ...
+})
+```
+
+Callback tek bir nesne argümanı alır ve async olabilir:
+
+```typescript
+type OnGetInstallments = (args: {
+  bin: string
+  brand: string
+  cardType: string
+  issuerCode?: string
+  issuerName?: string
+  amount?: string
+  currency?: string
+}) => MerchantInstallmentOption[] | void | Promise<MerchantInstallmentOption[] | void>
+
+type MerchantInstallmentOption = {
+  installment: number
+  label: string
+  amount?: {
+    currency: string
+    value: string
+    total_value: string
+  }
+  additionalData?: Record<string, unknown>
+}
+```
+
+| Argüman | Tür | Açıklama |
+| --- | --- | --- |
+| `bin` | `string` | Yuno tarafından çözümlenen kartın BIN’i (ilk haneler). BIN öğrenilene kadar callback çağrılmaz. |
+| `brand` | `string` | Kart markası, ör. `VISA`, `MASTERCARD`. |
+| `cardType` | `string` | `CREDIT` veya `DEBIT`. |
+| `issuerCode`, `issuerName` | `string` | Yuno çözümleyebildiğinde kartı çıkaran banka. |
+| `amount`, `currency` | `string` | Ödeme oturumu tutarı (metin olarak) ve para birimi. |
+
+| Dönüş alanı | Tür | Açıklama |
+| --- | --- | --- |
+| `installment` | `number` | Taksit sayısı, ör. `3`. Seçenek anahtarı olarak kullanılır, bu nedenle benzersiz tutun. |
+| `label` | `string` | Seçicide gösterilen tam metin, müşterinin dilinde. |
+| `amount` | `object` | İsteğe bağlı `currency`, `value` (taksit başına) ve `total_value`, metin olarak. `onInstallmentSelected` değerine olduğu gibi iletilir. |
+| `additionalData` | `object` | İsteğe bağlı. Tür tarafından kabul edilir ancak şu anda `onInstallmentSelected` içinde yer almaz (ileride kullanılmak üzere ayrılmıştır). |
+
+SDK, BIN veya tutar her değiştiğinde `onGetInstallments` callback’ini yeniden çağırır ve daha yeni bir çağrı başlamışsa eski yanıtı yok sayar. Döndürdüğünüz seçenekler `onInstallmentSelected` değerine `isMerchantInstallment: true` ile bildirilir.
+
+### `onInstallmentSelected` ile müşterinin seçimine yanıt verin {#react-to-the-shoppers-choice-with-oninstallmentselected}
+
+Callback’i `startCheckout` içindeki `card` seçeneklerinin içinde iletin:
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session.checkout_session,
+  elementSelector: '#payment-form',
+  countryCode: 'BR',
+  card: {
+    onInstallmentSelected: (selection) => {
+      if (!selection) {
+        // The previous selection no longer applies: restore your base total
+        return
+      }
+      const { installment, label, amount, isMerchantInstallment } = selection
+      // Update your cart total, e.g. with amount?.total_value
+      console.log('Installment selected:', { installment, label, amount, isMerchantInstallment })
+    },
+  },
+  // ...
+})
+```
+
+Callback tek bir nesne argümanı alır; önceki seçim artık geçerli değilse `null` alır:
+
+```typescript
+type OnInstallmentSelected = (args: {
+  installment: number
+  label: string
+  amount?: {
+    currency: string
+    value: string
+    total_value: string
+  }
+  installmentId?: string   // 1.11.28+
+  type?: string            // 1.11.28+
+  rate?: number            // 1.11.28+
+  financialCosts?: Array<{ type, rate, formattedValue }>  // 1.11.28+
+  additionalData?: Record<string, unknown>
+  isMerchantInstallment: boolean
+} | null) => void
+```
+
+| Alan                    | Tür       | Açıklama                                                                                                                                       |
+| ----------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `installment`           | `number`  | Seçilen taksit sayısı (ör. `3`).                                                                                                               |
+| `label`                 | `string`  | Formda gösterilen tam taksit etiketi, yerelleştirilmiş (ör. `3x de R$875.00 - Total R$2,625.00`).                                              |
+| `amount`                | `object`  | İsteğe bağlı. `currency`, `value` ve `total_value`, taksit planında bildirildiği şekliyle ham metin olarak.                                    |
+| `installmentId`         | `string`  | İsteğe bağlı, SDK `1.11.28` sürümünden itibaren. Seçeneğin ait olduğu taksit planının kimliği. Aynı planın seçenekleri bunu paylaşır, bu nedenle seçeneği belirlemek için `installment` ile birleştirin. Tek kullanımlık token ile gönderilir. |
+| `type`                  | `string`  | İsteğe bağlı, SDK `1.11.28` sürümünden itibaren. Taksit planı türü. |
+| `rate`                  | `number`  | İsteğe bağlı, SDK `1.11.28` sürümünden itibaren. `financialCosts` içindeki `APR` girdisinden alınan seçeneğin yıllık faiz oranı. Yoksa `undefined`. |
+| `financialCosts`        | `array`   | İsteğe bağlı, SDK `1.11.28` sürümünden itibaren. Taksit seçeneğinin finansal maliyet dökümü; `type`, `rate` ve `formattedValue` içerir. |
+| `additionalData`        | `object`  | İleride kullanılmak üzere ayrılmıştır. Şu anda her zaman `undefined`.                                                                          |
+| `isMerchantInstallment` | `boolean` | Seçilen seçenek kendi `onGetInstallments` callback’inizden geldiyse `true` (satıcı taksitleri); Yuno’nun sağladığı planlar için `false`. |
+
+Seçilen seçenek `onGetInstallments` callback’inizden geldiğinde (`isMerchantInstallment: true`), `installmentId`, `type`, `rate` ve `financialCosts` `undefined` olur ve tek kullanımlık token `installment: null` ile oluşturulur.
+
+Tetiklenme kuralları:
+
+* Plan görüntülenir görüntülenmez ve varsayılan bir taksit önceden seçildiğinde mevcut seçimle tetiklenir, böylece toplamınız ilk görüntülemeden itibaren doğru olur.
+* Müşterinin yaptığı her seçimde tetiklenir.
+* Kullanılabilir seçenekler değiştiğinde (örneğin bir BIN değişikliği planı yeniden hesapladığında) mevcut seçimle yeniden tetiklenir.
+* Daha önce bildirilen seçenekler artık kullanılamadığında, örneğin müşteri taksitsiz bir karta geçtiğinde `null` ile tetiklenir (SDK `1.10.3` sürümünden itibaren). Yalnızca daha önce bir seçim bildirilmişse tetiklenir, bu nedenle hiç taksiti olmayan formlar sessiz kalır.
+* Güvenli alanlar ve Click to Pay dahil tüm kart akışlarında çalışır.
+
+</Tab>
+
+<Tab title="iOS">
+
+`YunoPaymentDelegate` üzerindeki isteğe bağlı `onInstallmentSelected(_:)` yöntemini uygulayın:
+
+```swift
+class ViewController: UIViewController, YunoPaymentDelegate {
+
+    // ... required YunoPaymentDelegate implementation ...
+
+    func onInstallmentSelected(_ installmentSelected: YunoInstallmentSelected?) {
+        guard let installmentSelected else {
+            // Installments are no longer available — restore your base total
+            return
+        }
+        // Update your cart total, e.g. with installmentSelected.amount?.totalValue
+    }
+}
+```
+
+Yöntem bir `YunoInstallmentSelected?` payload’ı alır:
+
+```swift
+@objc public final class YunoInstallmentSelected: NSObject {
+    @objc public let installment: Int
+    @objc public let label: String
+    @objc public let amount: YunoInstallmentAmount?
+    @objc public let additionalData: [String: Any]?
+}
+
+@objc public final class YunoInstallmentAmount: NSObject {
+    @objc public let currency: String
+    @objc public let value: String
+    @objc public let totalValue: String
+}
+```
+
+| Alan                    | Tür                      | Açıklama                                                                                                  |
+| ----------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                    | Seçilen taksit sayısı (ör. `3`).                                                                          |
+| `label`                 | `String`                 | Formda gösterilen tam taksit etiketi, yerelleştirilmiş (ör. `3x of R$ 500,31 - Total R$ 1.500,93`).       |
+| `amount`                | `YunoInstallmentAmount?` | `currency`, `value` ve `totalValue`, taksit planında bildirildiği şekliyle ham metin olarak.              |
+| `additionalData`        | `[String: Any]?`         | Taksit hizmeti sağladığında, seçilen seçeneğin `additional_data` nesnesi.                                 |
+
+Tetiklenme kuralları:
+
+* Plan yüklenirken varsayılan bir taksit önceden seçildiğinde bir kez tetiklenir, böylece toplamınız ilk görüntülemeden itibaren doğru olur.
+* Müşterinin yaptığı her seçimde ve plan değiştikten sonra yeniden hesaplanan varsayılanla (örneğin bir BIN değişikliği) tetiklenir.
+* Daha önce bildirilen bir seçim artık geçerli olmadığında (örneğin müşteri taksitsiz bir karta geçtiğinde) bir kez `nil` ile tetiklenir. Temel toplamınızı geri yükleyin. İlk seçim bildirilmeden önce asla `nil` ile çağrılmaz.
+* Ana thread üzerinde iletilir. Yöntem isteğe bağlıdır; atlanırsa SDK davranışı değişmez.
+
+</Tab>
+
+<Tab title="Android">
+
+Callback’i `startCheckout` çağırırken iletin:
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message -> /* ... */ },
+  onInstallmentSelected = { selection ->
+    if (selection != null) {
+      // Update your cart total, e.g. with selection.amount?.totalValue
+    } else {
+      // Installments are no longer available — restore your base total
+    }
+  },
+)
+```
+
+Callback bir `InstallmentSelected?` payload’ı alır:
+
+```kotlin
+data class InstallmentSelected(
+    val installment: Int,
+    val label: String,
+    val amount: InstallmentAmount? = null,
+    val additionalData: Map<String, Any?>? = null,
+)
+
+data class InstallmentAmount(
+    val currency: String,
+    val value: String,
+    val totalValue: String,
+)
+```
+
+| Alan                    | Tür                  | Açıklama                                                                                                |
+| ----------------------- | -------------------- | ------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                | Seçilen taksit sayısı (ör. `3`).                                                                        |
+| `label`                 | `String`             | Formda gösterilen tam taksit etiketi, yerelleştirilmiş (ör. `3x de R$875.00 - Total R$2,625.00`).       |
+| `amount`                | `InstallmentAmount?` | `currency`, `value` ve `totalValue`, taksit planında bildirildiği şekliyle ham metin olarak.            |
+| `additionalData`        | `Map<String, Any?>?` | İleride kullanılmak üzere ayrılmıştır. Şu anda her zaman `null`.                                        |
+
+Tetiklenme kuralları:
+
+* Plan görüntülenirken varsayılan bir taksit önceden seçildiğinde bir kez tetiklenir, böylece toplamınız ilk görüntülemeden itibaren doğru olur.
+* Müşterinin yaptığı her seçimde ve plan değiştikten sonra yeniden hesaplanan varsayılanla (örneğin bir BIN değişikliği) tetiklenir.
+* Bir seçim zaten bildirildikten sonra taksitler artık kullanılamadığında (örneğin müşteri taksitsiz bir karta geçtiğinde) bir kez `null` ile tetiklenir. Temel toplamınızı geri yükleyin.
+* Kart formu taksitsiz görüntülendiğinde tetiklenmez. Callback ana thread üzerinde çalışır ve callback kaydetmemek SDK davranışını değiştirmez.
+
+</Tab>
+</Tabs>

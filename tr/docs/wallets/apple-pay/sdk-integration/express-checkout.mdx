@@ -1,0 +1,350 @@
+---
+title: "Express checkout"
+description: "iOS veya Web SDK kullanarak Apple Pay ekranında sipariş dökümü gösterin, teslimat yöntemleri sunun ve teslimat adresi değişikliklerine tepki verin."
+---
+
+Yuno iOS SDK 2.24.0 ve Yuno Web SDK 1.10.8 sürümlerinden itibaren kullanılabilir.
+
+Sipariş dökümü, teslimat adresi güncellemeleri ve teslimat yöntemi seçici, Apple Pay ekranını bir express checkout’a dönüştürür:
+
+- **Sipariş dökümü**: tek bir toplam yerine ara toplamı, teslimatı, vergileri ve indirimleri gösterin.
+- **Teslimat adresi güncellemeleri**: müşteri teslimat adresini seçtiğinde veya değiştirdiğinde, ekrandan ayrılmadan siparişi yeniden hesaplayın.
+- **Teslimat yöntemi seçici**: müşterinin ekranda Standart, Ekspres veya Aynı gün seçeneklerinden birini seçmesine ve fiyatların anında güncellenmesine olanak tanıyın.
+
+Her yetenek isteğe bağlıdır. Bunları kullanmazsanız Apple Pay entegrasyonunuz tıpkı eskisi gibi çalışır.
+
+## Gereksinimler {#requirements}
+
+| Gereksinim | Değer |
+|---|---|
+| Yuno iOS SDK | 2.24.0 veya daha yeni |
+| Yuno Web SDK | 1.10.8 veya daha yeni |
+| Apple Pay | Uygulamanızda [kurulmuş](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration) ve Yuno hesabınızda etkinleştirilmiş |
+| Ekrandaki teslimat adresi | Oturumda `shipping_methods` bulunur bulunmaz veya uygulamanız işleyiciyi kaydeder kaydetmez, her iki platformda da otomatik olarak istenir. Checkout Builder’da etkinleştirmeniz gerekmez. |
+
+## Nasıl çalışır {#how-it-works}
+
+1. Backend’iniz, ödeme oturumunu oluştururken `summary_items` ve/veya `shipping_methods` ekler.
+2. Uygulamanız `onShippingAddressChanged` işleyicisini kaydeder: iOS’ta ödeme akışına zaten ilettiği delegate üzerinde, Web’de ise checkout’u başlatırken `externalButtons` içinde.
+3. Apple Pay ekranında teslimat yöntemini değiştirmek, uygulamanızı çağırmadan fiyatı anında günceller. Teslimat adresini seçmek veya değiştirmek işleyicinizi çağırır; böylece yeni toplamlar, yeni yöntemler veya bir hata döndürebilirsiniz.
+4. Müşteri yetkilendirdikten sonra tek kullanımlık token, seçilen yöntemi ve tam adresi içeren bir `shipping` nesnesi içerir.
+
+İki kural her yerde geçerlidir:
+
+- Her `summary_items` listesi genel toplamla bitmelidir. Bunun `amount` değeri ekranda gösterilen toplamdır ve `label` değeri, yanında alıcı satırı olarak gösterilir (mağaza adınızı öneriyoruz).
+- Tüm tutarlar oturum para birimini kullanmalıdır. Farklı bir para birimi, SDK’nın o dökümü veya yanıtı yok saymasına neden olur.
+
+## 1. adım: Sipariş dökümü gösterme (yalnızca backend) {#step-1-show-an-order-breakdown-backend-only}
+
+[Ödeme oturumunu oluştururken](/tr/reference/checkout-sessions/create-checkout-session) `summary_items` ekleyin:
+
+```json
+{
+  "amount": { "currency": "USD", "value": 108.00 },
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "summary_items": [
+    { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+    { "id": "tax", "label": "Tax", "amount": { "currency": "USD", "value": 8.00 } },
+    { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 108.00 } }
+  ]
+}
+```
+
+Ekran artık dökümü, toplamın etiketi “ACME Inc.” olacak şekilde gösterir. Uygulama kodu gerekmez.
+
+- Son girdi genel toplam olarak, etiketi de alıcı satırı olarak görüntülenir.
+- İndirimler negatif olabilir, örneğin `-5.00`.
+- Ayrıca `shipping_methods` da gönderirseniz (2. adım), ekran ilk yöntemin dökümüyle açılır ve bu liste yok sayılır.
+- `summary_items` ve `shipping_methods` olmadan ekran, oturum tutarını içeren tek bir satır gösterir.
+
+## 2. adım: Ekranda teslimat yöntemleri sunma {#step-2-offer-shipping-methods-on-the-sheet}
+
+Ödeme oturumuna `shipping_methods` ekleyin. Her yöntemin kendi `summary_items` listesi vardır; böylece müşteri yöntem değiştirir değiştirmez ekran fiyatı güncelleyebilir:
+
+```json
+"shipping_methods": [
+  {
+    "id": "standard",
+    "label": "Standard shipping",
+    "detail": "Arrives in 3-5 business days",
+    "amount": { "currency": "USD", "value": 5.00 },
+    "delivery_estimate": { "from": "2026-10-12", "to": "2026-10-14" },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 5.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 105.00 } }
+    ]
+  },
+  {
+    "id": "express",
+    "label": "Express shipping",
+    "detail": "Arrives in 1-2 business days",
+    "amount": { "currency": "USD", "value": 12.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 12.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 112.00 } }
+    ]
+  }
+]
+```
+
+- İlk yöntem önceden seçilidir ve ekran onun dökümüyle açılır.
+- `label` seçenek adıdır, `detail` ise açıklamasıdır. Apple Pay, fiyatı seçeneğin yanında gösterir.
+- Yöntem değiştirmek hiçbir zaman uygulamanızı veya backend’inizi çağırmaz. Toplam, o yöntemin `summary_items` listesinden gelir. Dökümü olmayan bir yöntem, ekranda zaten bulunan toplamları korur.
+- `delivery_estimate`, `YYYY-MM-DD` biçiminde `from` ve `to` tarihlerinden oluşan bir çifttir. iOS 15 ve sonrasında, Web’de ise Apple Pay JS sürüm 12’yi destekleyen tarayıcılarda (Safari 15 ve sonrası) seçeneğin yanında bir tarih aralığı olarak gösterilir. Ters çevrilmiş veya hatalı biçimlendirilmiş bir aralık gösterilmez.
+- Ekran en fazla 100 yöntemi, 100 özet öğesini ve yöntem başına 100 öğeyi kabul eder. Bunun üzerinde iOS SDK ekranı teslimat yöntemleri olmadan açar, Web SDK ise ekranı açmaz ve bir hata bildirir.
+
+## 3. adım: Teslimat adresi değişikliklerine tepki verme {#step-3-react-to-shipping-address-changes}
+
+Akışı başlatırken `onShippingAddressChanged` işleyicisini kaydedin. İşleyiciniz, anonimleştirilmiş adresi alır ve yeni toplamlar, yeni yöntemler, bir hata veya ekranı olduğu gibi bırakmak için hiçbir şey ile yanıt verir.
+
+<Tabs>
+<Tab title="iOS">
+
+Ödeme akışına zaten ilettiğiniz delegate’i `YunoShippingDelegate` protokolüne uyarlayın ve `onShippingAddressChanged` metodunu uygulayın. Bir `YunoPaymentDelegate` alan her akışla çalışır: `startCheckout`, `startPaymentLite` ve Full modun ödeme yöntemleri listesi.
+
+```swift
+import YunoSDK
+
+final class CheckoutDelegate: YunoShippingDelegate {
+
+    // ... your YunoPaymentDelegate implementation (checkoutSession, countryCode, yunoPaymentResult, ...)
+
+    func onShippingAddressChanged(
+        _ paymentMethodType: String,
+        shippingInfo: YunoShippingInfo
+    ) async -> YunoShippingUpdate? {
+        // paymentMethodType is "APPLE_PAY"
+        await myShippingService.quote(shippingInfo.shippingAddress) // a YunoShippingUpdate, or nil to keep the current values
+    }
+}
+```
+
+`async` kullanmıyorsanız veya Objective-C’den entegrasyon yapıyorsanız, bunun yerine `YunoPaymentDelegate` protokolünün isteğe bağlı olarak tanımladığı completion tabanlı varyantı uygulayın:
+
+```swift
+func onShippingAddressChanged(
+    paymentMethodType: String,
+    shippingInfo: YunoShippingInfo,
+    completion: @escaping (YunoShippingUpdate?) -> Void
+) {
+    myShippingService.quote(shippingInfo.shippingAddress) { quote in
+        completion(quote)
+    }
+}
+```
+
+İkisinden birini uygulayın. İkisi de varsa SDK `async` olanı çağırır.
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+await yuno.startCheckout({
+  checkoutSession: session,
+  countryCode: 'US',
+  yunoCreatePayment: (oneTimeToken) => { /* create the payment on your server */ },
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      // paymentMethodType is "APPLE_PAY"
+      return await myShippingService.quote(shippingInfo.shippingAddress) // a ShippingUpdate, or null to keep the current values
+    },
+  },
+})
+```
+
+Aynı `externalButtons.onShippingAddressChanged` seçeneği `startSeamlessCheckout` içinde de bulunur. İşleyici Web’de Google Pay ile paylaşılır: müşteri Google Pay ile ödediğinde `paymentMethodType: "GOOGLE_PAY"` ile çağrılır; cüzdana göre fiyatı farklı hesaplıyorsanız bu değere göre dallanın.
+
+</Tab>
+</Tabs>
+
+### Aldığınız bilgi: ShippingInfo {#what-you-receive-shippinginfo}
+
+Yetkilendirmeden önce Apple Pay, adresin yalnızca bir bölümünü paylaşır; bu, teslimat ve vergileri hesaplamak için yeterlidir:
+
+| Alan | Tür | Örnek |
+|---|---|---|
+| `shippingAddress.city` | `String?` | `"Cupertino"` |
+| `shippingAddress.state` | `String?` | `"CA"` |
+| `shippingAddress.postalCode` | `String?` | `"95014"` (bazı ülkelerde kısaltılmış olabilir) |
+| `shippingAddress.countryCode` | `String?` | `"US"` |
+
+Her alan eksik olabilir: iOS’ta `nil`, Web’de yok. Tam adres tek kullanımlık token içinde gelir (4. adım).
+
+### Döndürdüğünüz bilgi: ShippingUpdate {#what-you-return-shippingupdate}
+
+Bunların herhangi bir kombinasyonunu veya ekranı olduğu gibi bırakmak için `nil` (Web’de `null`) döndürün.
+
+<Tabs>
+<Tab title="iOS">
+
+```swift
+// A) New totals for this address
+YunoShippingUpdate(
+    summaryItems: [
+        YunoSummaryItem(id: "subtotal", label: "Subtotal", amount: YunoShippingAmount(currency: "USD", value: 100.00)),
+        YunoSummaryItem(id: "tax", label: "Tax", amount: YunoShippingAmount(currency: "USD", value: 10.00)),
+        YunoSummaryItem(id: "total", label: "ACME Inc.", amount: YunoShippingAmount(currency: "USD", value: 110.00)) // must be last
+    ]
+)
+```
+
+```swift
+// B) New shipping methods for this address
+YunoShippingUpdate(
+    shippingMethods: [
+        YunoShippingMethod(
+            id: "same-day", label: "Same-day delivery", detail: "Today before 9pm",
+            amount: YunoShippingAmount(currency: "USD", value: 15.00),
+            deliveryEstimate: YunoShippingDeliveryEstimate(from: "2026-10-10", to: "2026-10-10"),
+            summaryItems: [
+                YunoSummaryItem(id: "subtotal", label: "Subtotal", amount: YunoShippingAmount(currency: "USD", value: 100.00)),
+                YunoSummaryItem(id: "shipping", label: "Shipping", amount: YunoShippingAmount(currency: "USD", value: 15.00)),
+                YunoSummaryItem(id: "total", label: "ACME Inc.", amount: YunoShippingAmount(currency: "USD", value: 115.00))
+            ]
+        )
+    ]
+)
+```
+
+```swift
+// C) An address you can't serve
+YunoShippingUpdate(
+    errors: [
+        YunoShippingError(code: "CITY_NOT_SUPPORTED", message: "We don't ship to this city yet") // shown to the customer
+    ]
+)
+```
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+// A) New totals for this address
+return {
+  summaryItems: [
+    { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+    { id: 'tax', label: 'Tax', amount: { currency: 'USD', value: 10.00 } },
+    { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 110.00 } }, // must be last
+  ],
+}
+```
+
+```javascript
+// B) New shipping methods for this address
+return {
+  shippingMethods: [
+    {
+      id: 'same-day', label: 'Same-day delivery', detail: 'Today before 9pm',
+      amount: { currency: 'USD', value: 15.00 },
+      deliveryEstimate: { from: '2026-10-10', to: '2026-10-10' },
+      summaryItems: [
+        { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+        { id: 'shipping', label: 'Shipping', amount: { currency: 'USD', value: 15.00 } },
+        { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 115.00 } },
+      ],
+    },
+  ],
+}
+```
+
+```javascript
+// C) An address you can't serve
+return {
+  errors: [
+    { code: 'CITY_NOT_SUPPORTED', message: "We don't ship to this city yet" }, // shown to the customer
+  ],
+}
+```
+
+</Tab>
+</Tabs>
+
+### Kurallar {#rules}
+
+| Durum | Ne olur |
+|---|---|
+| `nil` döndürürsünüz (veya Web’de hiçbir şey döndürmezsiniz) | Mevcut değerler korunur. |
+| Geç yanıt verirsiniz | SDK kendi başına bir süre sınırı koymaz: siz yanıt verirken ekran açık kalır. Apple’ın kendi süre sınırı önce dolarsa Apple ekranı kapatır ve SDK `CANCELED_BY_USER` bildirir. Olabildiğince hızlı yanıt verin. |
+| Bir para birimi oturumdan farklıdır veya bir tutar sayı değildir | Yanıtın tamamı yok sayılır. |
+| `summaryItems` gönderirsiniz | Liste, ekranın toplamı olacak genel toplamla bitmelidir. Şu anda seçili olan yöntem için geçerlidir; başka bir yönteme geçmek o yöntemin kendi dökümünü geri getirir. |
+| `shippingMethods` gönderirsiniz | Seçeneklerin yerini alırlar ve ilki önceden seçilir. Her yöntemde `summaryItems` ekleyin; aksi halde müşteri yöntem değiştirdiğinde toplam değişmez. |
+| `errors` gönderirsiniz | Apple Pay mesajı ekranda gösterir ve müşteri başka bir adres seçene kadar ödemeyi engeller. `CITY_NOT_SUPPORTED`, `STATE_NOT_SUPPORTED`, `COUNTRY_NOT_SUPPORTED` ve `POSTAL_CODE_INVALID` ilgili adres alanını işaret eder; Web’de `ADDRESS_NOT_SUPPORTED` adresin tamamını hizmet verilemez olarak işaretler. Diğer her kod genel bir “bu adrese teslimat yapılamıyor” hatası olarak gösterilir. |
+| 100’den fazla girdi | Yanıtın tamamı yok sayılır. |
+| İşleyiciniz hata fırlatır (veya Web’de reddedilir) | Mevcut değerler korunur. |
+| Ekran açılır | Apple Pay, işleyicinizi hemen müşterinin varsayılan adresiyle çağırır. İşleyicinizi birden fazla kez çağrılmaya karşı güvenli hale getirin ve o ilk çağrıya bağımlı olmayın. O çağrıda yöntemler döndürürseniz oturumun yöntemlerinin yerini alırlar; onları korumak için `nil` döndürün. |
+| Siz hâlâ yanıt verirken müşteri adresi yeniden değiştirir | Önceki çağrı iptal edilir ve yalnızca en son adrese verilen yanıt uygulanır. |
+
+<Note>
+  Google Pay’in aksine, Apple Pay ekranındaki bir hata ödemeyi engeller: müşterinin ödemeden önce başka bir adres seçmesi gerekir. Yine de ödemeyi oluştururken adresi sunucunuzda doğrulayın.
+</Note>
+
+## 4. adım: Sonucu tek kullanımlık token’da okuma {#step-4-read-the-result-in-the-one-time-token}
+
+Müşteri yetkilendirdikten sonra `yunoCreatePayment` içinde aldığınız tek kullanımlık token, seçilen yöntemi ve tam adresi içeren bir `shipping` nesnesi içerir:
+
+```json
+"shipping": {
+  "method": {
+    "id": "express",
+    "label": "Express shipping",
+    "amount": { "currency": "USD", "value": 12.00 }
+  },
+  "address": {
+    "address_line_1": "1 Apple Park Way",
+    "address_line_2": "",
+    "city": "Cupertino",
+    "state": "CA",
+    "zip_code": "95014",
+    "country": "US"
+  }
+}
+```
+
+- `method`, ekranda seçilen yöntemdir; müşteri değiştirmediyse ilk yöntemdir.
+- `summary_items` geri gönderilmez.
+- Nesne, ekran bir teslimat yöntemi veya adres topladığında, bir işleyici olsun veya olmasın dahil edilir. İkisini de içermeyen ödemeler `shipping` içermez.
+
+Nihai tutarı tahsil etmek, adresi doğrulamak ve siparişi göndermek için bu nesneyi sunucunuzda kullanın.
+
+## Her durumda ne olur {#what-happens-in-each-case}
+
+| İşleyici uygulandı | Oturumda `summary_items` | Oturumda `shipping_methods` | Apple Pay ekranı |
+|---|---|---|---|
+| Hayır | Hayır | Hayır | Öncekiyle aynı (tek toplam) |
+| Hayır | Evet | Hayır | Döküm var, adres güncellemesi yok |
+| Hayır | Herhangi biri | Evet | Anında yöntem geçişli seçici. Ekran adresi ister, ancak uygulamanız çağrılmaz |
+| Evet | Hayır | Hayır | Adres güncellemeleri; toplamlar yanıtlarınızla değişir. Yöntem döndürmediğiniz sürece seçici yok |
+| Evet | Evet | Hayır | Önce döküm; yanıtlarınız onu güncelleyebilir |
+| Evet | Herhangi biri | Evet | Tam deneyim: seçici, anında yöntem geçişleri ve adres güncellemeleri |
+
+## Bilinmesi gerekenler {#good-to-know}
+
+- iOS’ta Apple Pay, iOS Simulator’da desteklenmez. Fiziksel bir cihazda test edin. Web’de, Apple Pay kurulu bir cihazda Safari ile test edin.
+- Apple Pay, ödeme yetkilendirilene kadar adresi anonimleştirir; bu nedenle işleyiciniz hiçbir zaman sokak satırlarını görmez.
+- Müşteri adresi değiştirdiğinde, yeni yöntemler döndürmediğiniz sürece seçili yöntem seçili kalır.
+- **Gizlilik:** SDK adresleri, email’leri veya ödeme verilerini hiçbir zaman günlüğe kaydetmez.
+
+## Sorun giderme {#troubleshooting}
+
+| Belirti | Olası neden |
+|---|---|
+| Seçici görünmüyor | Oturumda geçerli bir `shipping_methods` yok, bir para birimi oturumdan farklı veya oturum yöntem, özet öğesi ya da yöntem başına öğe sayısında 100’ü aşıyor (Web’de bu durumda ekran hiç açılmaz). |
+| Döküm görünmüyor | `summary_items` geçersiz (toplam yok, etiket boş, karışık para birimleri). |
+| Ekran teslimat adresi istemiyor | Oturumda `shipping_methods` yok ve uygulamanız işleyiciyi uygulamıyor. İkisinden birini ekleyin veya Checkout Builder’da teslimat adresini zorunlu alan olarak etkinleştirin. |
+| İşleyicim hiç çağrılmıyor | iOS’ta delegate’iniz `YunoShippingDelegate` protokolüne uymuyor ve completion tabanlı varyantı da uygulamıyor. Web’de `externalButtons.onShippingAddressChanged`, `startCheckout` veya `startSeamlessCheckout` içine iletilmedi. |
+| Ekran açıldığında yöntemlerim oturumunkilerin yerini aldı | Apple Pay, ekran açıldığında işleyicinizi çağırır ve yanıtınız uygulanır. Oturumun yöntemlerini korumak için o çağrıda `nil` döndürün. |
+| Yöntem değiştirmek toplamı değiştirmiyor | Yöntemlerde `summaryItems` yok. Her yöntem için bir döküm gönderin. |
+| Ekran, yanıtımdan sonra eski toplamları koruyor | Bir para birimi oturumdan farklı, yanıtta 100’den fazla girdi var veya müşteri siz yanıt vermeden önce adresi yeniden değiştirdi. |
+| Teslimat tarihleri gösterilmiyor | Cihaz iOS 14 veya daha eski bir sürümü çalıştırıyor, tarayıcı Apple Pay JS sürüm 12’yi desteklemiyor veya `from` değeri `to` değerinden sonra. |
+| Ekran kendiliğinden kapandı ve `CANCELED_BY_USER` aldım | İşleyiciniz Apple’ın süre sınırından uzun sürdü. Daha hızlı yanıt verin veya `nil` döndürüp ödemeyi oluştururken fiyatı sunucunuzda hesaplayın. |
+
+## İlgili dokümantasyon {#related-documentation}
+
+- [Kurulum ve tek seferlik ödemeler](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Android’de Google Pay express checkout](/tr/docs/wallets/google-pay/sdk-integration/express-checkout)
+- [Fast Checkout Shipping](/tr/docs/payment-features/fast-checkout-shipping). Adresi widget içinde seçtiren cüzdanlardaki aynı oturum alanları ve `shipping` düğümü.
+- [iOS SDK değişiklik günlüğü](/tr/changelog/ios) ve [Web SDK değişiklik günlüğü](/tr/changelog/web#v1-10-8)

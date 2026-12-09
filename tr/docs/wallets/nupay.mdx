@@ -1,0 +1,425 @@
+---
+title: "NuPay"
+description: "NuBank’ın dijital ödeme yöntemi NuPay ile, Yuno’nun SDK’sı veya Direct API iş akışlarını kullanarak tek seferlik ödemeler, kayıt ve 2FA modu için ödeme kabul edin."
+---
+
+Bu kılavuz, NuBank’ın dijital ödeme yöntemi NuPay’i checkout’unuza nasıl entegre edeceğinizi ele alır. Yuno hem **Yuno SDK** (önerilir) hem de **Direct API** iş akışlarını destekler. Şunları öğreneceksiniz:
+
+* NuPay’i müşterinin ödeme yöntemi olarak kaydetme
+* Kayıt olmadan ödeme yapma (2FA modu)
+* Taksitli ödeme yapma (ödeme koşulları)
+* Abonelik kurma
+
+## Gereksinimler {#requirements}
+
+Başlamadan önce şunlara ihtiyacınız var:
+
+* Dashboard erişimi olan bir Yuno hesabı
+* API anahtarları ve bir `account_id` (Dashboard’da bulunur)
+* Yuno’da oluşturulmuş bir müşteri (veya Adım 1’de bir tane oluşturun)
+
+## Müşterileri oluşturma ve yönetme {#create-and-manage-customers}
+
+Müşteriyi harici `merchant_customer_id` değerinizle bir kez oluşturun, ardından gerektiğinde Yuno `id` değeriyle veya `merchant_customer_id` ile alın.
+
+1. [Create Customer](/tr/reference/customers/create-customer) endpoint’ini kullanın ve kendi `merchant_customer_id` değerinizi (müşterinin sisteminizdeki benzersiz kimliği) sağlayın. Yanıt, Yuno müşteri kimliği olan `id` değerini döndürür.
+2. Yuno `id` değeriyle [Retrieve Customer](/tr/reference/customers/retrieve-customer) endpoint’ini kullanın.
+3. `merchant_customer_id` sorgu parametresiyle [Retrieve Customer by External Id](/tr/reference/customers/retrieve-customer-by-external-id) endpoint’ini kullanın.
+
+## NuPay ödeme yöntemini kaydetme {#enroll-nupay-payment-method}
+
+`NU_PAY_ENROLLMENT` ödeme yöntemini bir müşteriye kaydetmek için aşağıdaki adımları izleyin.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    SDK entegrasyonunda Yuno, NuPay ödeme yönteminin gösterilmesini, müşterinin kimlik doğrulama için NuBank’a yeniden yönlendirilmesini ve dönüş akışının yönetilmesini üstlenir.
+    
+    ### Adım 1: Müşteri oluşturun
+    [Create Customer](/tr/reference/customers/create-customer) endpoint’ini kullanarak bir müşteri oluşturun ve Yuno müşteri `id` değerini alın.
+    
+    ### Adım 2: Müşteri oturumu oluşturun
+    Müşteri `id` değerini ve [Create Customer Session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’ini kullanarak bir `customer_session` alın.
+    
+    ### Adım 3: SDK’yı başlatın ve kaydı yapın
+    Yuno’nun SDK’sını (Web, Android veya iOS) `customer_session` ile başlatın. 
+    
+    SDK checkout’u veya headless entegrasyonu kullanıyorsanız `payment_method_type`: `NU_PAY_ENROLLMENT` ile [Enroll Payment Method (Checkout)](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout) (`POST /customers/sessions/{customer_session}/payment-methods`) endpoint’ini çağırın.
+    
+    SDK, NuPay ödeme yöntemini otomatik olarak gösterir, müşterinin NuBank’a yeniden yönlendirilmesini yönetir ve kimlik doğrulama akışını üstlenir.
+    
+    ### Adım 4: Kaydı doğrulayın
+    Durumun `ENROLLED` olduğunu doğrulamak için [webhook’ları](/tr/docs/webhooks) dinleyin veya kayıtlı ödeme yöntemlerini alın.
+  </Tab>
+  
+  <Tab title="Direct API">
+    Direct iş akışını kullanarak `NU_PAY_ENROLLMENT` yöntemini bir müşteriye kaydetmek için bu adımları izleyin.
+    
+    ### Adım 1: Müşteri oluşturun
+    Henüz bir müşteriniz yoksa yukarıda gösterildiği gibi bir tane oluşturun. Dönen müşteri `id` değerini kullanacaksınız.
+    
+    ### Adım 2: Ödeme yöntemini kaydedin
+    Aşağıdaki istek parametreleriyle [Enroll Payment Method](/tr/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint’ini kullanın:
+    
+    * **type**: `NU_PAY_ENROLLMENT`
+    * **account\_id**: Hesabınızın UUID’si (Yuno Dashboard’dan)
+    * **workflow**: `DIRECT`
+    
+    Beklenen yanıt alanları:
+    
+    * **vaulted\_token**: Kaydedilen ödeme yöntemi için UUID
+    * **status**: `READY_TO_ENROLL`
+    * **sub\_status**: `WAITING_ADDITIONAL_STEP`
+    * **action**: `REDIRECT_URL`
+    * **redirect\_url**: Müşteriyi kimlik doğrulama için Nu’ya yönlendireceğiniz URL
+    
+    ### Adım 3: Müşteriyi yönlendirin
+    Müşteriyi `redirect_url` adresine yönlendirin. Müşteri Nu akışını tamamlar. Nu, nihai durumu Yuno’ya bildirir.
+    
+    ### Adım 4: Kaydı doğrulayın
+    `vaulted_token` ile [Retrieve Enrolled Payment Method by id](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) endpoint’ini kullanın. Başarılı bir kayıt şunları döndürür:
+    
+    * **status**: `ENROLLED`
+    * **sub\_status**: `ENROLLED`
+    
+    <Warning>
+      Kayıt, yalnızca Yuno Nu’nun onayını aldıktan sonra tamamlanır.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Kayıt olmadan ödemeler (2FA modu) {#payments-without-enrollment-2fa-mode}
+
+NuPay ile, müşterinin ödeme yöntemini kaydetmesini gerektirmeden tek seferlik ödemeler kabul edebilirsiniz. Müşteri her işlemin kimliğini ayrı ayrı doğruladığı için bu genellikle **2FA modu** olarak adlandırılır.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    Yuno’nun SDK’sını kullanarak kayıt olmadan ödeme kabul edin. SDK, NuPay’in gösterilmesini ve müşterinin kimlik doğrulamayı tamamlamak üzere yeniden yönlendirilmesini üstlenir.
+    
+    ### Adım 1: Ödeme oturumu oluşturun
+    [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’ini kullanarak bir ödeme oturumu oluşturmakla başlayın.
+    
+    ```json
+    {
+      "country": "BR",
+      "customer_id": "{{customer_id}}",
+      "merchant_order_id": "order-0000024",
+      "amount": {
+        "currency": "BRL",
+        "value": 15000
+      }
+    }
+    ```
+    
+    Yanıt bir `checkout_session` kimliği döndürür.
+    
+    ### Adım 2: SDK’yı başlatın
+    Yuno’nun SDK’sını (Web, Android veya iOS) `checkout_session` kimliğiyle başlatın. NuPay, SDK arayüzünde kullanılabilir bir ödeme seçeneği olarak otomatik görüntülenir.
+    
+    ### Adım 3: Müşteri ödemeyi tamamlar
+    Müşteri NuPay’i seçtiğinde:
+    1. SDK, müşteriden kimlik doğrulama ister.
+    2. Müşteri 2FA kimlik doğrulaması için Nu’ya yeniden yönlendirilir.
+    3. SDK sonucu alır ve ödemeyi Yuno üzerinden işler.
+    
+    ### Adım 4: SDK iş akışı ödemelerini yönetin (isteğe bağlı)
+    SDK checkout’unu kullanırken Yuno ödemeler API’sini doğrudan çağırıyorsanız `workflow` değerini `SDK_CHECKOUT` olarak ayarlayın ve `checkout.session` token’ını iletin:
+    
+    ```json
+    {
+      "description": "One-time NuPay Payment via SDK",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "NU_PAY"
+      }
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Direct API">
+    ### Adım 1: Ödeme oluşturun
+    Direct iş akışı ve `NU_PAY` ödeme yöntemi türüyle [Create payment](/tr/reference/payments/create-payment) endpoint’ini kullanın. Bu modda `vaulted_token` gerekmez.
+    
+    ```json
+    {
+      "description": "One-time NuPay Payment",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000024",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 150
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "DIRECT",
+      "callback_url": "https://your-callback.com",
+      "payment_method": {
+        "type": "NU_PAY"
+      }
+    }
+    ```
+    
+    ### Adım 2: Yanıtı işleyin
+    Bu mod müşteri kimlik doğrulaması gerektirdiğinden yanıt, kullanıcıyı yönlendirmek için bir eylem döndürür.
+    
+    *   **status**: `READY_TO_PAY`
+    *   **sub_status**: `WAITING_ADDITIONAL_STEP`
+    *   **action**: `REDIRECT_URL`
+    *   **redirect_url**: Müşteriyi 2FA kimlik doğrulaması için Nu’ya yönlendireceğiniz URL.
+    
+    ### Adım 3: Ödemeyi doğrulayın
+    Müşteri kimlik doğrulamayı tamamladıktan sonra nihai durumu doğrulamak için [Retrieve payment by id](/tr/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın.
+  </Tab>
+</Tabs>
+
+## Ödeme koşullarıyla ödemeler (taksit) {#payments-with-payment-conditions-installments}
+
+NuPay, hem kayıtlı ödeme yöntemleri hem de tek seferlik ödemeler (2FA modu) için taksit destekler.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    NuPay, SDK içinde kayıtlı ödeme yöntemleri ve tek seferlik ödemeler (2FA modu) için taksit destekler.
+    
+    ### Adım 1: Ödeme koşullarını alın
+    Akışa bağlı olarak [APM installments](/tr/reference/installments/apm-installments) endpoint’ini kullanarak mevcut taksit seçeneklerini isteyin:
+    
+    <Tabs>
+      <Tab title="Enrollment Flow">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "id": "{{customer_id}}"
+          },
+          "payment_method": "NU_PAY_ENROLLMENT",
+          "vaulted_token": "{{vaulted_token}}"
+        }'
+        ```
+      </Tab>
+      <Tab title="2FA Mode">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "payment_method": "NU_PAY",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "document": {
+              "document_type": "CPF",
+              "document_number": "52998224725"
+            },
+            "email": "customer@email.com"
+          }
+        }'
+        ```
+      </Tab>
+    </Tabs>
+    
+    Yanıttan plan `id` değerini ve taksit sayısını seçin.
+    
+    ### Adım 2: SDK iş akışıyla ödeme oluşturun
+    `workflow: "SDK_CHECKOUT"` ayarlayarak ve `checkout.session` değerini plan ayrıntılarıyla birlikte ileterek ödemeyi SDK iş akışıyla oluşturun:
+    
+    ```json
+    {
+      "description": "NuPay Installment Payment via SDK",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "SDK_CHECKOUT",
+      "checkout": {
+        "session": "{{checkout_session_id}}"
+      },
+      "payment_method": {
+        "type": "NU_PAY_ENROLLMENT",
+        "vaulted_token": "{{vaulted_token}}",
+        "detail": {
+          "wallet": {
+            "card_data": {
+              "installments_plan_id": "{{plan_id}}",
+              "installments": 2
+            }
+          }
+        }
+      }
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Direct API">
+    ### Adım 1: Ön koşulları sağlayın
+    Akışa bağlı olarak şunlara ihtiyacınız olacak:
+    *   **Enrollment Flow**: Bir Yuno müşteri `id` değeri ve kayıtlı bir NuPay `vaulted_token`.
+    *   **2FA Mode**: Müşteri bilgileri, özellikle vergi kimlik numarası (CPF) ve email.
+    
+    ### Adım 2: Ödeme koşullarını alın
+    [APM installments](/tr/reference/installments/apm-installments) endpoint’ini kullanarak NuPay için mevcut taksit seçeneklerini isteyin. İstek parametreleri entegrasyon akışına göre değişir.
+    
+    <Tabs>
+      <Tab title="Enrollment Flow">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "id": "{{customer_id}}"
+          },
+          "payment_method": "NU_PAY_ENROLLMENT",
+          "vaulted_token": "{{vaulted_token}}"
+        }'
+        ```
+      </Tab>
+      <Tab title="2FA Mode">
+        ```bash
+        curl -X POST --location 'https://api-sandbox.y.uno/v1/apm-installments' \
+        --header 'public-api-key: {{your_public_api_key}}' \
+        --header 'private-secret-key: {{your_secret_api_key}}' \
+        --header 'X-account-code: {{your_account_id}}' \
+        --header 'Content-Type: application/json' \
+        --data '{
+          "country": "BR",
+          "payment_method": "NU_PAY",
+          "amount": {
+            "currency": "BRL",
+            "value": "250"
+          },
+          "customer": {
+            "document": {
+              "document_type": "CPF",
+              "document_number": "52998224725"
+            },
+            "email": "customer@email.com"
+          }
+        }'
+        ```
+      </Tab>
+    </Tabs>
+    
+    Yanıt, `id`, kullanılabilir `installments` ve tutarları içeren bir taksit planları dizisi döndürür. Bir plan `id` değeri ve izin verilen bir taksit sayısı seçin.
+    
+    ### Adım 3: Ödeme oluşturun
+    Direct iş akışı ve NuPay türüyle [Create payment](/tr/reference/payments/create-payment) endpoint’ini kullanın. Seçilen plan kimliğini ve taksitleri cüzdan `card_data` içine ekleyin.
+    
+    ```json
+    {
+      "description": "test",
+      "account_id": "{{account_id}}",
+      "merchant_order_id": "0000023",
+      "country": "BR",
+      "merchant_reference": "ref-merchant-AA01",
+      "amount": {
+        "currency": "BRL",
+        "value": 250
+      },
+      "customer_payer": {
+        "id": "{{customer_id}}"
+      },
+      "workflow": "DIRECT",
+      "callback_url": "https://your-callback.com",
+      "payment_method": {
+        "type": "NU_PAY_ENROLLMENT",
+        "vaulted_token": "{{vaulted_token}}",
+        "detail": {
+          "wallet": {
+            "card_data": {
+              "installments_plan_id": "{{plan_id}}",
+              "installments": 2
+            }
+          }
+        }
+      }
+    }
+    ```
+    
+    ### Adım 4: Ödemeyi alın
+    Nihai durumu doğrulamak için [Retrieve payment by id](/tr/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın.
+  </Tab>
+</Tabs>
+
+## Abonelik akışı {#subscription-flow}
+
+NuPay’i yinelenen ücretler için kullanabilirsiniz.
+
+<Tabs>
+  <Tab title="Yuno SDK">
+    NuPay ile yinelenen ödemeler/abonelikler, SDK kayıt token’ı kullanılarak kolayca kurulabilir:
+    
+    1. Bir müşteri oluşturun.
+    2. Bir `vaulted_token` almak için NuPay’i Yuno SDK (Checkout iş akışı) ile kaydedin.
+    3. [Create subscription](/tr/reference/subscriptions/create-subscription) endpoint’ini kullanarak kayıtlı `vaulted_token` ile bir abonelik oluşturun.
+    4. Abonelik durumunu gerektiğinde alın ve yönetin.
+  </Tab>
+  
+  <Tab title="Direct API">
+    1. Bir müşteri oluşturun
+    2. NuPay’i ödeme yöntemi olarak kaydedin (yukarıya bakın)
+    3. [Create subscription](/tr/reference/subscriptions/create-subscription) ile kayıtlı `vaulted_token` kullanarak bir abonelik oluşturun
+    4. [Retrieve subscription](/tr/reference/subscriptions/retrieve-subscription) ile aboneliği alın
+  </Tab>
+</Tabs>
+
+<Info>
+**Sınırlamalar**
+
+* NuPay ile aboneliklerde ödeme koşulları (taksit) desteklenmez
+* Abonelikleri doğrudan bir ödeme isteğinin içinde oluşturmak desteklenmez
+</Info>
+
+## Endpoint’ler {#endpoints}
+
+* [Create customer](/tr/reference/customers/create-customer)
+* [Retrieve customer](/tr/reference/customers/retrieve-customer)
+* [Retrieve customer by external id](/tr/reference/customers/retrieve-customer-by-external-id)
+* [Enroll payment method (Direct)](/tr/reference/payment-methods-direct-workflow/enroll-payment-method-api)
+* [Enroll payment method (Checkout)](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout)
+* [Retrieve enrolled payment method by id](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api)
+* [Create payment](/tr/reference/payments/create-payment)
+* [Retrieve payment by id](/tr/reference/payments/retrieve-payment-by-id)
+* [APM installments](/tr/reference/installments/apm-installments)
+* [Create subscription](/tr/reference/subscriptions/create-subscription)
+* [Retrieve subscription](/tr/reference/subscriptions/retrieve-subscription)

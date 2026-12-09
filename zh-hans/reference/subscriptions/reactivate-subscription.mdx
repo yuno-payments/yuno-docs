@@ -1,0 +1,167 @@
+---
+title: "重新激活订阅"
+openapi: "/openapi/zh-hans/subscriptions/reactivate-subscription.json POST /subscriptions/{subscription_id}/reactivate"
+description: "将已取消或已完成的订阅恢复为 ACTIVE，保留同一订阅及其历史记录。"
+---
+
+此 endpoint 适用于客户挽回活动。调用它会将 `CANCELED` 或 `COMPLETED`
+的订阅恢复为 `ACTIVE`（如果试用阶段覆盖重新激活后的周期，则恢复为 `TRIALING`），
+并保留同一个 `id` 及其完整的支付历史。此调用从不创建后继订阅，
+也从不设置 `previous_subscription_id`。调用本身不会产生任何收费。
+
+<Note>
+**仅限已加入允许名单的组织**
+
+重新激活功能按组织开放，并且会在检查订阅状态之前先进行此项检查。如果
+您的调用返回 `409` `"Subscription reactivation is not enabled for this organization."`，
+请联系您的 Yuno 代表为您启用该功能。
+</Note>
+
+## 哪些订阅可以重新激活 {#which-subscriptions-can-be-reactivated}
+
+| 当前 `status` | 结果 |
+| --- | --- |
+| `CANCELED` | 重新激活。 |
+| `COMPLETED` | 如果仍有剩余计费周期，则重新激活，请参阅下文的 [计费周期用完时](#when-the-billing-cycles-are-used-up)。 |
+| 其他任何状态 | `409` `INVALID_SUBSCRIPTION_STATUS`，并在 `current_status` 中注明当前状态。`PAUSED` 订阅应改用 [恢复订阅](/zh-hans/reference/subscriptions/resume-subscription) 来恢复。 |
+
+```json 409 — status is not CANCELED or COMPLETED
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "Only a CANCELED or COMPLETED subscription can be reactivated."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+`availability.finish_at` 已过的订阅，无论处于何种状态，都会被拒绝并返回 `400`
+`INVALID_DATE`：
+
+```json 400 — availability window already closed
+{
+  "code": "INVALID_DATE",
+  "messages": [
+    "The subscription can not be resume due to a conflict with the availability dates. Please update availability dates and try again if you want to keep using the subscription"
+  ]
+}
+```
+
+## 计费周期用完时 {#when-the-billing-cycles-are-used-up}
+
+已用完 `billing_cycles.total` 中所有周期的 `COMPLETED` 订阅会被拒绝并返回 `409`
+`INVALID_SUBSCRIPTION_STATUS`：
+
+```json 409 — no billing cycles left
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "The subscription exhausted its 1 billing cycles. Send billing_cycles.total greater than 1 in the reactivate body."
+  ],
+  "current_status": "COMPLETED"
+}
+```
+
+发送 `billing_cycles.total`，并使其值高于当前值，即可提高上限并
+在同一调用中重新激活。这不会创建后继订阅，而是**在同一个
+订阅上**提高上限，并完整保留其 `id` 和历史记录：
+
+```json Raise the limit and reactivate
+{
+  "billing_cycles": { "total": 24 }
+}
+```
+
+发送 `billing_cycles.total` 时：
+
+| 条件 | 结果 |
+| --- | --- |
+| 不大于当前总数 | `400` `BAD_REQUEST`：`"billing_cycles.total must be greater than the current total (N)."` |
+| 订阅根本没有计费周期上限 | `400` `BAD_REQUEST`：`"billing_cycles.total cannot be set on a subscription without a billing cycle limit."` |
+| 不是正整数 | `400` `BAD_REQUEST`：`"billing_cycles.total must be a positive integer."` |
+
+对于仍有剩余周期的订阅，发送 `billing_cycles.total` 也会以同样方式
+被接受：它会提高上限，并不限于已用完周期的订阅。显式传入
+`billing_cycles.total: null` 与省略该字段的效果相同：当前总数保持
+不变。
+
+## 选择下一个计费日期 {#choosing-the-next-billing-date}
+
+`billing_cycle_behavior` 与恢复订阅和计划变更时使用的是同一个参数。
+
+<CodeGroup>
+```json KEEP (default, or omitted)
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged while it is still in the future,
+// otherwise rolled forward to its next future occurrence
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the reactivation instant plus the subscription's frequency
+// frequency.monthly_billing_day -> stamped to the day of the reactivation,
+// on a monthly subscription that had none
+```
+</CodeGroup>
+
+无论哪种方式，调用时都不会产生收费。无效值会返回 `400` `BAD_REQUEST`：
+`"billing_cycle_behavior must be one of KEEP, RESTART."` 重新激活操作在 gateway 侧没有自己的验证：
+相同的文本会经由 gateway 原样返回。
+
+<Note>
+**RESTART 与月度计费日**
+
+对于未设置 `frequency.monthly_billing_day` 的月度订阅，`RESTART` 会将该字段设为
+重新激活当天的日期，与更新订阅和恢复订阅所应用的规则相同。
+已声明计费日的订阅会保留该值。
+</Note>
+
+## 支付方式 {#the-payment-method}
+
+在重新激活订阅之前，会重新验证已存储的支付方式。如果该支付方式已
+不再处于注册状态，调用会返回 `400` `PAYMENT_METHOD_STATUS_INVALID`，订阅不会
+被修改：支付方式检查会在写入状态之前执行：
+
+```json 400 — payment method no longer enrolled
+{
+  "code": "PAYMENT_METHOD_STATUS_INVALID",
+  "messages": [
+    "The payment method is a state that does not allow payments to be made."
+  ]
+}
+```
+
+## 重新激活会清除的内容 {#what-reactivation-clears}
+
+重新激活订阅会清除：
+
+- `cancellation_time`
+- `cancellation_source`
+- `ending_time`
+- `reason`
+- 任何预定的取消（`cancel_scheduled`）
+- 任何预定自动结束的暂停：重新激活后的订阅从不包含
+  `pause_until`
+
+`subscription.reactivate` webhook 只触发一次，携带重新激活后的订阅。
+
+## 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | 该组织未启用重新激活功能。 |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | 订阅的状态不是 `CANCELED` 或 `COMPLETED`。 |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | 订阅已用完 `billing_cycles.total` 中的所有计费周期，且请求未提高该上限。 |
+| `400` | `INVALID_DATE` | `availability.finish_at` 已过。 |
+| `400` | `BAD_REQUEST` | `billing_cycles.total` 不大于当前总数、发送给了没有周期上限的订阅，或不是正整数。 |
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` 不是 `KEEP` 或 `RESTART`。 |
+| `400` | `BAD_REQUEST` | 存在无法识别的顶层键，在调用到达引擎之前被 gateway 自身的 JSON 绑定捕获：`"Bad request"` |
+| `400` | `BAD_REQUEST` | `billing_cycles` 中存在 `total` 以外的键，原样转发给引擎后在引擎处被拒绝：`"Unknown field(s): foo."` |
+| `400` | `PAYMENT_METHOD_STATUS_INVALID` | 已存储的支付方式不再处于注册状态。 |
+| `400` | `OPERATION_IN_PROCESS` | 针对同一订阅的另一个写入操作仍在进行中：`"Operation over the same subscription is already in process. Try again in a few seconds."` |
+
+</div>

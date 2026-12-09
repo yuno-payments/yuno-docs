@@ -1,0 +1,322 @@
+---
+title: "Doğrulayıcı: Web SDK v2"
+sidebarTitle: "Web SDK v2"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "SdkPayments.initialize ve sdk.transaction üzerine kurulu bir Yuno Web SDK 2.x entegrasyonunu denetleyen, yapay zeka kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı projenizin köküne bırakın ve kodlama ajanınıza şunu söyleyin:
+
+> Bu dosyayı izleyerek Yuno Web SDK v2 entegrasyonumu doğrulayın
+
+Bu dosya `CLAUDE.md`, `AGENTS.md` veya yapıştırılmış bir prompt olarak çalışır. Yalnızca kodu okur, siz istemedikçe hiçbir şeyi değiştirmez.
+
+sdk-web v2 hattını (“Yuno SDK 2.x”) kapsar: `window.SdkPayments`, `SdkPayments.initialize(...)`, ardından
+`sdk.transaction({...})`. Güncel sürüm için [Web SDK changelog](https://docs.y.uno/tr/changelog/yuno-sdk/web) sayfasına bakın.
+`https://sdk-web.y.uno/v2/main.js` güncel 2.x sürümünde kalır. Giriş dosyasını sunar ve SDK, o derlemenin geri kalanını içine gömülü tam sürüm yolundan yükler. `https://sdk-web.y.uno/v2.7.2/main.js` gibi tam bir sürüm URL’si tek bir sürümü sabitler. docs.y.uno “SDK” sekmesinde belgelenmiştir (`docs/yuno-sdk/*`;
+“SDKs” sekmesi 1.x içindir).
+
+## Nasıl kullanılır {#how-to-use}
+
+Önce deponun v2 üzerinde olduğunu doğrulayın. Kaynak kodu, HTML şablonlarını, sunucu şablonlarını ve `package.json` dosyasını arayın:
+
+```
+grep -rn "SdkPayments\|sdk-payments-ready\|window\.Yuno\|yuno-sdk-ready\|YunoSDK\|sdk-web\.[a-z.]*y\.uno\|sdk-static-bundles-ms/sdk-web\|loadScript(\|@yuno-payments/sdk-web\|\.transaction(\|startCheckout\|startSeamlessCheckout\|mountCheckout" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+- **v2:** bir `/v2/main.js` URL’si veya bir `/v2.<minor>.<patch>/main.js` URL’si, `sdk.transaction(...)`, `transaction.start(...)`,
+  `getPaymentMethodsViews(...)`.
+- **v1 (1.x):** `/v1.11/main.js`, `window.Yuno`, `Yuno.initialize`, `startCheckout`, `startSeamlessCheckout`,
+  `mountCheckoutLite`, `yunoPaymentResult`. Durun ve bunun yerine v1 veya geçiş doğrulayıcısını kullanın.
+- Global ad belirleyici değildir: 1.9.0 sürümünden itibaren v1 de `window.SdkPayments` değerini ayarlar ve
+  `sdk-payments-ready` olayını tetikler. v2’de `typeof sdk.transaction === 'function'` olur; v1’de bunun yerine `startCheckout` bulunur.
+
+Her kontrolü PASS / FAIL / N/A olarak dosya:satır ile raporlayın ve bunu kanıtlayan satırı alıntılayın. Önem derecesi: **(B)**
+engelleyici, ödeme başarısız olur veya sonuç yanlıştır; **(W)** kötüleşmiş veya kırılgan; **(I)** bilgi.
+
+## Doğrulanan akış {#the-flow-being-validated}
+
+```
+<script src="https://sdk-web.y.uno/v2/main.js">   sets window.SdkPayments, fires 'sdk-payments-ready' once
+await SdkPayments.initialize(publicApiKey, applicationSession?, options?)   // once per page, stable arguments
+  -> sdk.transaction(config)               // sync; validates config; throws on invalid config
+       -> transaction.start({ paymentMethod: { type, vaultedToken?, data? } })   // form, or headless with data
+       -> transaction.getPaymentMethodsViews({ types, onPaymentSelected }) -> views.<x>.mount({ elementSelector })
+       -> transaction.submit()             // only for a form that start() mounted, with showPayButton:false
+       -> await transaction.secureFields(options?) -> .create({ name, options }).mount(selector)
+       -> await transaction.unmount()
+  -> sdk.transactionStatus({ checkoutSession, elementSelector, ... })
+  -> sdk.antifraud({ checkoutSession, countryCode, ... })
+  -> onStatus({ status, substatus, message })   // client signal only; confirm by webhook or GET payment
+```
+
+Mod: bir `checkoutSession` ile `createPayment` manueldir; onsuz SDK ödemeyi oluşturur (yönetilen,
+oturum `workflow: "SDK_SEAMLESS"`). Kayıt her zaman yönetilendir. `on()` ve `close()` yoktur.
+
+## Kontroller {#checks}
+
+### Yükleme ve başlatma {#loading-and-bootstrap}
+
+**1. Script v2’dir (V1, B)**
+- `sdk-web\.(y\.uno|sandbox\.y\.uno|staging\.y\.uno|prod\.eu\.y\.uno)/[^"' ]*main\.js`,
+  `sdk-static-bundles-ms/sdk-web/`, `loadScript(` ve `@yuno-payments/sdk-web` ifadelerini arayın.
+- PASS: URL `/v2/main.js` (güncel 2.x girişi) ise veya `/v2\.\d+\.\d+/main.js` ile ya da SRI URL’si `.../sdk-web/v2.<m>.<p>/main.js` ile eşleşiyorsa. Aynı `/v2/main.js` yolu AB ve sandbox ana makinelerinde de vardır. `@yuno-payments/sdk-web` 10.x ile `loadScript()` 2.x yükler: seçenek olmadan (tam olarak bir 2.x derlemesi), `baseUrl: 'https://sdk-web.y.uno/v2'` ile (en son 2.x, script etiketiyle aynı dosya) ve `sri: true` ile PASS. SRI sabit bir sürüm gerektirdiğinden `sri: true`, `/v2` içeren bir `baseUrl` ile birleştirilemez.
+- Şu durumlarda FAIL: `/v1.11/`, `/v2.0/` veya `/v2.2/` gibi yalnızca minor içeren bir yol ve `latest`. `@yuno-payments/sdk-web` 9.x paketinden `baseUrl` olmadan `loadScript()` (`/v1.11/` yükler) ve o 9.x paketinde `loadScript({ sri: true })` (sabit kodlanmış bir v1.11 SRI URL’si) FAIL’dir. Entegrasyon o sürümle test edildiyse `v2.0.0` gibi eski v2 sabitlemeleri geçerlidir.
+- Neden: bir v1 paketi `sdk.transaction is not a function` hatası verir. `/v2/main.js` güncel 2.x giriş dosyasıdır ve yeni bir 2.x sürümü çıktığında değişir. `/v2.0/` ve `/v2.2/` gibi yalnızca minor içeren klasörler yayımlanmaz. Subresource Integrity, `versions-sri.json` içinde hash ile eşleştirilmiş statik paket URL’sini gerektirir (`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.<m>.<p>/main.js`). Kayan veya tam sürüm olsun, `sdk-web.y.uno` yolları bu hash’lerle eşleşmez.
+
+**2. v1 globalleri veya olayları yoktur (V2, B)**
+- `window\.Yuno|\bYuno\.initialize|new Yuno|yuno-sdk-ready|YunoSDK` ifadelerini arayın. v2 kodunda herhangi bir eşleşmede FAIL.
+- Neden: v2 yalnızca `window.SdkPayments` ayarlar: `Yuno is not defined` veya `yuno-sdk-ready` hiç tetiklenmez.
+
+**3. Hazır işleme “script zaten yüklendi” durumunu kapsar (V3, B)**
+- `sdk-payments-ready` ve `SdkPayments` ifadelerini arayın. PASS: `if (window.SdkPayments) start(); else
+  window.addEventListener('sdk-payments-ready', start)` veya beklenen bir `loadScript` / kendi yükleme promise’i.
+- Şu durumlarda FAIL: çıplak bir `addEventListener` (olay yükleme sırasında bir kez tetiklenir) veya script çalışmadan önce `initialize`.
+- Neden: script önce yüklendiğinde sayfalarda checkout hiç başlamaz; `SdkPayments is not defined`.
+
+**4. `initialize` beklenir, istemci tarafındadır ve yalnızca genel anahtarla çağrılır (V4, B)**
+- `SdkPayments\.initialize\(` ifadesini arayın; `await` veya `.then` kontrol edin; sunucu kodunda olmadığını kontrol edin
+  (`getServerSideProps`, sunucu bileşenleri, route handler’lar); ön yüz kodunda özel gizli anahtar olmadığını kontrol edin.
+- Sonuç `await` olmadan kullanılıyorsa, sunucuda çalışıyorsa veya özel bir anahtar pakete dahil edilmişse FAIL.
+- Neden: `Promise<SdkPayments>` döndürür: `sdk.transaction is not a function`; sunucuda `window is not defined`.
+
+**5. `initialize` argümanları kararlıdır ve tek örnek yeniden kullanılır (V5, W)**
+- Render fonksiyonlarında, modül düzeyinde önbelleği olmayan effect’lerde veya çağrı başına değişen bir argümanla
+  (`applicationSession` checkout başına, `Date.now()`, rastgele değerler) `initialize` arayın.
+- Sayfa ömrü boyunca birden fazla farklı argüman kümesi veya işlem başına bir `initialize` varsa FAIL.
+- Neden: aynı argümanlar aynı örneği döndürür ve `SdkPayments.initialize() was called again with the
+  same arguments. The existing instance was returned; the SDK was not re-initialized.` günlüğe yazar (zararsız). Farklı
+  argümanlar eski örneği yıkar ve bağlı form kaybolur. Üzerindeki `transaction()`, `transactionStatus()`,
+  `start()`, `submit()` ve `secureFields()` çağrıları `This SdkPayments instance is no longer active: a
+  later initialize() replaced it. Use the instance returned by the most recent initialize().` hatası fırlatır. Yerine geçilmiş bir
+  `antifraud()` sessizce `{ status: 'error' }` döndürür ve `isPaymentMethodAvailable()` `false` döndürür.
+
+### İşlem yapılandırması ve sonuç {#transaction-config-and-result}
+
+**6. İşlem yapılandırması geçerlidir (V6, B)**
+- Her `.transaction(` çağrısı için. PASS: `checkoutSession` / `customerSession` değerlerinden tam olarak biri; `countryCode`;
+  `onStatus` bir fonksiyondur; varsa `createPayment` bir fonksiyondur. TypeScript depoları ayrıca
+  `language` ve `showStatusScreen` değerlerini iletmelidir (dokümantasyon bunlara isteğe bağlı dese de tip bunları zorunlu kılar).
+- Neden, aynen fırlatılanlar: `` Provide either `checkoutSession` or `customerSession`, not both. ``,
+  `` A `checkoutSession` or `customerSession` is required. ``, `` `countryCode` is required. ``,
+  `` `createPayment` must be a function when provided. `` `onStatus` olmadan konsol şu uyarıyı verir:
+  `` SdkPayments transaction() was created without an `onStatus` function. The payment result will not be
+  delivered to your integration. Pass `onStatus` in the transaction config to receive the result. ``
+- Bilinmeyen ve yalnızca v1’e ait anahtarlar hata vermeden geçer. Çoğu hiç okunmaz, ancak üçü hâlâ etkilidir: `onLoading`
+  hâlâ çağrılır (kontrol 19); `paymentMethodSelected` / `yunoPaymentMethodSelected` her liste
+  seçiminde tetiklenir, bu yüzden `onPaymentSelected` yanında her seçim satıcıyı iki kez çağırır; `yunoCreatePayment`,
+  `createPayment` içine birleştirilir. v2 tipinde olmayan her anahtarı ve her v1 callback adını işaretleyin.
+
+**7. `onStatus` tam durum sözleşmesini işler (V7, B)**
+- İşleyiciyi okuyun. PASS: `result.status`, `result.substatus`, `result.message` değerlerini okur;
+  `INTERNAL_ERROR` (`message.code` üzerinden dallanır; SDK hataları için `substatus` değeri `null` olur) ve `USER_CANCEL` durumlarını işler;
+  `message.code` değeri `FORM_INVALID` veya `COLLECT_FAILED` olan `INTERNAL_ERROR` durumunu ve manuel modda
+  yeniden denenebilir bir `DECLINED` / `ERROR` durumunu nihai olmayan olarak ele alır.
+- Şu durumlarda FAIL: v1 değerleri (`'FAIL'`, `'REJECT'`, `'PROCESSING'`, `'READY'`), iki konumsal argüman, SDK hata kodları için
+  `substatus` üzerinden dallanma, her çağrıda yönlendirme veya temizlik, ya da `SUCCEEDED` üzerine
+  istemci tarafında ödenmiş olarak işaretlenen sipariş.
+- Neden: dallar hiç eşleşmez, ilk ret yeniden deneme döngüsünü bitirir veya siparişler ödeme olmadan karşılanır.
+  `showStatusScreen: true` (varsayılan) ile `onStatus`, müşteri SDK sonuç ekranını kapattığında tetiklenir.
+
+**8. Mod, ödeme oturumunun `workflow` değeriyle eşleşir (V8, B)**
+- Ön yüz: `createPayment` var mı? Backend: `checkout/sessions` ve `workflow` ifadelerini arayın. PASS: varsayılan workflow’lu bir oturumla `createPayment`;
+  `workflow: "SDK_SEAMLESS"` ile `createPayment` yok.
+- Neden: uyuşmazlık `onStatus` `INTERNAL_ERROR` ile biter; backend SDK’nın ödeme oluşturmasını reddeder.
+
+**9. `createPayment` tek argümanlı Promise sözleşmesini izler (V9, B)**
+- `createPayment\s*[:=(]` ifadesini arayın. PASS: tek parametre `token`; `token.token` ve `token.checkout_session` değerlerini
+  satıcı backend’ine gönderir; her yolda sonuçlanan bir Promise döndürür; backend hatasında reddeder.
+- Şu durumlarda FAIL: `(ott, info, cs)`; token dizesi olarak kullanılan argüman; `token.checkout_session` yerine yapılandırmadaki `checkoutSession`
+  değerinin kullanılması; çözümleyen `catch {}`; hiç sonuçlanmayan bir yol; bir `continuePayment()` çağrısı.
+- Neden: token olarak gönderilen bir nesne Create Payment 4xx hatası verir; oturum yeniden denenebilir bir retten sonra değişir,
+  bu yüzden yapılandırmadaki eskimiştir; zaman aşımı yoktur, bu yüzden takılmış bir promise formu sonsuza dek yükleniyor bırakır.
+  Bir reddedilme, `message.code` değeri `MERCHANT_CREATE_PAYMENT_FAILED` olan `INTERNAL_ERROR` ile biter, form hâlâ bağlıdır.
+- Çalışma zamanında doğrulayın: mod yalnızca `createPayment` değerinden seçilir, bu yüzden yalnızca v1 adı
+  `yunoCreatePayment` içeren (v1’in üç argümanlı imzasıyla duruma birleştirilen) bir yapılandırma manuel değil, yönetilen çalışabilir.
+
+**10. `autoContinuePayment: false` bilinçlidir (V10, W)**
+- `autoContinuePayment` ifadesini arayın. PASS: yok, veya `false` ile durum webhook’a ait ve sonraki her
+  `start()` için yeni bir oturum.
+- Neden: `false` ile SDK, `createPayment` çözümlendikten sonra durum sorgusu, 3DS ve `onStatus` çalıştırmaz ve
+  oturumu yeniden kullanmak “already finished” hatasını fırlatır (kontrol 18). Klasik PayPal ve PayPal kaydı
+  `false` değerini yok sayar; `paypalBraintree` bunu dikkate alır.
+
+### Bağlama ve ödeme {#mounting-and-paying}
+
+**11. `elementSelector` çağrı anında çözümlenir (V11, B)**
+- İşlem yapılandırmasındaki, her görünümün `.mount({ elementSelector })` çağrısındaki ve
+  `transactionStatus` içindeki `elementSelector` değerini kontrol edin. `start()` / `mount()` çalıştığında düğüm mevcut ve bağlı olmalıdır.
+- Yalnızca işlem yapılandırması (`start()` ile bağlanan form ve kayıt) bir dize veya bir
+  `HTMLElement` kabul eder. Görünüm bağlamaları ve `transactionStatus` yalnızca dize alır.
+- Şu durumlarda FAIL: bir görünüm bağlamasına veya `transactionStatus` çağrısına verilen `HTMLElement`; henüz oluşturulmamış,
+  koşullu oluşturulan veya ayrılmış bir düğüm; bir form ödemesi için seçici yok.
+- Neden, aynen: `elementSelector=[object HTMLDivElement] is not valid` (liste bağlamasında öğe),
+  `elementSelector=undefined is not valid` (seçicisiz form `start()`), `elementSelector "<sel>" was not
+  found in the document.`, `elementSelector is detached from the document.`, `onStatus` `INTERNAL_ERROR` ve
+  `message.code` `ELEMENT_NOT_FOUND` ile `Element <sel> doesn't exist in the DOM`.
+
+**12. `start()` hata işlemeyle beklenir ve ödeme tamamlanması değildir (V12, B)**
+- `\.start\(` ifadesini arayın. PASS: try/catch veya `.catch` içinde; `paymentMethod.type` her zaman ayarlı; sonuç yalnızca
+  `onStatus` içinde okunur. Bir form `start()` çağrısı, form sayfaya geldiğinde çözümlenir, ödeme yapıldığında değil.
+- Şu durumlarda FAIL: catch yok; bir ödemede `paymentMethod` olmadan `.start()`; `await start()` sonrasında “başarı” arayüzü;
+  `submit()` yerine aynı bağlı formda ikinci bir `start()`.
+- Neden, aynen reddedilmeler: `` `paymentMethod.type` is required for a payment transaction. ``,
+  `` `start()` has already been called on this transaction. Call `submit()` to submit the form it mounted. ``,
+  `A payment is in progress on this transaction. Wait for it to settle before starting another payment
+  method.` Müşteri ödeme yapmadan önce bir “ödendi” ekranı görmesi, satıcının görebildiği belirtidir.
+
+**13. Satıcının kendi Öde düğmesi doğru bağlanmıştır (V13, W)**
+- `showPayButton` değerini ve tıklama işleyicisini kontrol edin. Form: `showPayButton:false`, `await start({ paymentMethod })`,
+  ardından `transaction.submit()`. Liste: düğme, saklanan `onPaymentSelected` değeriyle
+  `start({ paymentMethod: selected })` çağırır; `selectionSource === 'auto'` (SDK ön seçimi) düğmeyi etkinleştirmez.
+- Şu durumlarda FAIL: `start()` çözümlenmeden önce `submit()` veya bir liste, cüzdan ya da kayıt üzerinde; `auto` durumunda Öde etkin; bir ödeme çalışırken
+  düğmenin devre dışı bırakılmaması; `onPaymentSelected` yanında tutulan bir v1 seçim callback’i.
+- Neden, aynen: `` `submit()` needs a form mounted by `start({ paymentMethod })`. Call `start()` first and wait
+  for it to resolve. ``, `` `submit()` does not pay from the payment method list. Call `start({ paymentMethod })`
+  with the selected method. ``, `` `submit()` cannot pay a wallet. The shopper pays by tapping the wallet
+  button. ``, `` `submit()` found no form to submit: the form `start()` mounted is no longer on the page. Call
+  `start({ paymentMethod })` again. `` `start()` hâlâ bağlanırken yapılan bir `submit()` hata fırlatmaz: geçersiz
+  bir form gibi, `message.code` değeri `FORM_INVALID` olan nihai olmayan bir `INTERNAL_ERROR` iletir.
+
+**14. Görünümler doğru istenir ve bağlanır (V14, W)**
+- `getPaymentMethodsViews` ve `\.mount\(` ifadelerini arayın. PASS: `types` yalnızca `paymentMethodList`, `applePay`,
+  `googlePay`, `samsungPay`, `paypal`, `paypalBraintree`, `revolutPay` değerlerinden gelir; yalnızca istenen görünümler oluşturulur, bu yüzden
+  `types` içinde olmadan kullanılan bir görünüm korunur (`?.` veya bir kontrol);
+  her `mount` beklenir veya `.catch` ile yakalanır (`void` tipli, bir Promise döndürür); cüzdanlar dokunuşla öder, `start()` yok.
+- Şu durumlarda FAIL: v1 adları (`GOOGLE_PAY`), korumasız `views.x.mount`, catch yok, bir kayıt işleminde görünümler.
+- Neden: `Cannot read properties of undefined (reading 'mount')`; yakalanmamış reddedilme `There are not valid
+  payment methods`; fırlatılan `` `getPaymentMethodsViews` is not available for enrollment transactions. Use
+  `secureFields()` to collect card data. `` Cüzdan görünümleri `transaction.unmount()` sonrasında bağlı kalır; görünüm başına
+  kaldırma yoktur. Çalışma zamanında doğrulayın: tek bir işlemden bir liste artı cüzdanlar.
+
+**15. Headless veri v2 zarfıdır ve günlüğe yazılmaz (V15, B)**
+- `data:\s*\{\s*card` ifadesini arayın. PASS: camelCase olarak `data.card.{holderName, number, securityCode, expirationMonth,
+  expirationYear}`; işlem başına bir `start()`; kart verisi asla günlüğe yazılmaz veya saklanmaz. Yeni bir CVV ile saklanmış kart,
+  `vaultedToken` artı `data.card.securityCode` biçimindedir.
+- Şu durumlarda FAIL: snake_case (`holder_name`, `security_code`, `payment_method.card.detail`), ikinci bir headless
+  `start()` (tek atımlık) veya satır içi liste formu bağlıyken `data`.
+- Neden: tokenizasyon başarısız olur veya alanlar boş gelir; `` `start()` has already been called on this transaction. ``
+
+**16. Secure Fields v2 yüzeyini kullanır (V16, B)**
+- `secureFields(`, `\.create\(`, `\.render\(`, `\.mount\(`, `generateToken`, `isFieldComplete` ifadelerini arayın.
+- PASS: `const fields = await transaction.secureFields({ installmentEnable? })`;
+  `fields.create({ name, options }).mount('#sel')`; Öde, alan başına `!error && isDirty` ile kapılanır; ödeme
+  `transaction.start({ paymentMethod: { type: 'CARD', data: { card: { holderName } } } })` ile yapılır.
+- Şu durumlarda FAIL: `.render(` (v1), `generateToken*` veya `continuePayment`, kapı olarak `isFieldComplete`, `data.card` içinde PCI
+  anahtarları.
+- Neden: `render is not a function`; `Secure fields collect the card data inside the mounted
+  iframes` ile başlayıp `` remove <keys> from `paymentMethod.data.card`. Only non-PCI metadata (holderName,
+  type, installment, customer, vaultOnSuccess) may be passed here. `` ile devam eden bir fırlatma; geçerli kısa PAN’lar için devre dışı bir Öde düğmesi.
+
+**17. Kayıt akışı doğrudur (V17, B)**
+- `customerSession` ifadesini arayın. PASS: onunla `checkoutSession`, `createPayment`, `showPayButton` veya
+  `autoContinuePayment` yok; arayüz için argümansız `start()`, headless için `start({ paymentMethod: { type, data
+  } })`; başarı `ENROLLED` (arayüz) veya `CREATED` (headless ve Secure Fields) olur.
+- Şu durumlarda FAIL: `result.vaultedToken` okuma (hiç iletilmez; sunucu tarafında alın), `submit()` veya görünümler.
+- Neden: `undefined` bir vaulted token kaydedilir; fırlatılan `` `submit()` is not available for enrollment
+  transactions. `` veya `` `paymentMethod.type` is required for a headless enrollment. ``
+
+### Yeniden oluşturma ve framework yaşam döngüsü {#re-render-and-framework-lifecycle}
+
+**18. Bağlama başına bir örnek, bir işlem, kaldırmada temizlik, StrictMode güvenli (V18, B)**
+
+Hiçbir v2 dokümantasyonu framework’leri kapsamaz; bu kurallar kodu izler. Aynı `initialize` argümanları aynı
+örneği döndürür. Bağlı bir formun ikinci `start()` çağrısı bilerek hata fırlatır (çift çalışan bir React effect’i bir
+ödeme oluşturmuştu). Yeni bir `Transaction`, paylaşılan örnek durumunu sıfırlar, bu yüzden iki canlı işlemde son bağlama kazanır.
+`unmount()` asenkrondur, bitmemiş bir deneme için `USER_CANCEL` iletir, cüzdanları bırakır. Sonuçlanmış oturumlar nihaidir.
+
+- **Tüm framework’ler:** modül düzeyinde bir promise’in arkasında `initialize` (veya her zaman aynı argümanlar); bağlı checkout başına bir
+  `transaction()`, kapsayıcının zaten var olduğu yerde oluşturulur; sayfa başına bir canlı kart yüzeyi;
+  yeni bir ödeme oturumu yeni bir işlem demektir.
+  Bir render gövdesinde `initialize` veya `transaction()` ya da aynı anda bağlı iki işlem varsa FAIL.
+- **React:** işlem bir `useRef` içinde tutulur ve kapsayıcıya sahip `useEffect` içinde oluşturulur;
+  `start()` işlem başına bir kez çalışır (ref ile koruyun); temizlik `await transaction.unmount()` çağırır ve
+  ref’i temizler; callback’ler (`onStatus`, `createPayment`) en güncel prop’ları bir ref üzerinden okur, böylece yeniden oluşturma
+  işlemi yeniden kurmaz. StrictMode altında effect çalışır, temizler ve yeniden çalışır: yalnızca
+  ikinci çalışma temizlikten sonra yeni bir işlem kuruyorsa PASS, ilkinde ikinci bir `start()` asla olmamalıdır.
+  Temizliksiz bir effect içinde `start()` veya her renderda değişen effect bağımlılıkları varsa FAIL.
+- **Next.js:** SDK kodu yalnızca tarayıcıda çalışır: bir effect içinde `initialize` çağıran bir `'use client'` bileşeni veya
+  `dynamic(..., { ssr: false })` ile yüklenen bir bileşen. Bir sunucu bileşeninde, `getServerSideProps` içinde, bir route handler’da veya sunucuda oluşturulan bir dosyanın modül
+  üst düzeyinde `SdkPayments` varsa FAIL.
+- **Vue ve Angular (rehber):** işlemi `onMounted` / `ngAfterViewInit` içinde oluşturun, `onBeforeUnmount` / `ngOnDestroy` içinde kaldırın
+  ve reaktif durumun dışında tutun (`shallowRef` veya düz bir değişken).
+- **SPA temizliği:** checkout rotasından ayrılmak `await transaction.unmount()` çağırır; ilettiği `USER_CANCEL`
+  hata olarak gösterilmez veya terk etme sayılmaz; cüzdan kapsayıcıları rota ile birlikte kaldırılır.
+- Neden: yinelenen veya kaybolan formlar, çift ödeme denemeleri, `` `start()` has already been called on this
+  transaction. ``, `The payment on this checkout session already finished. Create a new checkout session and
+  transaction to pay again.` veya her rota değişikliğinde bir hata başlığı.
+- Çalışma zamanında doğrulayın: `transaction.unmount()` bekleyişlerinden sonra paylaşılan kökü okur ve hiçbir test
+  StrictMode yeniden bağlamasını kapsamaz. StrictMode bulgularını “gerçek bir yeniden bağlamaya karşı doğrulanmadı” olarak raporlayın.
+
+### Seçenekler ve uç durumlar {#options-and-edges}
+
+**19. `showLoading` bir fonksiyondur ve yükleyiciye satıcı sahiptir (V19, W)**
+- `showLoading` ve `onLoading` ifadelerini arayın. PASS: satıcının yükleyicisini gösterip gizleyen `showLoading: (isLoading) => void`;
+  kayıtlı bir işleyici SDK katmanının yerini alır.
+- Şu durumlarda FAIL: `showLoading: true|false`, `onLoading` (v1 adı, v2 tarafından SDK katmanının yanında v1 `{ isLoading, type }`
+  yüküyle hâlâ çağrılır) veya arkasında arayüz olmayan bir işleyici.
+- Neden: `showLoading: true`, ilk yükleme değişikliğinde `showLoading` değil, küçültülmüş bir değişkenin adını veren bir TypeError fırlatır.
+  `showLoading: false` işleyici yokmuş gibi ele alınır: SDK katmanı sessizce geri gelir.
+
+**20. Durum ekranı seçeneği v2 adını kullanır (V20, W)**
+- `showPaymentStatus|showStatusScreen|transactionStatus` ifadelerini arayın. PASS: `showStatusScreen`; `transactionStatus`
+  `elementSelector` alır (zorunlu). `showPaymentStatus` varsa FAIL (yok sayılır, sonuç ekranı yine de görünür).
+- Neden: yinelenen sonuç arayüzü ve müşteri SDK ekranını kapatana kadar geciken `onStatus`.
+
+**21. Kart seçenekleri v2 adlarını kullanır (V21, W)**
+- `card:\s*\{` ifadesini arayın. PASS: `saveCardEnabled`, `styles`, `type`, `vaultOnSuccess`, `texts`, `documentEnable`,
+  `isCreditCardProcessingOnly`, `fonts`. `cardSaveEnable` veya `requiredFieldsOrderedEnabled` varsa FAIL.
+- Neden: `cardSaveEnable` sessizce yok sayılır ve kartı kaydet onay kutusu kaybolur.
+  `externalButtons.applePay.topLevelDomain` değerini yok sayılan (I) olarak raporlayın: v2 Apple Pay alan adını kendisi algılar.
+
+**22. Antifraud sonuç birleşimini okur (V22, W)**
+- `\.antifraud\(` ifadesini arayın. PASS: `result.deviceFingerprints` kullanmadan önce `result.status === 'success'` kontrol eder.
+  Kontrol yoksa veya bir reddedilmeye güvenilirse FAIL (asla reddetmez). Neden: `undefined` parmak izleri gönderilir.
+
+**23. CSS geçersiz kılmaları, white-label, CSP ve ana makine varsayımları (V23, W)**
+- Bu bölümü her zaman çalıştırın: her stil sayfasında ve bileşen stilinde (`*.css`, `*.scss`, `*.less`, `*.ts`, `*.tsx`, `*.vue`, `*.svelte` içindeki styled
+  blokları) `yuno-` ve `Yuno-` ifadelerini arayın. Ardından varsa `apiUrl`, `assetUrl`,
+  CSP başlıklarını ve proxy kurallarını kontrol edin.
+- SDK form sınıfları v1.11 ve v2’de `sdk-payments-*` biçimindedir; v1.11’de kalan birkaç `yuno-*` dizesi kimlikler, olay adları, parça adları ve `Yuno-Inter` yazı tipi yedeğidir (yeniden adlandırma haritası bunları değişmemiş olarak listeler), öğe sınıfları değildir. v2’nin kendisi
+  `yuno-container-spinner-content` ve `yuno-container-spinner-ring` sınıflarını (her bağlamanın dönen göstergesi), ayrıca
+  `<style id="yuno-container-spinner-style">` ve `data-yuno-placeholder` değerlerini oluşturur. Bunlar üzerindeki seçiciler meşrudur.
+- PASS: geçersiz kılmalar `sdk-payments-*` veya iki spinner sınıfını hedefler; bir proxy
+  `/sdk-static-bundles-ms/*` yolunu iletir; `apiUrl` ve `assetUrl` birlikte ayarlanmıştır; v2 ana makinesi CSP `script-src` içindedir; bir
+  white-label sayfada bir `HTMLElement` seçicisinin kendi `id` değeri vardır (spinner adları her zaman DOM’da kalır).
+- Şu durumlarda FAIL: diğer her `yuno-` / `Yuno-` seçicisi (SDK’nın oluşturduğu hiçbir şeyle eşleşmez), eksik bir CSP ana makinesi veya
+  white-label sayfada kimliksiz bir öğe.
+- Neden: geçersiz kılmalar uygulanmaz, script engellenir veya SDK kimlik olarak `yuno-view-<random>` atar.
+  Çalışma zamanında doğrulayın: v1 ile yalnızca üç sınıf adı karşılaştırıldı, bu yüzden her geçersiz kılmayı görsel olarak kontrol edin.
+
+### Sunucu tarafı {#server-side}
+
+**24. Karşılama sunucuda doğrulanır ve TypeScript tipleri v2’dir (V24, B)**
+- Karşılamayı yöneten webhook işleyicisini veya `GET /v1/payments/...` kontrolünü ve `window.SdkPayments` için tüm `.d.ts` dosyalarını bulun.
+  PASS: webhook’tan veya `GET payment` ile karşılama;
+  v2 API raporundan kopyalanmış yerel bir `.d.ts`.
+- Şu durumlarda FAIL: `onStatus` üzerinden karşılama (ödeme olmadan ödenen siparişler) veya v2 çağrıları için `@yuno-payments/sdk-web-types`
+  (v1 biçimi, `transaction` yok: derleme hataları veya sessiz `any`; yalnızca bu kısım (W) düzeyindedir).
+
+## Rapor biçimi {#report-format}
+
+```
+CHECK  1  Script v2                   PASS  public/index.html:14 https://sdk-web.y.uno/v2/main.js
+CHECK  8  Mode vs workflow            FAIL  api/session.ts:31 no workflow, front end has no createPayment
+                                            (managed on SDK_CHECKOUT -> INTERNAL_ERROR)
+SDK: v2 (script tag, /v2/main.js). Framework: Next.js 14, React StrictMode on.
+```
+
+Başarısızlıkları etkiye göre sıralayarak bitirin, önce (B), sonra (W), sonra (I), her biri tek satırlık bir düzeltmeyle.
+
+## Yakalanacak tanılama bilgileri {#diagnostics-to-capture}
+
+1. Sunulan script URL’si, `typeof sdk.transaction`, ödeme oturumu kimliği, `workflow` değeri, UTC saati.
+2. Alınan her `onStatus` yükü (`status`, `substatus`, `message.code`, `message.reason`).
+3. SDK’dan gelen konsol uyarıları ve hataları, aynen alıntılanmış (initialize, yerine geçilmiş, eksik onStatus).
+4. Create Payment isteği ve yanıtı (kart verisi olmadan), framework, StrictMode, rota değişikliği veya yeniden oluşturma.
+
+Kaynaklar: Web SDK 2.2.0 sürümü ve v2 kaynak kodu, v2 API raporu ve herkese açık Yuno dokümantasyonu
+(“SDK” sekmesi ve changelog’u); 2026-10-29 tarihli CDN yoklamaları. Kayan giriş `https://sdk-web.y.uno/v2/main.js` 2026-11-26 tarihinde kontrol edildi. Araştırma tarihi 2026-10-29.

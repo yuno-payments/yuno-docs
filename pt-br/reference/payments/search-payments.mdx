@@ -1,0 +1,59 @@
+---
+title: "Buscar pagamentos"
+openapi: "/openapi/pt-br/payments/search-payments.json GET /payments/search"
+description: "Lista os pagamentos da conta criados em uma janela de no máximo 1 dia, com filtros e paginação por cursor."
+---
+
+Esta requisição lista os pagamentos da conta enviada no cabeçalho `X-Account-Code`. Use-a para sincronizar pagamentos com um data warehouse ou para montar um painel administrativo. Para consultar um único pagamento, use [Consultar pagamento por ID](/pt-br/reference/payments/retrieve-payment-by-id-v2) ou [Consultar pagamento por ID do pedido do lojista](/pt-br/reference/payments/retrieve-payment-by-merchant-order-id).
+
+## Janela de criação {#creation-window}
+
+`created_at_from` e `created_at_to` são data-horas obrigatórias no formato RFC 3339 com deslocamento de fuso horário, por exemplo `2026-11-03T00:00:00Z` ou `2026-11-03T00:00:00-03:00`. `created_at_from` é inclusivo e `created_at_to` é exclusivo, então janelas consecutivas que compartilham um limite não se sobrepõem. `created_at_to` deve ser posterior a `created_at_from`, e a janela entre eles é de no máximo 1 dia (24 horas). Uma janela maior responde `400 DATE_RANGE_TOO_WIDE`. Para cobrir um período mais longo, envie uma requisição por janela de 24 horas, por exemplo dias UTC consecutivos.
+
+## Filtros {#filters}
+
+Todos os filtros são opcionais e se combinam com AND:
+
+| Parâmetro | Corresponde a |
+| --- | --- |
+| `updated_at_from`, `updated_at_to` | Pagamentos atualizados pela última vez dentro deste intervalo (`updated_at_from` inclusivo, `updated_at_to` exclusivo) |
+| `status` | Qualquer um dos status enviados, separados por vírgula (`status=SUCCEEDED,DECLINED`) ou repetidos (`status=SUCCEEDED&status=DECLINED`) |
+| `customer_id` | Pagamentos deste cliente (UUID) |
+| `country` | Pagamentos deste país (ISO 3166-1 alpha-2, por exemplo `US`) |
+| `currency` | Pagamentos nesta moeda (ISO 4217, por exemplo `USD`) |
+| `merchant_order_id` | Pagamentos com este ID do pedido do lojista |
+
+Envie cada parâmetro uma única vez, exceto `status`. Um parâmetro que não está listado nesta página, ou um filtro com valor inválido, responde `400 INVALID_PARAMETERS`.
+
+## Paginação {#pagination}
+
+As linhas são ordenadas por `created_at` em ordem crescente. `limit` define o tamanho da página, de 1 a 100, e o padrão é 50.
+
+A resposta é um objeto com três campos:
+
+| Campo | Descrição |
+| --- | --- |
+| `payments` | As linhas da página |
+| `next_cursor` | Cursor para a próxima página, ou `null` na última página |
+| `has_more` | `true` quando existe outra página, `false` na última página |
+
+Para ler a próxima página, envie `cursor` com o valor de `next_cursor` sem alterações, e o mesmo `X-Account-Code` e os mesmos filtros da requisição que o retornou. Continue paginando até que `has_more` seja `false`. Um cursor modificado, ou enviado com uma conta diferente ou filtros diferentes, responde `400 INVALID_CURSOR`. A paginação só avança.
+
+## Linhas {#rows}
+
+Cada linha é um resumo do pagamento: `id`, `account_id`, `merchant_order_id`, `description`, `country`, `status`, `sub_status`, `amount.value`, `amount.currency`, `payment_method.type`, `customer_payer.id`, `created_at` e `updated_at`.
+
+<Info>
+  As linhas não trazem o array `transactions`. Recupere um pagamento pelo seu `id` para obter o objeto de pagamento completo.
+</Info>
+
+## Erros {#errors}
+
+Os erros usam o envelope `code` e `messages`.
+
+| Status | Código | Causa |
+| --- | --- | --- |
+| 400 | `INVALID_PARAMETERS` | Falta um parâmetro obrigatório, um parâmetro não é suportado ou é enviado mais de uma vez, ou um valor é inválido: uma data que não está no formato RFC 3339 com deslocamento de fuso horário, `created_at_to` que não é posterior a `created_at_from`, um `status` desconhecido, um `customer_id` ou `X-Account-Code` que não é um UUID, ou um `limit` fora do intervalo de 1 a 100 |
+| 400 | `DATE_RANGE_TOO_WIDE` | A janela entre `created_at_from` e `created_at_to` é maior que 1 dia (24 horas) |
+| 400 | `INVALID_CURSOR` | O cursor foi modificado, ou foi enviado com uma conta ou filtros diferentes dos da requisição que o retornou |
+| 400 | `INVALID_ACCOUNT_ID` | `X-Account-Code` não é uma conta da sua organização |

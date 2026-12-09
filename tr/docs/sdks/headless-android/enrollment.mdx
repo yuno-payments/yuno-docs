@@ -1,0 +1,275 @@
+---
+title: Headless SDK (Enrollment Android)
+description: "Headless SDK ile Android’de ödeme yöntemlerini kaydedin ve kart verileri için vaulted token oluşturun"
+robots: index
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+Bu sayfa, Android kaydı için Yuno Headless SDK kılavuzudur.
+
+Android için Yuno Headless SDK’sı, ödeme yöntemlerini kaydetmek ve kartları tokenize etmek için arayüzsüz, esnek bir çözüm sunar.
+
+Bu SDK, ödeme yöntemi kayıt süreci üzerinde tam kontrol sağlar ve şu satıcılar için idealdir:
+
+* Arayüz ve kullanıcı deneyimi üzerinde tam kontrole ihtiyaç duyanlar
+* Özel kayıt akışları uygulamak isteyenler
+* Gelişmiş entegrasyon yeteneklerine ihtiyaç duyanlar
+
+Headless SDK şu temel özellikleri içerir:
+
+* Kart tokenizasyonu
+* Güvenli ödeme yöntemi kaydı
+* Doğrudan API erişimi
+* Özel hata yönetimi
+
+Hazır bir arayüz çözümüne veya daha basit bir entegrasyona ihtiyaç duyan satıcılar için Yuno’nun diğer SDK uygulamalarını kullanmayı düşünün:
+
+* [Full Checkout SDK](/docs/sdks/full-checkout/android-payments)
+* [Lite SDK](/tr/docs/sdks/lite-android/enrollment)
+
+## Gereksinimler {#requirements}
+
+Yuno Android SDK entegrasyonuna başlamadan önce projenizin teknik gereksinimleri karşıladığından emin olun:
+
+* **Minimum SDK sürümü**: `minSdkVersion` 23 veya üzeri (Android 6.0). Yuno Android SDK 2.24.0 sürümünden itibaren gereklidir
+* **Java**: Java 8 etkin olmalıdır
+* **AndroidX**: Eski destek kütüphaneleri yerine AndroidX kullanın
+* **Android Gradle Plugin**: 4.0.0 veya üzeri
+* **ProGuard**: 6.2.2 veya üzeri
+* **Kotlin Gradle Plugin**: 1.4.0 veya üzeri
+* **ELF sayfa boyutu desteği**: Google’ın 16 KB ELF sayfa hizalama gereksinimleriyle uyumludur (Android 15 / ARMv9 hazır)
+
+### ProGuard / R8 yapılandırması {#proguard--r8-configuration}
+
+Projenizde `minifyEnabled = true` varsa SDK’nın, özellikle **AGP 8.x+ R8 full mode** ile doğru çalışmasını sağlamak için bu kuralları `proguard-rules.pro` dosyanıza ekleyin.
+
+<Accordion title="Resmi Yuno ProGuard / R8 kuralları">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Bu kurallar neden gereklidir?
+
+  AGP 8.x+ varsayılan olarak, genel tür imzalarını agresif biçimde kaldıran **R8 full mode** özelliğini etkinleştirir. `-keepattributes Signature` olmadan Gson’un `TypeToken<T>` yapısı çalışma zamanında `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType` hatasıyla başarısız olabilir.
+</Accordion>
+
+<Info>
+**SDK sürüm bilgisi**
+
+Geçerli SDK sürümünü, sürüm notlarına erişerek veya [Yuno Android SDK deposunu](https://github.com/yuno-payments/yuno-sdk-android) ziyaret ederek doğrulayın.
+</Info>
+
+## Adım 1: Müşteri oluşturun {#step-1-create-a-customer}
+
+Ödeme yöntemlerini kaydetmeden önce [Create Customer](/tr/reference/customers/create-customer) endpoint’i ile bir müşteri oluşturun.
+
+## Adım 2: Müşteri oturumu oluşturun {#step-2-create-a-customer-session}
+
+[Create Customer Session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’i ile yeni bir `customer_session` oluşturun:
+
+* İstekte müşteri kimliğini ekleyin
+* Dönen `customer_session` kimliğini saklayın
+* Her ödeme yöntemi kaydı için yeni bir `customer_session` oluşturun.
+
+## Adım 3: SDK’yı projenize ekleyin {#step-3-add-the-sdk-to-your-project}
+
+1. Depo kaynağını ekleyin:
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+2. SDK bağımlılığını ekleyin:
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+<Info>
+**Internet izni gereklidir**
+
+Yuno SDK, ağ istekleri için gerekli olan `INTERNET` iznini otomatik olarak ekler. AndroidManifest.xml dosyanızda şunun bulunduğundan emin olun:
+
+`<uses-permission android:name="android.permission.INTERNET" />`
+</Info>
+
+## Adım 4: Headless SDK’yı public key ile başlatın {#step-4-initialize-headless-sdk-with-the-public-key}
+
+Public API anahtarlarınızı [Yuno dashboard’undan](https://dashboard.y.uno/) alın.
+
+Özel bir application sınıfı uygulamadıysanız bir tane oluşturun. Application sınıfınızın `onCreate()` yönteminde başlatma fonksiyonunu (`Yuno.initialize`) çağırın:
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      PUBLIC_API_KEY,
+      config = YunoConfig(),
+    )
+  }
+}
+```
+
+## Adım 5: Kayıt için ödeme yöntemi nesnesi oluşturun {#step-5-create-an-enrollment-payment-method-object}
+
+Headless SDK entegrasyonunu kayıt için ayarlamak üzere [Enroll Payment Method](/tr/reference/payment-methods-checkout/enroll-payment-method-checkout) endpoint’i ile bir kayıt ödeme yöntemi nesnesi oluşturun. Bu nesneyi oluştururken müşterinizin hangi ödeme yöntemi türüne kaydolabileceğini belirtin. Şu anda Headless SDK yalnızca CARD ödeme yöntemi türünü destekler.
+
+<Info>
+**Kart doğrulama**
+
+Kayıttan önce kartları doğrulamak (sıfır tutarlı yetkilendirme) için, müşteri oturumu için ödeme yöntemi nesnesini oluştururken `verify` nesnesini ekleyin.
+</Info>
+
+## Adım 6: Kayıt sürecini başlatın {#step-6-start-the-enrollment-process}
+
+Kayıt sürecini başlatmak için `apiClientEnroll` fonksiyonunu kullanın. Bu fonksiyon, kaydın nasıl işleneceğini tanımlayan yapılandırma parametreleri gerektirir. Aşağıdaki tablo gerekli parametreleri açıklar:
+
+| Parameter | Description |
+| --- | --- |
+| `country_code` | Bu parametre, ödeme sürecinin hangi ülke için yapılandırıldığını belirler. Desteklenen ülkelerin ve `country_code` değerlerinin tam listesi [Country coverage](/tr/docs/sdks/resources/country-coverage) sayfasında bulunur. |
+| `customer_session` | Mevcut kaydın, [Create Customer Session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’ine yanıt olarak alınan müşteri oturumunu ifade eder. Örnek: `438413b7-4921-41e4-b8f3-28a5a0141638` |
+
+Aşağıdaki kod bloğu, parametre yapılandırmasına bir örnek gösterir:
+
+```kotlin
+override fun onCreate(savedInstanceState: Bundle?) {
+	val apiClientEnroll = Yuno.apiClientEnroll(
+    countryCode = "CO",
+    customerSession = "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+    context = this 
+  )
+ }
+```
+
+
+## Adım 7: Vaulted token oluşturun {#step-7-generate-a-vaulted-token}
+
+Gerekli tüm müşteri bilgilerini topladıktan sonra `apiClientEnroll.continueEnrollment` fonksiyonunu kullanarak bir `vaulted_token` oluşturun. Bu fonksiyon asenkron olduğundan, oluşabilecek hataları ele almak için bir `try/catch` bloğu kullanın. Aşağıdaki örnek, bir `vaulted_token` oluşturmayı gösterir:
+
+```kotlin
+apiClientEnroll.continueEnrollment( 
+ collectedData = EnrollmentCollectedData(
+    customerSession = "customer_session",
+    paymentMethod = EnrollmentMethod(
+           type = "CARD",
+           card = CardData(
+               save = true,
+               detail = Detail(
+                   expirationMonth = 11,
+                   expirationYear = 55,
+                   number = "4111111111111111",
+                   securityCode = "123",
+                   holderName = "Firstname Lastname",
+                   type = CardType.CREDIT
+               ),
+           ),
+           customer = Customer(
+               id = "id",
+               merchantCustomerId = "merchant_customer_id",
+               firstName = "firstName",
+               email = "email@email.com",
+               country = "CO",
+               document = Document(
+                   documentType = "PAS",
+                   documentNumber = "PAS12312"
+               ),
+             phone = Phone(
+                   number = "321123321123",
+                   countryCode = "57"
+               )
+            )
+      )
+  ),
+  context = this
+ )
+
+```
+
+`Detail` içindeki `type` isteğe bağlıdır. Göndermezseniz Yuno kart türünü kart numarasından algılar. Gönderirseniz kartla birlikte kaydedilir ve sonraki ödemelerde kullanılır; bu nedenle yanlış bir tür ret yanıtlarına yol açabilir.
+
+`apiClientEnroll.continueEnrollment` fonksiyonu bir `suspend` fonksiyonudur. Onu bir coroutine içinden çağırın (örneğin `lifecycleScope.launch`). Tam yanıtı içeren bir `Map<String, Any?>` döndürür. Aşağıda, `apiClientEnroll.continueEnrollment` çağrısından dönen örnek bir yanıt yer alır:
+
+```json
+{
+  "vaulted_token": "9104911d-5df9-429e-8488-ad41abea1a4b",
+  "status": "SUCCEEDED",
+  "customer": {
+    "session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+  }
+}
+```
+
+Aşağıdaki kod bloğu, yanıtın nasıl okunacağına dair bir örnek gösterir. `continueEnrollment`, `ApiClientEnroll` companion nesnesi üzerinde tanımlıdır; bu nedenle onu açıkça içe aktarın:
+
+```kotlin
+import com.yuno.sdk.ApiClientEnroll.Companion.continueEnrollment
+
+lifecycleScope.launch {
+   val response = apiClientEnroll.continueEnrollment(data, context)
+   val status = response["status"] as String?
+   val vaultedToken = response["vaulted_token"] as String?
+}
+```
+
+### Kayıt akışı durumları {#enrollment-flow-states}
+
+`apiClientEnroll.continueEnrollment` fonksiyonu, kayıt sürecinin mevcut durumunu belirten bir `status` alanı içeren bir yanıt döndürür. Döndürülen olası durumlar şunlardır:
+
+```kotlin
+const val ENROLLMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val ENROLLMENT_STATE_FAIL = "FAIL"
+const val ENROLLMENT_STATE_PROCESSING = "PROCESSING"
+const val ENROLLMENT_STATE_REJECT = "REJECT"
+const val ENROLLMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val ENROLLMENT_STATE_CANCELED_BY_USER = "CANCELED"
+```
+
+Aşağıdaki tablo, olası durumlar hakkında ek bilgi sunar:
+
+| State | Description | Additional action required |
+| --- | --- | --- |
+| `SUCCEEDED` | Kayıt süreci hatasız olarak başarıyla tamamlandı. | Hayır. |
+| `FAIL` | Kayıt denemesi; veri doğrulama sorunları, sunucu bağlantı hataları veya teknik sorunlar gibi hatalar nedeniyle başarısız oldu. | Evet. Hatanın nedenini (doğrulama, ağ, sunucu) araştırın ve düzeltici önlemler alın. |
+| `PROCESSING` | Kayıt şu anda devam ediyor; onay veya doğrulama bekleniyor. | Hayır. |
+| `REJECT` | Kayıt, eksik gereksinimler veya tespit edilen tutarsızlıklar gibi nedenlerle reddedildi. | Evet. Kullanıcıyı reddedildiği konusunda bilgilendirin, mümkünse nedeni belirtin ve sonraki adımları önerin. |
+| `INTERNAL_ERROR` | Kayıt sürecini yöneten sistemde beklenmeyen bir dahili hata oluştu. | Evet. Sistemi incelemek, dahili sorunları gidermek ve yeniden denemek veya kullanıcıyı bilgilendirmek için teknik müdahale gerekir. |
+| `CANCELED` | Kullanıcı kayıt sürecini isteyerek iptal etti veya tamamlanmadan önce çıktı. | Hayır. |
+
+<Info>
+**Webhook ile durum takibi**
+
+[Webhook’lar](/tr/docs/webhooks/index) aracılığıyla alınan kayıt durumunu kullanmayı düşünün. Yuno, platformunuzdaki iş kararlarını her zaman bu duruma dayandırmanızı önerir.
+</Info>
+
+## Hata yönetimi {#error-handling}
+
+SDK tarafından döndürülen hataları, örneğin başarısız ödemeleri veya doğrulama hatalarını, uygulamanızda ele alın. HTTP durum ve yanıt kodları için API referansındaki [Status and response codes](/tr/reference/payments/status-and-response-codes/payment) sayfasına bakın.

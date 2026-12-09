@@ -1,0 +1,145 @@
+---
+title: "Render kayıt"
+description: "Android Render kaydını (Activity.startEnrollmentRender) birleşik Transaction API’sine taşıyın."
+---
+
+Render kayıt, SDK’nın kayıt formunu kendi düzeninizin içine yerleştirmenizi sağlar. Bir `YunoEnrollmentFragmentController` ve bir `YunoEnrollmentRenderListener.showView(fragment, needSubmit)` geri çağrısı alıyordunuz. `needSubmit` bayrağı, formun bir gönder düğmesi gerektirip gerektirmediğini söylüyordu.
+
+Birleşik API’de aynı desen, [`showView`](/tr/docs/yuno-sdk/controllers/show-view) çağrısı geçersiz kılınarak ifade edilir: SDK fragment’i, üzerinde `onSubmit()` çağırdığınız bir `TransactionProcess` ile birlikte iletir. Lite kayıtta olduğu gibi, yöntem türünü taşıyan bir `PaymentMethodSelected` geçirirsiniz: `start(paymentSelected)` hiçbir zaman null kabul etmez.
+
+## Başlamadan önce {#before-you-start}
+
+- `com.yuno.sdk.*` import’larını `com.yuno.payments.sdk.api.*` karşılıklarıyla değiştirin (yan yana bölümü bunları listeler). Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Oluşturulacak bir ödeme yoktur: kayıt sırasında `createPayment` çağrılmaz, bu nedenle onu geçersiz kılmanın etkisi olmaz.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Render enrollment
+import androidx.fragment.app.Fragment
+import com.yuno.sdk.enrollment.render.startEnrollmentRender
+import com.yuno.sdk.enrollment.render.YunoEnrollmentFragmentController
+import com.yuno.sdk.enrollment.render.YunoEnrollmentRenderListener
+
+class EnrollmentActivity : ComponentActivity(), YunoEnrollmentRenderListener {
+
+    private var controller: YunoEnrollmentFragmentController? = null
+    private var needSubmit: Boolean = false
+
+    fun enroll() {
+        controller = startEnrollmentRender(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            submitButton = false,
+            coroutineScope = lifecycleScope,
+            controller = this,
+        )
+    }
+
+    override fun showView(fragment: Fragment, needSubmit: Boolean) {
+        this.needSubmit = needSubmit
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, fragment)
+            .commit()
+    }
+
+    override fun loadingListener(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun returnStatus(resultCode: Int, paymentStatus: String) {
+        // resultCode + paymentStatus
+    }
+
+    fun onEnrollButton() {
+        controller?.submitForm()
+    }
+}
+```
+
+```kotlin After. showView override
+import androidx.fragment.app.Fragment
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.TransactionProcess
+import com.yuno.payments.sdk.api.models.TransactionViewStep
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    private var process: TransactionProcess? = null
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+
+    override fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep) {
+        this.process = process
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, view)
+            .commit()
+    }
+
+    override fun showLoading(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun onStatus(status: TransactionStatus) { /* ... */ }
+
+    fun onEnrollButton() {
+        process?.onSubmit()
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Yeniden adlandırıldı | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Yeniden adlandırıldı | |
+| `startEnrollmentRender` içindeki `customerSession`, `countryCode` argümanları | `TransactionConfig` üzerindeki aynı alanlar | Taşındı | Çağrının argümanları yapılandırma alanlarına dönüşür. |
+| `startEnrollmentRender` içindeki `submitButton` argümanı | *(kaldırıldı)* | Kaldırıldı | Silin: gönder düğmenizi kendiniz oluşturursunuz (Görünümler altındaki `needSubmit` satırına bakın). |
+| `startEnrollmentRender` içindeki `coroutineScope` argümanı | *(kaldırıldı)* | Kaldırıldı | Silin: SDK kendi kapsamını yönetir. |
+| *(yok)* | `PaymentMethodSelected` | Yeni | Kaydedilecek `type` ile oluşturun ve `start` çağrısına geçirin: `start(paymentSelected)` hiçbir zaman null kabul etmez. |
+
+### Controller {#controller}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoEnrollmentRenderListener` | `TransactionController` | Yeniden adlandırıldı | Aynı sınıfı uygulayın ve `TransactionConfig.controller` olarak geçirin (eskiden `startEnrollmentRender` çağrısının `controller` argümanıydı). SDK onu tutmaz: işlem boyunca canlı tutun. |
+| `returnStatus(resultCode, paymentStatus)` | `onStatus(status: TransactionStatus)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez çalışır. `resultCode` kalktı: `status.status` değerine göre dallanın. `status` ve `substatus` backend’den gelir; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `YunoEnrollmentRenderListener.showView(fragment, needSubmit)` | `showView(view, process, step)` | Yeniden adlandırıldı | Aynı rol: SDK hazır olduğunda fragment’i yine işleyicinize iletir; şimdi bunu, üzerinde gönderim yaptığınız `TransactionProcess` ve görünümün ait olduğu `step` ile birlikte yapar (bkz. Görünümler). [`showView`](/tr/docs/yuno-sdk/controllers/show-view) sayfasına bakın. |
+| `loadingListener(isLoading)` | `showLoading(isLoading)` | Yeniden adlandırıldı | İsteğe bağlı. Yalnızca geçersiz kılındığında tetiklenir: SDK bu durumda kendi yükleyicisini gizler ve durumu size bildirir. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Görünümler {#views}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoEnrollmentFragmentController.submitForm()` | `process.onSubmit()` | Yeniden adlandırıldı | Aynı rol. `showView` içinde aldığınız `TransactionProcess` üzerinde kendi düğmenizden çağırın. |
+| `showView` içindeki `needSubmit` argümanı | *(kaldırıldı)* | Kaldırıldı | Birleşik API’de karşılığı yok: gönder düğmenizi kendiniz oluşturursunuz. Gönderim gerektirmeyen formlar için onu gizlemeniz gerekiyorsa bunu kendi durumunuzdan yönetin (örneğin `showView` içine iletilen `step` değerini inceleyerek). |
+
+### Giriş noktaları {#entry-points}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoEnrollmentFragmentController` döndüren `startEnrollmentRender(…, controller)` | `Transaction(config).start(activity, paymentSelected)` + `showView` geçersiz kılma | Yeniden adlandırıldı | Yapılandırmayı ve `PaymentMethodSelected` nesnesini oluşturun, ardından `start` çağırın: tek giriş noktası. Hiçbir şey döndürülmez: fragment hazır olduğunda `showView` üzerinden gelir. |
+
+## İlgili {#related}
+
+- [Kayıt özelliği](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt adım adım anlatımı.
+- [Lite kayıt](/tr/docs/yuno-sdk/migration/android/enrollment/lite). SDK tarafından yönetilir, görünüm yerleştirme yok.
+- [Headless kayıt](/tr/docs/yuno-sdk/migration/android/enrollment/headless). Verileri kendi arayüzünüzde toplayın.
+- [`showView`](/tr/docs/yuno-sdk/controllers/show-view). Burada geçersiz kıldığınız controller.

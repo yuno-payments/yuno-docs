@@ -1,0 +1,190 @@
+---
+title: "Signifyd 反欺诈（Android）"
+sidebarTitle: "Signifyd 反欺诈（Android）"
+description: "通过 yuno-sdk-antifraud-signifyd 模块，为 Yuno Android checkout 添加 Signifyd 设备画像分析。"
+robots: index
+---
+`yuno-sdk-antifraud-signifyd` 模块为 Yuno Android SDK 添加 **Signifyd 设备画像分析**。当 Signifyd 是您的 Yuno 支付路由中的欺诈筛查服务提供商时，Yuno SDK 会在 checkout 期间使用 Signifyd 的 Android SDK 对设备进行画像分析，并随支付一起发送会话 ID，适用于任何支付方式。随后，Yuno 会将其与订单一起转发给 Signifyd。
+
+<Note>
+  该模块需要**主动启用**：仅当您的 Yuno 账户使用 Signifyd 进行欺诈筛查时才添加它。安装它不会更改您的支付或注册代码。
+</Note>
+
+与其他模块不同，Signifyd 的 Android SDK 不在 Maven Central 或 Yuno 的仓库中：它只能从 **Signifyd 的私有 registry** 获取，您的构建会使用**您自己的 Signifyd 令牌**下载它。Yuno 不会打包或再分发 Signifyd 的 SDK。激活遵循与其他所有模块相同的规则，请参阅[外部原生模块（Android）](/zh-hans/docs/sdks/external-native-modules/android-overview)。
+
+## 要求 {#requirements}
+
+- Android **6.0（API 23）** 或更高版本。
+- **android-sdk 2.29.0 或更高版本**（`com.yuno.payments:android-sdk`）。
+- `kotlin-stdlib` **1.9.22** 或更高版本，这是 Signifyd 的 SDK 所要求的。
+- 一个 **Signifyd SDK 下载令牌**，由您的 Signifyd 解决方案工程师签发。
+- Signifyd 已在您的 Yuno 支付路由中作为**欺诈筛查服务提供商**启用。
+
+## 安装 {#installation}
+
+<Steps>
+  <Step title="存储您的 Signifyd 令牌">
+    该令牌让 Gradle 能够从 Signifyd 的私有 registry 下载 Signifyd 的 Android SDK（`com.signifyd:profiling:5.1.4`）。它仅在构建解析依赖项时使用，绝不会在运行时使用：如果令牌过期，新的构建会失败，而您已发布的应用会继续正常运行。
+
+    - **您的计算机**：将其添加到 Gradle 用户主目录中的 `gradle.properties` 文件（`~/.gradle/gradle.properties`），而不是添加到您的项目中：
+
+      ```properties
+      signifydGithubToken=<your-signifyd-token>
+      ```
+
+    - **CI**：从您的密钥存储中将其公开为环境变量 `ORG_GRADLE_PROJECT_signifydGithubToken`。
+
+    切勿将令牌提交到您的代码仓库。
+  </Step>
+
+  <Step title="声明 Signifyd 的 registry">
+    在您的 `settings.gradle`（或 `settings.gradle.kts`）中，将 Signifyd 的 registry 添加到 `dependencyResolutionManagement` 内，与您已声明的仓库放在一起：
+
+    <Tabs>
+      <Tab title="Groovy DSL">
+        ```groovy
+        dependencyResolutionManagement {
+            repositories {
+                exclusiveContent {
+                    forRepository {
+                        maven {
+                            url "https://maven.pkg.github.com/Signifyd-sdks/android-sdk-dist"
+                            credentials {
+                                username = ""
+                                password = providers.gradleProperty("signifydGithubToken").orNull
+                            }
+                        }
+                    }
+                    filter { includeGroup "com.signifyd" }
+                }
+            }
+        }
+        ```
+      </Tab>
+
+      <Tab title="Kotlin DSL">
+        ```kotlin
+        dependencyResolutionManagement {
+            repositories {
+                exclusiveContent {
+                    forRepository {
+                        maven {
+                            url = uri("https://maven.pkg.github.com/Signifyd-sdks/android-sdk-dist")
+                            credentials {
+                                username = ""
+                                password = providers.gradleProperty("signifydGithubToken").orNull
+                            }
+                        }
+                    }
+                    filter { includeGroup("com.signifyd") }
+                }
+            }
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    `exclusiveContent` 会让 Gradle 仅在该 registry 中查找 `com.signifyd` 构件，并且只将您的令牌发送到该处。
+  </Step>
+
+  <Step title="添加模块">
+    将该模块添加到应用模块的构建文件中，与 Yuno SDK 依赖项放在一起：
+
+    <Tabs>
+      <Tab title="Groovy DSL">
+        在 `build.gradle` 中：
+
+        ```groovy
+        dependencies {
+            implementation "com.yuno.payments:android-sdk:2.29.0"
+            implementation "com.yuno.payments:yuno-sdk-antifraud-signifyd:1.0.0"
+        }
+        ```
+      </Tab>
+
+      <Tab title="Kotlin DSL">
+        在 `build.gradle.kts` 中：
+
+        ```kotlin
+        dependencies {
+            implementation("com.yuno.payments:android-sdk:2.29.0")
+            implementation("com.yuno.payments:yuno-sdk-antifraud-signifyd:1.0.0")
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    该模块已引入 Signifyd 的 SDK，因此您无需自行添加 `com.signifyd:profiling`。
+  </Step>
+
+  <Step title="在 Yuno 中启用 Signifyd">
+    请您的 Yuno 客户团队将 Signifyd 添加为您的支付路由中的欺诈筛查服务提供商。否则，即使已安装该模块，Yuno SDK 也永远不会运行它。
+  </Step>
+</Steps>
+
+## 激活模块 {#activating-the-module}
+
+您的应用进程启动时，该模块会通过 [Jetpack App Startup](https://developer.android.com/topic/libraries/app-startup) **自行注册**。除了添加依赖项之外，无需编写任何代码，您也无需在应用中设置任何 Signifyd 密钥：Yuno SDK 会在 checkout 期间使用 Yuno 为您的账户提供的 Signifyd SDK 密钥。
+
+要确认模块已加载，请在应用启动后立即按其标签过滤 Logcat，并查找 `registered` 行：
+
+```bash
+adb logcat -s SignifydAntifraud
+```
+
+<Tip>
+  安装该模块并将 Signifyd 加入您的支付路由后，Yuno SDK 会在每次 checkout 中自动使用它。您无需更改任何支付或注册代码。
+</Tip>
+
+<Accordion title="如果您的应用禁用了 App Startup">
+  如果您的应用从其 manifest 中移除了 App Startup 的 content provider（带有 `tools:node="remove"` 的 `androidx.startup.InitializationProvider`），该模块将无法自行注册。请在 `Yuno.initialize(...)` 之前自行运行一次其初始化程序：
+
+  ```kotlin
+  import androidx.startup.AppInitializer
+  import com.yuno.antifraud.signifyd.SignifydAntifraudInitializer
+
+  AppInitializer.getInstance(applicationContext)
+      .initializeComponent(SignifydAntifraudInitializer::class.java)
+  ```
+</Accordion>
+
+## 工作原理 {#how-it-works}
+
+1. 应用启动时，该模块会向 Yuno SDK 注册 Signifyd 服务提供商。
+2. 在 checkout 期间，如果 Signifyd 是该交易的欺诈筛查服务提供商，Yuno SDK 会使用 Yuno 为您的账户提供的 Signifyd SDK 密钥运行该模块。
+3. 该模块使用 Signifyd 的 Android SDK 对设备进行画像分析，并返回 Signifyd 会话 ID。
+4. Yuno SDK 在支付的 `payment_method.device_fingerprints` 中发送该会话 ID，Yuno 会将其与订单一起转发给 Signifyd。
+
+如果画像分析失败或耗时超过 checkout 允许的时间，支付将在没有 Signifyd fingerprint 的情况下继续。
+
+## 该模块为您的应用添加的内容 {#what-the-module-adds-to-your-app}
+
+- Signifyd 的 SDK 会引入 `kotlinx-coroutines` 1.8.1 和 `kotlinx-serialization-json` 1.6.3，因此您的应用至少会解析到这些版本。
+- 该模块声明 `INTERNET`，Signifyd 的 SDK 会添加普通权限 `com.google.android.providers.gsf.permission.READ_GSERVICES`。两者都会自动合并到您的 manifest 中，并且都不会向用户弹出提示。
+- 该模块从不请求位置信息。如果您的应用已拥有位置权限，Signifyd 的 SDK 会读取最后已知的位置。请在您的 Google Play 数据安全表单中如实反映这项设备数据收集。
+- 该模块及 Signifyd SDK 的 R8 / ProGuard 规则以 consumer rules 的形式提供。压缩您的应用时无需手动配置。
+
+<Accordion title="从旧版 com.yuno.fraud-signifyd:yunosignifyd 依赖项迁移">
+  如果您的应用之前通过 `com.yuno.fraud-signifyd:yunosignifyd` 依赖项集成了 Signifyd，请将其移除，并改为添加 `yuno-sdk-antifraud-signifyd`。使用此模块时，请勿自行运行 Signifyd 的画像分析。
+</Accordion>
+
+## 故障排除 {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title="Gradle 报错：401 Unauthorized 或 could not find com.signifyd:profiling">
+    您的构建无法下载 Signifyd 的 SDK。请检查是否已按照[安装](#installation)中所示声明 Signifyd 的 registry，以及 `signifydGithubToken` 是否包含由 Signifyd 提供的有效令牌，在您的计算机和 CI 中都需检查。如果令牌已过期或被撤销，请向您的 Signifyd 解决方案工程师索取新令牌。您已发布的应用会继续正常运行，因为该令牌仅在构建时使用。
+  </Accordion>
+  <Accordion title="模块已安装，但支付未携带 Signifyd fingerprint">
+    请按以下顺序检查：
+
+    1. Signifyd 是您的 Yuno 支付路由中的欺诈筛查服务提供商。
+    2. 模块已在启动时注册：按 `SignifydAntifraud` 过滤 Logcat，并查找 `registered` 行。
+    3. 您的应用没有从 manifest 中移除 App Startup provider。如果移除了，请按照[激活模块](#activating-the-module)中的说明手动运行初始化程序。
+  </Accordion>
+  <Accordion title="Logcat：Missing API_KEY param; skipping Signifyd profiling">
+    已为结账会话启用 Signifyd，但没有为您的账户提供 Signifyd SDK 密钥，因此支付会在没有 Signifyd fingerprint 的情况下继续。请联系您的 Yuno TAM。
+  </Accordion>
+  <Accordion title="运行时崩溃，出现提及 com.yuno 的 NoSuchMethodError 或 NoSuchFieldError">
+    您的 `android-sdk` 低于 2.29.0。请将其升级到 2.29.0 或更高版本。
+  </Accordion>
+</AccordionGroup>

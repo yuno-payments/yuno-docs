@@ -1,0 +1,132 @@
+---
+title: White Label
+description: Yuno markasını göstermeden Yuno Web SDK’sını kendi origin’inizden barındırın ve sunun.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+White-label desteği, bir iş ortağının Yuno Web SDK’sını kendi origin’inden sunmasını ve `Yuno` ifadesinin satıcı sayfasına sızmamasını sağlar: DOM’da, global nesnelerde, gönderilen olaylarda veya giden ağ trafiğinde görünmez.
+
+<Tip>
+  Web SDK 1.9.1 sürümünde kullanıma sunuldu. Eski `window.Yuno` global nesnesi ve `yuno-sdk-ready` olayı geriye dönük uyumluluk takma adları olarak kalır; bu nedenle mevcut entegrasyonlar değişiklik gerektirmeden çalışmaya devam eder.
+</Tip>
+
+## SDK’nın sunduğu öğeler {#what-the-sdk-exposes}
+
+| Konu | Birincil (white-label) | Eski takma ad (hâlâ çalışır) |
+| :--- | :--- | :--- |
+| Global nesne | `window.SdkPayments` | `window.Yuno` |
+| Hazır olayı | `'sdk-payments-ready'` | `'yuno-sdk-ready'` |
+| CSS sınıfı öneki | `sdk-payments-*` | Yok |
+| DOM `id`, `data-testid`, yazı tipi bağlantısı id’si | `sdk-payments-*` | Yok |
+| Yazı tipi ailesi | `Sdk-Payments-Inter` | `Yuno-Inter` (yedek olarak korunur) |
+
+Hem yeni hem de eski global nesneler aynı nesneye başvurur ve her iki olay da paket yüklendiğinde gönderilir; böylece geçiş sırasında ikisini birlikte kullanabilir ve hiçbirini bozmazsınız.
+
+## Çalışma zamanı URL geçersiz kılmaları {#runtime-url-overrides}
+
+SDK’yı kendi origin’lerinde barındıran iş ortakları, derleme zamanı varsayılanlarına güvenmek yerine `initialize()` çağrısı sırasında SDK’yı özel endpoint’lere yönlendirir.
+
+```javascript
+SdkPayments.initialize(publicApiKey, applicationSession, {
+  // Overrides the API base URL the SDK calls (REST + WebSocket).
+  // Also forwarded into the card-form and secure-fields iframes so
+  // their internal calls land on the partner origin too.
+  apiUrl: 'https://payments.example.com',
+
+  // Overrides the host that serves SDK static assets — 3DS pages,
+  // card-form bundle, fonts, and (in recent SDK builds) the icons,
+  // brand logos, and country flags that the SDK otherwise loads straight
+  // from icons.prod.y.uno / sdk.prod.y.uno.
+  assetUrl: 'https://payments.example.com',
+})
+```
+
+Her geçersiz kılmanın uçtan uca neyi etkilediği:
+
+| Seçenek | Etkilediği alanlar |
+| :--- | :--- |
+| `apiUrl` | SDK REST çağrıları, WebSocket yükseltmeleri, izleme/Datadog ileticisi, secure-fields aracısı, kart formu iframe API tabanı. |
+| `assetUrl` | 3DS doğrulama / yeniden yönlendirme / oturum kimliği sayfaları, kart formu mikro uygulama URL’si, yazı tipi CSS’i, kod bölmeli parçalar için çalışma zamanı `__webpack_public_path__` ve `icons.prod.y.uno` / `sdk.prod.y.uno` üzerindeki sabit kodlanmış simge / marka logosu / ülke bayrağı varlıkları (ana makine değiştirilir, yol korunur; yeni SDK derlemeleri). |
+
+<Note>
+  Tipik bir white-label dağıtımında her iki seçeneğe de aynı değeri iletin. SDK değeri olduğu gibi kullanır: `assetUrl` zaten bir `/v<x.y>` bölümüyle bitiyorsa artık bir tane daha eklemez ve geçersiz kılmalara bölgesel bir önek eklemez.
+
+  Statik CDN ana makine değişimi (simgeler, marka logoları, bayraklar) ayarlıysa `assetUrl` üzerine yönlendirilir, aksi halde `apiUrl` kullanılır; dolayısıyla ikisine de aynı değeri iletmek her isteği tek bir origin üzerinden gönderir. Yalnızca `*.y.uno` varlık URL’leri yeniden yazılır; harici CDN’lerdeki satıcı tarafından sağlanan simgelere dokunulmaz.
+</Note>
+
+## Nötr satıcı callback’leri {#neutral-merchant-callbacks}
+
+Callback adlarına white-label açısından nötr takma adlar eklendi. Eski `yuno*` adları hâlâ kabul edilir ve dahili olarak iletilir, ancak kullanımdan kaldırılmıştır ve gelecekteki bir ana sürümde kaldırılacaktır.
+
+| Eski callback | Yeni nötr ad |
+| :--- | :--- |
+| `yunoCreatePayment` | `createPayment` |
+| `yunoPaymentMethodSelected` | `paymentMethodSelected` |
+| `yunoPaymentResult` | `paymentResult` |
+| `yunoError` | `error` |
+
+## Entegrasyon örneği {#integration-example}
+
+```html
+<!-- Loaded from the partner origin, not sdk-web.y.uno -->
+<script src="https://payments.example.com/v1.9/main.js"></script>
+<script>
+  async function startYuno() {
+    const sdk = SdkPayments.initialize(PUBLIC_API_KEY, APPLICATION_SESSION, {
+      apiUrl: 'https://payments.example.com',
+      assetUrl: 'https://payments.example.com',
+    })
+
+    await sdk.startCheckout({
+      checkoutSession: CHECKOUT_SESSION,
+      createPayment:  (ott, info) => { /* ... */ },
+      paymentResult:  (status)    => { /* ... */ },
+      error:          (msg, data) => { /* ... */ },
+    })
+
+    sdk.mountCheckout()
+  }
+
+  if (window.SdkPayments) startYuno()
+  else window.addEventListener('sdk-payments-ready', startYuno)
+</script>
+```
+
+## White-label kurulumunu doğrulama {#verifying-a-white-label-setup}
+
+SDK’yı Yuno dışı bir origin’den yükledikten sonra satıcı sayfasında aşağıdakilerin hiçbiri görünmemelidir:
+
+- `class="yuno-*"` veya `id="yuno-*"` içeren öğeler.
+- `Yuno-Inter` olarak çözümlenen bir yazı tipi ailesi.
+- Simgeler, marka logoları ve bayraklar için statik CDN’ler `icons.prod.y.uno` ve `sdk.prod.y.uno` dahil olmak üzere `*.y.uno` ana makinelerine yapılan ağ istekleri. Bunların ana makinesi yalnızca yeni SDK derlemelerinde origin’inize değiştirilir; eski derlemeler bunları hâlâ doğrudan CDN’den alır.
+- SDK 1.10.9 sürümünden itibaren, origin’inizde `/sdk-static-bundles-ms/…` için `404` (yazı tipi stil sayfası). Proxy’niz `/sdk-static-bundles-ms/*` isteklerini `prod.y.uno` adresine iletmelidir. Bkz. [Routes a partner proxy must forward](/tr/docs/sdks/customization/web/white-label-proxy-server#routes-a-partner-proxy-must-forward).
+
+Aşağıdakiler ise mevcut olmalıdır:
+
+- `window.SdkPayments`, SDK örnek fabrikasına çözümlenir.
+- `'sdk-payments-ready'` paket yüklendiğinde bir kez tetiklenir.
+- DOM düğümleri `class="sdk-payments-*"` / `id="sdk-payments-*"` kullanır.
+
+## Yerel test düzeneği {#local-test-harness}
+
+Geçici bir proxy sunucusu, [`yuno-payments/yuno-sdk-web`](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server) deposunda `white-label-proxy-server/` altında bulunur. `http://localhost:9090` adresinde dinler, Yuno dışı bir origin’den bir açılış sayfası sunar ve SDK varlık / API / WebSocket trafiğini şeffaf biçimde yukarı akışa iletir. White-label kod yollarını uçtan uca denemek için bir iş ortağı test sayfasının `<script src>` değerini `http://localhost:9090/v1.7/main.js` adresine yönlendirin.
+
+<Note>
+  Yukarıdaki `v1.7` sürümü ile [Integration example](#integration-example) bölümündeki `v1.9` sürümü kasıtlıdır, yazım hatası değildir: `v1.9` gerçek bir canlı ortam SDK sürümünü gösterir, `v1.7` ise yerel test düzeneğinin kendi sabit kodlanmış yedek sürümüdür (bkz. [Version normalization](/tr/docs/sdks/customization/web/white-label-proxy-server#version-normalization)).
+</Note>
+
+```shell
+cd yuno-sdk-web/white-label-proxy-server
+cp .env.example .env   # tweak SDK_UPSTREAM / BACKEND_URL if needed
+npm install
+npm start              # http://localhost:9090
+```
+
+Aynı düzenek, **barındırılan Payment Link checkout** (normalde `checkout.<env>.y.uno`) önünde de yer alır; böylece bu yüzey de bir satıcı origin’ine/alt yoluna white-label olarak taşınabilir. Satıcıya yönelik akış için (yeniden yönlendirme URL’sini yeniden yazma ve `apiUrl` / `assetUrl` ekleme) bkz. [Payment Link White Label](/tr/docs/sdks/customization/web/payment-link-white-label).
+
+Tam mimari, [hosted checkout white-label](/tr/docs/sdks/customization/web/white-label-proxy-server#hosted-checkout-white-label-payment-link) akışı, `SDK_MAIN_JS` sürüm sabitleme davranışı, ortam değişkeni matrisi (canlı ortam / staging / dev yukarı akışları) ve yönlendirme tablosu için bkz. [White Label Proxy Server](/tr/docs/sdks/customization/web/white-label-proxy-server).

@@ -1,0 +1,83 @@
+---
+title: "Criar assinatura"
+openapi: "/openapi/pt-br/subscriptions/create-subscription.json POST /subscriptions"
+description: "Cria um plano de assinatura recorrente com ciclos de cobrança, períodos de teste e credenciais de pagamento armazenadas."
+---
+
+<Note>
+**Criar a assinatura junto com o primeiro pagamento**
+
+Este endpoint inicia uma assinatura a partir de um `vaulted_token` que você já tem. Se o cliente estiver se cadastrando e pagando ao mesmo tempo, você pode enviar um bloco `subscription` em [Criar pagamento](/pt-br/reference/payments/create-payment): uma única chamada cobra o cartão e cria a assinatura a partir dessa mesma cobrança. Essa rota está documentada somente para pagamentos com cartão sem fricção. Consulte [Iniciar uma assinatura com o primeiro pagamento](/pt-br/docs/payment-features/subscriptions/start-with-payment).
+</Note>
+
+<Note>
+**Aplicar uma promoção quando a assinatura é criada**
+
+Envie `promotion` com um `id` ou um `code` para aplicar uma promoção vinculada ao plano. A primeira cobrança recebe o desconto. A assinatura deve estar em um plano que tenha a promoção vinculada. A assinatura armazena a sua própria cópia da promoção, que não é editada depois. Consulte [Promoções em planos de assinatura](/pt-br/docs/payment-features/subscriptions/promotions).
+
+```json
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+Uma promoção `AUTOMATIC` vinculada ao plano é aplicada sozinha quando a assinatura é criada nesse plano. Se a requisição também enviar uma `promotion`, o maior desconto prevalece; os dois não se acumulam.
+</Note>
+
+<Warning>
+**Conclusão da assinatura**
+
+Os campos `billing_cycles` e `availability.finish_at` têm impacto um sobre o outro. Se ambos forem preenchidos na criação da assinatura, ela passará para o estado `COMPLETED` ao atingir o evento mais próximo definido nesses campos, seja o ciclo de cobrança ou o `finish_at` correspondente.
+</Warning>
+
+<Warning>
+**Uso da credencial para um CIT anterior**
+
+Se você criar um pagamento CIT (por exemplo, Apple Pay ou cartão) *antes* de criar a assinatura e passar o vaulted token resultante para a assinatura, você **deve** incluir `payment_method.card.usage` para indicar se este é o primeiro uso ou um uso subsequente. Sem isso, as novas cobranças serão tratadas como CITs e recusadas pelo provedor.
+
+Payload obrigatório para novas assinaturas:
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "card": {
+      "usage": "USED"
+    }
+  }
+}
+```
+</Warning>
+
+## Erros de promoção {#promotion-errors}
+
+Criar uma assinatura com `promotion` pode falhar com os códigos abaixo. Em todos os casos, nada é criado.
+
+| HTTP | `code` | Quando |
+| :--- | :----- | :--- |
+| `404` | `PROMOTION_NOT_FOUND` | O ID ou código da `promotion` é desconhecido ou pertence a outra conta. |
+| `422` | `PROMOTION_NOT_ATTACHED_TO_PLAN` | A promoção não está vinculada ao plano. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | A promoção não pode ser aplicada. O `reason` informa o motivo, por exemplo `USAGE_LIMIT_REACHED`, `EXPIRED` ou `PROMOTIONS_NOT_ENABLED` quando as promoções não estão ativadas para a sua organização. |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | O serviço de promoções não respondeu. Tente a requisição novamente. |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | O serviço de promoções não respondeu a tempo. Tente a requisição novamente. |
+
+Uma promoção `AUTOMATIC` vinculada ao plano é tratada de forma diferente. Se ela não puder ser aplicada, por estar desativada, expirada ou sem usos restantes, a assinatura é criada sem ela, e a requisição ainda é bem-sucedida. O mesmo acontece quando o serviço de promoções não encontra a promoção vinculada. Somente um `503` ou `504` impede a criação.
+
+Consulte a seção [Códigos de resposta HTTP](/pt-br/reference/getting-started/response-codes) para ver detalhes sobre os possíveis resultados de erro.
+
+## Definir uma regra de reembolso {#setting-a-refund-rule}
+
+`refund_rule` pode ser definido na criação para configurar como um reembolso `CUSTOM` é dimensionado quando uma requisição de cancelamento posterior não traz o seu próprio `refund_amount`:
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 8000, "currency": "COP" } } }
+```
+</CodeGroup>
+
+`PERCENT` e `FIXED` são exclusivos: uma regra `PERCENT` contém somente `percent` (0–100), e uma regra `FIXED` somente `amount`. O `amount.currency` de uma regra `FIXED` deve ser igual à moeda da própria assinatura.
+
+Ela pode ser alterada ou removida depois em [Atualizar assinatura](/pt-br/reference/subscriptions/update-subscription#setting-a-refund-rule) e é descrita em [o objeto Subscription](/pt-br/reference/subscriptions/the-subscription-object). Consulte [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#custom) para ver como ela é usada. Disponível para organizações habilitadas; entre em contato com a Yuno. Para as demais, o envio de `refund_rule` é ignorado silenciosamente e nada é armazenado.

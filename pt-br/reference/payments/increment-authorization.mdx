@@ -1,0 +1,35 @@
+---
+title: "Incrementar autorização"
+openapi: "/openapi/pt-br/payments/increment-authorization.json POST /payments/{payment_id}/transactions/{transaction_id}/increment"
+description: "Aumenta o bloqueio de uma autorização existente por um valor delta, sem criar uma nova autorização."
+---
+
+Esta requisição aumenta o valor de um pagamento autorizado anteriormente (uma autorização incremental). Ela foi pensada para cenários de valor em aberto (recarga de veículos elétricos, combustível, hotelaria, aluguel de carros), nos quais você autoriza primeiro um valor pequeno e aumenta o bloqueio à medida que o valor final fica conhecido, e depois captura uma única vez com a [API de captura](/pt-br/reference/payments/capture-authorization).
+
+O `amount` que você envia é um **delta**: quanto adicionar ao valor autorizado atual. A Yuno converte esse valor para a semântica esperada por cada provedor.
+
+Cada incremento cria sua própria transação `AUTHORIZE_INCREMENT` com um resultado por incremento, visível em [Consultar pagamento por ID](/pt-br/reference/payments/retrieve-payment-by-id-v2). Os incrementos são notificados com o [evento de webhook](/pt-br/docs/webhooks/events) `payment.authorize`, então assine o gatilho `AUTHORIZE` para recebê-los; não existe um evento separado para incrementos. Um incremento bem-sucedido aumenta `payment.amount.authorized`; `payment.amount.value` mantém o valor original. Um incremento recusado deixa intacto o valor autorizado anteriormente. É possível fazer vários incrementos na mesma autorização, mas eles precisam ser sequenciais: um novo incremento solicitado enquanto um anterior ainda está em andamento retorna `400`.
+
+Esta requisição exige um `X-Idempotency-Key`. Consulte a página [Autenticação](/pt-br/reference/getting-started/authentication#idempotency) para mais informações.
+
+## Captura após incrementos {#capturing-after-increments}
+
+Uma [captura](/pt-br/reference/payments/capture-authorization) com um `amount` explícito pode liquidar qualquer valor até o total autorizado atual (autorização original mais todos os incrementos bem-sucedidos). Uma captura **sem valor** liquida todo o bloqueio atual da transação: o valor autorizado original mais todos os incrementos `SUCCEEDED` dessa transação. Incrementos ainda `PENDING` no momento da captura não são incluídos.
+
+<Warning>
+**A autorização original precisa ter habilitado os incrementos**
+
+Alguns provedores só permitem incrementos em autorizações criadas como bloqueios de pré-autorização. Defina `authorization_type: "PRE_AUTHORIZATION"` (junto com `capture: false`) ao [criar o pagamento](/pt-br/reference/payments/create-payment); consulte o guia [Fluxo de cancelamento e captura](/pt-br/docs/payment-features/Cancel-and-capture-flow#pre-authorization-holds-authorization_type). Quando o provedor rejeita o incremento (porque a autorização original não era uma pré-autorização, ou porque os limites de incremento do provedor foram excedidos, por exemplo mais de 10 incrementos ou um total acima de 5× o valor inicial), a transação de incremento é retornada com o código de resposta `AUTHORIZATION_NOT_INCREMENTABLE`.
+</Warning>
+
+## Suporte dos provedores {#provider-support}
+
+O suporte depende do provedor. Se o provedor roteado para o pagamento não suportar autorizações incrementais, a chamada ainda retorna `201`, mas com uma transação de incremento cujo `status` é `ERROR` e cujo `response_code` é `OPERATION_NOT_SUPPORTED_BY_PROVIDER`. Isso não é um erro HTTP, então baseie a lógica no `status` da transação, não no código de status HTTP. O valor autorizado anteriormente permanece intacto.
+
+**Revolut** é, no momento, o único provedor com suporte a autorização incremental.
+
+| Provedor | Resultado | Observações |
+| --- | --- | --- |
+| Revolut | Assíncrono | A transação é retornada como `PENDING`; o resultado final é entregue pelo webhook `payment.authorize`. Os incrementos exigem que a autorização original tenha sido criada com `authorization_type: "PRE_AUTHORIZATION"`, estão disponíveis apenas para cartão, Apple Pay e Google Pay, só podem ser testados em produção (não estão disponíveis no sandbox) e são limitados a 10 incrementos sequenciais com um total de até 5× o valor inicial |
+
+Outros provedores (Stripe, Adyen, Checkout.com, CyberSource) estão no roadmap e ainda não estão disponíveis; chamar o endpoint com eles hoje retorna a transação `OPERATION_NOT_SUPPORTED_BY_PROVIDER` descrita acima.

@@ -1,0 +1,92 @@
+---
+title: "更新多个服务提供商的可见性"
+description: "在一个请求中开启或关闭指定的服务提供商，其他所有服务提供商保持不变。"
+openapi: "/openapi/zh-hans/organizations/whitelabel/update-providers-visibility.json PATCH /whitelabel/providers"
+---
+
+在一个请求中开启或关闭指定的服务提供商。**只有您列出的服务提供商会受到影响**：其他每个服务提供商都保持原有状态，这正是它与[替换服务提供商允许列表](/zh-hans/reference/organizations/whitelabel/replace-provider-allowlist)的区别。
+
+此操作是幂等的，关闭服务提供商会保留其说明覆盖。
+
+<Note>
+整个请求会在写入第一行之前完成校验：重复的 `provider_id` 会导致**什么都不更改**，而不是只完成您请求的一半。
+</Note>
+
+### 请求体 {#body}
+
+<ParamField body="providers" type="object[]" required>
+  在此请求中更改可见性的服务提供商。最多 500 个条目，每个 `provider_id` 最多只能出现一次。
+  <Expandable title="项">
+    <ParamField body="provider_id" type="string" required>
+      Yuno 目录中的服务提供商 id，采用 UPPER_SNAKE_CASE。不区分大小写：在重复检查之前会被标准化为大写，因此 `stripe` 和 `STRIPE` 算作同一个条目。
+    </ParamField>
+    <ParamField body="visible" type="boolean" required>
+      您的组织是否提供此服务提供商。对不在允许列表中的服务提供商发送 `visible: false` 不会产生任何操作。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### 响应 {#response}
+
+刷新后的叠加层，结构与[列出白标服务提供商叠加层](/zh-hans/reference/organizations/whitelabel/list-providers)相同。
+
+<ResponseField name="filtered" type="boolean">
+  此次更改后，您的组织是否至少有一个允许列表条目。
+</ResponseField>
+<ResponseField name="providers" type="object[]">
+  您的允许列表、说明覆盖和徽标覆盖的并集。
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X PATCH 'https://api.y.uno/v1/whitelabel/providers' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "providers": [
+      { "provider_id": "STRIPE", "visible": true },
+      { "provider_id": "DLOCAL", "visible": false }
+    ]
+  }'
+```
+
+```json 200 OK
+{
+  "filtered": true,
+  "providers": [
+    {
+      "provider_id": "ADYEN",
+      "allowed": true,
+      "has_instruction_override": false
+    },
+    {
+      "provider_id": "STRIPE",
+      "allowed": true,
+      "has_instruction_override": true,
+      "more_info_url": "https://docs.example.com/stripe"
+    }
+  ]
+}
+```
+
+```json 400 — repeated provider_id
+{
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "provider_id must appear at most once per request; repeated: STRIPE"
+}
+```
+</CodeGroup>
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | 信封结构 | 触发时机 |
+|---|---|---|
+| `400` | problem+json | 某个 `provider_id` 出现多次、某个 id 不是有效的目录 id、条目超过 500 个，或存在未知字段。 |
+| `401` | `NOT_AUTHENTICATED` | API 密钥缺失或无效。 |
+| `413` | — | 请求体大于 256 KB。 |
+
+</div>

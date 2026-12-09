@@ -1,0 +1,385 @@
+---
+title: "验证器：Web SDK v1 headless 与 Secure Fields"
+sidebarTitle: "Web SDK v1：headless 与 Secure Fields"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "面向 AI 编程智能体的只读检查清单，用于审核 Yuno Web SDK 1.11 集成中的 headless 支付与注册、双卡拆分支付以及 Secure Fields。"
+---
+
+将此文件放到您项目的根目录，然后对您的编程智能体说：
+
+> Validate my Yuno Web SDK headless / Secure Fields integration following this file.
+
+它可以作为 `CLAUDE.md`、`AGENTS.md` 或粘贴的提示词使用，适用于任何编程智能体。它审核未使用 Yuno checkout UI 的 Yuno Web SDK v1
+（1.11 版本线）集成：headless 支付与注册、双卡拆分支付，以及 Secure Fields
+（`pan`、`expiration`、`cvv` iframe）及其生命周期、欺诈数据预加载和 CSP。它会报告问题所在的文件和行号，
+只读取代码，除非您要求，否则不做任何更改。UI 流程由同系列的 `web-sdk-v1-checkout-flows.md` 负责。
+
+## 使用方法 {#how-to-use}
+
+首先检测代码仓库使用了五种契约中的哪几种，然后运行通用检查（1 到 4）以及
+适用的检查组，其余标记为 N/A：
+
+`grep -rnE "apiClientPayment|apiClientEnroll|generateToken|generateTokenWithInformation|generateHeadlessToken|getThreeDSecureChallenge|getContinuePaymentAction|continueEnrollment|executeFraudCheck|\.secureFields\(|unmountSync|generateVaultedToken|generateVaultedTokenWithInformation|payment_method: *\[|\.initialize\(|loadScript|sdk-web\.y\.uno" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+| 契约 | 出现以下内容时适用 | 检查组 |
+|---|---|---|
+| Headless 支付 | `apiClientPayment(` | 通用检查、Headless 支付 |
+| Headless 注册 | `apiClientEnroll(` | 通用检查、6、11、13、Headless 注册 |
+| Secure Fields 支付 | `.secureFields({ checkoutSession` | 通用检查、14、17、Secure Fields、生命周期 |
+| Secure Fields 注册 | `generateVaultedToken(` | 通用检查、Secure Fields、生命周期 |
+| 双卡拆分支付 | `generateToken({ ... payment_method: [` | Headless 支付加上双卡拆分支付 |
+
+对于任何 `startCheckout` 或 `mount*` 调用，请运行同系列的验证器。当服务器代码（会话、创建支付）位于代码仓库中时，
+也在检查范围内。不要因为代码“看起来没问题”就判定通过：请引用具体代码行。
+
+## 待验证的流程 {#the-flows-being-validated}
+
+每个页面一个实例：`const yuno = await Yuno.initialize(PUBLIC_API_KEY)`。会话来自您的服务器。
+
+```
+Headless payment:
+  session from your server -> await yuno.executeFraudCheck({ checkoutSession })   (when the card form renders)
+  -> const api = await yuno.apiClientPayment({ country_code, checkout_session })   (async; snake_case)
+  -> submit: await api.generateToken({ checkout_session?, payment_method: { type: 'CARD', card: { detail:
+       { number, expiration_month, expiration_year, security_code, holder_name, type } }, vaulted_token? } })
+  -> server: POST /v1/payments with payment_method.token, checkout.session, absolute callback_url
+  -> 3DS: const { url } = await api.getThreeDSecureChallenge(checkoutSession)  (string; null = no challenge)
+  -> other actions: await api.getContinuePaymentAction({ checkoutSession })  -> final status from the webhook
+
+Headless enrollment:
+  server creates customer + a new customer session + enrollment payment method object
+  -> const enroll = await yuno.apiClientEnroll({ country_code, customer_session })
+  -> const r = await enroll.continueEnrollment({ customer_session?, payment_method: { type: 'CARD', card } })
+  -> success only when r.status === 'ENROLLED'; keep r.vaulted_token
+
+Secure Fields payment:
+  const sf = await yuno.secureFields({ countryCode, checkoutSession, installmentEnable?, language? })  (once)
+  -> for pan, expiration, cvv: const f = sf.create({ name, options }); await f.render('#existing-el')
+  -> onChange({ error, isFieldComplete, ... }) gates your Pay button
+  -> submit: const token = await sf.generateToken({ cardHolderName, saveCard?, ... })   (never checkoutSession)
+  -> server creates payment -> DECLINED/ERROR or sdk_action_required: await yuno.continuePayment()
+  -> teardown: await sf.unmountSync()   (no arguments: closes every field and the hidden mediator)
+
+Secure Fields enrollment:
+  const sf = await yuno.secureFields({ countryCode, customerSession })   (no checkoutSession)
+  -> create/render the fields -> await sf.generateVaultedToken({ cardHolderName }) -> await sf.unmountSync()
+
+Two-card split (headless only, SDK 1.11.43+, enabled per account):
+  await api.generateToken({ checkout_session, total: { currency, value },
+       payment_method: [ { type, amount: { currency, value }, card | vaulted_token }, { ... } ] })
+  -> composite { token, checkout_session, expires_at } -> server POST /v2/payments with callback_url
+  -> per card, in order: getThreeDSecureChallenge(checkoutSession) -> render -> wait until that card leaves
+     PENDING -> call again; stop on url === null; a failed card ends the whole payment
+```
+
+## 检查项 {#checks}
+
+严重级别：（B）阻断支付或在无提示的情况下破坏支付，（H）可能引发事故，（M）行为降级或安全
+规范问题，（L）规范问题。为每项报告 PASS / FAIL / N/A。验证错误以 `<key>=<value> is not
+valid` 的形式抛出；在解释 FAIL 时请原样引用。
+
+### 通用检查 {#cross-cutting}
+
+#### 1. 每个页面一个 `Yuno.initialize`，已 await，并保留实例（H1，H） {#1-one-yunoinitialize-per-page-awaited-instance-kept-h1-h}
+- 查看组件主体、无保护的 effect、点击处理程序、每次尝试都调用的辅助函数中的 `Yuno.initialize(` 和 `loadScript(`，
+  以及缺少 `await` 的调用。
+- 以下情况判定 FAIL：每次页面加载存在多条调用路径；缺少 `await`；实例未保存在模块作用域、context 或 ref 中。
+- 原因：没有 `await` 时，`yuno` 是一个 Promise，第一次调用会抛出 `TypeError: yuno.secureFields is not a
+  function`（或 `apiClientPayment`）；每次 `initialize` 都会替换全局 API 客户端，因此较早客户端的宿主页面调用（欺诈、
+  3DS、headless）会切换到最新的密钥。Secure Fields 的卡片调用保留各自的客户端。
+
+#### 2. 只有公共 API 密钥到达浏览器（H2，B） {#2-only-the-public-api-key-reaches-the-browser-h2-b}
+- 在客户端代码中搜索 `private-secret-key`、`PRIVATE_SECRET_KEY`、`NEXT_PUBLIC_*` 中的密钥、`VITE_*`、
+  `REACT_APP_*`，或传给 `Yuno.initialize(` 的密钥。
+- 以下情况判定 FAIL：浏览器可访问的代码中有任何匹配。
+- 原因：私密密钥可授权创建支付和退款；任何读取 bundle 的人都可以转移资金。
+
+#### 3. CSP 和网络允许 Yuno 主机（H3，H） {#3-csp-and-network-allow-the-yuno-hosts-h3-h}
+- 检查 `Content-Security-Policy`（meta、服务器、`next.config.js`、nginx）以及广告拦截或 WAF 允许列表。
+- 以下情况判定 FAIL：`frame-src`（或 `default-src`）不包含 `https://sdk-web-card.<env>.y.uno` 和 `https://sdk-3ds.<env>.y.uno`；
+  `connect-src` 不包含 API 主机（`api.y.uno`、`api-sandbox.y.uno`）和 `wss://<env>.y.uno`；
+  `script-src` 不包含 `https://sdk-web.y.uno` 及其懒加载分块主机；规则拦截了 `*.y.uno`。欺诈
+  服务提供商会加载自己的脚本和框架，因此还需要账户中所配置服务提供商的主机。
+- 原因：如果中介层无法连接，字段的 `render()` 永远不会完成（这是 SDK 缺陷，因此 `render().catch` 不会显示
+  任何内容；请自行添加 UI 超时），而 `generateToken` 会在 30 秒后以 `bridge: child did not connect
+  within 30000ms` 拒绝；被拦截的 3DS 框架看起来像挂起的验证挑战。请在运行时验证挂起情况。
+- Yuno 文档未公布 CSP 允许列表；此列表来自 SDK 代码。EU、MENA、白标：请在运行时验证。
+
+#### 4. 白标 `apiUrl` / `assetUrl` 仅在完整代理之后使用（H4，M） {#4-white-label-apiurl--asseturl-only-behind-a-complete-proxy-h4-m}
+- 在 `Yuno.initialize(` 选项中查找 `apiUrl:` 或 `assetUrl:`。
+- 以下情况判定 FAIL：设置了这些选项，但没有转发每个 Yuno 路径（包括 `/v<card-version>/pages/*` 和 3DS
+  主机）的代理；`apiUrl` 指向的主机不是商户自己的代理。
+- 原因：从 `*.y.uno` 提供的卡片 iframe 会拒绝外部 `apiUrl`（记录为 `API_URL_REJECTED`），并仍使用 Yuno 的
+  API；不完整的代理会导致字段或图标显示为空白。
+
+### Headless 支付 {#headless-payment}
+
+#### 5. `apiClientPayment` 已 await，且只调用真实存在的方法（H5，B） {#5-apiclientpayment-is-awaited-and-only-real-methods-are-called-h5-b}
+- 查找缺少 `await` 的 `.apiClientPayment(`；`apiClientEnrollment`、`getPaymentMethods`、`api.continuePayment`，
+  以及没有 `account_id` 的 `api.generateHeadlessToken`。
+- 以下情况判定 FAIL：未 await 就使用客户端，或调用了不存在的方法。headless 客户端只有
+  `generateToken`、`getThreeDSecureChallenge`、`getContinuePaymentAction` 和 `generateHeadlessToken`。
+- 原因：在 Promise 上 `api.generateToken` 为 `undefined`，会抛出 `TypeError: ... is not a function`。
+
+#### 6. `country_code` 使用 snake_case、大写 ISO 代码，且取自枚举（H6，B） {#6-countrycode-is-snakecase-uppercase-iso-from-the-enum-h6-b}
+- 查看 `apiClientPayment({` 和 `apiClientEnroll({` 的参数键。
+- 以下情况判定 FAIL：此处使用 `countryCode`（camelCase）；小写的 `'co'`；国家名称；`CountryCode` 之外的值。
+- 原因：会抛出 `country_code=undefined is not valid` 或 `country_code=co is not valid`；无法生成令牌。
+
+#### 7. 欺诈数据采集在表单渲染时开始，而不是在点击支付时（H7，H） {#7-fraud-collection-starts-when-the-form-renders-not-at-the-pay-click-h7-h}
+- 查找同一个提交处理程序中的 `apiClientPayment(` 和 `generateToken(`，且之前没有
+  `executeFraudCheck(`，也没有更早的 `apiClientPayment({ checkout_session })`。
+- 以下情况判定 FAIL：`executeFraudCheck({ checkoutSession })` 和 `apiClientPayment({ checkout_session })` 都没有在
+  提交处理程序之前运行。在 `executeFraudCheck` 之后使用不带 `checkout_session` 的客户端是正确的（结果已缓存）。
+- 原因：令牌会等待正在进行的采集，最长为账户的欺诈超时时间（默认 3 秒）；如果采集在点击时才
+  开始且耗时更长，令牌将不包含设备 fingerprint，服务提供商可能会拒绝。
+
+#### 8. `executeFraudCheck` 使用 camelCase 参数（H8，H） {#8-executefraudcheck-uses-camelcase-arguments-h8-h}
+- 查看 `executeFraudCheck({`。如果使用 `checkout_session` / `country_code` 键（如文档所示），判定 FAIL。
+- 原因：promise 会以 `checkoutSession=undefined is not valid` 拒绝，因此商户以为正在运行的预加载
+  从未启动。`countryCode` 是可选的，只有 EBANX 采集器会读取它：缺少它仅在路由到 EBANX 的
+  账户上判定为 FAIL。
+
+#### 9. `generateToken` 和 `getThreeDSecureChallenge` 在 try/catch 中 await（H9，M） {#9-generatetoken-and-getthreedsecurechallenge-are-awaited-inside-trycatch-h9-m}
+- 查找位于 `try` 之外的这些调用、只有 `.then().catch()` 链的调用，或空的 `catch {}`。
+- 以下情况判定 FAIL：上述任何一种。
+- 原因：参数验证会同步抛出，因此 `.catch` 链永远捕获不到，页面会崩溃；API
+  错误的有用信息在 `error.response.data` 中（例如 `INVALID_PARAMS: holder_name value less than
+  allowed (3 chars minimum)`）。Secure Fields 错误则提供 `error.data` 和 `error.code`。
+
+#### 10. 结账会话传到 `generateToken`（H10，B） {#10-a-checkout-session-reaches-generatetoken-h10-b}
+- 查找 `apiClientPayment({ country_code })` 和 `generateToken({ payment_method })`，两者都不带会话。
+- 以下情况判定 FAIL：两个调用都没有携带会话；令牌的会话与发送给创建支付的会话不同。
+- 原因：`generateToken` 会以 `checkout session is required` 拒绝。
+
+#### 11. `payment_method.type` 是大写的 `Payment.Type`（H11，B） {#11-paymentmethodtype-is-an-uppercase-paymenttype-h11-b}
+- 如果 `payment_method` 中的 `type:` 设置为 `'card'`、`'credit_card'`、`'CREDIT_CARD'` 或为空，判定 FAIL。
+- 原因：会抛出 `type=card is not valid`（拆分支付：`payment_method[0].type=CARDS is not valid`），注册中同样如此。
+
+#### 12. 不使用仅见于文档的 `device_fingerprint` / `third_party_session_id`（H12，H） {#12-no-docs-only-devicefingerprint--thirdpartysessionid-h12-h}
+- 在 `payment_method` 中查找 `device_fingerprint:` 或 `third_party_session_id:`。
+- 以下情况判定 FAIL：存在这些字段，但没有使用 `device_fingerprints`（`{ provider_id, id }` 数组）或 `third_party_data`
+  （`{ provider_id, session_id }` 数组）形式。
+- 原因：SDK 从不读取这两个名称，因此该值会被丢弃（丢失的 fingerprint 曾导致 Mercado Pago 拒绝
+  某个商户的每一笔支付）。
+
+#### 13. 原始 PAN：完整未遮盖的卡号，由您自行验证，绝不记录到日志（H13，H） {#13-raw-pan-full-unmasked-number-validated-by-you-never-logged-h13-h}
+- 查看为 `card.detail.number` 提供数据的内容：`maskedPan`、`lastFour`、`*` 或圆点字符、空格或连字符；
+  没有 Luhn 或长度检查；对调用参数的 `console.log`、分析工具、Sentry 或服务器日志记录。
+- 原因（出现任何一项即判定 FAIL）：headless 会按收到的原样传递卡号，不做 Luhn 或卡品牌长度检查，因此被遮盖或
+  格式错误的 PAN 会在服务提供商处被拒绝（`CardNumber: Invalid parameter size`）；记录日志会把卡数据写入日志。
+- PAN 中包含空格或年份为 2 位字符串：代码中未确认，请在运行时验证。文档仅对
+  Full、Lite 和 Secure Fields 列出 SAQ A；使用 Headless 时 PAN 会经过您的页面（作为信息报告）。
+
+#### 14. 创建支付：只传令牌、绝对 `callback_url`、相同会话（H14，B） {#14-create-payment-token-only-absolute-callbackurl-same-session-h14-b}
+- 阅读构建创建支付请求体的服务器代码（Secure Fields 同样适用）。
+- 以下情况判定 FAIL：`vaulted_token` 与 `token` 同时存在；`callback_url` 缺失、为 null、为相对路径或不含 `https://`；
+  `checkout.session` 与令牌的会话不同；在 DIRECT 流程的创建请求中使用您自己的 `checkout_session_id`。
+- 原因：`vaulted_token` 会覆盖整个支付方式，包括 fingerprint；不带协议的 `callback_url`
+  曾导致 3DS 页面出错，而为 null 时验证挑战页面一片空白（来自事故调查结论，而非 SDK 代码：请在运行时验证）。
+
+#### 15. 3DS 验证挑战：保护 `url`、保持其完整、检查来源（H15，B） {#15-3ds-challenge-guard-url-keep-it-intact-check-the-origin-h15-b}
+- 查看 `getThreeDSecureChallenge(`、设置 iframe `src` 的代码以及 `addEventListener('message'`。
+- 以下情况判定 FAIL：（a）没有检查 `url === null` 或字面值 `'work in progress'`；（b）解析并重建 URL，
+  丢失了 `session`、`challenge-url` 或 `access-token`；（c）在 iframe 中使用时缺少 `embedded=true`；（d）监听器
+  接受任意来源，或在白标设置中匹配 `includes('sdk-3ds')`，而不是检查来自 3DS 来源的
+  `data.origin === 'CHALLENGE'` 和 `data.status`；（e）使用对象参数（`{ checkoutSession }`）
+  而不是字符串；（f）承载框架的页面与创建会话时所在的来源不同。
+- 原因：`{ url: null }` 是不需要验证挑战时的正常响应，因此 `null&embedded=true` 会显示错误页面；验证挑战
+  只会将结果发送到其 `session` 令牌中签名的来源（来源如何推导：请在运行时验证）。
+
+#### 16. headless 中不使用无参数的 `yuno.continuePayment()`（H16，M） {#16-no-bare-yunocontinuepayment-in-headless-h16-m}
+- 在使用 `apiClientPayment` 且从不调用 `startCheckout` 或
+  `secureFields` 的代码仓库中查找 `yuno.continuePayment(`。
+- 以下情况判定 FAIL：调用时没有 `{ checkoutSession }`。原因：headless 从不设置 SDK 状态，因此无参数调用会解析为
+  `null` 且不显示任何内容；带会话时它会渲染 Yuno 的 UI。请改用 headless 客户端调用。
+
+#### 17. 支付结果来自 webhook 或检索支付（H17，H） {#17-the-payment-result-comes-from-the-webhook-or-retrieve-payment-h17-h}
+- 查找仅依据 `paymentResult`、`yunoPaymentResult`、iframe `message` 事件或重定向
+  落地页来执行履约的代码。
+- 以下情况判定 FAIL：订单状态仅由浏览器设置。
+- 原因：重定向式 3DS 会在任何页面内 callback 运行之前跳转离开，而且客户端信号可能被伪造。
+
+#### 18. 不基于令牌中的 `card_data.fingerprint` 编写逻辑（H18，L） {#18-no-logic-on-carddatafingerprint-from-the-token-h18-l}
+- 查找令牌响应中用于去重或风险判断的 `.card_data.fingerprint` 或 `.fingerprint`。
+- 原因：对于首次使用、未存储的卡片，该值为 null，它在支付响应中设置（backend 规则：请在运行时验证）。
+
+### Headless 注册 {#headless-enrollment}
+
+#### 19. 全新的 `customer_session`、已 await 的客户端、状态检查（H19，H） {#19-fresh-customersession-awaited-client-status-check-h19-h}
+- 查看 `apiClientEnroll(`、`continueEnrollment(` 以及创建客户会话的服务器代码。
+- 以下情况判定 FAIL：多次注册复用同一个 `customer_session`；`apiClientEnroll` 没有 `await`；没有检查
+  `status === 'ENROLLED'` 就假定成功；将 `ENROLL_IN_PROCESS` 或 `PENDING` 视为失败；两个调用都没有会话
+  （抛出 `customer_session is required`）。
+- 原因：`DECLINED`、`REJECTED`、`ERROR` 都不代表卡片已注册；`ENROLL_IN_PROCESS` 和 `PENDING` 通过 webhook 确定最终状态，
+  因此将其判定为失败会丢掉稍后才完成注册的卡片。复用的会话导致 vault 调用失败：请在运行时验证。
+
+### Secure Fields {#secure-fields}
+
+#### 20. 每个表单一个 `secureFields` 实例，保存在 ref 中，并用于字段和令牌（H20，B） {#20-one-securefields-instance-per-form-kept-in-a-ref-used-for-fields-and-token-h20-b}
+- 查找组件主体、render 函数、`onSubmit` 中或未保存结果的 effect 中的 `.secureFields(`；
+  两个调用位置；没有 `useRef` 或模块变量。
+- 以下情况判定 FAIL：`yuno.secureFields()` 可能在每次挂载时运行两次；在创建字段的实例之外的另一个实例上调用
+  `generateToken`。
+- 原因：每个实例都拥有自己的隐藏中介层和字段映射，因此第二个实例生成的令牌会发送一张空
+  卡片，被 API 拒绝（请在运行时验证响应）；它还会接管重试钩子和会话监听器。
+
+#### 21. 每个字段只创建一次，渲染到各自已存在的可见元素中，并 await `render`（H21，B） {#21-each-field-created-once-rendered-into-its-own-existing-visible-element-render-awaited-h21-b}
+- 查看对同一名称重复调用的 `.create({ name:`；`.render('#...')` 指向 framework 稍后才创建
+  或会重新创建的元素；`render` 没有 `await` / catch；名称不是 `pan`、`expiration`、`cvv`、`cardPin`、
+  `cardLoadPreview`；两个字段共用一个容器；容器（或其祖先元素）设置了 `display:none` 或被
+  `overflow:hidden` 裁剪。
+- 出现以下任何情况判定 FAIL，但 `cardPin` 和 `cardLoadPreview`（受支持但未记录在文档中）作为信息报告。没有
+  持卡人姓名字段；姓名放在 `cardHolderName` 中（检查 23）。
+- 原因：`render` 会以 `Element #pan doesn't exist in the DOM` 拒绝（如果未 await，则成为未处理的拒绝）；
+  未知名称会以 `bridge: url is required` 失败；iframe 会根据子页面设置自己的像素高度，因此零
+  高度的容器没有问题，但隐藏或裁剪内容的容器不会显示任何东西。使用相同名称第二次 `create` 会把
+  旧 iframe 留在 DOM 中，这是阅读代码得出的结论：请在运行时验证。
+
+### 重新渲染与 framework 生命周期（Secure Fields） {#re-render-and-framework-lifecycle-secure-fields}
+
+#### 22. 每个组件挂载一次，卸载时清理，兼容 StrictMode 和重新挂载（H22，H） {#22-one-mount-per-component-cleanup-on-unmount-strictmode-and-remount-safety-h22-h}
+- React：只 `initialize` 一次（模块级 promise 或受保护的 ref）；`secureFields()` 以及 `create` / `render`
+  序列放在同一个 effect 中，并在每次 `await` 之后检查 `cancelled` 标志；每个字段名一个字段实例；依赖项
+  限定为 `[yuno, checkoutSession, countryCode]`，callback 通过 ref 读取；清理函数设置 `cancelled = true` 并
+  调用不带参数的 `await sf.unmountSync()`。StrictMode 在开发环境中会运行两次 effect，因此第一次
+  挂载必须完全拆除。切勿在渲染期间或 `onChange` 中创建字段。
+- 重新渲染：在同一个字段上再次调用 `f.render(selector)`（它会替换自己的 iframe）；在 `sf.unmountSync()` 之后，
+  该实例即失效，因此请创建新的 `yuno.secureFields()`。
+- Next.js：组件需为 `'use client'`，或通过 `dynamic(..., { ssr: false })` 加载；服务器代码中不得有 `loadScript` 或
+  `initialize`（`document is not defined`）。Vue / Angular / SPA（指导建议，不在 Yuno 文档中）：在
+  `onMounted` / `ngAfterViewInit` 中创建，在 `onBeforeUnmount` / `ngOnDestroy` 中或离开路由时调用 `unmountSync()`。
+- 以下情况判定 FAIL：没有拆除逻辑；拆除时只对每个字段调用 `field.unmountSync()`；使用 `renderedFlag` 代替
+  清理（Yuno React demo 就是这样做的；不要照搬）；依赖项每次渲染都会变化；没有 `cancelled` 保护；
+  callback 闭包捕获了过时的状态；在已失效的实例上 `create`；路由切换后旧表单仍处于挂载状态。
+- 原因：泄漏的第一次挂载会增加第二套 iframe 和中介层（SPA 导航后相互竞争的表单曾丢失
+  输入内容和分期付款信息）；`render()` 会等待中介层，因此较早执行的清理可能留下一个 iframe；
+  在 `sf.unmountSync()` 之后的调用会以 `bridge closed` 拒绝。按字段 `unmountSync` 后中介层仍存活，这是
+  阅读代码得出的结论：请在运行时于卸载后统计 `document.body` 中的 iframe 数量进行验证。
+
+### Secure Fields（续） {#secure-fields-continued}
+
+#### 23. 在 render 之后调用 `generateToken`，带 `cardHolderName`，不带 `checkoutSession`，并检查表单状态（H23，B） {#23-generatetoken-after-render-with-cardholdername-without-checkoutsession-form-state-checked-h23-b}
+- 查看 Secure Fields 实例上的 `.generateToken(` / `.generateTokenWithInformation(`。
+- 以下情况判定 FAIL：没有 `cardHolderName`；账户开启了支付重试时传入了 `checkoutSession` 键（或传入的值
+  可能与实例当前的会话不同）；没有检查三个字段是否已渲染且有效
+  （`onChange` 标志或 `await field.validate()`）；从另一个实例调用（检查 20）。
+- 原因：没有本地验证（Luhn 检查只记录日志），因此空字段会以 `''` 发送，API 返回 400，例如
+  `INVALID_PARAMS: holder_name value less than allowed (3 chars minimum)`；传入的 `checkoutSession` 会优先于
+  克隆出的重试会话。未开启重试时，文档允许在 `generateToken` 上传入它。
+
+#### 24. 字段辅助方法仅在 `render` 之后调用，并在卸载后加以保护（H24，M） {#24-field-helpers-only-after-render-guarded-after-unmount-h24-m}
+- 以下情况判定 FAIL：调用 `.focus(`、`.blur(`、`.validate(`、`.setError(`、`.clearError(`、`.resetFields(`、`.setCardType(` 时没有
+  保护：在 `await render()` 完成之前、在卸载后的清理中，或在可能为 `undefined` 的 `getElement()` 上。
+- 原因：在字段到达中介层之前，中介层会在没有 null 检查的情况下索引其映射，并以
+  `Cannot read properties of undefined (reading 'validateElement')` 拒绝（与 `clearValueElement`
+  崩溃属于同一类问题）；在字段卸载或完全卸载之后，调用会以 `bridge closed` 拒绝。
+
+#### 25. 拆除使用 `secureFields.unmountSync()`，而不是 `unmountSdk`（H25，M） {#25-teardown-uses-securefieldsunmountsync-not-unmountsdk-h25-m}
+- 如果 `unmountSdk(` 是唯一的 Secure Fields 清理方式，判定 FAIL，包括在无需进一步操作的支付之后。
+- 原因：`unmountSdk` 只卸载 SDK 的 React 根节点（例如 `continuePayment` 渲染的根节点），从不卸载
+  Secure Fields 的 iframe 或中介层，它们会在支付后留在页面上，并可能捕获第二次提交。
+
+#### 26. 开启重试标志时的支付重试连接（H26，H） {#26-payment-retry-wiring-when-the-retry-flag-is-on-h26-h}
+- 查看创建支付之后的处理逻辑、`continuePayment(` 和 `updateCheckoutSession(`。
+- 以下情况判定 FAIL：卡片结果为 `DECLINED` / `ERROR` 后没有调用 `yuno.continuePayment()`；`pan` 字段在重试前
+  被销毁；向令牌调用传入了 `checkoutSession`。
+- 原因：表单保持打开却没有下一步，或者重试在过时的会话上运行；重试会读取名为
+  `pan` 的字段。重试是按组织设置的服务器标志（sandbox 是否开启：请在运行时验证）。
+
+#### 27. 样式和选项遵循 iframe 的限制（H27，L） {#27-styling-and-options-respect-the-iframe-h27-l}
+- 查看 `options.styles`、`designType`、`validateOnBlur`、`validationType` 以及对 `onChange` 数据的读取。
+- 以下情况判定 FAIL：`designType` 不在 `float-label`、`float-label-static`、`label-placeholder` 之中；期望页面 CSS
+  作用到 iframe 内部；读取 `onChange` 数据时未使用 `?.`。`validateOnBlur` 仍然有效（按 `on_blur` 处理）：
+  将其作为信息报告，因为支付文档页面称其已弃用，建议改用 `validationType`。
+- 原因：会抛出 `designType=<value> is not valid`；`styles` 是只注入到 iframe 中的 CSS 字符串；请通过
+  包装元素的 `focus`、`hover`、`error` 类设置样式（SDK 设置了 `font-size:0`、`margin:-1px`）。
+
+#### 28. Secure Fields 注册：只用 `customerSession`，并传入 `cardHolderName`（H28，H） {#28-secure-fields-enrollment-customersession-only-cardholdername-passed-h28-h}
+- 查看带 `customerSession` 的 `secureFields({` 以及 `generateVaultedToken(`。
+- 以下情况判定 FAIL：同时传入 `checkoutSession` 和 `customerSession`（SDK 会以支付模式运行）；完全没有客户会话
+  （传给 `generateVaultedToken` 的 `customerSession` 是可接受的备用方式）；没有 `cardHolderName`。
+- 原因：`secureFields()` 不做任何验证，因此缺少会话的问题要到之后在 iframe 内部才会失败。
+
+### 双卡拆分支付（headless） {#two-card-split-headless}
+
+#### 29. 复合令牌：结构、总额和顺序（H29，B） {#29-composite-token-shape-totals-and-order-h29-b}
+- 查看 `generateToken({ ... payment_method: [`。
+- 以下情况判定 FAIL：少于两项；某一项既没有 `card` 也没有 `vaulted_token`；`amount.value` 缺失、为零或为
+  字符串（`"60"`）；`amount.currency` 为空；币种与 `total.currency` 不同；各金额相加不完全
+  等于总额；未知的 `type`。没有 `total` 以及存在第三项时报告为警告：文档要求 `total` 且恰好
+  两项，SDK 并不强制。
+- 原因：SDK 会在发出任何请求之前抛出：`payment_method must have at least two items; use an object for one
+  payment method`、`payment_method[1] needs card or vaulted_token`、`payment_method[0].amount.value=0 is not valid`、
+  `payment_method[0].amount.currency= is not valid`、`payment_method[0].type=CARDS is not valid`、
+  `payment_method[1].amount.currency=EUR does not match total.currency=USD`、`payment_method amounts add up to 60 +
+  30 but total.value=100`、
+  `payment_method must be an object or an array of payment methods`、`total.currency=<v> is not valid`、
+  `total.value=<v> is not valid`。`total` 在 SDK 和 core 中是可选的；文档称 `POST /v2/payments` 会拒绝
+  不带它的支付：请在运行时验证，第三项同理。目前 v2 令牌路由会丢弃每一项的 `device_fingerprints` 和
+  `third_party_data`，因此拆分支付令牌不携带商户的欺诈数据。
+
+#### 30. 复合令牌在 v2 上兑换，验证挑战逐个运行（H30，B） {#30-composite-token-redeemed-on-v2-challenges-run-one-by-one-h30-b}
+- 阅读接收复合令牌的服务器代码，以及围绕 `getThreeDSecureChallenge` 的循环。
+- 以下情况判定 FAIL：令牌被发送到 `/v1/payments`；没有 `callback_url`；在上一张卡片的 `THREE_D_SECURE` 交易
+  离开 `PENDING`（webhook 或 `GET /v2/payments/{id}`）之前，或在收到其 `CHALLENGE` 消息之前就请求下一个验证挑战；
+  使用固定次数的循环，而不是在 `url === null` 时停止；在 `status ===
+  'ERROR'` 之后仍提供另一张卡片；从复合结果中读取 `card_data`。
+- 原因：过早调用会再次返回同一张卡片（第一张卡片仍在等待），而在 `ERROR` 之后 SDK 仍会交出
+  下一张卡片，因此停止是您的责任。文档称该令牌只能用于 `POST /v2/payments`，并且失败后另一张
+  卡片会被冲正：请在运行时验证。拆分支付必须由 Yuno 在账户上启用。
+
+#### 31. SDK 版本支持拆分支付以及此处提到的修复（H31，M） {#31-sdk-version-supports-split-and-the-fixes-referenced-here-h31-m}
+- 读取 `package.json` 和锁文件中的 `@yuno-payments/sdk-web`，以及脚本 URL（`sdk-web.y.uno/v1.xx/main.js`、
+  `loadScript`）。
+- 以下情况判定 FAIL：在早于 1.11.43 的版本线上使用拆分支付；固定在引用的修复发布之前的旧补丁版本（例如
+  Secure Fields 的 `clearValueElement` 防护）。
+- 原因：在 1.11.42 及更早版本中，数组会经过单卡验证器，并在发出任何请求之前抛出
+  `type=undefined is not valid`。`v1.11` URL 已经提供 1.11.43 或更高版本。
+
+## 报告格式 {#report-format}
+
+```
+CHECK H1   One initialize per page              FAIL  src/pay/CardForm.tsx:18 Yuno.initialize in component body
+CHECK H6   country_code snake_case uppercase    FAIL  src/pay/headless.ts:12 countryCode -> country_code=undefined is not valid
+CHECK H8   executeFraudCheck camelCase          FAIL  src/pay/headless.ts:9 { checkout_session } -> checkoutSession=undefined is not valid
+CHECK H29  Composite token shape                N/A   no split payment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11; sdk-web-card from iframe URL v1.93.0
+```
+
+最后按影响程度列出失败项（支付被阻断或卡数据泄露，其次是欺诈数据丢失或结果错误，再其次是用户体验
+降级），每项附一行修复说明。
+
+## 需要采集的诊断信息 {#diagnostics-to-capture}
+
+1. SDK 版本（脚本 URL 或 `@yuno-payments/sdk-web`）以及 iframe `src` 中的 sdk-web-card 版本
+   （`sdk-web-card.<env>.y.uno/v<version>/pages/...`）；卡片版本跟随已加载的 `main.js`。
+2. 结账会话 ID（注册时为客户会话）以及 UTC 时间。
+3. 浏览器控制台错误，尤其是 `bridge: child did not connect within 30000ms`、`bridge closed`、
+   `Element #<id> doesn't exist in the DOM` 以及任何 `<key>=<value> is not valid`。
+4. CSP 违规报告、被拦截的 `*.y.uno` 请求、永远不会完成的字段 `render()`，以及
+   重新挂载后 `sdk-web-card` iframe 的数量。
+5. 失败的调用（不含卡数据或密钥），以及 `error.response.data` 或 `error.code` / `error.data`。
+
+## 文档与代码的差异 {#docs-versus-code}
+
+当公开文档与代码不一致时，以代码为准，并告知商户文档正在修正。
+
+| 主题 | 文档说明 | 代码行为 |
+|---|---|---|
+| `executeFraudCheck` 参数 | `{ checkout_session, country_code }` | `{ checkoutSession, countryCode }`；会验证 `checkoutSession` |
+| `generateToken` 中的 fingerprint 字段 | `device_fingerprint`、`third_party_session_id` | 只读取 `device_fingerprints` 和 `third_party_data` 数组 |
+| 拆分支付 `total` | 必填，缺少时被拒绝 | 在 SDK 和 core 中可选；backend 拒绝尚未确认 |
+| 拆分支付项数 | 恰好两项 | SDK 强制至少两项，没有上限 |
+| Secure Fields 拆除 | 无后续操作时使用 `unmountSdk` | `unmountSdk` 会保留字段和中介层；请使用 `secureFields.unmountSync()` |
+| `validationType` 默认值 | 在 checkout 流程之外没有默认值 | 在值变化时验证 |
+| `validateOnBlur` | 支付页面标为已弃用，注册页面有文档说明 | 仍有类型定义，并按 `on_blur` 生效 |
+| Secure Fields 令牌调用中的 `checkoutSession` | 仅在 `generateTokenWithInformation` 中禁止 | 在两个令牌调用中都会覆盖重试会话 |
+| React 清理 | 每个字段调用 `field.unmountSync()` | 只有不带参数的 `secureFields.unmountSync()` 会关闭中介层 |
+
+来源：Web SDK 1.11.47 源代码（线上提供的 `v1.11` bundle 为 1.11.45）、卡片表单 1.93.0、
+`@yuno-payments/sdk-web-types` 5.8.1 以及公开的 Yuno 文档。调研日期 2026-10-29。

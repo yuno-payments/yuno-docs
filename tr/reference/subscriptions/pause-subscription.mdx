@@ -1,0 +1,71 @@
+---
+title: "Aboneliği duraklatın"
+openapi: "/openapi/tr/subscriptions/pause-subscription.json POST /subscriptions/{subscription_id}/pause"
+description: "Etkin bir aboneliği duraklatır; daha sonra devam ettirilmesine veya iptal edilmesine olanak tanır."
+---
+
+Bu endpoint’i çağırmak abonelik `status` değerini PAUSED olarak değiştirir. Bu durum ACTIVE veya CANCELED olarak değiştirilebilir.
+
+## Belirli bir süre için duraklatma {#pause-for-a-set-time}
+
+Duraklatma varsayılan olarak süresizdir: abonelik siz devam ettirene kadar `PAUSED` kalır. Bir süre içeren bir gövde göndermek, devam etmeyi önceden zamanlar ve abonelik o an geldiğinde kendiliğinden geri döner.
+
+Süreyi iki yoldan biriyle verin, ikisini birden asla:
+
+- `pause_cycles`: 1 ile 3 arasında bir tam sayı, duraklatmadan itibaren aboneliğin kendi sıklığında sayılır.
+- `pause_until`: bir RFC 3339 anı. Gelecekte olmalı ve aboneliğin varsa `availability.finish_at` değerinden önce olmalıdır.
+
+`billing_cycle_behavior` isteğe bağlıdır ve abonelik devam ettiğinde fatura tarihini belirler; [Aboneliği devam ettirin](/tr/reference/subscriptions/resume-subscription#keep-and-restart-compared) sayfasındaki ile aynı `KEEP`/`RESTART` anlamlarıyla: `KEEP` (varsayılan) özgün fatura tarihini korur, `RESTART` devam etme anından yeniden sabitler. `pause_cycles` veya `pause_until` olmadan göndermek kabul edilir: abonelik daha sonra devam ettirildiğinde geçerli olacak davranışı yalnızca kaydeden süresiz bir duraklatmadır.
+
+`reason`, en fazla 255 karakterlik isteğe bağlı serbest biçimli bir dizedir ve aboneliğin `reason` alanında saklanır. Abonelik üzerindeki sonraki bir `GET` bunu geri yansıtır ve başka bir şey üzerine yazana kadar kalır; örneğin kendi `reason` değerini gönderen bir devam etme.
+
+<CodeGroup>
+```json Pause for two cycles
+{ "pause_cycles": 2 }
+```
+
+```json Pause until a date
+{ "pause_until": "2026-09-22T15:47:04.964Z" }
+```
+
+```json Pause and re-anchor on resume
+{ "pause_cycles": 1, "billing_cycle_behavior": "RESTART" }
+```
+
+```json Pause with a reason
+{ "pause_cycles": 1, "reason": "customer requested a break" }
+```
+</CodeGroup>
+
+`pause_cycles` duraklatma anında bir kez çözümlenir: çözümlenen an, duraklatma anı artı `pause_cycles` × aboneliğin sıklığıdır. Abonelik, duraklatılmış kaldığı sürece sonraki her okumada bu anı `pause_until` olarak taşır: döngü olarak verilen bir duraklatma ile tarih olarak verilen bir duraklatma sonradan ayırt edilemez. Örneğin, aylık bir abonelikte `2026-09-15T15:54:18Z` anında duraklatılan `{ "pause_cycles": 1 }` değeri `pause_until: "2026-10-15T15:54:22.780166Z"` olarak çözümlenir.
+
+### Duraklatma sırasında ne olur ve ne zaman geri döner {#what-happens-while-it-is-paused-and-when-it-returns}
+
+Duraklatma sırasında hiçbir döngü tahsil edilmez. Bir süre devam ederken abonelik her okumada `pause_until` taşır; faturalandığı duruma kendiliğinden, o andan yaklaşık bir dakika içinde döner ve `resume_reason: SCHEDULED` taşıyan bir `subscription.resume` webhook’u gelir. O andan önce yapılan manuel bir devam etme zamanlamayı iptal eder: duraklatmayı erken bitirmek için istediğiniz zaman kendiniz [Aboneliği devam ettirin](/tr/reference/subscriptions/resume-subscription) çağırın. Otomatik devam etme yeniden denemelerinden sonra tamamlanamazsa abonelik `PAUSED` kalır ve bunun yerine bir [`subscription.auto_resume_failed`](/tr/docs/webhooks/object-and-examples#subscription-auto_resume_failed) olayı gönderilir.
+
+<Note>
+**Kullanılabilirlik**
+
+Belirli bir süre için duraklatma ve `reason` alanı, bunun etkinleştirildiği kuruluşlar için kullanılabilir; Yuno ile iletişime geçin.
+</Note>
+
+### Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `400` | `BAD_REQUEST` | Hem `pause_cycles` hem `pause_until` gönderildi: `"pause_cycles cannot be combined with pause_until."` |
+| `400` | `BAD_REQUEST` | `pause_until` gelecekte değil: `"pause_until must be in the future."` |
+| `400` | `BAD_REQUEST` | `pause_until`, `availability.finish_at` değerine denk geliyor veya sonrasında: mesaj her iki anı da belirtir. |
+| `400` | `BAD_REQUEST` | `pause_cycles`, yinelenen faturalama döngüsü olmayan bir abonelikte gönderildi. |
+| `400` | `BAD_REQUEST` | Kuruluş `pause_cycles`/`pause_until` için etkinleştirilmemiş ve biri gönderildi: mesaj alan adını belirtir. |
+| `400` | `BAD_REQUEST` | Tanınmayan bir alan gönderildi, gateway’de reddedildi: `"Bad request"` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` değeri `KEEP` veya `RESTART` değil: `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `INVALID_PARAMETERS` | `pause_cycles` 1 ile 3 aralığının dışında: `"The field 'pause_cycles' has a value greater than allowed."` |
+| `400` | `BAD_REQUEST` | İstek gövdesi hatalı biçimli JSON, gateway’de reddedildi: `"The field '' wrong data type."` |
+| `400` | `INVALID_STATE` | Aboneliğin durumu duraklatmayı desteklemiyor. |
+
+</div>
+
+Hiç gövde göndermemek süresiz bir duraklatmadır ve yukarıdakilerin hiçbiri tarafından reddedilmez.

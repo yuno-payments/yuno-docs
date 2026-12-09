@@ -1,0 +1,57 @@
+---
+title: "Onboarding’i güncelleyin"
+openapi: "/openapi/tr/recipients-for-marketplace/update-onboarding.json PATCH /recipients/{recipient_id}/onboardings/{onboarding_id}"
+description: "Mevcut bir alıcı onboarding’inin verilerini veya dokümantasyonunu güncelleyin"
+---
+
+Bir alıcı için mevcut bir onboarding’i günceller. Yalnızca belirtilen alanlar güncellenir.
+
+Bu endpoint, bir alıcı için mevcut bir onboarding’i günceller ve ilk oluşturmadan sonra onboarding ayrıntılarını değiştirmenize olanak tanır. Mevcut alıcılar için sağlayıcı bilgilerini, dokümantasyonu, banka ayrıntılarını veya diğer onboarding parametrelerini [bölünmüş ödemeler marketplace’inde](/tr/docs/payment-features/split-payments-marketplace#/) güncellemeniz gerektiğinde bunu kullanın.
+
+## Ön koşullar {#prerequisites}
+
+Bu endpoint, [Onboarding oluşturun](/tr/reference/recipients-for-marketplace/create-onboarding) ile oluşturulmuş mevcut bir onboarding gerektirir
+
+## Daha önce onboard edilmiş hesaplar {#previously-onboarded-accounts}
+
+Mevcut bir `PREVIOUSLY_ONBOARDED` onboarding’ini yeniden kaydetmek için (örneğin bir hesap ID’si yanlış olduğu için `ERROR` durumuna geçtikten sonra), `provider` nesnesiyle `PATCH /v1/recipients/{recipient_id}/onboardings/{onboarding_id}` çağırın: `provider.id`, `provider.connection_id` ve hesap ID’leri.
+
+```json
+{
+  "provider": {
+    "id": "PROVIDER_ID",
+    "connection_id": "8fee3cc6-f3cb-455d-b139-973866111a03",
+    "recipient_id": "ACCOUNT_ID_AT_PROVIDER",
+    "balance_account_id": "BALANCE_ACCOUNT_ID_AT_PROVIDER"
+  }
+}
+```
+
+Hesap ID’leri oluşturmadakiyle aynıdır: `provider.recipient_id`, `provider.recipient_additional_id`, `provider.balance_account_id`, `provider.legal_entity` ve `provider.recipient_type`. Bir sağlayıcının bunlardan hangilerine ihtiyaç duyduğunu entegrasyonu belirler. Gönderildikleri gibi iletilirler.
+
+* **Entegrasyon mevcut hesapları devralmayı destekliyorsa**: Yuno kaydı sağlayıcıyla tekrarlar ve yanıtını uygular. Onboarding `SUCCEEDED` olur (webhook `onboarding.succeeded`) veya `response_message` içinde sağlayıcının mesajıyla `ERROR` olur (webhook `onboarding.error`). `ERROR` durumundaki bir onboarding, sağlayıcı düzeltilmiş ID’leri kabul ettiğinde `SUCCEEDED` olur.
+* **Diğer herhangi bir sağlayıcı**: ID’ler saklanır ve sağlayıcıya hiçbir çağrı yapılmaz. Sağlayıcıda doğrulanmazlar.
+
+Sağlayıcı ID’si içermeyen bir güncelleme yalnızca mevcut durumun bildirimini yeniden gönderir; hesabı yeniden kaydetmez.
+
+Hangi sağlayıcıların mevcut hesapları devraldığı, ortam başına Yuno tarafı yapılandırmasıdır, bir API alanı değildir. Bunun sağlayıcı bağlantınız için kullanılabilir olup olmadığını öğrenmek için Key Account Manager’ınızla iletişime geçin.
+
+## Banka hesabını güncelleme {#updating-a-bank-account}
+
+Sağlayıcı alıcı ID’si olan Zoop ve Pagar.me onboarding’leri için, açık bir `withdrawal_methods.bank` güncellemesi sağlayıcı sonucunu bekler. Yalnızca seçilen onboarding’i günceller; alıcı varsayılanı ve diğer onboarding’ler değişmeden kalır.
+
+Yalnızca onaylanmış bir hesap onboarding için kaydedilir. Banka güncelleme sonuçları onboarding’in yaşam döngüsü durumunu değiştirmez. Onboarding hiçbir banka hesabı göstermiyorsa tam bir hesap gönderin. Kısmi sonuçlar, `400` yanıtları ve `409` mutabakat yönergeleri için bkz. [banka hataları ve yeniden denemeler](/tr/reference/recipients-for-marketplace/update-recipient-1#bank-errors-and-retries).
+
+Sağlayıcıya bağlı bu desteklenen onboarding’ler için, `documentation` dışındaki banka dışı alanlar, ayrı bir sağlayıcı profil güncellemesi olmadan Yuno’da kaydedilir. Bir açıklama veya metadata göndermek, kaydedilmiş banka hesabını yeniden göndermez. Karma bir istekte önce banka işlenir; diğer alanlar yalnızca bu başarılı olduktan sonra kaydedilir. Daha önce onboard edilmiş alıcılar, `documentation` içermeyen banka dışı güncellemeler için mevcut durum bildirimini korur.
+
+Örneğin yalnızca bir mağazanın açıklamasını değiştirmek, onaylanmış payout hesabını ve onboarding durumunu değiştirmez. Payout hesabını değiştirmek için `withdrawal_methods.bank` alanını açıkça ekleyin.
+
+## Dokümantasyonu güncelleme {#updating-documentation}
+
+Sağlayıcı alıcı ID’si olan Zoop onboarding’leri için, `documentation` içeren bir istek, o istekteki dokümanları Zoop’a gönderir ve sonucu bekler. Bu, daha önce onboard edilmiş alıcıları da kapsar. Yalnızca istekteki doküman kategorileri gönderilir ve banka hesabı yeniden gönderilmez.
+
+- Zoop dokümanları kabul ederse onboarding, Zoop’un bildirdiği durum ve gereksinimleri alır ve olağan onboarding webhook’u gönderilir.
+- Zoop dokümanları reddederse veya iletim ya da ortaya çıkan durum doğrulanamazsa yanıt, `PROVIDER_OPERATION_FAILED` koduyla `400` olur. Dokümanlar Yuno’da kaydedilir ve onboarding önceki durumunu ve gereksinimlerini korur. Yalnızca `documentation` alanını yeniden gönderin.
+- Banka hesabını da güncelleyen bir istekte önce banka güncellemesi işlenir. Dokümanlar sonrasında başarısız olursa `400` banka sonucunu da bildirir. `APPLIED` olarak bildirilen bir banka değişikliği uygulanmış kalır, bu yüzden yalnızca `documentation` alanını yeniden gönderin.
+
+`CANCELLED`, `BLOCKED`, `INACTIVE` veya `TRANSFERRED` durumundaki onboarding’ler güncellemeleri `400 INVALID_STATE` ile reddeder; daha önce onboard edilmiş alıcılar hariç: onların güncellemesi `documentation` alanını sağlayıcıya göndermeden Yuno’da kaydeder. Bir `TERMINATED` onboarding her zaman `400 INVALID_STATE` döndürür.

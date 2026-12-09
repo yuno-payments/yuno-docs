@@ -1,0 +1,140 @@
+---
+title: "更新订阅"
+openapi: "/openapi/zh-hans/subscriptions/update-subscription.json PATCH /subscriptions/{subscription_id}"
+description: "更新订阅的字段，包括追溯添加存储凭证的使用数据。"
+---
+
+<Warning>
+**订阅状态转换**
+
+`billing_cycles` 和 `availability.finish_at` 字段会相互影响。如果在创建订阅时同时填写了这两个字段，订阅将在到达这两个字段所定义的最近事件时转换为 `COMPLETED` 状态，无论该事件是计费周期还是相应的 `finish_at`。它们是相互独立的结束条件：先达到哪一个，订阅就在哪一个时完成。
+
+包含 `availability` 对象时，`finish_at` 会按发送的值应用：省略它或将其作为 `null` 发送，之前设置的结束日期都会被移除，因此订阅将变为没有结束时间，并持续续订直到被取消。这意味着当您更新 `availability.start_at` 时，如果想保留结束日期，必须在同一请求中包含 `finish_at`。`start_at` 的行为不同：省略它会保持当前的开始日期不变。省略整个 `availability` 对象则会保持这两个日期都不变。
+
+请注意，更新时 `availability.start_at` 只能提前。发送更晚的日期会返回 400 错误：`The availability start date cannot be greater than the current availability start date`。
+</Warning>
+
+<Note>
+**追溯更新凭证**
+
+如果您已有的订阅因缺少凭证使用信息（例如来自初始 CIT 支付）而导致重复扣款失败，您可以使用此 `PATCH` endpoint 追溯设置 `payment_method.card.usage` 来解决该问题。
+</Note>
+
+<Note>
+**预定的计划变更**
+
+使用 `plan_change` 块将订阅转移到另一个计划，并在其下一个计费周期生效：不按比例计费，也不在周期中途收费。订阅必须处于 `ACTIVE` 或 `TRIALING` 状态，并且已关联某个计划；目标计划必须处于有效状态，并且同一时间只能有一个待处理的变更。发送 `"plan_change": null` 可撤销待处理的变更；省略该字段则不会对其产生任何影响。待处理的变更会以 `pending_plan_change` 的形式在此 endpoint 和订阅对象中返回，`subscription.plan_change_scheduled`、`subscription.plan_change_canceled` 和 `subscription.plan_changed` webhooks 会跟踪其生命周期。
+
+`amount`、`frequency`、`billing_date` 和 `country` 由计划管理，对于关联计划的订阅不能发送这些字段：将其中任何一个与 `plan_change` 一起发送都会返回 `400`。
+</Note>
+
+<Note>
+**立即生效的计划变更**
+
+在 `plan_change` 中发送 `"effective": "IMMEDIATE"`，即可在本次调用中直接应用变更，而不是安排在之后生效：订阅保留其 `id`，新计划的价格从下一次收费开始计费，并且与预定的变更不同，即使在最后一个计费周期中也可以使用。如果在另一个变更待处理时进行立即变更，将返回 `409 PLAN_CHANGE_ALREADY_SCHEDULED`；请先使用 `"plan_change": null` 撤销待处理的变更。
+
+`billing_cycle_behavior` 决定计划原地变更时计费锚点如何处理：
+
+- `KEEP`（默认值，省略该字段的效果相同）：下一次收费日期保持不变；只有价格会变化。
+- `RESTART`：下一次收费重新锚定到变更时刻加上新计划的频率。**只有锚点会重置**：计费周期计数器、重试配置和订阅的状态都会保留。`RESTART` 要求 `effective: IMMEDIATE`，与预定的变更一起使用时会返回 `400`；`KEEP` 与预定的变更一起使用时会被接受，并像往常一样安排变更，因为预定的变更本来就不会移动锚点。
+
+立即变更会在调用时发出 `subscription.plan_changed` webhook；`subscription.plan_change_scheduled` 不会因此触发，并且 `pending_plan_change` 始终保持为 `null`。
+
+`billing_cycle_behavior` 为 **只写** 字段：它在请求中被接受，但从不会在任何响应中返回。
+
+对于创建时未显式设置 `frequency.monthly_billing_day` 的月度订阅，`RESTART` 会将该字段设为重新开始当天的日期，之后的每次续订都会读取该值：在 15 日重新开始，则此后每月都在 15 日计费，而不仅仅是下一个周期。已声明计费日的订阅会保留该值：日期不会移动到重新开始的那一天，只会重新锚定一天中的时间。该值会在订阅对象中返回，因此可以在变更后读取。同样的规则也适用于 [恢复订阅](/zh-hans/reference/subscriptions/resume-subscription#keep-and-restart-compared) 中的 `RESTART`：两个 endpoint 遵循同一条规则。
+</Note>
+
+<Note>
+**在没有计划的情况下重新开始计费周期**
+
+对于 *未* 关联计划的订阅，`billing_cycle_behavior` 可作为此 endpoint 的顶层字段使用，通常与同一调用中的 `frequency` 变更结合使用，例如将订阅者从按月计费改为按年计费，并从今天起重新开始周期。`KEEP`/`RESTART` 的语义相同；对于尚未开始的订阅，重新锚定的日期会被限制为不早于其 `availability.start_at`。
+
+放置规则：对于关联计划的订阅，顶层字段会返回 `400`（锚点通过 `plan_change` 管理）；将顶层字段与 `plan_change` 块一起发送也会返回 `400`，请改用 `plan_change.billing_cycle_behavior`。`PAUSED` 状态的订阅会返回 `409 INVALID_SUBSCRIPTION_STATUS`：订阅处于 `ACTIVE`、`TRIALING` 或 `PAST_DUE` 状态时，或仍处于 `CREATED` 状态时，可以接受重新开始；在该状态下（与 `plan_change` 不同）该请求是允许的，重新锚定的日期会被限制为不早于 `availability.start_at`。顶层的重新开始不会发出任何 webhook：请从订阅对象中读取新的锚点。
+</Note>
+
+<Note>
+**订阅促销**
+
+发送带有 `id` 或 `code` 的 `promotion`，即可应用附加到该订阅计划的促销。订阅必须处于 `ACTIVE` 或 `TRIALING` 状态。折扣从下一次收费开始生效。响应中包含 `promotion` 对象。在另一个促销有效时应用新促销会替换原促销：当前促销结束，`end_reason` 为 `REPLACED`，新促销从已使用 0 个周期开始。
+
+```json
+{ "promotion": { "code": "WELCOME50" } }
+```
+
+如需移除当前有效的促销，请使用 [从订阅中移除促销](/zh-hans/reference/subscriptions/remove-subscription-promotion)。
+
+发送 `promotion` 的请求不能再发送任何其他内容。如果与 `plan_change` 一起发送，将返回 `400 INVALID_PARAMETERS`，消息为 `A promotion and a plan change cannot be sent in the same update, so send them in two requests.`。如果与任何其他字段（例如 `name` 或 `metadata`）一起发送，将返回 `400 BAD_REQUEST`，消息为 `a promotion must be sent alone; send the other changes in a separate request`。在这两种情况下都不会做任何更改。请在不同的请求中分别发送这些字段。
+</Note>
+
+<Note>
+**计划变更时的促销**
+
+`plan_change` 中有两个可选字段，用于决定当前有效的促销如何处理：
+
+* `promotion_behavior`：`KEEP`（默认值）在新计划中保留该促销及其剩余周期。`END` 结束该促销，`end_reason` 为 `PLAN_CHANGE`。如果没有有效的促销，则忽略该字段。
+* `apply_new_plan_promotion`：`true`（默认值）应用新计划的 `AUTOMATIC` 促销（如果有），并以 `PLAN_CHANGE` 结束当前促销。`false` 不应用新计划的促销，当前促销如何处理由 `promotion_behavior` 决定。
+
+请参阅 [计划变更](/zh-hans/docs/payment-features/subscriptions/promotions#plan-changes)，了解每种生效时机下的结果。
+</Note>
+
+### 计划变更错误 {#plan-change-errors}
+
+下面每个 `409` 和 `422` 错误除 `code` 和 `messages` 外，还会携带一个 `current_status` 字段，表示请求被驳回时订阅所处的状态。被驳回的请求不会做任何更改。
+
+```json 409 Conflict
+{
+  "code": "PLAN_CHANGE_ALREADY_SCHEDULED",
+  "messages": [
+    "A plan change is already scheduled for this subscription. Undo it first with plan_change: null."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | 目标计划不存在，或未关联到此账户。 |
+| `409` | `PLAN_CHANGE_ALREADY_SCHEDULED` | 已有一个待处理的变更。请先使用 `plan_change: null` 撤销该变更。 |
+| `409` | `PLAN_CHANGE_ALREADY_APPLIED` | `plan_change: null` 撤销请求到达时，待处理的变更已在续订时生效。 |
+| `409` | `TARGET_PLAN_NOT_ACTIVE` | 目标计划未处于有效状态。 |
+| `409` | `SUBSCRIPTION_NOT_ON_A_PLAN` | 该订阅未关联任何计划。 |
+| `409` | `PLAN_CHANGE_NOT_AVAILABLE` | 订阅处于最后一个计费周期，或其可用时间窗口在下一次续订之前结束。 |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | 订阅处于 `PAUSED`、`CREATED` 或 `ERROR` 状态。 |
+| `422` | `SAME_PLAN` | 订阅已在此计划上。 |
+
+</div>
+
+`CANCELED` 或 `COMPLETED` 状态的订阅会更早被驳回，返回 `400 INVALID_STATE`，且不携带 `current_status`。
+
+块本身的校验问题（缺少 `plan_id`、不支持的 `effective`、目标计划使用其他币种，或 `HONOR_PHASES` 阶梯长于剩余的计费周期）会返回 `400 BAD_REQUEST`，且不携带 `current_status`。`billing_cycle_behavior` 的放置错误同样如此：没有 `effective: IMMEDIATE` 的 `RESTART`、与 `plan_change` 一起发送的顶层字段，或关联计划的订阅上的顶层字段，都会返回 `400 BAD_REQUEST`，并附带说明修正方法的消息。无效的 `billing_cycle_behavior` **值** 在何处被拦截取决于其位置：顶层字段在 API 边缘被驳回，返回 `400 INVALID_PARAMETERS`（`"The field 'billing_cycle_behavior' has an invalid value."`），而嵌套在 `plan_change` 中的错误值会到达引擎，并返回 `400 BAD_REQUEST`（例如 `"RESET is invalid for plan_change.billing_cycle_behavior field"`）；请将这两种代码都视为校验失败。
+
+上述计划变更错误表有一个例外：`PLAN_CHANGE_NOT_AVAILABLE` 仅适用于 *预定的* 变更。`IMMEDIATE` 变更不需要即将到来的周期，因此在最后一个计费周期中也会被接受。
+
+## 设置退款规则 {#setting-a-refund-rule}
+
+`refund_rule` 用于配置当之后的取消请求未携带自己的 `refund_amount` 时，如何确定 `CUSTOM` 退款的金额。它可以在此处或创建时设置，发送 `"refund_rule": null` 可将其清除。
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 10000, "currency": "COP" } } }
+```
+
+```json Clear the rule
+{ "refund_rule": null }
+```
+</CodeGroup>
+
+`PERCENT` 和 `FIXED` 互斥：同时携带 `percent` 和 `amount` 的规则会被驳回，未携带其自身 `type` 所需字段的规则也会被驳回。`FIXED` 规则的 `amount.currency` 必须与订阅自身的币种相同；发送不匹配的币种会返回 `400` `REFUND_RULE_CURRENCY_MISMATCH`：`"refund_rule.amount.currency USD must match the subscription currency COP."`（币种随请求而变化）。
+
+当更新更改了订阅自身的 `amount.currency`，而仍存储着旧币种的 `FIXED` 规则，且同一请求中未涉及 `refund_rule` 时，同样会进行此检查，返回 `400` `REFUND_RULE_CURRENCY_MISMATCH`：`"stored refund rule is FIXED in COP; send refund_rule in USD or refund_rule: null in the same request."`（消息中会列出所涉及的币种）。请在更改 `amount.currency` 的同一请求中，以新币种重新发送该规则，或将其清除。
+
+清除之后，响应中的订阅对象会省略 `refund_rule`，而不会将其作为 `null` 返回。
+
+请参阅 [取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#custom) 了解该规则的使用方式，并参阅 [订阅对象](/zh-hans/reference/subscriptions/the-subscription-object) 了解字段参考。仅适用于已启用该功能的组织；请联系 Yuno。对于未启用的组织，发送 `refund_rule`（包括 `null`）会被静默忽略，不会做任何更改。

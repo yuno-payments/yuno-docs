@@ -1,0 +1,96 @@
+---
+title: "Network token kriptogramı oluşturun"
+openapi: "/openapi/tr/network-tokens/generate-network-token-cryptogram.json POST /network-tokens/cryptograms"
+description: "Vault’ta saklanan bir kartın harici bir PSP üzerinde yetkilendirilebilmesi için taze, tek kullanımlık bir network token kriptogramı oluşturur."
+---
+
+Bu endpoint, vault’ta saklanan bir kart için talep üzerine **network token kriptogramı** ve varsayılan olarak kartın güncel network token’ını (DPAN) döndürür. Bir kartın network token’ı tek başına bir ödemeyi yetkilendiremez. Kart şemaları her işlem için tek kullanımlık bir kriptogram ister ve Token Requestor ID’yi Yuno tuttuğu için bunu yalnızca Yuno talep edebilir. Bir Yuno network token’ını kullanıp işlemi kendi PSP’nizde yetkilendirmek istediğinizde bu endpoint’i kullanın.
+
+Kartı, [Ödeme oluşturun](/tr/reference/payments/create-payment) isteğinde kullandığınız tanımlayıcıyla aynı olan `vaulted_token` ile belirtirsiniz. Yuno, kartın güncel network token’ını dahili olarak çözümler ve token rotasyonunu üstlenir; böylece her zaman tutarlı ve güncel bir `(DPAN, cryptogram, ECI)` kümesi alırsınız.
+
+<Warning>
+**DPAN için PCI sertifikası gerekir: kriptogram için gerekmez**
+
+Tam network token (DPAN) PAN ile eşdeğer veridir; bu nedenle onu içeren varsayılan yanıt yalnızca PCI sertifikalı satıcılara sunulur. Kriptogramın kendisi PAN ile eşdeğer değildir: tek kullanımlıktır, kısa ömürlüdür ve belirli bir DPAN’a bağlıdır; bu yüzden tek başına hiçbir şeyi yetkilendiremez.
+
+Kuruluşunuz PCI sertifikalı değilse yalnızca kriptogramı almak için `include_network_token: false` gönderin. Aşağıdaki [Yalnızca kriptogram modu](#cryptogram-only-mode) bölümüne bakın. Ürünü etkinleştirmek için Key Account Manager’ınızla (KAM) iletişime geçin.
+</Warning>
+
+<Warning>
+**Her zaman tutarlı bir çift gönderin.** Bir kriptogram belirli bir network token’a bağlıdır. **Aynı yanıtta** döndürülen `network_token.number` değerini (DPAN), `cryptogram` ve `eci` ile birlikte gönderin. Döndürülen bir kriptogramı daha önce saklanmış bir DPAN ile asla eşleştirmeyin. Token rotasyonundan sonra saklanmış bir DPAN artık eşleşmez. [Yalnızca kriptogram modunda](#cryptogram-only-mode) aynı kural proxy üzerinden de geçerlidir: kriptogramı talep ettikten hemen sonra iletin; böylece proxy’nin çözümlediği DPAN, kriptogramın üretildiği DPAN olur.
+</Warning>
+
+## Nasıl çalışır {#how-it-works}
+
+1. Yetkilendirmeden hemen önce bir kriptogram talep edin. Her çağrı şemadan **taze, tek kullanımlık** bir kriptogram üretir: idempotency yoktur ve yinelenen çağrılar yeni kriptogramlar döndürür (para hareketi olmaz).
+2. `network_token.number` (DPAN), `cryptogram` ve `eci` değerlerini PSP’nize bir network token işlemi olarak gönderin.
+3. Yetkilendirme reddedilirse ve yeniden denerseniz önce **yeni** bir kriptogram talep edin. Kullanılmış veya eskimiş bir kriptogram yeniden oynatılamaz.
+
+## Yalnızca kriptogram modu {#cryptogram-only-mode}
+
+`include_network_token: false` gönderin; yanıttan `network_token.number` (DPAN) ve `network_token.token_data` tamamen çıkarılır. `network_token` nesnesi PAN ile eşdeğer olmayan metadata’sını (`network`, `status`, `par`, `network_token_id`) korur ve yanıt her zamanki gibi `cryptogram` ile `eci` değerlerini taşır. PAN ile eşdeğer hiçbir veri döndürülmediği için bu mod PCI sertifikası gerektirmez.
+
+PAN ile eşdeğer veri sistemlerinize hiç girmeden uçtan uca bir network token işlemi yürütmek için bunu [Forward Proxy](/tr/docs/security-and-compliance/pci-proxy/forward-proxy) ile eşleştirin:
+
+1. Kriptogramı `include_network_token: false` ile talep edin.
+2. Hedefin DPAN beklediği yerde `{{vaulted_token.<TOKEN>.network_token_number}}` ifadesiyle (ve `network_token_expiration_*` ifadeleriyle) forward isteğini oluşturun. Kriptogramlar işlem başına üretildiği ve proxy bunları ifade olarak çözümlemediği için `cryptogram` değerini doğrudan gövdeye ekleyin.
+3. İsteği proxy üzerinden **hemen** gönderin: proxy, kartın güncel DPAN’ını forward anında çözümler ve kriptogram belirli bir DPAN’a bağlıdır. Kriptogramı forward işleminden hemen önce talep etmek çifti tutarlı tutar. Token rotasyonunu kapsayan bir gecikme ikisinin eşleşmemesine yol açar.
+
+Tüm geçit matrisi:
+
+| Kuruluşunuz | `include_network_token` | Sonuç |
+| --- | --- | --- |
+| PCI sertifikalı | `true` / belirtilmemiş | Tam yanıt (network token + kriptogram) |
+| PCI sertifikalı | `false` | Yalnızca kriptogram içeren yanıt |
+| PCI sertifikalı değil | `false` | Yalnızca kriptogram içeren yanıt |
+| PCI sertifikalı değil | `true` / belirtilmemiş | `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED` |
+
+Son satır tasarım gereği açık bir hatadır: yanıtta `network_token` bekleyen bir entegratör net bir ret alır, sessizce bozulmuş bir yanıt yapısı almaz.
+
+## Gereksinimler {#requirements}
+
+Bu endpoint’i kullanmak için kuruluşunuzun şunları sağlaması gerekir:
+
+- Kuruluşunuz için **ürünün etkinleştirilmiş** olması.
+- Kartın markası ve istenen `country` için **network token onboarding’inin tamamlanmış** olması.
+- Yanıtta network token’ı (DPAN) almak için **PCI sertifikalı bir satıcı** olması. [Yalnızca kriptogram modu](#cryptogram-only-mode) (`include_network_token: false`) PCI sertifikası gerektirmez.
+
+`vaulted_token` ile belirtilen kart, kuruluşunuza ait, **kayıtlı bir kart** olmalı ve zaten **etkin bir network token’a** sahip olmalıdır.
+
+Desteklenen ağlar: **Visa** ve **Mastercard**.
+
+<Note>
+**Bu endpoint’e ihtiyaç duymadığınız durum.** Yinelenen satıcı tarafından başlatılan işlemler (MIT), network token ve saklanan `network_transaction_id` ile yetkilendirilir ve kriptogram **gerektirmez**. Bu endpoint, taze bir kriptogram gerektiren müşteri tarafından başlatılan işlemler içindir.
+</Note>
+
+## Kriptogram ömrü {#cryptogram-lifetime}
+
+Kriptogram tek kullanımlıktır. Yetkilendirmeden hemen önce talep edin ve önbelleğe almayın.
+
+`expires_at`, şemanın kriptogramı kabul ettiği en geç zamandır. Bu, network token’ın veya kartın değil, **kriptogramın** geçerlilik süresidir.
+
+- **Bir zaman damgası** (bugün, Mastercard): bunu kesin bir sınır olarak değerlendirin. `expires_at` sonrasında gönderilen bir kriptogram reddedilir.
+- **`null`** (bugün, Visa): ağ bu kriptogram için bir geçerlilik süresi yayımlamaz. Bu, hiçbir zaman sona ermediği anlamına gelmez. Hemen kullanın.
+
+Her iki durumda da yeniden denemeler dahil her yetkilendirme denemesi için yeni bir kriptogram talep edin.
+
+## Hatalar {#errors}
+
+Hatalar bir `code` ve bir `messages` dizisi döndürür. Her `code` için tam `messages` değeri:
+
+| HTTP | `code` | `messages` |
+| --- | --- | --- |
+| 404 | `PAYMENT_METHOD_NOT_FOUND` | "Payment method not found." |
+| 400 | `INSTRUMENT_NOT_TOKENIZABLE` | "Payment method is not a card." |
+| 400 | `PAYMENT_METHOD_NOT_ENROLLED` | "Payment method is not enrolled." |
+| 400 | `NETWORK_TOKEN_NOT_FOUND` | "Payment method has no network token." |
+| 400 | `TOKEN_NOT_ACTIVE` | "Network token is not active." |
+| 400 | `NETWORK_NOT_SUPPORTED` | "Network token brand is not supported." |
+| 400 | `COUNTRY_NOT_SUPPORTED` | "Country is not supported for this organization." |
+| 400 | `INVALID_REQUEST` | Geçersiz olan alan, örneğin "The field 'vaulted_token' must be a valid uuid v4." |
+| 403 | `PCI_MERCHANT_REQUIRED` | "This endpoint is only available to PCI-certified merchants." |
+| 403 | `NETWORK_TOKEN_RETURN_NOT_ALLOWED` | "Returning the network token requires PCI certification. Send include_network_token: false to receive the cryptogram only, or contact your Key Account Manager (KAM)." |
+| 403 | `PRODUCT_NOT_ENABLED` | "The Network Token Cryptogram API is enabled per organization. Contact your Key Account Manager (KAM) to activate it." |
+| 502 | `PROVIDER_ERROR` | "The network token cryptogram service is temporarily unavailable, please retry." |
+
+Mevcut olmayan bir `vaulted_token` değeriyle başka bir kuruluşa ait olan bir değer aynı `PAYMENT_METHOD_NOT_FOUND` hatasını döndürür; böylece varlık bilgisi sızmaz.

@@ -1,0 +1,123 @@
+---
+title: "Kart doğrulama sonuçları (AVS ve CVV)"
+description: "Yuno’nun her kart ödemesinde kartı çıkaran bankanın adres (AVS), posta kodu, kart sahibi adı ve CVV/CVC kontrol sonuçlarını nasıl sunduğunu anlayın."
+---
+
+Bir kart ödemesi yetkilendirildiğinde, kartı çıkaran banka, ağın müşterinin sağladığı kart verilerine karşı yürüttüğü çeşitli doğrulama kontrollerinin sonucunu döndürebilir; bunların en önemlileri **AVS** (Adres Doğrulama Servisi) ve **CVV / CVC** eşleşmesidir. Yuno, bu sonuçları kendi risk, mutabakat veya yeniden deneme mantığınızda kullanabilmeniz için her kart işleminde size iletir.
+
+Bu kılavuz şunları kapsar:
+
+- Her doğrulama sonucunun ne anlama geldiği
+- Sonuçları API yanıtında ve webhook’larda nerede bulacağınız
+- Kodları nasıl yorumlayacağınız
+- Bunları karar akışınızda nasıl kullanacağınız
+
+---
+
+## Nelerin kontrol edildiği {#what-gets-checked}
+
+| Kontrol | Neyi doğrular | Alan |
+|---|---|---|
+| Sokak adresi (AVS) | Müşterinin girdiği fatura adresinin ilk satırı, kartı çıkaran bankanın kayıtlarındakiyle eşleşir. | `address_line_1_check` |
+| Posta / ZIP kodu (AVS) | Fatura posta kodu, kartı çıkaran bankanın kaydıyla eşleşir. | `zip_code_check` |
+| Kart sahibi adı | İstekteki kart sahibi adı, kartı çıkaran bankanın kaydıyla eşleşir. Kapsam ağa ve ülkeye göre büyük farklılık gösterir. | `card_holder_name_check` |
+| Kart güvenlik kodu (CVV / CVC / CVV2) | Kartın üzerindeki 3 veya 4 haneli güvenlik kodu eşleşir. | `card_security_code_check` |
+
+Dördü de kartı çıkaran bankaya bağlıdır: Yuno bunları hesaplamaz, acquirer / kart ağının döndürdüğünü olduğu gibi iletir.
+
+---
+
+## Yanıtta nerede bulunurlar {#where-to-find-them-in-the-response}
+
+Blok, ödeme yönteminin **kart ayrıntısı** içinde yer alır ve doğrulama yapılan her işlemde yinelenir:
+
+```text
+payment.payment_method.payment_method_detail.card.verification_services
+payment.transactions.payment_method.detail.card.verification_services
+payment.transactions_history[].payment_method.detail.card.verification_services
+```
+
+Şu yanıtlarda görünür:
+
+- `POST /v1/payments`: Ödeme oluşturma
+- `GET /v1/payments/{id}`: Ödemeyi getirme
+- `POST /v1/payments/{id}/capture`, `/refund`, `/cancel` vb.
+
+Ayrıca **ödeme webhook olaylarında** (`payment.created`, `payment.updated`, …) aynı `payment_method.detail.card` yolunda yer alır.
+
+### Örnek yanıt (alıntı) {#example-response-excerpt}
+
+```json
+{
+  "id": "p_01HZK3TJX5W8R7Q2V4N6Y8M1B3",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "type": "CARD",
+    "payment_method_detail": {
+      "card": {
+        "authorization_code": "123456",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "411111",
+          "lfd": "1111"
+        },
+        "verification_services": {
+          "address_line_1_check":     "PASS",
+          "zip_code_check":           "PASS",
+          "card_holder_name_check":   "UNAVAILABLE",
+          "card_security_code_check": "PASS"
+        }
+      }
+    }
+  }
+}
+```
+
+Hiçbir kontrol yapılmadıysa `verification_services` nesnesinin tamamı yanıttan çıkarılır.
+
+---
+
+## Sonuç değerleri {#result-values}
+
+Yuno, kartı çıkaran bankanın / acquirer’ın döndürdüğü her kontrolün sonucunu dört standart değerden birine dönüştürür. Dört alanın her biri aynı enum değerlerini alır:
+
+| Değer | Anlamı |
+|---|---|
+| `PASS` | Kontrol çalıştı ve değer, kartı çıkaran bankanın kaydıyla eşleşti. |
+| `FAIL` | Kontrol çalıştı ve değer eşleşmedi. |
+| `UNAVAILABLE` | Kontrol tamamlanamadı: kartı çıkaran banka sertifikalı değil, yanıt vermedi veya bu bölgede kontrolü desteklemiyor. |
+| `UNCHECKED` | Kontrol bu işlem için yapılmadı (ör. satıcı CVV göndermedi veya sağlayıcı AVS çalıştırmıyor). |
+
+---
+
+## Bu sonuçlar nasıl kullanılır {#how-to-use-these-results}
+
+AVS ve CVV sonuçları yetkilendirme kararı değildir: kontroller başarısız olsa bile işlem onaylanabilir. Bunlar, kendi risk stratejinize dahil edebileceğiniz yönlendirici sinyallerdir.
+
+Birçok satıcının kullandığı basit bir karar matrisi:
+
+| AVS (address_line_1_check / zip_code_check) | CVV (card_security_code_check) | Önerilen eylem |
+|---|---|---|
+| `PASS` | `PASS` | Kabul edin. |
+| `PASS` | `FAIL` | Yumuşak ret / ek doğrulama: fatura verileri doğru görünüyor ancak güvenlik kodu yanlış. |
+| `FAIL` | `PASS` | İnceleyin: fatura verisi uyuşmazlığı, CVV doğru olsa bile güçlü bir dolandırıcılık sinyalidir. |
+| `FAIL` | `FAIL` | Reddedin. |
+| `UNAVAILABLE` / `UNCHECKED` | herhangi biri | Bilinmiyor olarak değerlendirin: diğer risk sinyallerine başvurun (3DS sonucu, dolandırıcılık tarama skoru). |
+
+Doğrulama kapsamı kartı çıkaran bankaya ve bölgeye göre değiştiği için, bunların üzerine kuracağınız her karar mekanizması şunları yapmalıdır:
+
+1. **Varsayılan olarak yetkilendirme kararına uyun.** Risk politikanız aksini söylemedikçe `SUCCEEDED` durumundaki bir işlem teslim edilmelidir.
+2. **Sinyalleri birleştirin.** CVV / AVS sonuçlarını `fraud_screening`, `three_d_secure` sonucu ve `provider_data.iso8583_response_code` ile birlikte değerlendirin.
+3. **`UNAVAILABLE` ve `UNCHECKED` değerlerine tolerans gösterin.** Latin Amerika ve EMEA’daki birçok kart AVS’yi hiç çalıştırmaz.
+
+---
+
+## İstekte doğrulama verisi gönderme {#sending-verification-data-on-the-request}
+
+`verification_services` bilgisini ödeme oluşturma isteğinde Yuno’ya **iletebilirsiniz**; örneğin bir kayıt sisteminden gelen üst akış yetkilendirme sonuçlarını aktarırken. Aynı dört alan şu konumda kabul edilir:
+
+```text
+payment_method.payment_method_detail.card.verification_services
+```
+
+İstekte sağlandığında Yuno, değerleri desteklenen durumlarda alt akıştaki sağlayıcıya iletir.

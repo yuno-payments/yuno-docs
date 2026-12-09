@@ -1,0 +1,39 @@
+---
+title: "处理预拒付警报"
+openapi: "/openapi/zh-hans/payments/settle-pre-chargeback.json POST /payments/{payment_id}/transactions/{transaction_id}/settle"
+description: "告知 Yuno（并通过 Yuno 告知警报网络）您对 Ethoca 或 Verifi 预拒付警报的处理方式。"
+---
+
+当 Ethoca 或 Verifi 警报与您的某笔支付匹配时，Yuno 会添加一笔类型为 `PRE_CHARGEBACK`、状态为 `PENDING_REVIEW` 的交易，并向您发送包含警报 `deadline` 的 webhook。请在该截止时间之前调用此 endpoint 来报告您的处理结果。完整流程请参阅[预拒付警报](/zh-hans/docs/payouts-and-disputes/chargeback-management#pre-chargeback-alerts-ethoca-and-verifi)。
+
+交易必须为 `PRE_CHARGEBACK` 类型且处于 `PENDING_REVIEW` 状态。否则 API 会返回 400 `INVALID_TRANSACTION_TYPE` 或 `INVALID_STATUS`。
+
+<Info>
+**处理结果**
+
+| `reason` | 适用情况 | Yuno 的操作 |
+| --- | --- | --- |
+| `REFUNDED` | 您将款项退还给持卡人 | 对警报金额中尚未退款的部分进行退款，然后向网络返回响应。在退款确认之前，交易保持 `PENDING_REVIEW` 状态。重复调用不会重复退款 |
+| `RESOLVED` | 您未通过退款即已处理 | 向网络返回响应 |
+| `CANCELLED` | 授权或订单已取消 | 向网络返回响应 |
+| `ORDER_STOPPED` | 适用于欺诈警报：您已停止该订单 | 向网络返回响应，并暂停该支付关联的订阅 |
+| `SERVICE_SUSPENDED` | 适用于欺诈警报：您已暂停服务 | 向网络返回响应，并暂停该支付关联的订阅 |
+| `DISMISS` | 您驳回该警报 | 向网络返回响应。当该支付上没有其他未关闭的警报时，因该支付上的警报而暂停的订阅会恢复 |
+
+其他任何值都会被拒绝，并返回 400 `INVALID_RESOLUTION`。您也可以在可选的 `resolution` 字段中发送处理结果，该字段接受相同的值，两者同时存在时优先于 `reason`。请将 `status` 发送为 `SETTLED`。
+</Info>
+
+<Note>
+**您可能无需调用此 endpoint**
+
+* 通过[退款 endpoint](/zh-hans/reference/payments/refund-payment) 进行的退款如果覆盖了警报金额，会以 `REFUNDED` 关闭警报，并替您向网络返回响应。
+* 如果警报到达时支付已全额退款，Yuno 会在警报到达后立即将其关闭。
+* 如果无人处理，Yuno 会在截止时间前不久向网络返回响应。如果已确认的退款覆盖了该警报，Yuno 返回 `REFUNDED`，交易变为 `SUCCEEDED`。否则（包括退款失败或部分退款），Yuno 返回 `MISSED`，交易变为 `EXPIRED`。
+* 截止时间时仍处于待处理状态的退款会使警报在 `PENDING_REVIEW` 中保持未关闭，Yuno 不会发送任何内容。
+</Note>
+
+<Warning>
+预拒付警报仅存在于生产环境中。目前 sandbox 中没有可触发它们的方式。
+</Warning>
+
+请注意，此请求需要 `X-Idempotency-Key`。如需了解更多信息，请查看[身份验证](/zh-hans/reference/getting-started/authentication#idempotency)页面。

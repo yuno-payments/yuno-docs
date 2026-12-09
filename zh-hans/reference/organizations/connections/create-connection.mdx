@@ -1,0 +1,241 @@
+---
+title: "创建连接"
+description: "根据服务提供商目录填写凭证和配置，创建状态为 ACTIVE 的连接。"
+openapi: "/openapi/zh-hans/organizations/connections/create-connection.json POST /connections"
+---
+
+根据服务提供商目录填写凭证和配置，创建状态为 `ACTIVE` 的连接。响应中包含 `connection_id`，您将使用它在路由规则中引用此连接。
+
+### 标头 {#headers}
+
+<ParamField header="X-account-code" type="string" required>
+  创建连接所属账户的代码。账户由此标头决定，而不是由请求体决定。
+</ParamField>
+
+<ParamField header="X-Idempotency-Key" type="string" required>
+  UUID，有效范围 24 小时。重新发送相同的键和请求体会返回缓存的响应；相同的键搭配不同的请求体会返回 `409`。
+</ParamField>
+
+### 请求体 {#body}
+
+<ParamField body="merchant_connection_id" type="string" required>
+  您为此连接设置的标签。在账户内必须唯一。自由格式（例如 `"adyen-us-prod-001"`、`"stripe-eu-test"`）。
+</ParamField>
+
+<ParamField body="provider_id" type="string" required>
+  Yuno 服务提供商标识符（例如 `"STRIPE"`、`"ADYEN"`）。必须存在于目录中。
+</ParamField>
+
+<ParamField body="flow_type" type="enum">
+  可选。默认为 `"PAYIN"`，这是唯一支持的值。
+</ParamField>
+
+<ParamField body="payment_methods" type="string[]">
+  可选。服务提供商 `payment_method_type[]`（来自目录）的子集。
+
+  省略此字段即可启用该服务提供商支持的所有支付方式。服务提供商之后新增的支付方式也会添加到该连接中。
+
+  如果发送此字段，请至少包含一种支付方式。空数组（`[]`）会被驳回并返回 `400 VALIDATION_ERROR`：请省略该字段，或发送带值的字段。
+</ParamField>
+
+<ParamField body="params" type="object[]" required>
+  您提供的每个参数对应一个 `{param_id, value}` 对。**扁平数组**：即使是嵌套的目录参数也在顶层提交；Yuno 会根据目录树解析层级关系。
+  
+  必填参数（目录中 `optional: false` 的参数）必须存在且不能为空。激活一个 `boolean` 父项（`"value": true`）会使其 `optional: false` 的子项变为必填。
+  
+  <Expandable title="项">
+    <ParamField body="param_id" type="string" required>
+      目录中的确切 `param_id`。大小写敏感。
+    </ParamField>
+    <ParamField body="value" type="string | boolean | number | array" required>
+      与目录中的 `field_type` 保持一致。数值以 JSON 数字提交（如果目录标明 `field_type: "string"`，则以字符串提交）。对于 `field_type: "array"`，请提交 JSON 数组。
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="costs" type="object[]">
+  可选。按连接设置的成本配置。如果连接没有成本，请省略此字段。`currency` 必须是该服务提供商支持的币种。
+  <Expandable title="项">
+    <ParamField body="sort_number" type="integer">
+      成本条目的优先级顺序。
+    </ParamField>
+    <ParamField body="cost_name" type="string">
+      成本条目的标签。
+    </ParamField>
+    <ParamField body="currency" type="string">
+      ISO 4217 币种代码。
+    </ParamField>
+    <ParamField body="cost_values" type="object">
+        <Expandable title="successful | unsuccessful">
+            <ParamField body="fixed_fee" type="number">
+                固定费用金额。
+            </ParamField>
+            <ParamField body="percentage" type="number">
+                百分比费用。
+            </ParamField>
+        </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### 响应 {#response}
+
+<ResponseField name="connection_id" type="string">
+  连接的唯一标识符。**请保存此值**，以便在路由规则中引用。
+</ResponseField>
+<ResponseField name="merchant_connection_id" type="string">
+  您为此连接设置的内部标签。
+</ResponseField>
+<ResponseField name="provider_id" type="string">
+  此连接所属的服务提供商（例如 `ADYEN`）。
+</ResponseField>
+<ResponseField name="status" type="string">
+  当前状态（创建时始终为 `ACTIVE`）。
+</ResponseField>
+<ResponseField name="flow_type" type="string">
+  始终为 `PAYIN`。
+</ResponseField>
+<ResponseField name="payment_methods" type="string[]">
+  支持的支付方式列表。
+</ResponseField>
+<ResponseField name="params" type="object[]">
+  回显的参数。敏感值以 `***` 掩码显示。
+</ResponseField>
+<ResponseField name="costs" type="object[]">
+  连接的成本配置。
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X POST 'https://api.y.uno/v1/connections' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'X-account-code: <ACCOUNT_CODE>' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Idempotency-Key: <UUID>' \
+  -d '{
+    "merchant_connection_id": "stripe-us-prod-001",
+    "provider_id": "STRIPE",
+    "flow_type": "PAYIN",
+    "payment_methods": ["CARD"],
+    "params": [
+      { "param_id": "INTEGRATION_TYPE",             "value": "STRIPE_CHARGES" },
+      { "param_id": "SECRET_KEY",                   "value": "sk_live_..." },
+      { "param_id": "RADAR_FRAUD_ANALYSIS",         "value": false },
+      { "param_id": "SEND_RECEIPT_EMAIL_PARAMETER", "value": false },
+      { "param_id": "SETUP_FUTURE_USAGE",           "value": false },
+      { "param_id": "ORDER_ID",                     "value": "DEFAULT" }
+    ],
+    "costs": [
+      {
+        "sort_number": 1,
+        "cost_name": "Transaction Fee",
+        "currency": "USD",
+        "cost_values": {
+          "successful":   { "fixed_fee": 0.30, "percentage": 2.9 },
+          "unsuccessful": { "fixed_fee": 0.0,  "percentage": 0.0 }
+        }
+      }
+    ]
+  }'
+```
+
+```json 201 Created — Stripe
+{
+  "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+  "merchant_connection_id": "stripe-us-prod-001",
+  "provider_id": "STRIPE",
+  "status": "ACTIVE",
+  "flow_type": "PAYIN",
+  "payment_methods": ["CARD"],
+  "params": [
+    { "param_id": "INTEGRATION_TYPE",             "value": "STRIPE_CHARGES" },
+    { "param_id": "SECRET_KEY",                   "value": "***" },
+    { "param_id": "RADAR_FRAUD_ANALYSIS",         "value": false },
+    { "param_id": "SEND_RECEIPT_EMAIL_PARAMETER", "value": false },
+    { "param_id": "SETUP_FUTURE_USAGE",           "value": false },
+    { "param_id": "ORDER_ID",                     "value": "DEFAULT" }
+  ],
+  "costs": [
+    {
+      "sort_number": 1,
+      "cost_name": "Transaction Fee",
+      "currency": "USD",
+      "cost_values": {
+        "successful":   { "fixed_fee": 0.30, "percentage": 2.9 },
+        "unsuccessful": { "fixed_fee": 0.0,  "percentage": 0.0 }
+      }
+    }
+  ],
+  "created_at": "2026-05-12T10:24:00Z",
+  "updated_at": "2026-05-12T10:24:00Z"
+}
+```
+
+```json 201 Created — Adyen
+{
+  "connection_id": "b2c4d5e6-1a2b-3c4d-5e6f-7a8b9c0d1e2f",
+  "merchant_connection_id": "adyen-eu-prod-001",
+  "provider_id": "ADYEN",
+  "status": "ACTIVE",
+  "flow_type": "PAYIN",
+  "payment_methods": ["CARD", "GOOGLE_PAY"],
+  "params": [
+    { "param_id": "merchantAccount",        "value": "ACME_LIVE" },
+    { "param_id": "x-api-key",              "value": "***" },
+    { "param_id": "transaction-identifier", "value": "MERCHANT_REFERENCE" }
+  ],
+  "created_at": "2026-05-12T10:31:42Z",
+  "updated_at": "2026-05-12T10:31:42Z"
+}
+```
+
+```json 400 — Missing Param
+{
+  "type": "validation_error",
+  "code": "MISSING_REQUIRED_PARAM",
+  "message": "Required param 'SECRET_KEY' is missing for provider 'STRIPE'",
+  "details": { "provider_id": "STRIPE", "param_id": "SECRET_KEY" }
+}
+```
+
+```json 409 — Conflict
+{
+  "type": "conflict",
+  "code": "CONNECTION_MERCHANT_ID_CONFLICT",
+  "message": "A connection with merchant_connection_id 'stripe-us-prod-001' already exists in this account",
+  "details": { "merchant_connection_id": "stripe-us-prod-001" }
+}
+```
+</CodeGroup>
+
+<Note>
+Yuno 会根据服务提供商目录校验 `param_id` 值、必填参数和 `costs[].currency`。它不会调用服务提供商来检查凭证，因此错误的密钥也会以 `201` 被接受。
+</Note>
+
+<Note>
+**密钥信息处理**：目录中标记为 `secret: true` 的任何参数都会以 `"value": "***"` 返回。您提交的密钥信息以加密形式存储，绝不会回显。
+</Note>
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` |
+| --- | --- |
+| `400` | `PROVIDER_NOT_FOUND`<br />未知的 `provider_id`。 |
+| `400` | `MISSING_REQUIRED_PARAM`<br />缺少必填参数。`details.param_id` 指明缺少的是哪一个。 |
+| `400` | `UNSUPPORTED_PAYMENT_METHOD`<br />`payment_methods` 包含该服务提供商不支持的支付方式。 |
+| `400` | `NO_SUPPORTED_PAYMENT_METHODS`<br />省略了 `payment_methods`，且该服务提供商没有适用于该连接集成类型的支付方式。 |
+| `400` | `VALIDATION_ERROR`<br />请求体未通过校验，例如 `payment_methods` 以空数组发送。`details` 指明出错的字段。 |
+| `400` | `UNSUPPORTED_CURRENCY`<br />某个 `costs[].currency` 不在该服务提供商支持的列表中。 |
+| `401` | `NOT_AUTHENTICATED`<br />API 密钥缺失或无效。 |
+| `409` | `CONNECTION_MERCHANT_ID_CONFLICT`<br />`merchant_connection_id` 已存在于此账户中。 |
+
+</div>

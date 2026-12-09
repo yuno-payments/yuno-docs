@@ -1,0 +1,548 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "pci-proxy-manage-destinations",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/pci-proxy/destinations": {
+      "get": {
+        "summary": "列出目标",
+        "description": "返回在您账户允许列表中注册的目标。只有此列表中的主机才能被[转发代理](/zh-hans/reference/pci-proxy/invoke-forward-proxy)访问；对任何其他主机的请求都会被拒绝并返回 `403 DESTINATION_NOT_ALLOWED`。",
+        "operationId": "listPciProxyDestinations",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "目标注册时使用的 `account_id`。传入它可查看限定在该账户的目标，以及组织范围内的目标（`account_id: null`）。省略该标头时仅返回组织范围内的目标；不包含限定账户的目标。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "为您的账户注册的目标。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "destinations": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Destination"
+                      }
+                    }
+                  }
+                },
+                "example": {
+                  "destinations": [
+                    {
+                      "id": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4",
+                      "hostname": "api.example-processor.com",
+                      "status": "ENABLED",
+                      "purpose": "Direct acquiring — Processor X",
+                      "created_at": "2026-07-09T13:05:36Z",
+                      "updated_at": "2026-07-09T13:05:36Z"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      },
+      "post": {
+        "summary": "注册目标",
+        "description": "将主机添加到您账户的允许列表，以便转发代理可以向其发送卡数据。匹配基于完整的主机名，不区分大小写；不隐含子域名和通配符。新注册的主机在几分钟内即可使用。",
+        "operationId": "registerPciProxyDestination",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationInput"
+              },
+              "example": {
+                "hostname": "api.example-processor.com",
+                "purpose": "Direct acquiring — Processor X"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "目标已注册。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                },
+                "example": {
+                  "id": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4",
+                  "account_id": null,
+                  "hostname": "api.example-processor.com",
+                  "status": "ENABLED",
+                  "purpose": "Direct acquiring — Processor X",
+                  "created_at": "2026-07-09T13:05:36Z",
+                  "updated_at": "2026-07-09T13:05:36Z"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "无法解析请求正文，或者 `account_id` 不是您组织下的有效账户。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "invalid body"
+                      ]
+                    }
+                  },
+                  "Invalid account id": {
+                    "value": {
+                      "code": "INVALID_ACCOUNT_ID",
+                      "messages": [
+                        "account_id is not a valid account"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "description": "该主机名已在您的允许列表中注册（针对此账户范围）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Destination exists": {
+                    "value": {
+                      "code": "DESTINATION_EXISTS",
+                      "messages": [
+                        "destination already registered"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "该主机名不是纯公共主机名（URL、带协议、端口或路径的主机、IP 地址或通配符），或者是 Yuno 主机（`y.uno` 或任何 `*.y.uno` 子域名）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid hostname": {
+                    "value": {
+                      "code": "INVALID_HOSTNAME",
+                      "messages": [
+                        "hostname must be a bare public FQDN with no scheme, port, path, or wildcard"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}": {
+      "delete": {
+        "summary": "移除目标",
+        "description": "从您账户的允许列表中移除主机。该操作立即生效：之后对该主机的下一个代理请求会被拒绝并返回 `403 DESTINATION_NOT_ALLOWED`。",
+        "operationId": "removePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "要移除的目标的 `id`（UUID），与[列出目标](/zh-hans/reference/pci-proxy/list-destinations)返回的一致。",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "如果目标是使用 `account_id` 注册的，则必填：传入相同的 `account_id`。不传时，限定账户的目标会被视为未找到。"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "目标已移除。没有响应正文。"
+          },
+          "400": {
+            "description": "`id` 路径参数不是有效的 UUID。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Invalid id": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "invalid id"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "您的账户下没有注册带有该 `id` 的目标。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationError"
+                },
+                "examples": {
+                  "Not found": {
+                    "value": {
+                      "code": "NOT_FOUND",
+                      "messages": [
+                        "destination not found"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}/enable": {
+      "post": {
+        "summary": "启用目标",
+        "description": "重新启用已禁用的目标。转发路径只会使用 `ENABLED` 状态的目标。",
+        "operationId": "enablePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "要启用的目标地址的 `id`（UUID）。",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "如果目标是使用 `account_id` 注册的，则必填：传入相同的 `account_id`。不传时，限定账户的目标会被视为未找到。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "目标地址已启用，并返回更新后的对象。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidId"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationNotFound"
+          }
+        }
+      }
+    },
+    "/pci-proxy/destinations/{id}/disable": {
+      "post": {
+        "summary": "禁用目标地址",
+        "description": "关闭目标地址但不删除：记录及其审计历史会保留，但在重新启用之前，转发路径会以 `403 DESTINATION_NOT_ALLOWED` 拒绝该地址。",
+        "operationId": "disablePciProxyDestination",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "要禁用的目标地址的 `id`（UUID）。",
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Account-Code",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "如果目标是使用 `account_id` 注册的，则必填：传入相同的 `account_id`。不传时，限定账户的目标会被视为未找到。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "目标地址已禁用，并返回更新后的对象。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Destination"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/InvalidId"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationNotFound"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "身份验证失败。缺少 API 凭证或 API 凭证无效。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Not authenticated": {
+                "value": {
+                  "code": "NOT_AUTHENTICATED",
+                  "messages": [
+                    "not authenticated"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "InvalidId": {
+        "description": "`id` 路径参数不是有效的 UUID。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Invalid id": {
+                "value": {
+                  "code": "INVALID_REQUEST",
+                  "messages": [
+                    "invalid id"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "DestinationNotFound": {
+        "description": "您的范围内没有注册具有该 `id` 的目标地址。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/DestinationError"
+            },
+            "examples": {
+              "Not found": {
+                "value": {
+                  "code": "NOT_FOUND",
+                  "messages": [
+                    "destination not found"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "DestinationInput": {
+        "type": "object",
+        "required": [
+          "hostname"
+        ],
+        "properties": {
+          "hostname": {
+            "type": "string",
+            "description": "要允许的公开主机名，不含协议、端口或路径（例如 `api.example-processor.com`）。精确匹配，不区分大小写。",
+            "example": "api.example-processor.com"
+          },
+          "purpose": {
+            "type": "string",
+            "description": "可选的可读标签，用于说明允许该主机的原因。列出目标地址时会显示。",
+            "example": "Direct acquiring — Processor X"
+          },
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "description": "可选。将此目标地址限制为单个账户（UUID）。省略（或发送 `null`）则对整个组织允许该主机。",
+            "example": null
+          }
+        }
+      },
+      "Destination": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "目标地址的唯一标识符。可用于删除该目标地址。",
+            "example": "d7e8f9a0-1234-4b5c-8d6e-7f8091a2b3c4"
+          },
+          "account_id": {
+            "type": "string",
+            "nullable": true,
+            "description": "此目标地址所属的账户，适用于整个组织时为 `null`。",
+            "example": null
+          },
+          "hostname": {
+            "type": "string",
+            "description": "已注册的主机名。",
+            "example": "api.example-processor.com"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ENABLED",
+              "DISABLED"
+            ],
+            "description": "目标地址是否处于启用状态。转发路径只使用 ENABLED 状态的目标地址。",
+            "example": "ENABLED"
+          },
+          "purpose": {
+            "type": "string",
+            "description": "注册目标地址时您提供的标签。",
+            "example": "Direct acquiring — Processor X"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "目标地址的注册时间。",
+            "example": "2026-07-09T13:05:36Z"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "目标地址的最近修改时间。",
+            "example": "2026-07-09T13:05:36Z"
+          }
+        }
+      },
+      "DestinationError": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "机器可读的错误代码。",
+            "enum": [
+              "NOT_AUTHENTICATED",
+              "AuthenticationFail",
+              "INVALID_REQUEST",
+              "INVALID_HOSTNAME",
+              "INVALID_ACCOUNT_ID",
+              "DESTINATION_EXISTS",
+              "NOT_FOUND",
+              "INTERNAL_ERROR"
+            ]
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,363 @@
+---
+title: "Cancelar assinatura"
+openapi: "/openapi/pt-br/subscriptions/cancel-subscription.json POST /subscriptions/{subscription_id}/cancel"
+description: "Cancela uma assinatura imediatamente ou agenda o cancelamento para uma data ou um ciclo de cobrança futuro."
+---
+
+Chamar este endpoint com um corpo vazio (ou sem corpo) cancela a assinatura na hora,
+mudando o `status` dela para `CANCELED`. Isso não mudou e continua sendo definitivo: quando imediato, não pode
+ser revertido.
+
+Você pode cancelar a partir de `CREATED`, `ACTIVE`, `TRIALING`, `PAST_DUE` e `PAUSED`. `COMPLETED` e
+`CANCELED` são terminais, então cancelar a partir de qualquer um deles retorna `400 INVALID_STATE`, inclusive um segundo
+cancelamento de uma assinatura que já está cancelada. Consulte [Status da assinatura](/pt-br/reference/subscriptions/status-subscriptions).
+
+## Reembolso no cancelamento imediato {#refund-on-immediate-cancel}
+
+<Note>
+**Somente organizações na allowlist**
+
+A cotação de reembolso é liberada por organização, independentemente do cancelamento agendado. Se as suas chamadas
+retornarem `400` `"Refund quote is not enabled for this organization."`, entre em contato com o seu representante da Yuno
+para ativá-la.
+</Note>
+
+Envie um modo de `refund` junto com um cancelamento imediato (sem `schedule`) para que a Yuno calcule uma
+cotação de reembolso para o ciclo de cobrança atual. A Yuno apenas **calcula** a cotação; ela nunca movimenta dinheiro.
+`refund.execution` na resposta é sempre `"MERCHANT"`: você mesmo executa o reembolso pelo
+seu próprio trilho de pagamento, usando o valor cotado como entrada.
+
+```json Cancel with a prorated refund
+{
+  "refund": "PRORATED"
+}
+```
+
+| Valor | Comportamento |
+|---|---|
+| `NONE` (padrão) | Nenhum reembolso é calculado. Idêntico a não enviar a chave `refund`. |
+| `PRORATED` | Reembolsa a parte não utilizada do ciclo atual, com base em dias corridos. |
+| `FULL` | Reembolsa o valor total cobrado pelo ciclo atual. |
+| `CUSTOM` | Reembolsa um valor informado pelo lojista, limitado ao que foi cobrado pelo ciclo. |
+
+`refund` não pode ser combinado com `schedule`: enviar os dois, ou enviar `refund` junto com
+`"schedule": null`, é rejeitado com `400` antes que qualquer coisa seja gravada. `refund: NONE`, ou omitir
+`refund` por completo, continua funcionando normalmente junto com `schedule`.
+
+### A base do reembolso {#the-refund-basis}
+
+Todo modo de reembolso é calculado sobre a mesma base: **o pagamento capturado mais recente da
+assinatura**, nunca o preço de tabela da própria assinatura e nunca uma estimativa. Para um ciclo que
+teve uma promoção, esses valores são o líquido pago após o desconto, e `basis.charged_amount`
+o mostra. Se o ciclo atual não tiver nenhum pagamento capturado (uma recusa, um pagamento ainda pendente
+ou uma lacuna), `PRORATED`, `FULL` e `CUSTOM` retornam `400 REFUND_NOT_AVAILABLE`, exceto em uma verdadeira
+fase de `$0` (uma fase de teste ou promocional sem nada cobrado) ou em um ciclo totalmente coberto por uma
+promoção, que retorna `200` com `amount: 0.00`. Não há nada a reembolsar nesse caso, mas isso não é
+um erro.
+
+Uma assinatura `PAST_DUE` não tem pagamento capturado para o ciclo em andamento, então a mesma regra
+se aplica: `refund: NONE` (ou a ausência de `refund`) ainda cancela normalmente, mas qualquer outro modo retorna
+`400 REFUND_NOT_AVAILABLE` com `current_status: "PAST_DUE"`.
+
+### PRORATED {#prorated}
+
+Reembolsa os dias não utilizados do ciclo atual, usando aritmética de datas do calendário, nunca horas ou
+minutos:
+
+- `period_start`: a data em que o último pagamento capturado foi cobrado.
+- `period_end`: a data em que o ciclo atual termina naturalmente, limitada a `availability.finish_at` quando
+  a assinatura tem esse campo e ele cai antes.
+- `unused_days = period_days − used_days`, em que `used_days` conta o dia do cancelamento como um dia
+  inteiro utilizado: cancelar a qualquer hora no dia 10 de um ciclo de 30 dias ainda conta 10 dias utilizados.
+- `amount = charged_amount × unused_days / period_days`, arredondado com `HALF_UP` nas unidades menores
+  da moeda.
+
+Por exemplo, em um ciclo de 30 dias cobrado em `$30.00` e cancelado no dia 10: 10 dias utilizados, 20 dias não utilizados,
+`amount = 30.00 × 20/30 = 20.00`.
+
+```json Cancel with a prorated refund — response
+{
+  "refund": {
+    "mode": "PRORATED",
+    "amount": { "value": 20.00, "currency": "USD" },
+    "unused_days": 20,
+    "period_days": 30,
+    "basis": {
+      "billing_cycle": 4,
+      "charged_amount": { "value": 30.00, "currency": "USD" },
+      "payment_id": "<example>",
+      "charged_at": "<example>"
+    },
+    "execution": "MERCHANT",
+    "quoted_at": "<example>"
+  }
+}
+```
+
+Uma assinatura cobrada por hora ou por minuto não tem uma noção significativa de "dia", então `PRORATED`
+retorna `400` `"proration is not available for sub-daily cadences"` nesse caso. `FULL` e `CUSTOM` não são
+afetados: os dois continuam funcionando em uma cadência inferior a um dia.
+
+### FULL {#full}
+
+Reembolsa todo o `basis.charged_amount` do ciclo atual: `amount` sempre é igual a
+`basis.charged_amount` exatamente, e `unused_days` é igual a `period_days` (o ciclo inteiro é tratado
+como não utilizado).
+
+### CUSTOM {#custom}
+
+Um reembolso `CUSTOM` obtém o valor de um destes dois lugares, nesta ordem:
+
+1. `refund_amount` na requisição de cancelamento, se você enviar um.
+2. Caso contrário, a `refund_rule` configurada na assinatura.
+
+Se nenhum dos dois existir, o cancelamento é rejeitado com `400` `BAD_REQUEST`:
+`"refund: CUSTOM requires refund_amount or a configured refund_rule."` `CUSTOM` nunca recorre a
+um valor calculado. A `refund_rule` é definida em [Criar](/pt-br/reference/subscriptions/create-subscription#setting-a-refund-rule)
+ou [Atualizar](/pt-br/reference/subscriptions/update-subscription#setting-a-refund-rule) e descrita em
+[o objeto Subscription](/pt-br/reference/subscriptions/the-subscription-object).
+
+```json Cancel G — the request's refund_amount wins over the configured refund_rule
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5000, "currency": "COP" }
+}
+// refund.amount.value: 5000 — the configured refund_rule (a FIXED rule for 10000) is not used
+```
+
+```json Cancel H — no refund_amount sent, the configured refund_rule wins
+{
+  "refund": "CUSTOM"
+}
+// refund.amount.value: 10000 — the subscription's stored FIXED refund_rule
+```
+
+<Note>
+**Disponibilidade**
+
+Uma `refund_rule` configurada está disponível para organizações habilitadas para isso; entre em contato com a Yuno. Para uma
+organização que ainda não está habilitada, `CUSTOM` se comporta exatamente como hoje: `refund_amount` na
+requisição é obrigatório, e uma `refund_rule` nunca pode ser configurada para essa organização,
+em primeiro lugar.
+</Note>
+
+Envie `refund_amount` junto com `"refund": "CUSTOM"` para reembolsar um valor específico em vez de um valor
+calculado ou baseado em regra:
+
+```json Cancel with a custom refund amount
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5.00, "currency": "USD" }
+}
+```
+
+`amount` na resposta é o seu `refund_amount` devolvido exatamente como enviado, sem ser recalculado nem arredondado
+de novo. `refund_amount.value` deve ser maior que `0` e não pode exceder o valor cobrado
+no ciclo atual, e `refund_amount.currency` deve ser igual à moeda da própria assinatura.
+
+### Como ler o objeto de reembolso {#reading-the-refund-object}
+
+`refund` é `null` quando `refund` era `NONE` ou foi omitido. Caso contrário:
+
+| Campo | Descrição |
+|---|---|
+| `mode` | `PRORATED`, `FULL` ou `CUSTOM`: repete o que foi solicitado. |
+| `amount` | O valor de reembolso calculado (ou repetido no caso de `CUSTOM`). |
+| `unused_days` / `period_days` | As contagens de dias usadas para calcular o valor. Para `FULL`, `unused_days` é igual a `period_days`: o ciclo inteiro conta como não utilizado. |
+| `basis.billing_cycle` | O ciclo de cobrança sobre o qual o reembolso foi calculado. |
+| `basis.charged_amount` | O valor efetivamente cobrado por esse ciclo: o teto do reembolso. |
+| `basis.payment_id` | O id do próprio pagamento capturado. `null` para uma cotação de fase de `$0` sem pagamento para referenciar. |
+| `basis.charged_at` | Quando esse pagamento foi capturado. `null` para uma cotação de fase de `$0` sem pagamento para referenciar. |
+| `execution` | Sempre `"MERCHANT"`: a Yuno calcula a cotação e você executa o reembolso. |
+| `quoted_at` | Quando esta cotação foi calculada. |
+
+### Onde `refund` aparece {#where-refund-appears}
+
+- **A resposta `200` do cancelamento** sempre traz a chave `refund`: `null` quando nenhuma cotação foi calculada,
+  o objeto nos demais casos.
+- **`GET /v1/subscriptions/{id}`** e **`GET /v1/subscriptions?merchant_reference=...`** também trazem o
+  `refund` *calculado por último*, quando existe um: cancelar com uma cotação de reembolso a persiste, então ela
+  continua aparecendo em toda leitura posterior dessa assinatura por qualquer um desses dois.
+- **`GET /v1/subscriptions`** (a lista paginada) **não** traz `refund` em nenhum item, tenha
+  ou não essa assinatura sido cancelada com uma cotação: o item da lista é um resumo menor que
+  o objeto completo da assinatura, e `refund` não é um dos campos que ele inclui.
+- **O webhook `subscription.cancel`** traz `refund` somente quando uma cotação foi de fato calculada
+  (`PRORATED`/`FULL`/`CUSTOM`); ele fica ausente, e não `null`, em um cancelamento com `NONE` ou sem reembolso.
+
+## Agendar um cancelamento em vez disso {#scheduling-a-cancellation-instead}
+
+<Note>
+**Somente organizações na allowlist**
+
+O cancelamento agendado é liberado por organização. Se as suas chamadas retornarem `400` `"Scheduled
+cancellation is not enabled for this organization."`, entre em contato com o seu representante da Yuno para
+ativá-lo.
+</Note>
+
+Envie um objeto `schedule` para adiar o cancelamento em vez de aplicá-lo agora. A assinatura
+permanece no status atual (a cobrança continua normalmente) até o agendamento ser disparado.
+
+```json Schedule after 3 more billing cycles
+{
+  "schedule": {
+    "after_cycles": 3
+  }
+}
+```
+
+```json Schedule for a specific date
+{
+  "schedule": {
+    "at": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+`schedule` aceita exatamente um destes:
+
+| Campo | Tipo | Regras |
+|---|---|---|
+| `after_cycles` | integer | De 1 a 60, e não pode exceder os ciclos de cobrança restantes da assinatura (`billing_cycles.total − billing_cycles.current`, quando o plano tem um total). |
+| `at` | Timestamp | ISO-8601 com um offset UTC, deve estar no futuro e deve cair antes de `availability.finish_at` quando a assinatura tiver esse campo. |
+
+Enviar os dois ou nenhum retorna `400`.
+
+Uma assinatura `PIX_AUTOMATIC` cobrada com `frequency.execution: MERCHANT` não pode agendar um
+cancelamento: agende-o como `at` ou `after_cycles` em outro tipo de meio de pagamento, ou cancele
+imediatamente.
+
+### Comportamento enquanto as novas tentativas estão em andamento {#behavior-while-retries-are-running}
+
+<Note>
+**`past_due_behavior` é repetido em `cancel_scheduled`, pendente de confirmação do produto**
+
+Atualmente, o mecanismo grava o `past_due_behavior` resolvido para o agendamento (valor explícito
+ou o padrão `EXHAUST_RETRIES`) no campo `cancel_scheduled.past_due_behavior` em toda
+resposta. Trate esse retorno como provisório até que o produto o confirme como o contrato externo
+pretendido, pois ele pode mudar.
+</Note>
+
+`past_due_behavior` controla o que um cancelamento agendado faz se a assinatura estiver `PAST_DUE`
+no momento em que o agendamento seria disparado:
+
+| Valor | Comportamento |
+|---|---|
+| `EXHAUST_RETRIES` (padrão) | O cancelamento agendado aguarda: as novas tentativas continuam para o ciclo em andamento, e o cancelamento só é disparado quando a assinatura sai de `PAST_DUE` (recuperada ou com as novas tentativas esgotadas). |
+| `SKIP_RETRIES` | O cancelamento agendado é disparado imediatamente, sem esperar as novas tentativas pendentes terminarem. |
+
+```json Schedule and skip retries if PAST_DUE when it fires
+{
+  "schedule": {
+    "after_cycles": 1,
+    "past_due_behavior": "SKIP_RETRIES"
+  }
+}
+```
+
+Independentemente de `past_due_behavior`, cancelar uma assinatura `PAST_DUE` (seja imediatamente ou
+porque um agendamento venceu) nunca gera erro e sempre interrompe as novas tentativas desse ciclo. Consulte
+[Status da assinatura](/pt-br/reference/subscriptions/status-subscriptions) e
+[Smart Retries](/pt-br/docs/payment-features/subscriptions/retries).
+
+<Note>
+O tratamento de reembolso só está disponível em um cancelamento **imediato**; consulte
+[Reembolso no cancelamento imediato](#refund-on-immediate-cancel). Ele não vem com o cancelamento
+agendado: uma requisição com `schedule` não pode também trazer um modo de `refund`.
+</Note>
+
+## Desfazer um cancelamento agendado {#undoing-a-scheduled-cancellation}
+
+Envie `"schedule": null` para limpar um agendamento pendente. Fora isso, a assinatura não é afetada: nenhuma
+mudança de status, nenhuma cobrança.
+
+```json Undo a scheduled cancellation
+{
+  "schedule": null
+}
+```
+
+Enviar `"schedule": null` quando não há nada agendado não tem efeito: `200`, `cancel_scheduled` continua
+`null` e nenhum webhook é enviado. Quando um agendamento é limpo, `subscription.cancel_schedule_canceled`
+é disparado em vez disso.
+
+## Como ler o resultado {#reading-the-result}
+
+A resposta traz o mesmo formato de [Subscription](/pt-br/reference/subscriptions/the-subscription-object)
+de todos os outros endpoints de assinatura. Quatro campos são relevantes aqui:
+
+- `cancel_scheduled`: `null` quando nenhum cancelamento está pendente; caso contrário, o `mode` do agendamento,
+  `after_cycles`/`at`, `requested_at` e `past_due_behavior`.
+- `retries.stopped`, `retries.attempts_made`, `retries.outcome`, `retries.next_retry_at`: preenchidos
+  sempre que a assinatura está `PAST_DUE` ou tem um `cancel_scheduled` pendente; omitidos nos demais casos.
+- `unpaid_cycle`: presente quando o ciclo de cobrança atual está `PAST_DUE` e não foi quitado.
+- `refund`: `null` (ou ausente em leituras que não são de cancelamento) quando nenhuma cotação de reembolso foi calculada; caso contrário, o
+  valor cotado e sua base. Consulte [Reembolso no cancelamento imediato](#refund-on-immediate-cancel).
+
+<Note>
+**A persistência de `retries` e `unpaid_cycle` após o cancelamento está pendente de confirmação do produto**
+
+Os dois campos são calculados a partir do estado ativo da assinatura no momento da requisição. Ainda não está confirmado como contrato estável se um `GET
+/v1/subscriptions/{id}` feito depois que a assinatura chega a `CANCELED` continua exibindo o
+retrato das novas tentativas / ciclo não pago do ciclo que estava em andamento, ou se os omite quando terminal;
+verifique em uma resposta real antes de depender disso.
+</Note>
+
+Consulte [o objeto Subscription](/pt-br/reference/subscriptions/the-subscription-object) para a referência completa
+dos campos.
+
+## Agendar um cancelamento em uma assinatura pausada {#scheduling-a-cancellation-on-a-paused-subscription}
+
+Uma assinatura pausada ainda pode ter um cancelamento agendado. `schedule.after_cycles` é rejeitado
+enquanto a assinatura está `PAUSED`, porque uma pausa congela o relógio de cobrança e não há limite de ciclo
+a partir do qual contar:
+
+```json 400 — after_cycles on a paused subscription
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."
+  ]
+}
+```
+
+`schedule.at` não tem essa restrição: ele não precisa de relógio de ciclo, então é aceito normalmente em uma
+assinatura `PAUSED`. Consulte [Pausar assinatura](/pt-br/reference/subscriptions/pause-subscription).
+
+## Webhooks {#webhooks}
+
+- `subscription.cancel_scheduled`: enviado quando um cancelamento é agendado por este endpoint.
+- `subscription.cancel_schedule_canceled`: enviado quando um cancelamento agendado pendente é desfeito com
+  `"schedule": null`.
+
+Um cancelamento imediato (corpo vazio, ou um agendamento que venceu) continua emitindo `subscription.cancel`
+como antes; o agendamento emite seus próprios eventos apenas para as ações de agendar e desfazer.
+O payload de `subscription.cancel` também traz `refund`, seguindo a mesma regra da própria resposta
+de cancelamento: presente somente quando uma cotação foi de fato calculada (`PRORATED`/`FULL`/`CUSTOM`), ausente em um
+cancelamento com `NONE` ou sem reembolso.
+
+## Erros {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| `400` | `BAD_REQUEST` | Uma chave de nível superior não reconhecida, ou uma chave não reconhecida dentro de `schedule`. |
+| `400` | `BAD_REQUEST` | `schedule` traz `at` e `after_cycles` ao mesmo tempo, ou nenhum dos dois. |
+| `400` | `BAD_REQUEST` | `after_cycles` não é um inteiro entre 1 e 60, ou excede os ciclos de cobrança restantes. |
+| `400` | `BAD_REQUEST` | `after_cycles` é enviado enquanto a assinatura está `PAUSED`: `"schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."` |
+| `400` | `BAD_REQUEST` | `at` não é uma data e hora ISO-8601 com um offset UTC, não está no futuro ou cai em/depois de `availability.finish_at`. |
+| `400` | `BAD_REQUEST` | `past_due_behavior` não é `EXHAUST_RETRIES` nem `SKIP_RETRIES`. |
+| `400` | `BAD_REQUEST` | O cancelamento agendado não está habilitado para esta organização. |
+| `400` | `BAD_REQUEST` | Uma assinatura `PIX_AUTOMATIC` cobrada com `frequency.execution: MERCHANT` não pode agendar um cancelamento. |
+| `400` | `BAD_REQUEST` | `refund` não é um de `NONE`, `PRORATED`, `FULL`, `CUSTOM`. |
+| `400` | `BAD_REQUEST` | `refund` (qualquer modo diferente de `NONE`) é combinado com `schedule`, inclusive `"schedule": null`. |
+| `400` | `BAD_REQUEST` | A cotação de reembolso não está habilitada para esta organização (`refund: NONE`/ausente nunca é bloqueado). |
+| `400` | `BAD_REQUEST` | `refund_amount` é enviado sem `refund: CUSTOM`. |
+| `400` | `BAD_REQUEST` | `refund: CUSTOM` é enviado sem `refund_amount` e sem uma `refund_rule` configurada na assinatura: `"refund: CUSTOM requires refund_amount or a configured refund_rule."` |
+| `400` | `BAD_REQUEST` | `refund_amount.value` está ausente, não é maior que `0` ou excede o valor cobrado no ciclo atual (o teto). |
+| `400` | `BAD_REQUEST` | `refund_amount.currency` está ausente ou não corresponde à moeda da própria assinatura. |
+| `400` | `BAD_REQUEST` | `refund: PRORATED` em uma cadência inferior a um dia (`HOUR`/`MINUTE`). |
+| `400` | `REFUND_NOT_AVAILABLE` | `refund` não é `NONE`, e o ciclo de cobrança atual não tem pagamento capturado sobre o qual reembolsar (inclui todos os casos `PAST_DUE`). Traz `current_status`. |
+| `400` | `INVALID_STATE` | O status da assinatura não permite cancelamento (`COMPLETED` ou já `CANCELED`). |
+
+</div>

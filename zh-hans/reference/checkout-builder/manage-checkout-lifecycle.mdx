@@ -1,0 +1,27 @@
+---
+title: "管理 Checkout 生命周期"
+openapi: "/openapi/zh-hans/checkout-builder/manage-checkout-lifecycle.json PATCH /checkouts/{checkout_code}"
+description: "通过 checkout code 对 checkout 进行重命名、发布、取消发布、归档、恢复或提升为默认"
+---
+
+<Note>此 API 处于 **Beta** 阶段。endpoint 和 schema 可能会在不另行通知的情况下变更。</Note>
+
+请求体可包含 `name`、`description`、`status` 和 `is_default` 的任意组合；至少需要一个字段。元数据（`name`/`description`）在**任何**状态下都可以编辑，包括 `ARCHIVED`；已归档 checkout 的配置和样式保持冻结（[发布](/zh-hans/reference/checkout-builder/publish-checkout-configuration) endpoint 会拒绝它）。
+
+## 生命周期状态机 {#lifecycle-state-machine}
+
+```mermaid
+stateDiagram-v2
+    [*] --> PUBLISHED: Create Checkout
+    PUBLISHED --> NOT_PUBLISHED: unpublish
+    NOT_PUBLISHED --> PUBLISHED: publish
+    PUBLISHED --> ARCHIVED: archive
+    NOT_PUBLISHED --> ARCHIVED: archive
+    ARCHIVED --> NOT_PUBLISHED: restore (step 1 of 2)
+```
+
+- **Publish**（`status: PUBLISHED`）仅在 `NOT_PUBLISHED` 状态下有效。
+- **恢复分两步进行**：`ARCHIVED` 状态的 checkout 先回到草稿状态（`status: NOT_PUBLISHED`），然后才能发布（`status: PUBLISHED`）。直接执行 `ARCHIVED → PUBLISHED` 的 patch 会被拒绝并返回 `400 INVALID_STATUS_TRANSITION`。
+- 将状态 patch 为**当前**状态同样会被拒绝并返回 `400`。
+- **提升为默认**（`is_default: true`）会从任意状态（包括 `ARCHIVED`）强制发布该 checkout，并以原子方式取消之前默认 checkout 的默认身份。与 `status` 一起发送时，以提升操作为准，`status` 会被忽略。`is_default: false` 会被拒绝并返回 `400`；要取消某个 checkout 的默认身份，请将另一个 checkout 提升为默认。
+- **默认 checkout 受到保护**：归档或取消发布默认 checkout 会被拒绝并返回 `409`，确保账户的店面始终有一个可用的 checkout。
