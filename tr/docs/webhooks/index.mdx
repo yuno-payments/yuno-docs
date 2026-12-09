@@ -1,0 +1,171 @@
+---
+title: "Yuno olaylarını endpoint’inizde alın"
+sidebarTitle: "Webhook’lar"
+description: "Ödeme, abonelik ve payout olaylarını HTTPS endpoint’inizde alın, her teslimatı doğrulayın ve yeniden denemeleri ile yinelenen teslimatları yönetin."
+keywords: ["webhook’lar", "olaylar", "tetikleyiciler", "HMAC", "yeniden denemeler", "idempotency"]
+---
+
+import { ExplainerVideo } from "/snippets/ExplainerVideo.jsx";
+
+<div className="yd-page"><div className="yd-hub">
+
+<div className="yd-eyebrow">
+  <span className="yd-eyebrow-accent">Kılavuz merkezi</span>
+  <span className="yd-eyebrow-rule" />
+  <span className="yd-eyebrow-muted">4 sayfa</span>
+</div>
+
+<p className="yd-lead">Webhook, bir olay gerçekleştiği anda (örneğin bir ödemenin yetkilendirilmesi, bir aboneliğin yenilenmesi veya bir payout’un tamamlanması) Yuno’nun URL’nize gönderdiği bir HTTP POST isteğidir; böylece backend’iniz sorgulama yapmak zorunda kalmaz. Endpoint’iniz isteği kabul eden ve HTTP 200 döndüren herkese açık bir HTTPS URL’si olmalıdır; her teslimatın Yuno’dan geldiğini HMAC veya OAuth2 kimlik doğrulamasıyla kontrol edersiniz.</p>
+
+<div className="yd-hub-start">
+  <Card title="Buradan başlayın: Webhook’ları yapılandırın" href="/tr/docs/webhooks/configure-webhooks">
+    <span className="yd-kind">Kılavuz</span> Bir webhook’un endpoint’ini, tetikleyicilerini ve teslimat kimlik doğrulamasını Dashboard’dan veya API’den ayarlayın.
+  </Card>
+</div>
+
+<ExplainerVideo src="/videos/explainers/webhooks.mp4" poster="/videos/explainers/webhooks.jpg" title="Webhook’lar: kurulum, imzalar, yeniden denemeler, yinelenen teslimatlar" duration="80 s" />
+
+## <span className="yd-hub-num">01</span> Oluşturun {#span-classnameyd-hub-num01span-build}
+
+<CardGroup cols={2}>
+  <Card title="Olaylar ve tetikleyiciler" href="/tr/docs/webhooks/events"><span className="yd-kind">Referans</span> Bir webhook’un abone olabileceği tüm olaylar, alan bazında, ve olayı seçen tetikleyici alanı.</Card>
+  <Card title="Payload’lar ve örnekler" href="/tr/docs/webhooks/object-and-examples"><span className="yd-kind">Referans</span> Ödemeler, ters ibrazlar, kayıtlar, payout’lar ve abonelikler için payload öznitelikleri ve örnek JSON.</Card>
+  <Card title="Webhook imzalarını doğrulayın (HMAC)" href="/tr/docs/webhooks/verify-webhook-signatures-hmac"><span className="yd-kind">Kılavuz</span> Bir teslimat üzerinde işlem yapmadan önce HMAC SHA256 imza başlığını doğrulayın.</Card>
+</CardGroup>
+
+## <span className="yd-hub-num">02</span> Yönetin {#span-classnameyd-hub-num02span-operate}
+
+<CardGroup cols={2}>
+  <Card title="Teslimat ve yeniden denemeler" href="#delivery-and-retries"><span className="yd-kind">Referans</span> Endpoint’iniz HTTP 200 döndürmediğinde Yuno’nun izlediği yeniden deneme takvimi.</Card>
+  <Card title="Yinelenenleri ayıklama" href="#de-duplication"><span className="yd-kind">Kılavuz</span> Her olay türü için idempotency anahtarı ve yinelenen teslimatları atlayan kod.</Card>
+  <Card title="Split update bildirimleri" href="#split-update-notifications"><span className="yd-kind">Referans</span> payment.split_update olayının ne zaman tetiklendiği ve hangi alanlar üzerinden mutabakat yapılacağı.</Card>
+</CardGroup>
+
+## İlgili API {#related-api}
+
+<p className="yd-hub-api"><span className="yd-kind">Referans</span> <a className="yd-pill" href="/tr/reference/webhooks/create-webhook">Create webhook</a> <a className="yd-pill" href="/tr/reference/webhooks/list-webhooks">List webhooks</a> <a className="yd-pill" href="/tr/reference/webhooks/update-webhook">Update webhook</a></p>
+
+</div></div>
+
+## Teslimat ve yeniden denemeler {#delivery-and-retries}
+
+Yuno, bir bildirimin alındığını doğrulamak için **HTTP 200 OK** yanıtı bekler. Yanıt gövdesi gerekmez. `201 Created` ve `204 No Content` de teslim edildi sayılır.
+
+Tablonun ardındaki uyarıda yer alan üç kod dışında, başka herhangi bir yanıt aşağıdaki yeniden deneme takvimini başlatır. Buna `3xx` yeniden yönlendirmeleri, `400`, `401`, `429` ve `5xx` ile zaman aşımı veya bağlantı hatası da dahildir; böylece sizin tarafınızdaki kısa bir kesinti bir olayın kaybolmasına yol açmaz. Yuno yeniden yönlendirmeleri takip etmez; bu nedenle `3xx` ile yanıt veren bir URL, webhook’u son URL’ye yönlendirene kadar her yeniden denemede başarısız olur. Her yeniden deneme gecikmesi bir önceki denemeden itibaren sayılır; geçen süre yaklaşıktır ve ilk gönderimden itibaren sayılır.
+
+| Deneme | Bir önceki denemeden sonraki gecikme | İlk gönderimden bu yana yaklaşık süre |
+| :------ | :------------------------------- | :------------------------------------ |
+| İlk gönderim | Yok | 0 |
+| Yeniden deneme 1 | Hemen | ~0 |
+| Yeniden deneme 2 | 5 dakika | ~5 dakika |
+| Yeniden deneme 3 | 50 dakika | ~55 dakika |
+| Yeniden deneme 4 | 6 saat | ~6 saat 55 dakika |
+| Yeniden deneme 5 | 24 saat | ~30 saat 55 dakika |
+| Yeniden deneme 6 | 48 saat | ~78 saat 55 dakika |
+
+Bu varsayılan takvimle Yuno, olay başına en fazla 7 deneme yapar ve payload’daki `retry` alanı ilk gönderimde `0` değerinden son yeniden denemede `6` değerine çıkar. Bazı webhook yapılandırmaları daha fazla yeniden denemeli daha uzun bir takvim kullanır; bu nedenle `retry: 6` değerini son deneme olarak kabul etmeyin.
+
+<Warning>
+Yuno, `404 Not Found`, `409 Conflict` veya `413 Payload Too Large` yanıtlarını yeniden denemez: olay ilk denemeden sonra bırakılır. Webhook URL’nizde yanlış bir yol varsa veya framework’ünüz bilinmeyen bir rota için 404 döndürüyorsa olay kaybolur. URL’yi Dashboard → Developers → Webhooks bölümünde kontrol edin ve rotanın 200 döndürdüğünden emin olun.
+</Warning>
+
+## Yinelenenleri ayıklama {#de-duplication}
+
+Yuno, bir onay almadığında teslimatı yeniden denediği için endpoint’iniz aynı olayı birden fazla kez alabilir. Bu beklenen bir davranıştır, bir hata değildir: entegrasyonunuz yinelenenleri belirleyip atlayabilmelidir.
+
+### Tanımlayıcı {#the-identifier}
+
+Sıradan v2 ödeme olaylarında anahtar `data.payment.idempotency_key` alanıdır; abonelik olaylarında ise `data.idempotency_key` alanıdır. Aynı olayın her yeniden denemesinde sabit kalır; böylece yinelenen bir teslimatı gerçekten yeni bir olaydan ayırt etmek için kullanabilirsiniz.
+
+`payment.split_update` için bunun yerine `data.split_update.idempotency_key` alanını kullanın: bu alan split update işlemini tanımlar. Ödemenin mevcut `data.payment.idempotency_key` alanı birkaç farklı split update arasında paylaşılabilir. Yinelenenleri ayıklama kaydınızı hesap, olay türü ve işlem anahtarına göre kapsamlandırın. Eski v1 payload’larında üst düzey `split_update.idempotency_key` alanını kullanın.
+
+### Kapsam {#coverage}
+
+Anahtarın konumu olaya göre değişir:
+
+- İade ve ters ibraz dahil sıradan ödeme olayları: `data.payment.idempotency_key`
+- Split update olayları: `data.split_update.idempotency_key`
+- Abonelik olayları: `data.idempotency_key`
+
+<Warning>
+`subscription.*` olaylarında anahtar olayı değil **aboneliği** tanımlar: abonelik oluşturulurken gönderilen `X-Idempotency-Key` değeridir ve o aboneliğin her yaşam döngüsü olayında aynen tekrarlanır. `subscription.*` olaylarını `type_event` **ve** `data.idempotency_key` alanlarına göre ayıklayın. Yalnızca anahtarla eşleştirmek bir aboneliğin tüm olaylarını tek bir olaya indirger ve `subscription.active`, `subscription.cancel` ile diğerlerini sessizce atar.
+</Warning>
+
+<Note>
+`enrollment` olayları için destek planlanmıştır ancak henüz mevcut değildir. O zamana kadar kayıt payload’ları `data.idempotency_key` alanını içermez.
+</Note>
+
+### Aynı olayı neden iki kez görebilirsiniz {#why-you-might-see-the-same-event-twice}
+
+Her v2 payload’ı ayrıca, o olay için yapılan teslimat denemelerinin sayısını içeren üst düzey bir `retry` alanı taşır (ilk denemede `0`). Endpoint’iniz zamanında HTTP 200 OK döndürmezse Yuno, yukarıdaki [Teslimat ve yeniden denemeler](#delivery-and-retries) bölümünde açıklanan takvimi izleyerek aynı olayı yeniden gönderir (aynı olaya özgü idempotency anahtarı, artırılmış `retry`). `type_event` ve idempotency anahtarını daha önce işlediğiniz her olayı, `retry` değerinden bağımsız olarak yinelenen sayın.
+
+### Önerilen yönetim {#recommended-handling}
+
+v2 payload’ları için başarıyla işlediğiniz olaya özgü anahtarı hesap ve olayın `type_event` değeriyle birlikte saklayın ve gelen olayları işlem yapmadan önce bu kayda karşı kontrol edin:
+
+```js
+async function handleWebhookEvent(event) {
+  // Scope the key by event type: a subscription's key is the same on every
+  // one of its lifecycle events.
+  const operationKey = event.type_event === "payment.split_update"
+    ? event.data.split_update.idempotency_key
+    : event.type_event.startsWith("payment.")
+      ? event.data.payment?.idempotency_key
+      : event.data.idempotency_key;
+  if (!operationKey) {
+    throw new Error("Missing event key: use an event-specific fallback");
+  }
+  const key = `${event.account_id}:${event.type_event}:${operationKey}`;
+
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
+    return;
+  }
+
+  await processEvent(event);
+  await store.add(key);
+}
+```
+
+Her olay türünün henüz bir idempotency anahtarı taşımadığını unutmayın (yukarıdaki Kapsam bölümüne bakın). Anahtarı olmayan olay türleri için kaynak kimliği ile olay türü birleşimi gibi kendi yinelenenleri ayıklama anahtarınıza başvurun.
+
+## Webhook yapılandırın {#configure-a-webhook}
+
+Webhook’lar, Dashboard’u da kullansanız API’yi de kullansanız aynı şekilde yapılandırılır. İkisi de aynı `url` değerini, tetikleyicileri ve teslimat kimlik doğrulamasını ayarlar.
+
+<Card title="Webhook yapılandırın" icon="gear" href="/tr/docs/webhooks/configure-webhooks">
+  Bir webhook’un endpoint’ini, tetikleyicilerini ve teslimat kimlik doğrulamasını Dashboard’dan veya API’den ayarlayın.
+</Card>
+
+## Split update bildirimleri {#split-update-notifications}
+
+<Note>
+`payment.split_update`, split update tetikleyicisinin hesabınızın webhook kataloğunda bulunmasını gerektirir. Canlı ortamda abonelik erişimi beklemededir; bu olay bir satın alma veya iade aboneliğiyle etkinleştirilmez.
+</Note>
+
+Katalog erişilebilir hale getirdiğinde `payment_triggers` içinde açıkça `SPLIT_UPDATE` değerine abone olun. Mevcut `PURCHASE` ve `REFUND` abonelikleri ile payload’ları değişmez.
+
+Split update uygulanmış olarak kaydedildikten sonra bir bildirim başlatılır. Ayrıca, manuel bir çözüm `APPLY_REQUESTED` (istenen split’i uygula) veya `SET_EMPTY` (split’i temizle) işlemini onayladıktan sonra da başlatılır. `KEEP_PREVIOUS`, başarısız veya çözümlenmemiş güncellemeler, aynı anahtarlı isteklerin yeniden oynatılması ve tekrarlanan çözümler başka bir bildirim başlatmaz.
+
+Payload, orijinal split update isteği anahtarı olan `split_update.idempotency_key` ile o işlemin kaydedilen tamamlanma zaman damgası olan `split_update.updated_at` alanlarını içerir. Bu zaman damgası webhook gönderim zamanı veya ödemenin genel güncelleme zamanı değildir. Bkz. [v1 ve v2 örnekleri](/tr/docs/webhooks/object-and-examples#split-update-webhooks).
+
+Olayın `payment.transactions.split_marketplace` alanı, o işlem için kaydedilen split’tir. Daha sonraki bir güncelleme teslimattan önce tamamlansa bile o işlemin split’i olarak kalır. Diğer ödeme alanları bildirim hazırlanırken okunur; bu nedenle gövde **tam bir geçmiş ödeme anlık görüntüsü değildir**. En güncel durum için ödemeyi `GET /v1/payments/{payment_id}` ile alın. Daha yeni bir split’in üzerine daha eski bir olayı yazmayın; mutabakat yaparken işlem zaman damgasını kullanın ve sıra belirsiz olduğunda ödemeyi alın.
+
+Teslimat tam olarak bir kez yapılmaz ve olaylar sırasız gelebilir. Bildirim gönderimi başarısız olsa bile split update başarılı olabilir. Bir bildirim webhook teslimatı için kabul edildikten sonra normal webhook yeniden denemeleri yinelenen teslimatlara yol açabilir. Split işlem anahtarına göre yinelenenleri ayıklayın, alındığını onaylayın ve güncel durumuna ihtiyaç duyduğunuzda ödemeyi alın.
+
+## Sırada ne var {#whats-next}
+
+<CardGroup cols={2}>
+  <Card title="Olaylar ve tetikleyiciler" icon="bolt" href="/tr/docs/webhooks/events">
+    Abone olabileceğiniz olayların alan bazında tam kataloğu.
+  </Card>
+  <Card title="Payload’lar ve örnekler" icon="brackets-curly" href="/tr/docs/webhooks/object-and-examples">
+    Her olay için örnek JSON payload’ları.
+  </Card>
+  <Card title="Webhook imzalarını doğrulayın (HMAC)" icon="shield-check" href="/tr/docs/webhooks/verify-webhook-signatures-hmac">
+    Bir bildirimin gerçekten Yuno’dan geldiğini ve değiştirilmediğini doğrulayın.
+  </Card>
+  <Card title="Webhooks API referansı" icon="code" href="/tr/reference/webhooks">
+    Webhook’ları programatik olarak yönetmek için her alan, endpoint ve hata yanıtı.
+  </Card>
+</CardGroup>
