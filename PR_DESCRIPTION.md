@@ -23,7 +23,7 @@ Only English pages changed. The i18n sync bot owns the translated copies and the
 
 ## Needs proof (marked on the page)
 
-- Card first: the page keeps a "Needs proof" warning because `RESULTS.md` did not exist when I finished (the other worker had not written it). `results.json` in the same folder shows F5_link pass, and F5_trial_end `[false, true]` (first run failed, second passed), but I did not read the trial-end evidence. The enroll and link bodies on the page are from `log.jsonl` (13:26:43 to 13:26:55Z, link 200 `LINKED`). Check `RESULTS.md` for F5 PASS, then delete the warning
+- Card first: proven on our test account on 10 December 2026, so the warning is gone. Order of the calls in the run log: card enrolled with a 0.00 verification (no subscription on it), trialing subscription created in Stripe one second later, link call answered `LINKED`, no payment before trial end, then the first invoice was charged at trial end, paid in Stripe with one payment record, and reported
 - Replace the hosted invoice page: request body is the documented shape, not run. Warning on the page. No run on our test account of a payment link with `external_invoice` exists
 
 ## How each sample was proven
