@@ -12,19 +12,25 @@ Only English pages changed. The i18n sync bot owns the translated copies and the
 - New section "Replace the hosted invoice page" (payment link with `external_invoice`)
 - Tax quote guide and reference: browser side sends the public key only, new Errors table with `400 TAX_QUOTE_NOT_APPLICABLE`. No 204 is documented
 - Stripe Link is not documented as an available method. It appears only as an example of what stays on Stripe
+- Local price and taxes, hosted payment link: the example body now carries `vault_on_success: true`, with a bullet that says why
+- Local price and taxes, own page: the sentence "charge the local amount before the quote expires" is replaced by the payment `amount` that binds the FX quote (`source: YUNO_FX_QUOTE`, `fx_quote_id`)
+- Replace the hosted invoice page: the "Needs proof" warning is gone, and the saved card sentence now carries the condition of the top-ups page
 
 ## Needs confirmation before merge
 
 1. Webhook event list and signing secret: the "Reviewer note, remove before merge" warning sits on the section. Needs confirmation from the Stripe integration owner. The list comes from `gh search code --repo yuno-payments/stripe-webhook` (no clone): `payment_intent.succeeded`, `payment_failed`, `processing`, `canceled`, `charge.succeeded`, `charge.failed`, `setup_intent.succeeded`, `setup_failed`, `charge.dispute.created`, `funds_withdrawn`, `funds_reinstated`, `refund.created`, `refund.updated`, `refund.failed`, `charge.refund.updated`. Not checked: other event types the handler may accept, whether the endpoint verifies `Stripe-Signature` (an open security follow-up exists in that repo), and what the merchant does with a signing secret. The page says nothing about the secret
 2. "Your Yuno Stripe connection" wording: the section assumes the endpoint matters when Stripe processes payments through a Yuno connection. Not confirmed for every setup
 3. Troubleshooting row: the Stripe PaymentIntent and delivery log check is reasoning from our 3DS evidence (0 Stripe events for 5 payments, controls positive), not a verified root cause for any merchant
-4. Local price display row in the flows page: the 4 Dec behaviour (charge currency) is unresolved internally, so the row only links the FX quote reference
+4. Local price through the API: `amount.source: YUNO_FX_QUOTE` and `amount.fx_quote_id` are not in the Create payment reference (the OpenAPI file has `fx_quote` only under `/fx-rates/quote` and `/payment-links`). The names come from the API's own 400 ("The field 'amount.fx_quote_id' is required when amount.source is YUNO_FX_QUOTE and is not allowed otherwise") and from the request model of the payment API. Runs on our test account on 10 December 2026: 2 payments with both fields created the subscription (GBP 17.55 charged, first invoice paid for 22.80 USD), 3 payments in GBP without them succeeded and created nothing. The owner confirms the contract and adds the fields to the reference
 5. Refund row in the flows page uses the path from the reference page (`/payments/{id}/transactions/{transaction_id}/refund`), not rerun
+6. `vault_on_success` on pay first: with the published link example (no `vault_on_success`) the customer was charged and no subscription was created, 2 of 2 runs, with no error and no creation failure event seen. With the field, 2 of 2 runs created the subscription. Same on the API path: 1 run without the field created nothing, 3 runs with it created the subscription. Product question for the owner: should a link or a payment with `external_subscription.items` and no stored card be refused and not charged
+7. Business block: the guide and the Lite Web page say the form shows an optional business block. On our test account neither the SDK form (v1.11.66) nor the hosted payment page renders it (hosted page inputs: cardholder name, email, country). The business treatment itself works through the tax quote with `tax_information` (reverse charge, tax ID saved on the Stripe customer). Text not changed, the owner says what turns the block on
+8. "Testing in sandbox" says postal code `10001` gets 8.875%: our test account answered `NO_TAX` for it, which fits an account with no New York registration. Text not changed
 
 ## Needs proof (marked on the page)
 
 - Card first: proven on our test account on 10 December 2026, so the warning is gone. Order of the calls in the run log: card enrolled with a 0.00 verification (no subscription on it), trialing subscription created in Stripe one second later, link call answered `LINKED`, no payment before trial end, then the first invoice was charged at trial end, paid in Stripe with one payment record, and reported
-- Replace the hosted invoice page: request body is the documented shape, not run. Warning on the page. No run on our test account of a payment link with `external_invoice` exists
+- Replace the hosted invoice page: proven on our test account on 10 December 2026, so the warning is gone. A link for an open invoice was paid in a browser (invoice paid in Stripe with one payment record, report sent), and so was a link for the open first invoice of an incomplete subscription (subscription moved to active). Not proven: the card saved as the subscription default, which the top-ups page limits to a subscription whose payments Yuno already handles. On a subscription created in Stripe and never paid through Yuno the link paid the invoice and saved no card, which matches that condition
 
 ## How each sample was proven
 
@@ -35,7 +41,10 @@ Only English pages changed. The i18n sync bot owns the translated copies and the
 | `TAX_QUOTE_NOT_APPLICABLE` and its message | `log.jsonl`, "204 matrix: checkout_session(plain) + address", 400, 13:27:05Z. Your brief gives 12:04 UTC for the first verification, which is not in this log |
 | Public key only quote, `checkout_session` and `address` | `log.jsonl`, "204 matrix: checkout_session(tax_true) + address", 200. The same body with the secret key returns 400 (`checkout_session` not allowed with the secret key), which matches the reference page |
 | Webhook URLs | Your brief, plus the merchant sandbox URL found in a prior investigation. Not called |
-| Payment link sample, retries table, flows table | Existing published pages and the parity research, section E. No new calls |
+| Payment link sample with `external_invoice` | Run on our test account, 10 December 2026: link created with 201, paid in a browser, payment SUCCEEDED, invoice paid with one payment record |
+| Link example with `vault_on_success`, `tax_collection`, `local_pricing` | Runs on our test account, 10 December 2026: UK buyer, 22.80 USD and GBP 17.55, both created an active subscription with the first invoice paid for 2280 and 380 tax |
+| Payment `amount` with `source` and `fx_quote_id` | Run on our test account, 10 December 2026: 201 SUCCEEDED, GBP 17.55, subscription active, activation report sent. The FX quote id on the page is from that run (it is expired) |
+| Retries table, flows table | Existing published pages and the parity research, section E. No new calls |
 
 ## Checks run
 
