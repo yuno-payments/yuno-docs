@@ -114,6 +114,32 @@ When you onboard, Yuno registers one webhook endpoint in your Stripe account. It
 
 Yuno ignores any other event. Do not delete the endpoint or remove these events: Yuno learns about renewals and retries only through them.
 
+### Add the payment webhook endpoint in Stripe
+
+Add one more endpoint in your Stripe account, in **Developers → Webhooks → Add endpoint**, once in test mode and once in live mode:
+
+| Yuno environment | Stripe mode | Endpoint URL |
+| --- | --- | --- |
+| Sandbox | Test mode | `https://sandbox.y.uno/stripe-webhook/v1/confirmations` |
+| Production | Live mode | `https://prod.y.uno/stripe-webhook/v1/confirmations` |
+
+This endpoint is not the one Yuno registers when you onboard. That one carries the billing events of the [Webhook events](#webhook-events) section. This one carries the outcome of payments that Stripe processes for you through your Yuno Stripe connection: the result of a 3DS challenge, disputes and refunds. Without it, Yuno never learns that the customer completed the challenge. The payment stays `PENDING`, the invoice stays open and the subscription stays `incomplete`.
+
+Select these events:
+
+| Events | What Yuno does with them |
+| --- | --- |
+| `payment_intent.succeeded`, `payment_intent.payment_failed`, `payment_intent.processing`, `payment_intent.canceled`, `payment_intent.amount_capturable_updated`, `charge.succeeded`, `charge.failed`, `charge.pending`, `charge.captured` | Updates the payment, for example after a 3DS challenge. |
+| `setup_intent.succeeded`, `setup_intent.setup_failed`, `setup_intent.canceled` | Updates a card enrollment or verification. |
+| `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated` | Records the dispute, its updates and its funds movements. |
+| `refund.created`, `refund.updated`, `refund.failed`, `charge.refund.updated` | Updates the refund of a payment. |
+| `radar.early_fraud_warning.created`, `radar.early_fraud_warning.updated` | Records an early fraud warning on the payment. |
+| `checkout.session.completed`, `checkout.session.expired` | Only if you accept Stripe Link: updates the Link payment. If you take payments with the Yuno SDK or a payment link, also turn on Link in your checkout. |
+
+Use the URL of the environment where you test. An endpoint that points at another environment never reaches your payment.
+
+To check it, open the endpoint in Stripe after a 3DS payment. Its delivery log lists the events sent for that payment's PaymentIntent. If the log is empty, the endpoint or the event selection is missing.
+
 ## Step 1: Create the subscription in Stripe
 
 Create the customer and subscription in Stripe as you do today, with `payment_behavior: default_incomplete`. Expand `latest_invoice` in the same call: you need its `amount_due` and `currency` in step 2. Keep the `customer` and `subscription` IDs.
@@ -237,6 +263,70 @@ When signup starts a **trial**, there is no first charge. The trigger is the **$
 
 On a successful verification, Yuno links the vaulted card to the trialing subscription: its `default_payment_method` in Stripe becomes the Yuno reference. Nothing is charged or reported, because no invoice is due. At trial end, Stripe issues the first real invoice and Yuno charges it with network-compliant stored credentials, like any renewal.
 
+### Card first, subscription after
+
+To create no subscription until the card is verified, reverse the order. Nothing is charged and the link step runs no 3DS:
+
+1. **Verify the card.** Enroll it with a $0 verification and `verify.vault_on_success: true`, without `external_subscription`. Keep the `vaulted_token` of the response (`status: ENROLLED`).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "country": "US",
+  "type": "CARD",
+  "workflow": "DIRECT",
+  "card_data": { "...": "..." },
+  "verify": { "vault_on_success": true, "currency": "USD" }
+}
+```
+
+2. **Create the trialing subscription in Stripe** with a trial and `collection_method: charge_automatically`. Keep the `sub_...` and `cus_...` IDs.
+3. **Link the card to the subscription.** Call [Set External Subscription Payment Method](/reference/subscriptions/change-external-subscription-payment-method) with the subscription ID in the path. `external_customer_id` is required to link:
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "vaulted_token": "<vaulted_token_from_step_1>",
+  "external_customer_id": "cus_RplXYZ"
+}
+```
+
+The response returns `result: LINKED`. At trial end Yuno charges the first invoice like any renewal. An abandoned checkout leaves no subscription in Stripe, because you create it after the verification.
+
+#### If you collect the card with the SDK enrollment form
+
+Steps 1 and 3 above are for a card enrolled through the [Enroll payment method](/reference/payment-methods-direct-workflow/enroll-payment-method-api) endpoint. A card enrolled with the SDK enrollment form cannot be linked with step 3 yet: the call returns `400 VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID`. Link it with a $0 verification payment that carries the subscription instead:
+
+1. **Verify the card in the SDK enrollment form** with `verify.vault_on_success: true`. Keep the `vaulted_token`.
+2. **Create the trialing subscription in Stripe**, as in step 2 above.
+3. **Link the card with a $0 verification payment.** Call [Create payment](/reference/payments/create-payment) with amount 0, the `vaulted_token`, `verify: true` and `external_subscription`:
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "country": "US",
+  "merchant_order_id": "trial-link-123",
+  "description": "Trial card link",
+  "workflow": "DIRECT",
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "amount": { "currency": "USD", "value": 0 },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "<vaulted_token_from_step_1>",
+    "detail": {
+      "card": {
+        "verify": true,
+        "stored_credentials": { "reason": "SUBSCRIPTION", "usage": "USED" }
+      }
+    }
+  },
+  "external_subscription": { "id": "sub_RplXYZ", "customer_id": "cus_RplXYZ" }
+}
+```
+
+A `SUCCEEDED` payment links the card to the subscription. Nothing is charged, and at trial end Yuno charges the first invoice like any renewal.
+
 ## Renewals
 
 Renewals need no code on your side. Stripe finalizes the invoice and sends `invoice.payment_attempt_required`. Yuno charges the vaulted card as a merchant-initiated transaction, through your routing and provider cascade, and reports the result. Each charge appears as a normal payment in your Yuno dashboard and reports.
@@ -248,6 +338,18 @@ Yuno charges each request from Stripe once. If Stripe sends the same event again
 When Yuno reports a failed renewal, the invoice stays open and Stripe moves the subscription to `past_due`. Stripe then sends a new `invoice.payment_attempt_required` event on each scheduled retry, and Yuno executes each retry across your routing and provider cascade. Yuno reports every retry against the invoice's existing payment record.
 
 Configure retries in Stripe with a [custom retry schedule](https://dashboard.stripe.com/revenue-recovery/retries) or [Billing automations](https://docs.stripe.com/billing/automations). Stripe's Smart Retries and recovery emails do not work in third-party processing mode. Both are Stripe limitations, unrelated to Yuno's [Smart Retries](/docs/payment-features/subscriptions/retries), which apply to Yuno-managed subscriptions.
+
+### Is there an equivalent of Stripe Smart Retries?
+
+Not for these subscriptions. Stripe does not run Smart Retries on payments processed outside Stripe, and Yuno's own [Smart Retries](/docs/payment-features/subscriptions/retries) apply only to subscriptions that Yuno manages. What you have today:
+
+| Need | What runs it |
+| --- | --- |
+| The days-apart schedule: when to retry and how many times | Your Stripe [custom retry schedule](https://dashboard.stripe.com/revenue-recovery/retries) or Billing automations. Each scheduled retry reaches Yuno as `invoice.payment_attempt_required` |
+| Recovery inside one attempt, within seconds | Your Yuno routing: fallback to another provider, one retry on the same provider, and rules by decline group. See [Fallback attempts](/docs/using-yuno/dashboard-overview/routing#fallback-attempts-and-payment-outcomes) |
+| Stopping retries on a decline that cannot succeed | You, from the decline reason on the Yuno payment. Yuno charges every retry Stripe asks for |
+
+A subscription that stays on Stripe keeps Stripe's Smart Retries.
 
 ### Hard and soft declines
 
@@ -269,6 +371,25 @@ Then the subscription moves to the state set in your Stripe retry settings (canc
 <Warning>
   Stripe does not send `invoice.payment_attempt_required` while an invoice has `auto_advance` set to `false`. Such an invoice never reaches Yuno: nothing is charged and nothing errors. Set `auto_advance` back to `true` to resume collection.
 </Warning>
+
+## Replace the hosted invoice page
+
+Stripe's hosted invoice page does not work for invoices that a third-party processor collects. To let a customer pay an invoice from an email or a message, create a Yuno payment link for that invoice with `external_invoice`, and send the `checkout_url` instead of Stripe's invoice link:
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "description": "Invoice in_1QwZzz",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 99.00 },
+  "one_time_use": true,
+  "vault_on_success": true,
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "external_invoice": { "id": "in_1QwZzz", "customer_id": "cus_RplXYZ" }
+}
+```
+
+Set `amount.value` to the invoice's `amount_remaining`. When the customer pays, Yuno reports the payment to the invoice and Stripe marks it paid. With `vault_on_success` and `one_time_use`, on an invoice of a subscription whose payments Yuno already handles and paid by that subscription's customer, the card used becomes the subscription's default. The checks, the error codes and the rules for links are in [Pay a Stripe invoice with a payment link](/docs/payment-features/subscriptions/stripe-billing-top-ups#pay-a-stripe-invoice-with-a-payment-link).
 
 ## Change the customer's card
 
@@ -335,7 +456,7 @@ Refund through the Yuno API or dashboard as with any payment. Yuno reports the r
 
 ## Disputes
 
-Stripe cannot manage disputes for payments it did not process. A chargeback on one of these payments reaches you through the Yuno provider that processed the charge, and you handle it in Yuno. See [Chargeback Management](/docs/payouts-and-disputes/chargeback-management).
+Stripe cannot manage disputes for payments it did not process. A chargeback on one of these payments reaches you through the Yuno provider that processed the charge, and you handle it in Yuno. When Stripe is that provider, its dispute events reach Yuno through the [payment webhook endpoint](#add-the-payment-webhook-endpoint-in-stripe). See [Chargeback Management](/docs/payouts-and-disputes/chargeback-management).
 
 ## Billing fees
 
@@ -356,6 +477,9 @@ Stripe counts the volume Yuno processes toward your total Stripe Billing volume 
   </Step>
   <Step title="Yuno onboarding: share a restricted Stripe API key and a custom payment method ID">
     Give the key the [permissions Yuno needs](#restricted-key-permissions) and send both to your Yuno contact. Yuno registers the webhook endpoint.
+  </Step>
+  <Step title="Stripe: add the payment webhook endpoint">
+    Add the sandbox and production [payment endpoints](#add-the-payment-webhook-endpoint-in-stripe) in test and live mode, so 3DS results, disputes and refunds reach Yuno.
   </Step>
   <Step title="Stripe: configure retries">
     Set a short custom retry schedule or Billing automations, and the final state after the last retry.
@@ -391,6 +515,7 @@ Stripe counts the volume Yuno processes toward your total Stripe Billing volume 
 | Renewals appear in Stripe but not in Yuno | The customer switched to a Stripe-supported payment method in the customer portal | Turn off payment method updates in the portal and collect a new card through Yuno |
 | A `Canceled` payment sits next to each reported payment | Stripe cancels its own PaymentIntent once Yuno reports the payment | Expected behavior, no action needed |
 | Payment approved in Yuno, invoice still open in Stripe | Yuno could not report the payment: the restricted key was revoked or lacks a permission, Stripe was unavailable, or the first payment's amount is not the invoice's `amount_due` | Contact your Yuno contact. See [If the report to Stripe fails](#if-the-report-to-stripe-fails) |
+| A 3DS payment stays `PENDING` after the challenge | Yuno did not receive the result from Stripe: the [payment webhook endpoint](#add-the-payment-webhook-endpoint-in-stripe) is missing in that Stripe mode, points at another environment, or does not select the payment events | Add the endpoint and select the events. Open the PaymentIntent in Stripe: if it is `succeeded` and its delivery log shows no event, the endpoint is the likely cause. If it is still `requires_action`, the customer did not finish the challenge |
 | A `subscription.creation_failed` webhook arrives for an approved payment | Yuno captured the payment but could not create the Stripe subscription; `dead_letter_kind` names the cause | Fix the cause and retry with a new payment, refunding the original, or refund it. See [If the subscription cannot be created](#if-the-subscription-cannot-be-created) |
 
 ## PayPal
