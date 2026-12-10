@@ -1,0 +1,111 @@
+---
+title: "Pix Biométrico"
+description: "Getnet üzerinden PIX_BIOMETRIC ile Pix Biométrico (Open Finance, yönlendirmesiz akış) tahsilatı: gerekli alanlar, link geçerlilik süresi ve Adyen kaydından farkı"
+keywords: ["PIX_BIOMETRIC", "PIX_BIOMETRICO", "pix biometrico", "Pix Biométrico", "Pix biometric", "biometric Pix", "Getnet", "JSR", "Jornada Sem Redirecionamento", "Open Finance", "biyometrik pix", "yönlendirmesiz pix"]
+---
+
+Pix Biométrico, banka uygulamasına yönlendirme yapılmayan Pix akışıdır (Jornada Sem Redirecionamento, JSR). Alıcı bankasının uygulamasına geçmez: ödemeyi, Open Finance üzerinden bağlanmış bir banka hesabıyla, cihazının biyometrik doğrulamasını kullanarak bir Getnet sayfasında onaylar. İlk seferde alıcı hesabı aynı sayfada bağlar. Yuno API’sinde ödeme yöntemi türü `PIX_BIOMETRIC`’tir.
+
+<Note>
+  Bu sayfa doğrudan API entegrasyonları için geçerlidir. Yuno SDK’sını kullanıyorsanız, `PIX_BIOMETRIC` hesabınızda etkinleştirildiğinde checkout’ta görünür ve akışı SDK yönetir.
+</Note>
+
+## Sağlayıcılar
+
+`PIX_BIOMETRIC`, yönlendirmenizin gönderdiği sağlayıcıya göre farklı davranır:
+
+| Sağlayıcı | Akış | Kullanım |
+| :--- | :--- | :--- |
+| Getnet<br />`GETNET` | Ödeme | [Ödeme oluşturma](/tr/reference/payments/create-payment) |
+| Adyen<br />`ADYEN` | Kayıt | [Ödeme yöntemlerini kaydetme](/tr/docs/payment-features/enrollment/enroll-payment-methods) |
+
+<Warning>
+  Getnet ile `PIX_BIOMETRIC` bir ödemedir, kayıt değildir. Getnet’e giden bir yönlendirmede `PIX_BIOMETRIC` için kayıt isteği göndermek başarısız olur. Ödemede `vault_on_success` ayarlamak hiçbir şeyi kasada saklamaz.
+</Warning>
+
+## Getnet
+
+### Gereksinimler
+
+* Hesabınızda Getnet ile etkinleştirilmiş `PIX_BIOMETRIC`. Etkinleştirme self-servis değildir: Yuno iletişim kişinizden etkinleştirmesini isteyin. Getnet satıcı hesabınızın da Pix Biométrico için Getnet onayına ihtiyacı vardır.
+* `PIX_BIOMETRIC` için bir Getnet [bağlantısı](/tr/docs/using-yuno/dashboard-overview/connections) ve bir [yönlendirme](/tr/docs/using-yuno/dashboard-overview/routing).
+* `BRL` para birimi. Diğer para birimleri reddedilir.
+* Her ödemede şu `customer_payer` alanları:
+
+| Alan | Açıklama |
+| :--- | :--- |
+| `customer_payer.document.document_type` | `CPF` veya `CNPJ` |
+| `customer_payer.document.document_number` | CPF (11 hane) veya CNPJ (14 hane) |
+| `customer_payer.first_name` | Ödeyenin adı |
+| `customer_payer.last_name` | Ödeyenin soyadı |
+
+### Ödemeyi oluşturma
+
+`payment_method.type` değeri `PIX_BIOMETRIC` olacak şekilde [Ödeme oluşturma](/tr/reference/payments/create-payment) isteği gönderin:
+
+```bash Create a Pix Biométrico payment with Getnet
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "description": "Order 4812",
+       "account_id": "<account_id>",
+       "merchant_order_id": "4812",
+       "country": "BR",
+       "amount": {
+         "currency": "BRL",
+         "value": 90
+       },
+       "customer_payer": {
+         "first_name": "João",
+         "last_name": "Silva",
+         "email": "joao.silva@example.com",
+         "document": {
+           "document_type": "CPF",
+           "document_number": "47033278802"
+         }
+       },
+       "workflow": "DIRECT",
+       "payment_method": {
+         "type": "PIX_BIOMETRIC"
+       }
+     }'
+```
+
+Yanıt, Getnet linkini `payment_method.payment_method_detail.bank_transfer.redirect_url` içinde döndürür. Bu link, alıcının hesabı bağlayıp biyometrik doğrulamayla onayladığı Getnet sayfasını açar. Alıcıyı linkin süresi dolmadan o linke yönlendirin (bkz. [Link geçerlilik süresi](#link-expiration)).
+
+Her `PIX_BIOMETRIC` ödemesi kendi linkini döndürür ve alıcı her ödemeyi onaylar. Alıcıdan onayı olmadan tahsilat yapamazsınız; bu nedenle `PIX_BIOMETRIC`, yinelenen veya satıcı tarafından başlatılan ödemeleri desteklemez.
+
+Yuno, `callback_url` değerinizi Getnet’e göndermez; bu yüzden Getnet sayfasının alıcıyı sitenize geri yönlendireceğine güvenmeyin. Sipariş sayfanızı açık tutun ve nihai durumu aldığınızda güncelleyin.
+
+### Ödeme durumu
+
+Getnet ödemeyi eşzamansız olarak onaylar. Nihai durumu polling yapmak yerine [webhook’lar](/tr/docs/webhooks) ile alın.
+
+| İşlem durumu | `response_code` | Ne zaman |
+| :--- | :--- | :--- |
+| `PENDING` | `PENDING_PROVIDER_CONFIRMATION` | Link oluşturuldu ve alıcı henüz onaylamadı |
+| `SUCCEEDED` | `SUCCEEDED` | Alıcı onayladı ve Getnet ödemeyi onayladı |
+| `DECLINED` | `DECLINED_BY_PROVIDER` | Getnet veya banka ödemeyi reddetti |
+| `EXPIRED` | `EXPIRED_BY_PROVIDER` | Alıcı, linkin süresi dolmadan onaylamadı |
+| `ERROR` | `PROVIDER_INTERNAL_ERROR` | Getnet bir hata döndürdü |
+
+Tam liste için [İşlem durumları ve yanıt kodları](/tr/reference/payments/status-and-response-codes/transaction) sayfasına bakın.
+
+### Link geçerlilik süresi {#link-expiration}
+
+Link, ödeme oluşturulduktan 180 saniye sonra sona erer. Alıcı akışı zamanında tamamlamazsa ödeme süresi dolmuş olarak sonuçlanır.
+
+Süreyi değiştirmek için Dashboard’da Getnet bağlantısını düzenleyin: **Custom expiration time for PIX Biométrico** seçeneğini etkinleştirin ve 1 ile 1800 saniye arasında bir değer girin. Değer, bu bağlantıdaki tüm `PIX_BIOMETRIC` ödemelerine uygulanır.
+
+### İadeler ve iptaller
+
+Getnet üzerinden yapılan `PIX_BIOMETRIC` ödemelerinin iadesi ve iptali Yuno API’sinde mevcut değildir.
+
+### Sandbox’ta test etme
+
+`PIX_BIOMETRIC` ödemesini sandbox’ta test etmek için Yuno iletişim kişinizden bunun için bir Getnet sandbox bağlantısı kurmasını isteyin.
