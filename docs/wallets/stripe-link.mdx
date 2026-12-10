@@ -1,0 +1,133 @@
+---
+title: "Stripe Link"
+description: "Offer Stripe Link, Stripe's one-click wallet, through your Yuno Stripe connection with the LINK payment method: the redirect flow, the Stripe webhook you need, and what is not supported yet."
+keywords: ["Stripe Link", "LINK", "Link by Stripe", "one-click checkout", "wallet", "Stripe", "checkout.session.completed", "redirect"]
+---
+
+Stripe Link is Stripe's one-click wallet. A shopper who saved their details with Link confirms the payment with their email and a code, without typing a card. In Yuno the payment method type is `LINK`, and it runs through your [Stripe connection](/docs/using-yuno/dashboard-overview/connections).
+
+<Warning>
+  `LINK` is available in sandbox only. It is not enabled on production Stripe connections. Use this page to test it in Test Mode.
+</Warning>
+
+## How it works today
+
+`LINK` is a one-time purchase through Stripe's hosted Checkout page.
+
+1. You create a payment with `payment_method.type` `LINK` and `workflow` `REDIRECT`.
+2. Yuno creates a Stripe Checkout Session and returns its URL in `payment_method.payment_method_detail.wallet.redirect_url`.
+3. You send the shopper to that URL. On Stripe's page the Link button shows when the browser has a Link session. Otherwise the page asks for an email and a card.
+4. Stripe sends `checkout.session.completed` (paid) or `checkout.session.expired` (not paid in time) to Yuno, and Yuno updates the payment.
+
+The payment stays `PENDING` until Yuno receives one of those two events. See [Add the Stripe webhook endpoint](#add-the-stripe-webhook-endpoint).
+
+### What is not supported yet
+
+| Capability | Status |
+| :--- | :--- |
+| One-time purchase | Supported, sandbox only |
+| Refunds | Not available |
+| Payment status lookup from Stripe | Not available. Rely on the payment webhook |
+| Saving the Link payment method, or charging it later (recurring, one-click upsells) | Not available |
+| Yuno card routing, 3DS and risk rules | Do not apply. See the note below |
+
+<Note>
+  Stripe requires `card` next to `link` on its Checkout page. A shopper without a Link account therefore pays with a plain card on Stripe's page. Yuno still records that payment as `LINK`, and Yuno's card routing, 3DS and risk rules do not run on it.
+</Note>
+
+## Requirements
+
+* A Stripe connection on your Yuno account, in Test Mode, linked to a Stripe test account.
+* A [route](/docs/using-yuno/dashboard-overview/routing) that sends `LINK` to that Stripe connection.
+* The Stripe webhook endpoint in the next section.
+* Currency: the payment currency you send is the one Stripe's page charges. Yuno turns off Stripe Adaptive Pricing on this page, so the shopper is not offered a local currency instead.
+
+No per-account activation is needed in sandbox.
+
+## Add the Stripe webhook endpoint
+
+Yuno learns the result of a `LINK` payment only from Stripe. In your Stripe account, in test mode, go to **Developers → Webhooks → Add endpoint** and add:
+
+| Field | Value |
+| :--- | :--- |
+| Endpoint URL | `https://sandbox.y.uno/stripe-webhook/v1/confirmations` |
+| Events | `checkout.session.completed`, `checkout.session.expired` |
+
+Without this endpoint the payment stays `PENDING`. If you already added the payment endpoint for [Stripe Billing](/docs/payment-features/subscriptions/stripe-billing#add-the-payment-webhook-endpoint-in-stripe), add these two events to that endpoint instead of creating another one for the same URL.
+
+Add the endpoint in the Stripe account that your Yuno connection uses. An endpoint in a different Stripe account never reaches your payment.
+
+To check it, open the endpoint in Stripe after a test payment. Its delivery log lists the `checkout.session.*` events sent for that session. If the log is empty, the endpoint or the event selection is missing.
+
+## Create the payment
+
+Send [Create Payment](/reference/payments/create-payment) with `payment_method.type` `LINK` and `workflow` `REDIRECT`:
+
+```bash Create a Stripe Link payment (sandbox)
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "account_id": "<account_id>",
+       "description": "Pro plan - monthly",
+       "country": "US",
+       "merchant_order_id": "order-001",
+       "amount": {
+         "currency": "USD",
+         "value": 29.00
+       },
+       "checkout": {
+         "session": "<checkout_session>"
+       },
+       "workflow": "REDIRECT",
+       "payment_method": {
+         "type": "LINK"
+       },
+       "callback_url": "https://merchant.example/return",
+       "customer_payer": {
+         "first_name": "Test",
+         "last_name": "User",
+         "email": "test@example.com"
+       }
+     }'
+```
+
+Create the checkout session first with [Create Checkout Session](/reference/checkout-sessions/create-checkout-session) and pass it in `checkout.session`.
+
+The response returns the Stripe page in `payment_method.payment_method_detail.wallet.redirect_url`. Send the shopper there, and save the Yuno payment `id` and your `merchant_order_id`.
+
+## Payment status
+
+Use [webhooks](/docs/webhooks) to receive the final status instead of polling. Fulfil the order only on the final status, not on the response to Create Payment.
+
+| Transaction status | When |
+| :--- | :--- |
+| `PENDING` | The payment was created and the shopper has not paid on Stripe's page |
+| `SUCCEEDED` | Stripe sent `checkout.session.completed` |
+| `EXPIRED` | Stripe sent `checkout.session.expired`, and the shopper did not pay in time |
+
+See [Transaction status and response codes](/reference/payments/status-and-response-codes/transaction) for the full list.
+
+## Use Link with the Yuno SDK or a payment link
+
+If you take payments with the Yuno SDK or a payment link instead of the API call above, the shopper still ends on Stripe's page and the same Stripe webhook closes the payment. Also turn on Link in your checkout, so the method shows to the shopper.
+
+## Test in sandbox
+
+1. Connect Stripe in Test Mode and publish a route for `LINK`.
+2. Add the Stripe webhook endpoint with the two events.
+3. Create the payment from the example above and open `wallet.redirect_url`.
+4. Pay with a Stripe test card, or with a Link account in Stripe's test mode. See [Stripe's guide to Link with Checkout](https://docs.stripe.com/payments/link/checkout-link).
+5. Check that the payment moves from `PENDING` to `SUCCEEDED` in the Dashboard and in your webhook.
+
+## Next
+
+<ol className="yd-next">
+  <li><div><a href="/docs/payment-features/subscriptions/stripe-billing">Stripe Billing</a><span className="yd-card-body"><span className="yd-kind">Guide</span> Run Stripe subscriptions through Yuno, including the payment webhook endpoint.</span></div></li>
+  <li><div><a href="/docs/webhooks">Webhooks</a><span className="yd-card-body"><span className="yd-kind">Guide</span> Receive the final payment status from Yuno.</span></div></li>
+  <li><div><a href="/docs/using-yuno/dashboard-overview/routing">Routing</a><span className="yd-card-body"><span className="yd-kind">Guide</span> Send LINK to your Stripe connection.</span></div></li>
+</ol>
