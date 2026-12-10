@@ -1,7 +1,7 @@
 ---
 title: "Stripe Link"
 description: "Offer Stripe Link, Stripe's one-click wallet, through your Yuno Stripe connection with the LINK payment method: the redirect flow, the Stripe webhook you need, and what is not supported yet."
-keywords: ["Stripe Link", "LINK", "Link by Stripe", "one-click checkout", "wallet", "Stripe", "checkout.session.completed", "redirect"]
+keywords: ["Stripe Link", "LINK", "Link by Stripe", "one-click checkout", "wallet", "Stripe", "checkout.session.completed", "checkout.session.async_payment_succeeded", "redirect"]
 ---
 
 Stripe Link is Stripe's one-click wallet. A shopper who saved their details with Link confirms the payment with their email and a code, without typing a card. In Yuno the payment method type is `LINK`, and it runs through your [Stripe connection](/docs/using-yuno/dashboard-overview/connections).
@@ -17,9 +17,9 @@ Stripe Link is Stripe's one-click wallet. A shopper who saved their details with
 1. You create a payment with `payment_method.type` `LINK` and `workflow` `REDIRECT`.
 2. Yuno creates a Stripe Checkout Session and returns its URL in `payment_method.payment_method_detail.wallet.redirect_url`.
 3. You send the shopper to that URL. On Stripe's page the Link button shows when the browser has a Link session. Otherwise the page asks for an email and a card.
-4. Stripe sends `checkout.session.completed` (paid) or `checkout.session.expired` (not paid in time) to Yuno, and Yuno updates the payment.
+4. Stripe sends `checkout.session.*` events to Yuno, and Yuno updates the payment: `checkout.session.completed` when the shopper pays, `checkout.session.expired` when they do not pay in time. A bank-funded Link payment can complete asynchronously. Then the session completes unpaid, and Stripe sends `checkout.session.async_payment_succeeded` or `checkout.session.async_payment_failed` later.
 
-The payment stays `PENDING` until Yuno receives one of those two events. See [Add the Stripe webhook endpoint](#add-the-stripe-webhook-endpoint).
+The payment stays `PENDING` until Yuno receives the event with the outcome. See [Add the Stripe webhook endpoint](#add-the-stripe-webhook-endpoint).
 
 ### What is not supported yet
 
@@ -51,9 +51,9 @@ Yuno learns the result of a `LINK` payment only from Stripe. In your Stripe acco
 | Field | Value |
 | :--- | :--- |
 | Endpoint URL | `https://sandbox.y.uno/stripe-webhook/v1/confirmations` |
-| Events | `checkout.session.completed`, `checkout.session.expired` |
+| Events | `checkout.session.completed`, `checkout.session.expired`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed` |
 
-Without this endpoint the payment stays `PENDING`. If you already added the payment endpoint for [Stripe Billing](/docs/payment-features/subscriptions/stripe-billing#add-the-payment-webhook-endpoint-in-stripe), add these two events to that endpoint instead of creating another one for the same URL.
+Without this endpoint the payment stays `PENDING`. Without the two `async_payment` events, a bank-funded Link payment that completes asynchronously also stays `PENDING`. If you already added the payment endpoint for [Stripe Billing](/docs/payment-features/subscriptions/stripe-billing#add-the-payment-webhook-endpoint-in-stripe), add these four events to that endpoint instead of creating another one for the same URL.
 
 Add the endpoint in the Stripe account that your Yuno connection uses. An endpoint in a different Stripe account never reaches your payment.
 
@@ -106,8 +106,9 @@ Use [webhooks](/docs/webhooks) to receive the final status instead of polling. F
 
 | Transaction status | When |
 | :--- | :--- |
-| `PENDING` | The payment was created and the shopper has not paid on Stripe's page |
-| `SUCCEEDED` | Stripe sent `checkout.session.completed` |
+| `PENDING` | The payment was created and the shopper has not paid on Stripe's page, or the session completed unpaid and the asynchronous payment has no outcome yet |
+| `SUCCEEDED` | Stripe sent `checkout.session.completed` for a paid session, or `checkout.session.async_payment_succeeded` |
+| `DECLINED` | Stripe sent `checkout.session.async_payment_failed` |
 | `EXPIRED` | Stripe sent `checkout.session.expired`, and the shopper did not pay in time |
 
 See [Transaction status and response codes](/reference/payments/status-and-response-codes/transaction) for the full list.
@@ -119,7 +120,7 @@ If you take payments with the Yuno SDK or a payment link instead of the API call
 ## Test in sandbox
 
 1. Connect Stripe in Test Mode and publish a route for `LINK`.
-2. Add the Stripe webhook endpoint with the two events.
+2. Add the Stripe webhook endpoint with the four events.
 3. Create the payment from the example above and open `wallet.redirect_url`.
 4. Pay with a Stripe test card, or with a Link account in Stripe's test mode. See [Stripe's guide to Link with Checkout](https://docs.stripe.com/payments/link/checkout-link).
 5. Check that the payment moves from `PENDING` to `SUCCEEDED` in the Dashboard and in your webhook.
