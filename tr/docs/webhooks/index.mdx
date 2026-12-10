@@ -101,7 +101,7 @@ Her v2 payload’ı ayrıca, o olay için yapılan teslimat denemelerinin sayıs
 
 ### Önerilen yönetim {#recommended-handling}
 
-v2 payload’ları için başarıyla işlediğiniz olaya özgü anahtarı hesap ve olayın `type_event` değeriyle birlikte saklayın ve gelen olayları işlem yapmadan önce bu kayda karşı kontrol edin:
+v2 payload’ları için olaya özgü anahtarı hesap ve olayın `type_event` değeriyle birlikte kaydedin ve olayı işlemeden önce bu anahtarı ayırın, böylece aynı anda ulaşan iki teslimatın ikisi de işlenmez. İşleme başarısız olursa, yeniden denemenin çalışabilmesi için anahtarı serbest bırakın:
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,13 +117,20 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  if (await store.has(key)) {
-    // Already processed, acknowledge and skip.
+  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
+  const claimed = await store.addIfAbsent(key);
+  if (!claimed) {
+    // Already processed or in progress, acknowledge and skip.
     return;
   }
 
-  await processEvent(event);
-  await store.add(key);
+  try {
+    await processEvent(event);
+  } catch (error) {
+    // Release the key so a retry can process the event again.
+    await store.remove(key);
+    throw error;
+  }
 }
 ```
 
