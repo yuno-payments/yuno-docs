@@ -72,11 +72,14 @@ Only reported payments in a terminal status feed the approval rate: `SUCCEEDED` 
     <ParamField body="merchant_connection_id" type="string">
       Optional passthrough for your own bookkeeping — returned exactly as sent, not validated.
     </ParamField>
+    <ParamField body="connection_id" type="string">
+      Optional. The `code` (UUID) of the Yuno connection this candidate would use. It must be an active connection of your account or organization for `payment.payment_method.type`, of the same `provider_id`; otherwise the request fails with `400 INVALID_PARAMETERS`. Send it to rank this candidate on the [costs configured on that connection](#ranking-on-cost). Each `connection_id` can appear only once.
+    </ParamField>
   </Expandable>
 </ParamField>
 
 <ParamField body="optimize_for" type="enum" default="APPROVAL_RATE">
-  The objective the ranking optimizes. `APPROVAL_RATE` (default), `LATENCY`, or `BALANCED`.
+  The objective the ranking optimizes. `APPROVAL_RATE` (default), `LATENCY`, `BALANCED`, or `COST` (see [ranking on cost](#ranking-on-cost)).
 </ParamField>
 
 ## Response
@@ -98,6 +101,7 @@ Only reported payments in a terminal status feed the approval rate: `SUCCEEDED` 
   <Expandable title="properties">
     <ResponseField name="provider_id" type="string">The recommended provider code.</ResponseField>
     <ResponseField name="merchant_connection_id" type="string">The candidate's `merchant_connection_id`, when it was supplied.</ResponseField>
+    <ResponseField name="connection_id" type="string">The candidate's `connection_id`, when it was supplied.</ResponseField>
   </Expandable>
 </ResponseField>
 <ResponseField name="ranking" type="object[]">
@@ -108,6 +112,8 @@ Only reported payments in a terminal status feed the approval rate: `SUCCEEDED` 
     <ResponseField name="approval_rate" type="number">`SUCCEEDED / (SUCCEEDED + DECLINED)` over the reported history, `0`–`1`. `null` when there is no data.</ResponseField>
     <ResponseField name="avg_latency_ms" type="integer">Average authorization latency in milliseconds over `SUCCEEDED + DECLINED`. `null` when there is no data.</ResponseField>
     <ResponseField name="sample_size" type="integer">Total reported payments in the segment over the window, across all statuses — how much history backs this candidate's metrics.</ResponseField>
+    <ResponseField name="connection_id" type="string">The candidate's `connection_id`. Present only when at least one candidate of the request sent a `connection_id`.</ResponseField>
+    <ResponseField name="cost_status" type="enum">Whether this candidate was ranked on cost. Present only when at least one candidate of the request sent a `connection_id`: `APPLIED`, `NO_CONNECTION_ID`, `NO_COST_PROFILE`, `CURRENCY_MISMATCH`, `MISSING_AMOUNT` or `LOOKUP_FAILED` (see [ranking on cost](#ranking-on-cost)).</ResponseField>
   </Expandable>
 </ResponseField>
 
@@ -138,9 +144,32 @@ Events you reported without an initiation count only in the non-initiation (whol
 
 ## Choosing an objective
 
-`optimize_for` orders the ranking: `APPROVAL_RATE` (default), `LATENCY`, or `BALANCED` (a weighted blend of both). There is no cost objective yet — the Reporting API does not collect fees, and Yuno does not rank on data it does not have.
+`optimize_for` orders the ranking: `APPROVAL_RATE` (default), `LATENCY`, `BALANCED` (a weighted blend of both), or `COST` (the lowest expected fee, see [ranking on cost](#ranking-on-cost)).
 
 `LATENCY` and `BALANCED` rank on the `latency_ms` you report on each event. If your reported events do not carry `latency_ms`, there is no latency to rank on: `LATENCY` returns the candidates in request order, and `BALANCED` weighs approval rate only. Report `latency_ms` (the provider round trip as you measured it) to use either objective.
+
+## Ranking on cost
+
+Yuno ranks on fees only for candidates that send a `connection_id`, using the costs configured on that connection in the Dashboard (**Connections → Costs**, or `costs` on [Update connection](/reference/organizations/connections/update-connection)). The cost used is the connection's general cost (`COST_ALL_OTHER_PAYMENTS`); costs restricted by conditions (card brand, BIN, installments…) are not used for recommendations.
+
+For each such candidate, the expected fee of the payment is `approval_rate × success fee + (1 − approval_rate) × decline fee`, where each fee is `percentage / 100 × payment.amount.value + fixed_fee`. A candidate without history is costed at its success fee.
+
+- **`COST`** orders the candidates ranked on cost by lowest expected fee first (ties: higher approval rate, then request order), followed by every other candidate in the `APPROVAL_RATE` order. When no candidate could be ranked on cost, the ranking is the `APPROVAL_RATE` order and `decision_source` is `INSUFFICIENT_DATA`.
+- **`BALANCED`** adds the fee to the blend only when your account has a cost weight configured (ask your KAM) and **every** candidate could be ranked on cost. Otherwise `BALANCED` ranks exactly as without costs.
+- **`APPROVAL_RATE` and `LATENCY`** are not affected; `cost_status` is still reported.
+
+`cost_status` tells you, per candidate, why it was or was not ranked on cost:
+
+| `cost_status` | Meaning |
+| --- | --- |
+| `APPLIED` | Ranked on the connection's cost. |
+| `NO_CONNECTION_ID` | This candidate sent no `connection_id`. |
+| `NO_COST_PROFILE` | The connection has no general cost configured. |
+| `CURRENCY_MISMATCH` | The cost is configured in a currency other than `payment.amount.currency`. No conversion is made. |
+| `MISSING_AMOUNT` | The request has no amount to price the fee on. |
+| `LOOKUP_FAILED` | The connection costs could not be read. The request is not rejected: the candidate is ranked as without costs. |
+
+Fees are never returned in the response. A request where no candidate sends `connection_id` behaves exactly as before.
 
 ## Candidates are your constraint layer
 
@@ -220,7 +249,7 @@ Errors return a `code` and a `messages` array.
 
 | HTTP | `code` | When |
 | --- | --- | --- |
-| `400` | `INVALID_PARAMETERS` | Malformed body, a missing required field, fewer than 2 or more than 20 candidates, a non-ISO `country`/`currency`, or an invalid enum (`optimize_for`, `initiation`). |
+| `400` | `INVALID_PARAMETERS` | Malformed body, a missing required field, fewer than 2 or more than 20 candidates, a non-ISO `country`/`currency`, an invalid enum (`optimize_for`, `initiation`), a `connection_id` that is not a UUID, is repeated, is not an active connection of your organization for the payment method, or belongs to another provider. |
 | `400` | `INVALID_ACCOUNT_ID` | `account_id` is malformed or does not belong to your organization. |
 | `401` | `INVALID_CREDENTIALS` | Missing or invalid `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` headers. |
 | `403` | `PRODUCT_NOT_ENABLED` | The Routing Recommendations API is not enabled for your organization. Contact your KAM. |
