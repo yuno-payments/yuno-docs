@@ -49,3 +49,10 @@ test("[spec:v2-error-listed/existing-kept] the existing 400 examples are unchang
     assert.equal(crypto.createHash("sha256").update(JSON.stringify(existing)).digest("hex"), EXISTING_SHA256);
   }
 });
+
+test("[spec:v2-error-listed/guide-row] the two-card guide Errors table shows the same message as the API reference", () => {
+  const guide = fs.readFileSync(path.join(root, "docs/payment-features/pay-with-two-cards.mdx"), "utf8");
+  const row = guide.split("\n").find((line) => line.startsWith("| A top-level `payment_method.detail`"));
+  assert.ok(row, "Errors table row for a top-level payment_method.detail");
+  assert.equal(row.split("|")[2].trim().replace(/^`|`$/g, ""), EXPECTED.messages[0]);
+});
