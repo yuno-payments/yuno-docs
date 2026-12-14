@@ -159,6 +159,7 @@ Run your normal Yuno checkout and create the payment from your backend with two 
   "description": "Pro plan, first month",
   "country": "US",
   "amount": { "currency": "USD", "value": 99.00 },
+  "checkout": { "session": "<checkout_session_id>" },
   "customer_payer": { "id": "<yuno_customer_id>" },
   "payment_method": {
     "type": "CARD",
@@ -171,6 +172,69 @@ Run your normal Yuno checkout and create the payment from your backend with two 
   }
 }
 ```
+
+### Example: create the payment in Node.js
+
+This server-side example uses Node.js 18 or later and sends the same body as the JSON above. Keep your keys on the server. Use the public key to start the SDK in the browser, and never send the private key to it.
+
+```javascript
+const YUNO_BASE_URL = "https://api-sandbox.y.uno/v1";
+
+// subscription: the Stripe subscription you created in step 1.
+// amountDue: the invoice's amount_due, already converted to a Yuno decimal value.
+// idempotencyKey: a UUID you create once per order and store with it. Reuse it on every retry.
+async function createFirstPayment({ subscription, order, amountDue, currency, checkoutSessionId, oneTimeToken, idempotencyKey }) {
+  const response = await fetch(`${YUNO_BASE_URL}/payments`, {
+    method: "POST",
+    headers: {
+      "public-api-key": "YOUR_PUBLIC_API_KEY",
+      "private-secret-key": "YOUR_PRIVATE_SECRET_KEY",
+      "X-Idempotency-Key": idempotencyKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      account_id: "YOUR_ACCOUNT_ID",
+      merchant_order_id: order.id,
+      description: "Pro plan, first month",
+      country: "US",
+      amount: { currency, value: amountDue },
+      checkout: { session: checkoutSessionId },
+      customer_payer: { id: order.yunoCustomerId },
+      payment_method: {
+        type: "CARD",
+        token: oneTimeToken,
+        vault_on_success: true,
+      },
+      external_subscription: {
+        id: subscription.id,
+        customer_id: subscription.customer,
+      },
+    }),
+  });
+
+  const payment = await response.json();
+  if (!response.ok) {
+    throw new Error(`Create payment failed: HTTP ${response.status} ${JSON.stringify(payment)}`);
+  }
+
+  // Persist the Yuno payment id and your order id before you do anything else.
+  await savePayment({ yunoPaymentId: payment.id, merchantOrderId: order.id, stripeSubscriptionId: subscription.id });
+
+  // The HTTP success only means Yuno created the payment. Do not fulfil here.
+  // Read payment.status and payment.sub_status, and wait for the payment webhook if it is not final.
+  // If checkout.sdk_action_required is true, the customer must finish a step such as 3DS in the SDK.
+  return {
+    id: payment.id,
+    status: payment.status,
+    subStatus: payment.sub_status,
+    sdkActionRequired: payment.checkout?.sdk_action_required === true,
+  };
+}
+```
+
+Create the idempotency key once per order with `crypto.randomUUID()`, and store it. Send the same key on every retry, so a retry cannot create a second payment.
+
+The `201` response means Yuno created the payment, not that the customer paid. If `sdkActionRequired` is true, resume the SDK so the customer can finish the step, for example with `yuno.continuePayment()` on Web. Fulfil from `status` and `sub_status` in the response or the payment webhook. For the subscription, wait for Stripe's `invoice.paid` webhook before you grant access.
 
 ### Match the amount to the invoice
 
@@ -188,6 +252,7 @@ Stripe and Yuno format amounts differently, so convert both fields:
 
 | Field | Required | Notes |
 | --- | --- | --- |
+| `checkout.session` | Yes, with an SDK token | The checkout session that produced the one-time token. Direct integrations send `"workflow": "DIRECT"` instead. |
 | `external_subscription.id` | Yes | The subscription's ID in Stripe (`sub_...`). 3 to 255 characters. |
 | `external_subscription.customer_id` | No | The Stripe customer that owns the subscription (`cus_...`). |
 | `payment_method.vault_on_success` | For renewals | Yuno takes over the recurring charges only when the payment is approved **and** the card is vaulted. |
@@ -468,6 +533,18 @@ Stripe counts the volume Yuno processes toward your total Stripe Billing volume 
 * **Signup and renewals.** Create the subscription on a Stripe [test clock](https://docs.stripe.com/billing/testing/test-clocks), pay the first invoice through your Yuno sandbox checkout, then advance the clock past the renewal date. Check that a new payment appears in Yuno and the invoice is paid in Stripe.
 * **Retries.** Use a Yuno test card that declines, then advance the clock past `next_payment_attempt`. If the retry event does not arrive, advance the clock again by about one minute.
 * **Dunning in real time.** To validate dunning as production runs it, create a subscription without a test clock on a short custom retry schedule and let it run.
+
+### Advance test clocks safely
+
+A Stripe test clock advances in the background. Follow these rules so each run is repeatable:
+
+1. **Wait until the clock is `ready`.** After you advance a clock, its status is `advancing`. It returns to `ready` when it reaches the new time. [Retrieve the test clock](https://docs.stripe.com/api/test_clocks/retrieve) until the status is `ready`, or listen for the `test_helpers.test_clock.ready` webhook event.
+2. **Let your handlers finish.** Yuno reports each payment to Stripe, and your webhook handlers then update invoices and subscriptions. Wait for them to finish before you advance again. Stripe can return a rate limit error when you change a subscription on a test clock several times in a row. If it does, advance the clock by a few minutes before your next request.
+3. **Advance in steps.** Stripe lets you advance a clock by up to two billing intervals at a time. For a monthly subscription, that is two months.
+4. **Check the retry after each step.** If you advance past `next_payment_attempt` and no retry request reaches Yuno, advance again by a small step, such as one minute.
+5. **Clean up.** Delete a clock when you finish. Deleting it also deletes its customers and subscriptions. Stripe deletes clocks on its own after 30 days.
+
+For more, see Stripe's guide to [test clocks](https://docs.stripe.com/billing/testing/test-clocks) and its [advanced usage](https://docs.stripe.com/billing/testing/test-clocks/api-advanced-usage).
 
 ## Integration checklist
 
