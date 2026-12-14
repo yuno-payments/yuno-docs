@@ -20,7 +20,7 @@ description: "通过托管的支付链接或 Lite SDK，以客户的币种并按
 
 1. **您使用 `external_subscription` 创建链接或结账会话**：其中包括 Stripe 客户和要销售的价格。此时 Yuno 尚未在 Stripe 中创建任何内容。
 2. **客户看到本地价格。** 如果客户所在国家有已发布的汇率，页面会以本地币种打开并显示汇率，客户可以在价格币种和本地币种之间来回切换。仅转换 USD 价格。
-3. **客户提供账单地址。** 始终要求提供国家。美国和加拿大还要求提供邮政编码。企业可以添加其名称和税号，以获得企业待遇（例如欧盟的反向征税）。
+3. **客户提供账单地址。** 始终要求提供国家。美国和加拿大还要求提供邮政编码。企业可以添加其名称和税号，以获得企业待遇（例如欧盟的反向征税）。企业字段仅在您的组织已启用时显示：请联系您的 Yuno 客户团队。
 4. **Yuno 通过 Stripe Tax 获取税费报价**，每当国家、邮政编码或税号变化时都会重新报价，并显示总额。税费报价的有效期为 30 分钟；超过后，页面会在扣款前重新报价。
 5. **客户支付报价总额**，以所选币种通过您的路由完成支付。
 6. **Yuno 在 Stripe 中创建订阅：** 包括客户、价格、作为默认支付方式的卡，以及标记为已付款并包含报价税费的首张发票。被拒绝的支付不会在 Stripe 中创建任何内容。
@@ -43,6 +43,7 @@ description: "通过托管的支付链接或 Lite SDK，以客户的币种并按
   "amount": { "currency": "USD", "value": 29 },
   "payment_method_types": ["CARD"],
   "one_time_use": true,
+  "vault_on_success": true,
   "customer_payer": { "id": "<yuno_customer_id>" },
   "local_pricing": true,
   "tax_collection": true,
@@ -54,6 +55,7 @@ description: "通过托管的支付链接或 Lite SDK，以客户的币种并按
 }
 ```
 
+- 使用 `external_subscription` 时必须设置 `vault_on_success: true`：Yuno 会在已存储的卡上创建订阅。否则客户会被扣款，但不会创建订阅。
 - `amount.value` 必须是各价格的小计，以价格的币种计算（价格乘以数量后相加）。否则，链接可以打开，但客户付款时支付会因 `TAX_QUOTE_INVALID` 被拒绝。
 - 本地币种首先取自客户的国家，其次取自其账单地址的国家。没有国家时，链接会以价格的币种打开。
 - `local_pricing` 和 `tax_collection` 相互独立：您可以只使用其中一个。
@@ -86,7 +88,20 @@ description: "通过托管的支付链接或 Lite SDK，以客户的币种并按
 }
 ```
 
-要在您自己的页面中显示本地价格，请使用[创建 FX 报价](/zh-hans/reference/fx-rates/create-fx-quote)获取报价，并在报价过期前收取本地金额。
+请在浏览器中仅使用公钥调用报价。发送 `checkout_session` 和 `address`，切勿在客户端暴露私有密钥。未带 `external_subscription` 创建的结账会话无法报价：调用会返回 `400` `TAX_QUOTE_NOT_APPLICABLE`（“the checkout session has no external_subscription to quote”）。请按步骤 1 所示，使用 `tax_collection: true` 和 `external_subscription` 创建会话。
+
+要在您自己的页面中收取本地价格，请先获取税费报价，然后使用[创建 FX 报价](/zh-hans/reference/fx-rates/create-fx-quote)对税费报价的 `total` 进行报价。在报价过期前，将本地金额和报价放入支付的 `amount` 中发送：
+
+```json
+"amount": {
+  "currency": "GBP",
+  "value": 17.55,
+  "source": "YUNO_FX_QUOTE",
+  "fx_quote_id": "fxq_489ADC389DA445208339882D50D03F46"
+}
+```
+
+当 `source` 为 `YUNO_FX_QUOTE` 时，`fx_quote_id` 为必填项，其他情况下不允许使用。如果发送本地金额时没有这些字段，则会按该币种的普通支付收款，且不会创建订阅。Stripe 仍使用价格所在的币种：客户支付本地金额，首张发票按报价总额支付。
 
 ## 在 sandbox 中测试 {#testing-in-sandbox}
 

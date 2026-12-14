@@ -1,0 +1,36 @@
+---
+title: "Stripe Billing：所有流程一览"
+description: "一张表列出 Yuno 的所有 Stripe Billing 流程：谁创建什么、由哪个 Yuno 调用运行，以及哪个页面对其进行说明，包括仍由 Stripe 处理的部分"
+---
+
+在表中找到您的流程，执行第三列中的 Yuno 调用，并阅读最后一列中的页面。所有流程均假定已设置 [Stripe Billing 集成](/zh-hans/docs/payment-features/subscriptions/stripe-billing)：Stripe 仍是套餐、订阅和发票的记录系统，由 Yuno 负责扣款。
+
+## 由 Yuno 处理的流程 {#flows-processed-by-yuno}
+
+| 流程 | 谁创建什么 | Yuno 调用 | 阅读 |
+| --- | --- | --- | --- |
+| 付费注册，先支付 | 支付获批后，Yuno 创建 Stripe 订阅。支付被拒绝时不会在 Stripe 中创建任何内容 | 使用 `tax_collection` 和 `external_subscription.items` 调用 `POST /v1/checkout/sessions`，然后使用 `vault_on_success` 通过 SDK 支付 | [本地价格和税费](/zh-hans/docs/payment-features/subscriptions/local-price-and-taxes) |
+| 付费注册，先创建订阅 | 您使用 `payment_behavior: default_incomplete` 创建订阅。Yuno 关联卡并报告支付 | 使用 `vault_on_success` 和 `external_subscription.id` 调用 `POST /v1/payments` | [收取首笔支付](/zh-hans/docs/payment-features/subscriptions/stripe-billing#step-2-collect-the-first-payment-with-yuno) |
+| 首笔支付的 3DS | 客户完成验证。Stripe 通过支付 webhook endpoint 将结果发送给 Yuno | 您无需任何操作。只需在 Stripe 中添加一次 endpoint | [添加支付 webhook endpoint](/zh-hans/docs/payment-features/subscriptions/stripe-billing#add-the-payment-webhook-endpoint-in-stripe) |
+| 免费试用，先创建订阅 | 您创建试用订阅。Yuno 验证卡并将其关联 | 使用 `verify.external_subscription` 调用 `POST /v1/customers/{customer_id}/payment-methods` 进行注册 | [免费试用](/zh-hans/docs/payment-features/subscriptions/stripe-billing#free-trials) |
+| 免费试用，先验证卡 | 您先验证卡，然后创建试用订阅，再将二者关联。Yuno 不收取任何费用 | `POST /v1/external-subscriptions/{id}/payment-method` | [先验证卡，后创建订阅](/zh-hans/docs/payment-features/subscriptions/stripe-billing#card-first-subscription-after) |
+| 试用转正式和续订 | Stripe 开具发票并请求扣款。Yuno 以商户发起的方式扣款并报告 | 您无需任何操作 | [续订](/zh-hans/docs/payment-features/subscriptions/stripe-billing#renewals) |
+| 重试 | 由您的 Stripe 计划决定何时重试。Yuno 通过您的路由执行每次重试 | 您无需任何操作 | [失败的支付和重试](/zh-hans/docs/payment-features/subscriptions/stripe-billing#failed-payments-and-retries) |
+| 更换卡 | 客户注册新卡。Yuno 在 Stripe 中将其设为订阅的默认卡 | 使用 `verify.external_subscription` 进行注册，对已存储的卡则使用 `POST /v1/external-subscriptions/{id}/payment-method` | [更换客户的卡](/zh-hans/docs/payment-features/subscriptions/stripe-billing#change-the-customers-card) |
+| 升级、增加席位和其他未结发票 | 您创建 Stripe 发票。客户在会话中支付 | 使用 `external_invoice` 调用 `POST /v1/payments` | [支付 Stripe 发票](/zh-hans/docs/payment-features/subscriptions/stripe-billing-top-ups) |
+| 充值和抵扣额度 | 与未结发票相同 | 使用 `external_invoice` 调用 `POST /v1/payments` | [支付 Stripe 发票](/zh-hans/docs/payment-features/subscriptions/stripe-billing-top-ups) |
+| 通过链接支付的发票 | 您创建发票，并向客户发送 Yuno 链接，而不是 Stripe 的托管发票页面 | 使用 `external_invoice` 调用 `POST /v1/payment-links` | [替换托管发票页面](/zh-hans/docs/payment-features/subscriptions/stripe-billing#replace-the-hosted-invoice-page) |
+| 退款 | 您在 Yuno 中发起退款。Yuno 将其报告给 Stripe 并创建贷项通知单 | `POST /v1/payments/{id}/transactions/{transaction_id}/refund` | [退款](/zh-hans/docs/payment-features/subscriptions/stripe-billing#refunds) |
+| 争议 | 服务提供商通知 Yuno。您在 Yuno 中处理争议。仅当 Stripe 处理了该笔扣款时，它才是服务提供商 | 您无需任何操作 | [争议](/zh-hans/docs/payment-features/subscriptions/stripe-billing#disputes) |
+| 企业购买 | 客户输入企业名称和税号。税号会进入税费报价和 Stripe 客户 | SDK 企业信息区块和 `POST /v1/taxes/quote` | [本地价格和税费](/zh-hans/docs/payment-features/subscriptions/local-price-and-taxes) |
+| 本地价格 | 客户以其币种查看并支付价格。Stripe 仍使用价格所在的币种 | `POST /v1/taxes/quote`，然后对其总额调用 `POST /v1/fx-rates/quote`，再使用 `amount.source` 和 `amount.fx_quote_id` 进行支付。带有 `local_pricing` 的支付链接会为您自动完成 | [创建 FX 报价](/zh-hans/reference/fx-rates/create-fx-quote) |
+
+## 仍由 Stripe 处理的流程 {#what-stays-on-stripe}
+
+Yuno 不处理这些流程。Stripe 为其扣款，并保留自己的工具。
+
+| 流程 | 谁扣款 | Yuno 调用 | 阅读 |
+| --- | --- | --- | --- |
+| 默认支付方式仅由 Stripe 处理的订阅，例如 Link | Stripe，使用其自己的重试和恢复 | 无 | [客户门户](/zh-hans/docs/payment-features/subscriptions/stripe-billing#customer-portal) |
+| Stripe Managed Payments | Stripe | 无 | [开始之前](/zh-hans/docs/payment-features/subscriptions/stripe-billing#before-you-start) |
+| 使用 `send_invoice` 开具发票的合同（银行转账、托管发票页面） | 客户向 Stripe 支付 | 无 | [开始之前](/zh-hans/docs/payment-features/subscriptions/stripe-billing#before-you-start) |
