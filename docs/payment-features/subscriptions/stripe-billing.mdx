@@ -159,6 +159,7 @@ Run your normal Yuno checkout and create the payment from your backend with two 
   "description": "Pro plan, first month",
   "country": "US",
   "amount": { "currency": "USD", "value": 99.00 },
+  "checkout": { "session": "<checkout_session_id>" },
   "customer_payer": { "id": "<yuno_customer_id>" },
   "payment_method": {
     "type": "CARD",
@@ -177,19 +178,18 @@ Run your normal Yuno checkout and create the payment from your backend with two 
 This server-side example uses Node.js 18 or later and sends the same body as the JSON above. Keep your keys on the server. Use the public key to start the SDK in the browser, and never send the private key to it.
 
 ```javascript
-import { randomUUID } from "node:crypto";
-
 const YUNO_BASE_URL = "https://api-sandbox.y.uno/v1";
 
 // subscription: the Stripe subscription you created in step 1.
 // amountDue: the invoice's amount_due, already converted to a Yuno decimal value.
-async function createFirstPayment({ subscription, order, amountDue, currency, oneTimeToken, idempotencyKey }) {
+// idempotencyKey: a UUID you create once per order and store with it. Reuse it on every retry.
+async function createFirstPayment({ subscription, order, amountDue, currency, checkoutSessionId, oneTimeToken, idempotencyKey }) {
   const response = await fetch(`${YUNO_BASE_URL}/payments`, {
     method: "POST",
     headers: {
       "public-api-key": "YOUR_PUBLIC_API_KEY",
       "private-secret-key": "YOUR_PRIVATE_SECRET_KEY",
-      "X-Idempotency-Key": idempotencyKey ?? randomUUID(),
+      "X-Idempotency-Key": idempotencyKey,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
@@ -198,6 +198,7 @@ async function createFirstPayment({ subscription, order, amountDue, currency, on
       description: "Pro plan, first month",
       country: "US",
       amount: { currency, value: amountDue },
+      checkout: { session: checkoutSessionId },
       customer_payer: { id: order.yunoCustomerId },
       payment_method: {
         type: "CARD",
@@ -221,13 +222,19 @@ async function createFirstPayment({ subscription, order, amountDue, currency, on
 
   // The HTTP success only means Yuno created the payment. Do not fulfil here.
   // Read payment.status and payment.sub_status, and wait for the payment webhook if it is not final.
-  return { id: payment.id, status: payment.status, subStatus: payment.sub_status };
+  // If checkout.sdk_action_required is true, the customer must finish a step such as 3DS in the SDK.
+  return {
+    id: payment.id,
+    status: payment.status,
+    subStatus: payment.sub_status,
+    sdkActionRequired: payment.checkout?.sdk_action_required === true,
+  };
 }
 ```
 
-Reuse the same `X-Idempotency-Key` when you retry the same request, so a retry cannot create a second payment. Store the key with your order.
+Create the idempotency key once per order with `crypto.randomUUID()`, and store it. Send the same key on every retry, so a retry cannot create a second payment.
 
-The `201` response means Yuno created the payment, not that the customer paid. Fulfil from `status` and `sub_status` in the response or the payment webhook. For the subscription, wait for Stripe's `invoice.paid` webhook before you grant access.
+The `201` response means Yuno created the payment, not that the customer paid. If `sdkActionRequired` is true, resume the SDK so the customer can finish the step, for example with `yuno.continuePayment()` on Web. Fulfil from `status` and `sub_status` in the response or the payment webhook. For the subscription, wait for Stripe's `invoice.paid` webhook before you grant access.
 
 ### Match the amount to the invoice
 
@@ -245,6 +252,7 @@ Stripe and Yuno format amounts differently, so convert both fields:
 
 | Field | Required | Notes |
 | --- | --- | --- |
+| `checkout.session` | Yes, with an SDK token | The checkout session that produced the one-time token. Direct integrations send `"workflow": "DIRECT"` instead. |
 | `external_subscription.id` | Yes | The subscription's ID in Stripe (`sub_...`). 3 to 255 characters. |
 | `external_subscription.customer_id` | No | The Stripe customer that owns the subscription (`cus_...`). |
 | `payment_method.vault_on_success` | For renewals | Yuno takes over the recurring charges only when the payment is approved **and** the card is vaulted. |
