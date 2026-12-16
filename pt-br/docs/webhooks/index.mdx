@@ -118,7 +118,8 @@ async function handleWebhookEvent(event) {
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
   // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
-  const claimed = await store.addIfAbsent(key);
+  // The claim expires, so a crash before the end of processing does not lose the event.
+  const claimed = await store.addIfAbsent(key, { ttlSeconds: 300 });
   if (!claimed) {
     // Already processed or in progress, acknowledge and skip.
     return;
@@ -126,6 +127,8 @@ async function handleWebhookEvent(event) {
 
   try {
     await processEvent(event);
+    // Keep a record of the processed event that does not expire.
+    await store.markProcessed(key);
   } catch (error) {
     // Release the key so a retry can process the event again.
     await store.remove(key);
