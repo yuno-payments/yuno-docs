@@ -101,7 +101,7 @@ Her v2 payload’ı ayrıca, o olay için yapılan teslimat denemelerinin sayıs
 
 ### Önerilen yönetim {#recommended-handling}
 
-v2 payload’ları için olaya özgü anahtarı hesap ve olayın `type_event` değeriyle birlikte kaydedin ve olayı işlemeden önce bu anahtarı ayırın, böylece aynı anda ulaşan iki teslimatın ikisi de işlenmez. İşleme başarısız olursa, yeniden denemenin çalışabilmesi için anahtarı serbest bırakın:
+v2 payload’ları için başarıyla işlediğiniz olaya özgü anahtarı hesap ve olayın `type_event` değeriyle birlikte saklayın ve gelen olayları işlem yapmadan önce bu kayda karşı kontrol edin:
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,28 +117,17 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
-  // The claim expires, so a crash before the end of processing does not lose the event.
-  const claimed = await store.addIfAbsent(key, { ttlSeconds: 300 });
-  if (!claimed) {
-    // Already processed or in progress, acknowledge and skip.
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
     return;
   }
 
-  try {
-    await processEvent(event);
-  } catch (error) {
-    // Release the key so a retry can process the event again.
-    await store.remove(key);
-    throw error;
-  }
-
-  // Keep a record of the processed event that does not expire.
-  await store.markProcessed(key);
+  await processEvent(event);
+  await store.add(key);
 }
 ```
 
-İki durum tutun: işleminiz tamamlanmadan durursa (bir çökme veya yeniden başlatma) süresi dolan kısa bir rezervasyon ve süresi hiç dolmayan, işlenmiş olayların kaydı. Rezervasyonun son kullanma süresini en uzun işlem sürenizden uzun, Yuno'nun yeniden denemeleri arasındaki süreden kısa tutun; böylece çökmeden sonraki bir yeniden deneme olayı işleyebilir.
+Aynı olayın aynı anda gelen iki teslimi bu kontrolü birlikte geçebilir. Bir olayı iki kez işlemek kabul edilemezse, işlemenizi idempotent yapın veya anahtar üzerinde benzersizlik kısıtı kullanın.
 
 Her olay türünün henüz bir idempotency anahtarı taşımadığını unutmayın (yukarıdaki Kapsam bölümüne bakın). Anahtarı olmayan olay türleri için kaynak kimliği ile olay türü birleşimi gibi kendi yinelenenleri ayıklama anahtarınıza başvurun.
 
