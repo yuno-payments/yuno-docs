@@ -101,7 +101,7 @@ Each v2 payload also includes a top-level `retry` field with the number of deliv
 
 ### Recommended handling
 
-For v2 payloads, record the event-specific key together with the account and the event's `type_event`, and claim it before you process the event, so two deliveries that arrive at the same time are not both processed. If processing fails, release the key so a retry can run:
+For v2 payloads, store the event-specific key you've successfully processed together with the account and event's `type_event`, and check incoming events against that store before acting on them:
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,28 +117,17 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
-  // The claim expires, so a crash before the end of processing does not lose the event.
-  const claimed = await store.addIfAbsent(key, { ttlSeconds: 300 });
-  if (!claimed) {
-    // Already processed or in progress, acknowledge and skip.
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
     return;
   }
 
-  try {
-    await processEvent(event);
-  } catch (error) {
-    // Release the key so a retry can process the event again.
-    await store.remove(key);
-    throw error;
-  }
-
-  // Keep a record of the processed event that does not expire.
-  await store.markProcessed(key);
+  await processEvent(event);
+  await store.add(key);
 }
 ```
 
-Keep two states: a short claim that expires if your process stops before it finishes (a crash or a restart), and a record of processed events that never expires. Set the claim expiry longer than your longest processing time and shorter than the delay between Yuno's retries, so a retry after a crash can process the event.
+Two deliveries of the same event that arrive at the same time can both pass this check. If processing an event twice is not acceptable, make your processing idempotent or use a unique constraint on the key.
 
 Keep in mind that not every event type carries an idempotency key yet (see Coverage above). For event types without it, fall back to your own de-duplication key, such as the combination of resource ID and event type.
 
