@@ -101,7 +101,7 @@ Chaque payload v2 inclut aussi un champ `retry` de premier niveau avec le nombre
 
 ### Traitement recommandé {#recommended-handling}
 
-Pour les payloads v2, enregistrez la clé propre à l'événement avec le compte et le `type_event` de l'événement, et réservez-la avant de traiter l'événement, pour que deux livraisons arrivées en même temps ne soient pas toutes les deux traitées. Si le traitement échoue, libérez la clé pour qu'une nouvelle tentative puisse s'exécuter :
+Pour les payloads v2, stockez la clé propre à l'événement que vous avez traitée avec succès, avec le compte et le `type_event` de l'événement, et comparez les événements entrants à ce stockage avant d'agir :
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,28 +117,17 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
-  // The claim expires, so a crash before the end of processing does not lose the event.
-  const claimed = await store.addIfAbsent(key, { ttlSeconds: 300 });
-  if (!claimed) {
-    // Already processed or in progress, acknowledge and skip.
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
     return;
   }
 
-  try {
-    await processEvent(event);
-  } catch (error) {
-    // Release the key so a retry can process the event again.
-    await store.remove(key);
-    throw error;
-  }
-
-  // Keep a record of the processed event that does not expire.
-  await store.markProcessed(key);
+  await processEvent(event);
+  await store.add(key);
 }
 ```
 
-Conservez deux états : une réservation courte qui expire si votre processus s'arrête avant d'avoir terminé (un plantage ou un redémarrage) et un enregistrement des événements traités qui n'expire jamais. Réglez l'expiration de la réservation à une durée supérieure à votre temps de traitement maximal et inférieure au délai entre les nouvelles tentatives de Yuno, afin qu'une nouvelle tentative après un plantage puisse traiter l'événement.
+Deux livraisons du même événement qui arrivent en même temps peuvent toutes deux passer cette vérification. Si traiter un événement deux fois n'est pas acceptable, rendez votre traitement idempotent ou utilisez une contrainte d'unicité sur la clé.
 
 Gardez à l'esprit que tous les types d'événement ne portent pas encore une clé d'idempotence (voir Couverture ci-dessus). Pour les types d'événement qui n'en ont pas, utilisez votre propre clé de déduplication, par exemple la combinaison de l'ID de la ressource et du type d'événement.
 
