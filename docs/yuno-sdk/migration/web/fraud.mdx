@@ -110,7 +110,7 @@ From Yuno SDK for Web 2.12.0 (TypeScript types: [`@yuno-payments/sdk-web-types`]
 With `attachToToken: true`, the SDK reads the session's existing one-time token, collects the fraud data and updates that token with it: browser information, geolocation (only when the shopper has already granted the permission), device fingerprints and the payment providers' session IDs. It then resolves with the token. Your server creates the payment with that `oneTimeToken`.
 
 <Warning>
-Use it only when your server creates the session's one-time token. In a normal `transaction()` the SDK already sends the fraud data when it creates the token, so there is nothing to add. Do not call `transaction.start()` on a session where you use `attachToToken`.
+Use it only when your server creates the session's one-time token. In a normal `transaction()` the SDK already sends the fraud data when it creates the token, so there is nothing to add. On a session where you use `attachToToken`, do not call `transaction.start()` or `submit()`, and do not mount a payment form, a payment method list or a wallet button: they create their own token. The only transaction call for that session is `continuePayment()`.
 </Warning>
 
 ```typescript
@@ -136,14 +136,33 @@ if (result.status === 'success') {
 |---|---|---|
 | `checkoutSession` | Yes | The checkout session whose one-time token your server created. |
 | `countryCode` | Yes | The session's country. |
-| `paymentType` | No | Payment type sent with the fraud data. The token update uses `CARD` when it is absent. |
+| `paymentType` | No | Payment type sent with the fraud data and written to the token. `CARD` when it is absent, so set it when the token is not for a card. |
 | `deviceFingerprints` | No | Your own fingerprints (`ExternalProviderId[]`), as in the headless check. |
 | `attachToToken` | Yes, for this mode | `true`. Without it nothing changes: `antifraud()` returns only `deviceFingerprints`. |
 
-- **Result.** The Promise never rejects. Success resolves `{ status: 'success', deviceFingerprints: [{ providerId, sessionId }], oneTimeToken }`; any failure resolves `{ status: 'error', error }`.
+- **Result.** The Promise never rejects. Success resolves `{ status: 'success', deviceFingerprints: [{ providerId, sessionId }], oneTimeToken }`; any failure resolves `{ status: 'error', error }`. After an error the update may still have reached the token, so do not assume the token is unchanged.
 - **Timing.** The SDK reads the token up to 5 times, 6 seconds apart, and gives each request 10 seconds. When no read answers, the reads alone take up to 74 seconds before the error; the fraud collection and the token update come after them. A session without a one-time token ends in `status: 'error'` after the 5 reads.
 - **TypeScript.** With a literal `attachToToken: true`, the success result types `oneTimeToken` as `string`. With a `boolean` variable, `oneTimeToken` is optional: check it before you use it.
-- **3DS and redirects.** If the payment your server creates needs a 3DS challenge or a redirect, from Yuno SDK for Web 2.13.0 call `continuePayment()` on a `transaction()` for the same checkout session. It runs the next step without creating a token or a payment, and the result arrives in `onStatus`.
+
+### 3DS and redirects
+
+When the payment response has `checkout.sdk_action_required: true`, call `transaction.continuePayment()` (Yuno SDK for Web 2.13.0, types 6.3.0). It takes no arguments. It runs the next step of the payment your server created (3DS challenge, redirect or final status) without creating a token or a payment, and the result arrives in `onStatus`.
+
+```typescript
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => showResult(result),
+})
+
+try {
+    await transaction.continuePayment()
+} catch (error) {
+    console.error('payment not continued:', error)
+}
+```
+
+Call it after your server has created the payment. If the session has no payment yet, or the payment is still `CREATED`, the Promise rejects and `onStatus` receives `INTERNAL_ERROR` with the code `PAYMENT_NOT_CONTINUABLE`.
 
 ## What changes
 
@@ -176,7 +195,7 @@ Grouped in the order you edit the code. **Renamed**: same role, new name. **Move
 | `yuno.executeFraudCheck({...})` | `sdkPayments.antifraud({...})` | Renamed | Top-level method on `SdkPayments`, not on `Transaction`: a standalone query, not part of a transaction lifecycle. Use it if you need pre-screening before creating a checkout session. |
 | `ExecuteFraudCheckReturn` (`status`, `deviceFingerprints`, `error`) | `FraudResult` discriminated union | Renamed | The Promise never rejects. `status: 'success'` → `deviceFingerprints` present (`{ providerId: string; sessionId: string }[]`); `status: 'error'` → `error: Error` present. Compared to v1, where `error` was always optional alongside `deviceFingerprints`, the new shape forces you to check `status` before reading either field (TS narrows): no more optional fields. |
 | `yuno.mountFraud({...})` | *(removed)* | Removed | A normal `sdkPayments.transaction(config).start({ paymentMethod })` takes its place. The widget's responsibilities are now part of `Transaction`: fraud signals are collected automatically during tokenization in normal flows, and payment creation moves to `createPayment` (see Callbacks). When your server creates the session's one-time token, use `sdkPayments.antifraud({ ..., attachToToken: true })` instead (2.12.0 and later, see [One-time token created by your server](#one-time-token-created-by-your-server)). |
-| `yuno.continuePayment()` inside `yunoCreatePayment` | *(removed)* | Removed | Delete the call: resolving `createPayment` continues the flow. |
+| `yuno.continuePayment()` inside `yunoCreatePayment` | *(removed)* | Removed | Delete the call: resolving `createPayment` continues the flow. Only a payment created outside the SDK needs `transaction.continuePayment()` (see [3DS and redirects](#3ds-and-redirects)). |
 
 ## Related
 
