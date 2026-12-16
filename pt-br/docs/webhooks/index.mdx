@@ -101,7 +101,7 @@ Cada payload v2 também inclui um campo `retry` no nível superior, com o númer
 
 ### Tratamento recomendado {#recommended-handling}
 
-Em payloads v2, registre a chave específica do evento junto com a conta e o `type_event` do evento, e reserve-a antes de processar o evento, para que duas entregas que chegam ao mesmo tempo não sejam processadas as duas. Se o processamento falhar, libere a chave para que uma nova tentativa possa ser executada:
+Em payloads v2, armazene a chave específica do evento que você processou com sucesso, junto com a conta e o `type_event` do evento, e consulte esse armazenamento para cada evento recebido antes de agir sobre ele:
 
 ```js
 async function handleWebhookEvent(event) {
@@ -117,28 +117,17 @@ async function handleWebhookEvent(event) {
   }
   const key = `${event.account_id}:${event.type_event}:${operationKey}`;
 
-  // Claim the key atomically before processing: insert-if-absent, or a unique constraint.
-  // The claim expires, so a crash before the end of processing does not lose the event.
-  const claimed = await store.addIfAbsent(key, { ttlSeconds: 300 });
-  if (!claimed) {
-    // Already processed or in progress, acknowledge and skip.
+  if (await store.has(key)) {
+    // Already processed, acknowledge and skip.
     return;
   }
 
-  try {
-    await processEvent(event);
-  } catch (error) {
-    // Release the key so a retry can process the event again.
-    await store.remove(key);
-    throw error;
-  }
-
-  // Keep a record of the processed event that does not expire.
-  await store.markProcessed(key);
+  await processEvent(event);
+  await store.add(key);
 }
 ```
 
-Mantenha dois estados: uma reserva curta que expira se o seu processo parar antes de terminar (uma falha ou uma reinicialização) e um registro de eventos processados que nunca expira. Defina a expiração da reserva maior que o seu tempo máximo de processamento e menor que o intervalo entre as novas tentativas da Yuno, para que uma nova tentativa após uma falha possa processar o evento.
+Duas entregas do mesmo evento que chegam ao mesmo tempo podem passar por esta verificação. Se processar um evento duas vezes não for aceitável, torne o seu processamento idempotente ou use uma restrição de unicidade na chave.
 
 Lembre-se de que nem todo tipo de evento carrega uma chave de idempotência ainda (veja Cobertura acima). Para os tipos de evento sem ela, recorra à sua própria chave de desduplicação, como a combinação do ID do recurso com o tipo de evento.
 
