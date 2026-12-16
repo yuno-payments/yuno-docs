@@ -16792,7 +16792,7 @@ paths:
             type: string
         - name: payment_method_type
           in: query
-          description: '[Optional] - Filter by payment method type (CARD | NU_PAY_ENROLLMENT).'
+          description: '[Optional] - Filter by payment method type (CARD | NU_PAY_ENROLLMENT | APPLE_PAY | GOOGLE_PAY).'
           schema:
             type: string
       responses:
@@ -16971,6 +16971,7 @@ paths:
                         - CARD
                         - NU_PAY_ENROLLMENT
                         - APPLE_PAY
+                        - GOOGLE_PAY
                       example: NU_PAY_ENROLLMENT
         '400':
           description: '400'
@@ -17120,12 +17121,13 @@ paths:
                   type: string
                   description: >-
                     Allows specifying the payment method type when creating an installment plan. `CARD` matches by card
-                    IIN, while `NU_PAY_ENROLLMENT` and `APPLE_PAY` match without one. Plans are only offered to the
-                    payment method they were created for.
+                    IIN, while `NU_PAY_ENROLLMENT`, `APPLE_PAY` and `GOOGLE_PAY` match without one. Plans are only
+                    offered to the payment method they were created for.
                   enum:
                     - CARD
                     - NU_PAY_ENROLLMENT
                     - APPLE_PAY
+                    - GOOGLE_PAY
             examples:
               Request Example:
                 value:
@@ -17332,6 +17334,7 @@ paths:
                       - CARD
                       - NU_PAY_ENROLLMENT
                       - APPLE_PAY
+                      - GOOGLE_PAY
                     example: NU_PAY_ENROLLMENT
         '400':
           description: '400'
@@ -17544,6 +17547,7 @@ paths:
                       - CARD
                       - NU_PAY_ENROLLMENT
                       - APPLE_PAY
+                      - GOOGLE_PAY
                     example: NU_PAY_ENROLLMENT
                   provider_id:
                     type: string
@@ -33823,6 +33827,24 @@ paths:
                         CLP) the value must be a whole number: see [Amounts and
                         currencies](/docs/basic-concepts/amounts-and-currencies).
                       format: float
+                    source:
+                      type: string
+                      description: >-
+                        Where the amount comes from. Send `YUNO_FX_QUOTE` to charge a local price that was quoted with
+                        [Create FX quote](/reference/fx-rates/create-fx-quote), with `value` and `currency` taken from
+                        the quote and `fx_quote_id` set. With Stripe Billing, a local price payment creates the
+                        subscription only when it carries this field and `fx_quote_id`. See [Local price and
+                        taxes](/docs/payment-features/subscriptions/local-price-and-taxes). `MERCHANT` is the default
+                        and works the same as not sending the field.
+                      enum:
+                        - MERCHANT
+                        - YUNO_FX_QUOTE
+                    fx_quote_id:
+                      type: string
+                      maxLength: 64
+                      description: >-
+                        The `fx_quote_id` returned by [Create FX quote](/reference/fx-rates/create-fx-quote). Required
+                        when `source` is `YUNO_FX_QUOTE` and not allowed otherwise.
                     currency_conversion:
                       type: object
                       description: >-
@@ -34107,6 +34129,26 @@ paths:
                                   product page (MAX 512; MIN 3).
                                 minLength: 3
                                 maxLength: 512
+                              tax_amount:
+                                type: number
+                                format: float
+                                description: The tax of the whole line, for all units (multiple of 0.0001).
+                              total_amount:
+                                type: number
+                                format: float
+                                description: The total of the line (multiple of 0.0001).
+                              commodity_code:
+                                type: string
+                                minLength: 1
+                                maxLength: 12
+                                description: The commodity code of the item, such as a UNSPSC or NIGP code (MAX 12; MIN 1).
+                              unit_of_measure:
+                                type: string
+                                minLength: 1
+                                maxLength: 12
+                                description: >-
+                                  The unit of measure of the item, as a UN/ECE Recommendation 20 code such as `EA` or
+                                  `KGM` (MAX 12; MIN 1).
                             required:
                               - id
                               - name
@@ -34569,7 +34611,9 @@ paths:
                             Specifies the discounts array of objects (up to 10). A line is either a discount you
                             computed (`MERCHANT`, the default) or a Yuno promotion quote (`YUNO_PROMOTION`). Send the
                             original `amount` with a `YUNO_PROMOTION` line: Yuno computes the discount, fills the line
-                            and charges the net. See [Promotions](/docs/payment-features/promotions).
+                            and charges the net. See [Promotions](/docs/payment-features/promotions). To discount a
+                            single item, see [Level 2 and Level 3 card
+                            data](/reference/payments/create-payment#level-2-and-level-3-card-data).
                           items:
                             oneOf:
                               - title: MERCHANT
@@ -34598,8 +34642,9 @@ paths:
                                     type: number
                                     format: float
                                     description: >-
-                                      The unit amount of the discount (multiple of 0.0001). Informational: it is already
-                                      included in `amount`.
+                                      The amount of the discount (multiple of 0.0001). On a per-item discount, it is the
+                                      discount of the whole line, not of one unit. Informational: it is already included
+                                      in `amount`.
                                   discount_indicator:
                                     type: string
                                     enum:
@@ -34632,6 +34677,14 @@ paths:
                         sales_channel:
                           type: string
                           description: Sales channel id of the payment. (MIN:3 y MAX:255)
+                        duty_amount:
+                          type: number
+                          format: float
+                          description: The import or customs duty of the order (multiple of 0.0001).
+                        date:
+                          type: string
+                          format: date
+                          description: The date of the order, in `YYYY-MM-DD` format.
                     airline:
                       type: object
                       description: Specifies the airline object.
@@ -35812,8 +35865,9 @@ paths:
                     type:
                       type: string
                       description: >-
-                        Type of the payment method. Only required for `DIRECT` or `REDIRECT` workflow. Required when
-                        integrating wallets, even when using the SDK.
+                        Type of the payment method. Required for `DIRECT` or `REDIRECT` workflow. Optional for
+                        `SDK_CHECKOUT` requests that include a one-time token (including wallets), as Yuno derives the
+                        payment method from the token.
                       enum:
                         - ACUOTAZ
                         - ADDI
@@ -36763,7 +36817,9 @@ paths:
                           type: number
                           description: >-
                             The amount of each recurring charge. When `type` is `FIXED` this must equal the payment's
-                            `amount.value`, otherwise the request is rejected with `400` before any charge.
+                            `amount.value`, otherwise the request is rejected with `400` before any charge. With
+                            `trial_period`, the payment must equal the trial price instead, and this is the price billed
+                            after the trial.
                           format: float
                         currency:
                           type: string
@@ -36789,6 +36845,44 @@ paths:
                             validated after the charge — a value lower than 1 leaves the payment charged and the
                             subscription not created. With `plan_id`, a value lower than 1 is rejected up front with
                             `400 INVALID_REQUEST`.
+                    trial_period:
+                      type: object
+                      description: >-
+                        A paid trial for a subscription created with inline terms: the first cycles are billed at a
+                        reduced price, and `amount` applies after them. The payment `amount` must equal
+                        `trial_period.amount`. Enabled per organization; cannot be sent with `plan_id`. See [Start with
+                        a trial](/docs/payment-features/subscriptions/start-with-payment#start-with-a-trial).
+                      required:
+                        - billing_cycles
+                        - amount
+                      properties:
+                        billing_cycles:
+                          type: integer
+                          minimum: 1
+                          description: >-
+                            How many cycles are billed at the trial price, counting this payment as the first one.
+                            Cannot be greater than `billing_cycles.total` or, without a total, than the cycles that fit
+                            before `availability.finish_at`. With a future `availability.start_at`, the trial ends on
+                            `start_at`: it must be `1`, `start_at` can be at most 1 year after this payment, and the first regular charge is billed on `start_at`.
+                        amount:
+                          type: object
+                          required:
+                            - value
+                            - currency
+                          properties:
+                            value:
+                              type: number
+                              format: float
+                              exclusiveMinimum: 0
+                              description: >-
+                                The price of each trial cycle. Must be greater than 0, not greater than the subscription
+                                `amount.value`, and equal to the payment's `amount.value`. Minimum BRL 0.50 on Pix
+                                Automático.
+                            currency:
+                              type: string
+                              description: >-
+                                ISO 4217 currency code. Must match the subscription `amount.currency` and the payment's
+                                `amount.currency`.
                     id:
                       type: string
                       description: >-

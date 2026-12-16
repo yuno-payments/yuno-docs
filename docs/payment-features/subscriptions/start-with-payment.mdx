@@ -14,7 +14,7 @@ The `subscription` block on [Create Payment](/reference/payments/create-payment)
 * **[Create Subscription](/reference/subscriptions/create-subscription)**: you already hold a `vaulted_token` for the customer — for example, they enrolled a card earlier. See the [subscriptions overview](/docs/payment-features/subscriptions/index) for that flow. To move an existing subscriber onto another plan, use [Change Subscription Plan](/reference/subscriptions/change-subscription-plan) — creating a second subscription leaves the first one active and billing.
 * **[Payment links](/reference/payment-links/create-payment-link)**: the `subscription` block is not supported on payment-link create — it is ignored rather than rejected, so the link returns `201` and no subscription is ever created. Take the payment on the link with `vault_on_success`, then call [Create Subscription](/reference/subscriptions/create-subscription) with the resulting `vaulted_token`.
 
-Both routes produce a subscription you manage with the same endpoints — [pause](/reference/subscriptions/pause-subscription), [resume](/reference/subscriptions/resume-subscription), [cancel](/reference/subscriptions/cancel-subscription), [retrieve](/reference/subscriptions/retrieve-subscription). They are not configured identically: the `subscription` block on Create Payment carries a smaller field set, and cannot set `trial_period`, `soft_descriptor` or a subscription `name`. `metadata` is read only together with `plan_id`, and a subscription created from a plan takes the plan's retry configuration — see [Create a subscription from a plan](#create-a-subscription-from-a-plan). When you send the subscription's terms in the call instead (`frequency`, `availability` and `amount`, called *inline terms* on this page), `retries` and `metadata` are ignored, and **[Smart Retries](/docs/payment-features/subscriptions/retries) are off** on a subscription created this way — a declined renewal is not retried until you turn them on with [Update Subscription](/reference/subscriptions/update-subscription).
+Both routes produce a subscription you manage with the same endpoints — [pause](/reference/subscriptions/pause-subscription), [resume](/reference/subscriptions/resume-subscription), [cancel](/reference/subscriptions/cancel-subscription), [retrieve](/reference/subscriptions/retrieve-subscription). They are not configured identically: the `subscription` block on Create Payment carries a smaller field set, and cannot set `soft_descriptor` or a subscription `name`. `metadata` is read only together with `plan_id`, and a subscription created from a plan takes the plan's retry configuration — see [Create a subscription from a plan](#create-a-subscription-from-a-plan). When you send the subscription's terms in the call instead (`frequency`, `availability` and `amount`, called *inline terms* on this page), `retries` and `metadata` are ignored, and **[Smart Retries](/docs/payment-features/subscriptions/retries) are off** on a subscription created this way — a declined renewal is not retried until you turn them on with [Update Subscription](/reference/subscriptions/update-subscription). With inline terms you can also add a paid trial: see [Start with a trial](#start-with-a-trial).
 </Note>
 
 ## How the one call works
@@ -61,11 +61,12 @@ Send `subscription` alongside the normal Create Payment fields. The block has th
 | `frequency.execution`  | string  | Yes                          | Who runs the recurrence. Send `YUNO`. See [`execution` decides who bills](#execution-decides-who-bills).                                        |
 | `availability.start_at`| string  | No                           | When the subscription's active window opens, UTC [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Must be in the future.                     |
 | `availability.finish_at`| string | No                           | When the window closes, UTC ISO 8601. Must be after `start_at` — or, if you omit `start_at`, after the moment of the call.                      |
-| `amount.value`         | number  | Yes                          | The amount of each recurring charge. When `amount.type` is `FIXED` it must equal the payment's `amount.value` — a different value is rejected before any charge. |
+| `amount.value`         | number  | Yes                          | The amount of each recurring charge. When `amount.type` is `FIXED` it must equal the payment's `amount.value` — a different value is rejected before any charge. With a `trial_period`, the payment equals the trial price instead, and this is the price billed after the trial. |
 | `amount.currency`      | string  | Yes                          | ISO 4217 currency code (3 characters). Must match the payment's `amount.currency` — a different currency is rejected before any charge. See [Country reference](/reference/country-reference). |
 | `amount.type`          | string  | Yes                          | `FIXED` or `VARIABLE`.                                                                                                                        |
 | `billing_cycles.total` | number  | No                           | Total number of cycles to bill before the subscription completes. Must be `1` or greater.                                                     |
 | `billing_cycles.current`| number | No                           | Accepted by the API but **ignored** when a subscription is created — the first cycle is always cycle 1. Do not use it to start a subscription mid-life. |
+| `trial_period`         | object  | No                           | A paid trial: the first cycles are billed at a reduced price. See [Start with a trial](#start-with-a-trial). |
 | `id`                   | string  | Only for an existing sub     | UUID of an existing subscription. Omit it when creating a new one — see [Charging an existing subscription](#charging-an-existing-subscription). |
 
 </div>
@@ -145,6 +146,152 @@ Illustrative — no merchant-surface capture exists yet for this flow. The field
 </Note>
 
 Keep `subscription_code` — it is the subscription's `id`, and it's what you pass to [Retrieve](/reference/subscriptions/retrieve-subscription), [Pause](/reference/subscriptions/pause-subscription), [Resume](/reference/subscriptions/resume-subscription), and [Cancel](/reference/subscriptions/cancel-subscription).
+
+## Start with a trial
+
+With inline terms, you can start the subscription with a **paid trial**: the first cycles are billed at a reduced price, and the regular `amount` applies after them. Add a `trial_period` object to the `subscription` block. The payment in this call is the first trial charge.
+
+<Note>
+**Enabled per organization**
+
+Trials on Create Payment are turned on per organization. Ask your Yuno account manager to enable them. Until then, a request with `trial_period` is rejected with `400 BAD_REQUEST` ("trial_period is not enabled for this organization").
+</Note>
+
+### The `trial_period` object
+
+<div className="nowrap-col1-table dense-table">
+
+| Field                          | Type    | Required | Description |
+| :----------------------------- | :------ | :------- | :---------- |
+| `trial_period.billing_cycles`  | integer | Yes      | How many cycles are billed at the trial price, counting the payment in this call as the first one. Must be `1` or greater. |
+| `trial_period.amount.value`    | number  | Yes      | The price of each trial cycle. Must be greater than `0` and not greater than `subscription.amount.value`. The payment's `amount.value` must equal it. |
+| `trial_period.amount.currency` | string  | Yes      | ISO 4217 currency code. Must match `subscription.amount.currency` and the payment's `amount.currency`. |
+
+</div>
+
+Rules:
+
+* **The payment is the trial price.** The payment's `amount` must equal `trial_period.amount`, in value and currency. `subscription.amount` is the regular price billed after the trial. With `amount.type: FIXED`, the payment is compared with the trial price, not with `subscription.amount`.
+* **Free trials are not available on this route.** A `trial_period.amount.value` of `0` is rejected.
+* **Minimum price on Pix Automático:** BRL `0.50` per trial cycle.
+* **No `plan_id`.** A trial on Create Payment uses inline terms only. To sign up to a plan that has a trial, see [Create a subscription from a plan](#create-a-subscription-from-a-plan).
+* **`billing_cycles.total` counts the trial cycles.** With `"billing_cycles": { "total": 12 }` and a trial of `1` cycle, the customer pays 1 cycle at the trial price and 11 at the regular price. `trial_period.billing_cycles` can't be greater than `billing_cycles.total`, or, without a total, than the cycles that fit before `availability.finish_at`.
+* **Without `availability.start_at`, the trial lasts whole billing periods.** The trial starts with this payment, each trial cycle lasts one `frequency` period, and the following cycles are billed on the day of the month of this payment. Send `"availability": {}`, or only `finish_at` if the subscription has an end date.
+* **With a future `availability.start_at`, the trial ends on `start_at`.** Use it for a trial shorter (or longer) than the billing period, such as 7 days on a monthly plan. This payment is the whole trial, the first regular charge is billed on `start_at`, and the following cycles keep the day of `start_at`. `trial_period.billing_cycles` must be `1`, and `start_at` can be at most 1 year after this payment. With Pix Automático, `start_at` must be at least 4 days after this payment. A past `start_at` is rejected.
+
+### Example
+
+A monthly subscription at BRL 49.90 with a first month at BRL 0.50, paid with Pix Automático:
+
+```json Create Payment with a paid trial
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90221",
+  "description": "Streaming BR — monthly with trial",
+  "country": "BR",
+  "workflow": "DIRECT",
+  "amount": {
+    "currency": "BRL",
+    "value": 0.50
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "YUNO"
+    },
+    "availability": {},
+    "amount": {
+      "value": 49.90,
+      "currency": "BRL",
+      "type": "FIXED"
+    },
+    "billing_cycles": {
+      "total": 12
+    },
+    "trial_period": {
+      "billing_cycles": 1,
+      "amount": {
+        "value": 0.50,
+        "currency": "BRL"
+      }
+    }
+  }
+}
+```
+
+### Example: a 7-day trial on a monthly plan
+
+A customer pays BRL 5.00 on 15 December for a 7-day trial, then BRL 50.00 every month. Send the trial end as `availability.start_at`, with the rest of the request as in the example above:
+
+```json Subscription block of a 7-day trial
+"subscription": {
+  "frequency": {
+    "type": "MONTH",
+    "value": 1,
+    "execution": "YUNO"
+  },
+  "availability": {
+    "start_at": "2026-12-22T00:00:00Z"
+  },
+  "amount": {
+    "value": 50.00,
+    "currency": "BRL",
+    "type": "FIXED"
+  },
+  "trial_period": {
+    "billing_cycles": 1,
+    "amount": {
+      "value": 5.00,
+      "currency": "BRL"
+    }
+  }
+}
+```
+
+The payment of this call is the BRL 5.00 trial. The subscription's `billing_cycles.next_at` is 22 December, when BRL 50.00 is billed, and the following charges fall on the 22nd of each month.
+
+### What happens
+
+* **The subscription is created before the charge completes.** Unlike inline terms without a trial, the response already carries `subscription_code`, even while the payment is pending. The subscription starts as `CREATED`.
+* **When the first charge is approved**, the subscription moves to `TRIALING`. Yuno bills the remaining trial cycles at the trial price, then every following cycle at `subscription.amount`.
+* **If the first charge is not approved**, the subscription is never billed. Check its status with [Retrieve Subscription](/reference/subscriptions/retrieve-subscription), and cancel it with [Cancel Subscription](/reference/subscriptions/cancel-subscription) if it is still `CREATED`.
+
+### Errors from a trial
+
+These are rejected with `400` before any charge: no money moves and no subscription is created.
+
+<div className="nowrap-col1-table dense-table">
+
+| Condition | Code |
+| :-------- | :--- |
+| The payment `amount.value` differs from `trial_period.amount.value`, with `amount.type: FIXED` | `INVALID_PARAMETERS` |
+| The payment `amount.value` differs from `trial_period.amount.value`, with `amount.type: VARIABLE` | `INVALID_REQUEST` |
+| `trial_period` sent with `plan_id` | `INVALID_REQUEST` |
+| `trial_period.amount.currency` missing | `INVALID_REQUEST` |
+| Trials are not enabled for your organization | `BAD_REQUEST` |
+| `trial_period.billing_cycles` missing, or lower than `1` | `BAD_REQUEST` |
+| `trial_period.amount` missing | `BAD_REQUEST` |
+| `trial_period.billing_cycles` greater than `billing_cycles.total`, or than the cycles before `availability.finish_at` | `BAD_REQUEST` |
+| `trial_period.amount.currency` differs from `subscription.amount.currency` | `BAD_REQUEST` |
+| `trial_period.amount.value` greater than `subscription.amount.value` | `BAD_REQUEST` |
+| `trial_period.amount.value` is `0` (free trial) | `BAD_REQUEST` |
+| Pix Automático with a trial price below BRL `0.50` | `BAD_REQUEST` |
+| `availability.start_at` in the past | `BAD_REQUEST` |
+| A future `availability.start_at` with `trial_period.billing_cycles` other than `1` | `BAD_REQUEST` |
+| A paid trial with `availability.start_at` more than 1 year after the payment | `BAD_REQUEST` |
+| Pix Automático with `availability.start_at` less than 4 days after the payment | `BAD_REQUEST` |
+
+</div>
+
+The error message names the rule that failed, for example "The trial period amount for payment method PIX_AUTOMATIC must be at least BRL 0.50."
 
 ## `execution` decides who bills
 
@@ -365,7 +512,7 @@ These are caught when the request is validated, so the call fails with a `400`, 
 * `amount.type` set to anything other than `FIXED` / `VARIABLE`.
 * `amount.value` or `amount.currency` missing, or a currency that isn't a valid ISO 4217 code.
 * `subscription.amount.currency` different from the payment's `amount.currency`.
-* `subscription.amount.type` = `FIXED` with a `subscription.amount.value` different from the payment's `amount.value`.
+* `subscription.amount.type` = `FIXED` with a `subscription.amount.value` different from the payment's `amount.value`, when there is no `trial_period`. With a trial, the payment must equal the trial price instead: see [Start with a trial](#start-with-a-trial).
 * `frequency`, `availability`, or `amount` missing while creating a new subscription (all three are required unless you send `id` or `plan_id`).
 * `customer_payer` missing — a payment always needs a payer, so this is refused before anything is charged.
 
