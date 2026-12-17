@@ -14,14 +14,20 @@ El servicio de suscripciones de Yuno te permite gestionar pagos recurrentes y au
 
 ## Suscripciones de Yuno {#yuno-subscriptions}
 
-Una suscripción en el entorno de Yuno puede pasar por varias etapas, empezando por su estado de creación. Cuando se crea una suscripción, recibe automáticamente el estado **CREATED**. Sin embargo, es un estado transitorio que permanece activo mientras el pago no se procesa. Después, la suscripción pasará a **ACTIVE** o **CANCELED**, según la confirmación del pago.
+Una suscripción en el entorno de Yuno puede pasar por varias etapas, empezando por su estado de creación. Cuando se crea una suscripción, recibe automáticamente el estado **CREATED**. Sin embargo, es un estado transitorio que permanece activo mientras el pago no se procesa. Lo que ocurre después depende de cómo crees la suscripción:
+
+| Cómo la creas | El primer pago es exitoso | El primer pago es rechazado |
+| :--- | :--- | :--- |
+| [Create Subscription](/es/reference/subscriptions/create-subscription), por defecto (`initial_payment_validation` es `false`) | La suscripción pasa a **ACTIVE**, o a **TRIALING** si comienza en una fase de prueba. | La suscripción mantiene su calendario y se siguen intentando los cobros futuros. Consulta Pagos rechazados más abajo. |
+| Create Subscription con `initial_payment_validation: true` | La suscripción espera en **CREATED** el primer pago y luego pasa a **ACTIVE** (o **TRIALING**). | La suscripción pasa a **CANCELED**. |
+| [Primer pago en una sola llamada](/es/docs/payment-features/subscriptions/start-with-payment) (bloque `subscription` en Create Payment) | Yuno crea la suscripción a partir de ese cobro. | No se crea ninguna suscripción. |
 
 Cuando se confirma el pago relacionado con la suscripción, el estado de la suscripción cambia a **ACTIVE**, o a **TRIALING** si comienza dentro de la fase de prueba de un plan, que pasa a **ACTIVE** por sí sola cuando termina la prueba. Permanece activa mientras la suscripción esté dentro de su rango de fechas de disponibilidad y el cliente pague las facturas. Desde ahí puede cambiar a cuatro estados distintos:
 
-* **COMPLETED**: se alcanzó la fecha de finalización de la suscripción. En este caso, la suscripción actual termina y no es posible reactivarla. Si tu cliente quiere seguir usando tu producto o servicio mediante pagos recurrentes, debes crear una nueva suscripción.
+* **COMPLETED**: se alcanzó la fecha de finalización de la suscripción y la facturación se detiene. Este estado es terminal, a menos que llames a [Reactivate Subscription](/es/reference/subscriptions/reactivate-subscription). La reactivación se habilita por organización, y una suscripción completada necesita tener ciclos de facturación pendientes. De lo contrario, crea una nueva suscripción si tu cliente quiere continuar con los pagos recurrentes.
 * **PAUSED**: en cualquier momento puedes pausar la suscripción. Usa esta opción, por ejemplo, si tu cliente se retrasó en un pago. Siempre puedes activar una suscripción pausada.
 * **PAST_DUE**: un cobro recurrente falló y la suscripción está a la espera de recuperación. Sigue facturando, y el siguiente cobro exitoso la devuelve al estado del que venía. Este estado se habilita por cuenta: donde no está habilitado, un cobro fallido deja la suscripción activa mientras se ejecutan los reintentos.
-* **CANCELED**: si tu cliente decide cancelar el pago recurrente, puedes cancelar la suscripción. Después de cancelarla, la suscripción termina y no es posible reactivarla.
+* **CANCELED**: si tu cliente decide cancelar el pago recurrente, puedes cancelar la suscripción. Después de cancelarla, la facturación se detiene. Este estado es terminal, a menos que llames a [Reactivate Subscription](/es/reference/subscriptions/reactivate-subscription), que se habilita por organización.
 
 <Frame>
   <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Ciclo de vida de la suscripción: de CREATED a TRIALING o ACTIVE, con PAUSED, PAST_DUE, COMPLETED y CANCELED, además de un estado ERROR transversal" />
@@ -46,12 +52,12 @@ Para empezar a usar la función de suscripciones, necesitas una cuenta de Yuno y
 
 ## Nuevos conceptos {#new-concepts}
 
-* **Suscripciones**: una suscripción implica cobros recurrentes vinculados directamente a un cliente y a un método de pago concreto. Al detenerla o actualizarla, el impacto recae únicamente en ese mismo método de pago.
+* **Suscripciones**: una suscripción implica cobros recurrentes vinculados directamente a un cliente y a un método de pago concreto. Pausar, actualizar o cancelar una suscripción afecta únicamente a esa suscripción.
 * **Métodos de pago disponibles**
-  * **Inscrito**: los clientes pueden pagar con un método de pago inscrito previamente. Solo se necesita el token almacenado en el vault al crear la suscripción para asociarlo con los cobros.
+  * **Inscrito**: los clientes pueden pagar con un método de pago inscrito previamente (una tarjeta, una cuenta de PayPal o un mandato de Pix Automático). Solo se necesita el token almacenado en el vault al crear la suscripción para asociarlo con los cobros.
 * **Capacidades**:
   * **Frecuencia**: define la frecuencia con la que ocurrirán los cobros de la suscripción (diaria, semanal, mensual o anual; consulta [Create Subscription](/es/reference/subscriptions/create-subscription) para ver los valores que acepta cada endpoint), especificando el monto que se debe cobrar en el siguiente ciclo de facturación.
-  * **Ciclos de facturación**: el número de ciclos de facturación (según el criterio de frecuencia) que se completarán para cumplir la suscripción. Si no se envía ni se define un `end_date`, seguiremos intentando los cobros hasta que se detenga.
+  * **Ciclos de facturación**: el número de ciclos de facturación (según el criterio de frecuencia) que se completarán para cumplir la suscripción. Si no se define ni el número de ciclos de facturación ni `availability.finish_at`, seguiremos intentando los cobros hasta que se detenga la suscripción.
   * **Fecha de facturación**: al especificar el objeto `billing_date`, el comercio puede definir la lógica de la fecha exacta de facturación de la suscripción. Es mutuamente excluyente con el objeto de frecuencia.
   * **Disponibilidad**: las fechas de inicio y fin de la suscripción. Si no se definen, ni tampoco los ciclos de facturación, los cobros continuarán hasta que se detenga.
     * Los campos `billing_cycles` y `availability.finish_at` se afectan mutuamente. Si ambos se completan durante la creación de la suscripción, esta pasará al estado COMPLETED al alcanzar el evento más cercano definido en estos campos, ya sea el ciclo de facturación o el `finish_at` correspondiente.
@@ -67,8 +73,8 @@ Yuno ofrece funciones de gestión de suscripciones a través de su API. Puedes u
 Para usar la solución de suscripciones, normalmente seguirás los pasos que se describen a continuación:
 
 1. Para empezar, [crea un cliente](/es/reference/customers/create-customer). Deberás proporcionar la información personal del cliente y el `merchant_customer_id`, un identificador único del cliente usado en tu sistema. Al completar el proceso de creación del cliente, recibirás un `id` que identifica al usuario dentro del sistema de Yuno. Este `id` se usará para crear la suscripción.
-2. Después de crear el cliente, deberás [inscribir una tarjeta de crédito](/es/docs/payment-features/enrollment/enroll-payment-methods) para generar un `vaulted_token` que usarás en la creación de la suscripción.
-3. [Crea una suscripción](/es/reference/subscriptions/create-subscription) para tu cliente y la tarjeta inscrita. En este paso, configurarás la suscripción y definirás el método de pago. Al crear la suscripción, puedes personalizar:
+2. Después de crear el cliente, deberás [inscribir un método de pago](/es/docs/payment-features/enrollment/enroll-payment-methods), como una tarjeta o una cuenta de PayPal, para generar un `vaulted_token` que usarás en la creación de la suscripción. Para Pix Automático, sigue el flujo del mandato en la página [Pix Automático](/es/docs/payment-features/subscriptions/pix-automatico).
+3. [Crea una suscripción](/es/reference/subscriptions/create-subscription) para tu cliente y el método de pago inscrito. En este paso, configurarás la suscripción y definirás el método de pago. Al crear la suscripción, puedes personalizar:
    * El monto que cobra la suscripción.
    * La frecuencia de facturación: diaria, semanal, mensual o anual (consulta [Create Subscription](/es/reference/subscriptions/create-subscription) para ver los valores que acepta cada endpoint).
    * El número total de ciclos de facturación.
@@ -88,13 +94,15 @@ Las suscripciones admiten `CARD`, `PAYPAL_ENROLLMENT` y `PIX_AUTOMATIC` como mé
 `PIX_AUTOMATIC` factura un mandato de Pix Automático de Brasil. La red restringe su uso a facturación semanal, mensual, trimestral, semestral o anual con un valor de frecuencia de `1`, y Yuno entrega cada instrucción de débito a la red cuatro días antes de la fecha del débito, por lo que no factura como una tarjeta. Consulta [Pix Automático](/es/docs/payment-features/subscriptions/pix-automatico).
 </Note>
 
-<Danger>
+<Note>
 **Pagos rechazados**
 
-Si un pago de una suscripción creada con [Create Subscription](/es/reference/subscriptions/create-subscription) es rechazado (incluido el primer intento de pago), la suscripción continuará su calendario para futuros intentos de pago, lo que da al comercio la posibilidad de cobrar al cliente el monto pendiente mediante otro proceso y continuar con la suscripción en curso. Si quieres cancelar una suscripción, puedes usar el [endpoint cancel subscription](/es/reference/subscriptions/cancel-subscription).
+Si un pago de una suscripción creada con [Create Subscription](/es/reference/subscriptions/create-subscription) es rechazado (incluido el primer intento de pago), la suscripción continuará su calendario para futuros intentos de pago, lo que da al comercio la posibilidad de cobrar al cliente el monto pendiente mediante otro proceso y continuar con la suscripción en curso. La excepción es `initial_payment_validation: true`, que cancela la suscripción cuando falla el primer pago. Si quieres cancelar una suscripción, puedes usar el [endpoint cancel subscription](/es/reference/subscriptions/cancel-subscription).
+
+Para reintentar automáticamente los cobros con tarjeta rechazados, usa [Smart Retries](/es/docs/payment-features/subscriptions/retries). Los reintentos están desactivados por defecto (`retry_on_decline` es `false` por defecto) y aplican a pagos con tarjeta. Las suscripciones de Pix Automático usan su propia escalera de reintentos, descrita en la página [Pix Automático](/es/docs/payment-features/subscriptions/pix-automatico).
 
 En la ruta de una sola llamada, un primer cobro rechazado no crea ninguna suscripción. Consulta [Inicia una suscripción con el primer pago](/es/docs/payment-features/subscriptions/start-with-payment).
-</Danger>
+</Note>
 
 En la respuesta del endpoint [Create Subscription](/es/reference/subscriptions/create-subscription), recibes un `id` que se usa para identificar la suscripción creada. Usarás el `id` si decides pausar, reanudar o cancelar la suscripción. Si creaste la suscripción con el primer pago, el mismo identificador vuelve como `subscription_code` en la respuesta del pago.
 
@@ -109,3 +117,14 @@ Un cobro de renovación fallido también emite `subscription.past_due` donde ese
 
 Los payloads de los webhooks de suscripción usan `code`, mientras que la API usa `id`, y son los mismos valores: `subscription.code` es igual al `id` devuelto por `POST /v1/subscriptions`, y `customer_payer.code` es igual al `id` del cliente.
 </Note>
+
+## Profundiza {#go-deeper}
+
+* [Planes](/es/docs/payment-features/subscriptions/plans): define un catálogo de precios reutilizable y suscribe a tus clientes a él.
+* [Promociones](/es/docs/payment-features/subscriptions/promotions): aplica un descuento a un plan durante un número determinado de cobros.
+* [Facturación basada en el uso](/es/docs/payment-features/subscriptions/usage-based-billing): mide el uso y factúralo en cada renovación.
+* [Smart Retries](/es/docs/payment-features/subscriptions/retries): recupera los cobros recurrentes con tarjeta rechazados.
+* [Descriptor de estado de cuenta](/es/docs/payment-features/subscriptions/soft-descriptor): controla lo que aparece en el estado de cuenta bancario.
+* [Inicia con el primer pago](/es/docs/payment-features/subscriptions/start-with-payment): crea el pago y la suscripción en una sola llamada.
+* [Pix Automático](/es/docs/payment-features/subscriptions/pix-automatico): factura un mandato de Pix Automático de Brasil.
+* Stripe Billing: [guía](/es/docs/payment-features/subscriptions/stripe-billing), [todos los flujos de un vistazo](/es/docs/payment-features/subscriptions/stripe-billing-flows), [paga una factura de Stripe](/es/docs/payment-features/subscriptions/stripe-billing-top-ups) y [precio local e impuestos](/es/docs/payment-features/subscriptions/local-price-and-taxes).
