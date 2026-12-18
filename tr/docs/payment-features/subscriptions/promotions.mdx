@@ -1,0 +1,287 @@
+---
+title: "Abonelik planlarında promosyonlar"
+description: "Bir plana belirli sayıda tahsilat için indirim ekleyin ve yeni bir plan oluşturmadan veya her aboneliğin tutarını değiştirmeden bu indirimi planın aboneliklerine uygulayın"
+---
+
+Bir plandaki promosyon, planın fiyatına ek olarak uygulanan süreli bir indirimdir. Örneğin “ilk 3 ay %50 indirim”, yeni bir plan oluşturmadan veya her aboneliğin tutarını bir PATCH ile değiştirmeden başlangıç fiyatı sunmanızı sağlar. Plan tam fiyatını korur. Promosyonu olan bir abonelik, sonraki tahsilatlarında indirimi alır ve promosyonun döngüleri bittikten sonra yeniden tam fiyatı öder.
+
+<Note>
+**Nerede kullanılabilir**
+
+Abonelik promosyonları yalnızca ABD bölgesinde çalışır. Promosyonlar kuruluş bazında açılır. Kuruluşunuzda açılana kadar bir promosyonu eklemek veya uygulamak, `PROMOTIONS_NOT_ENABLED` nedeniyle `422 PROMOTION_NOT_APPLICABLE` döndürür. Promosyonları açması için Technical Account Manager’ınızdan veya Key Account Manager’ınızdan isteyin.
+</Note>
+
+## Nasıl çalışır {#how-it-works}
+
+1. **Promosyonu bir plana ekleyin.** `promotion_id` ve indirimin kapsadığı tahsilat sayısı olan `cycles` ile [Attach Promotion to Plan](/tr/reference/plans/attach-plan-promotion) çağrısını yapın. Bir promosyon, her biri kendi `cycles` değerine sahip birkaç plana eklenebilir.
+2. **Bir aboneliğe uygulayın.** [Aboneliği oluştururken](/tr/reference/subscriptions/create-subscription) veya daha sonra [güncellerken](/tr/reference/subscriptions/update-subscription) `promotion` gönderin. `id` ile veya promosyon kodları için `code` ile uygulayabilirsiniz. İndirim bir sonraki tahsilattan itibaren geçerli olur.
+3. **Her tahsilat indirimi alır.** Sayılan `cycles` tahsilattan sonra promosyon `COMPLETED` olur ve abonelikten tam fiyat tahsil edilir.
+
+<Note>
+**Abonelik kendi kopyasını saklar**
+
+Bir promosyonu uyguladığınızda abonelik onun bir kopyasını saklar: promosyonun kimliğini, indirimi, döngü sayısını ve duraklatma davranışını. Kopya asla düzenlenmez. Promosyonu plandan kaldırmak, devre dışı bırakmak veya süresinin dolmasına izin vermek, kopyası zaten bulunan abonelikleri değiştirmez.
+</Note>
+
+## Örnek: 3 ay boyunca %20 indirim {#example-20-off-for-3-months}
+
+Bir spor salonu aylık planını USD 100.00 karşılığında satar. “Welcome 20% x3” promosyonunu `cycles` değeri 3 olarak plana ekler ve bir aboneliğe uygular:
+
+| Tahsilat | Tam fiyat | İndirim | Tahsil edilen net tutar | Sayaç |
+| :----- | :--------- | :------- | :---------- | :---- |
+| Döngü 1 | USD 100.00 | USD 20.00 | USD 80.00 | 3’te 1 |
+| Döngü 2 | USD 100.00 | USD 20.00 | USD 80.00 | 3’te 2 |
+| Döngü 3 | USD 100.00 | USD 20.00 | USD 80.00 | 3’te 3, promosyon `COMPLETED` olur |
+| Döngü 4 | USD 100.00 | yok | USD 100.00 | Tam fiyat |
+
+İndirimli her tahsilat, `amount` alanında tam fiyatı, `discount_amount` alanında indirimi ve bir `SUBSCRIPTION_PROMOTION` indirim satırını taşır. Satırı Yuno ekler; siz göndermezsiniz. Müşteri net tutarı öder. Döngü 2 tahsilatı şöyledir:
+
+```json Cycle 2 charge
+{
+  "amount": { "currency": "USD", "value": 100.00 },
+  "discount_amount": 20.00,
+  "additional_data": {
+    "order": {
+      "discounts": [
+        {
+          "type": "SUBSCRIPTION_PROMOTION",
+          "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10",
+          "name": "Welcome 20% x3",
+          "unit_amount": 20.00
+        }
+      ]
+    }
+  }
+}
+```
+
+## Bir promosyonu plana ekleme {#attach-a-promotion-to-a-plan}
+
+Ekleme, promosyonu o plandaki abonelikler için kullanılabilir hale getirir. İstek şunları alır:
+
+* `promotion_id`: mevcut bir promosyonun kimliği.
+* `cycles`: indirimin kapsadığı tahsilat sayısı. En az 1.
+* `on_pause` (isteğe bağlı): `KEEP` (varsayılan) veya `END`. Bir duraklatmanın promosyona ne yapacağını belirler. Bkz. [Duraklatma, iptal ve yeniden etkinleştirme](#pause-cancellation-and-reactivation).
+
+Ekleme düzenlenmez. `cycles` değerini değiştirmek için eklemeyi [Remove Promotion from Plan](/tr/reference/plans/remove-plan-promotion) ile kaldırın ve yeniden ekleyin. Bir eklemeyi kaldırmak, promosyonu zaten almış olan abonelikleri değiştirmez.
+
+[Retrieve Plan](/tr/reference/plans/retrieve-plan), eklenen promosyonları bir `promotions` listesinde döndürür. Her girdinin, promosyon motorundan okunan `ENABLED` veya `DISABLED` değerinde bir `status` alanı vardır. Motor yanıt vermezse girdinin `status` değeri `UNKNOWN` olur.
+
+Promosyon mevcut değilse, süresi dolmuşsa veya plana zaten eklenmişse ekleme başarısız olur. Bkz. [Subscription promotion error codes](/tr/reference/subscriptions/subscription-promotion-error-codes).
+
+## Bir promosyonu aboneliğe uygulama {#apply-a-promotion-to-a-subscription}
+
+Bir promosyonu abonelik oluştururken veya daha sonra bir güncellemeyle uygulayın. İkisi de bir `id` veya bir `code` içeren bir `promotion` nesnesi alır:
+
+```json Apply by ID
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+```json Apply by code
+{ "promotion": { "code": "WELCOME50" } }
+```
+
+Abonelik şu koşulları karşılamalıdır:
+
+* `ACTIVE` veya `TRIALING` olmalıdır. Aksi takdirde istek `409 SUBSCRIPTION_STATUS_NOT_ELIGIBLE` döndürür.
+* Bir planda olmalıdır. Aksi takdirde istek, `SUBSCRIPTION_NOT_ON_A_PLAN` nedeniyle `422 PROMOTION_NOT_APPLICABLE` döndürür.
+* Planda promosyon ekli olmalıdır. Aksi takdirde istek `422 PROMOTION_NOT_ATTACHED_TO_PLAN` döndürür.
+* Aboneliğin `frequency.execution` alanı `MERCHANT` olarak ayarlanmamış olmalıdır. Bu ayara sahip abonelikler, ki buna Pix Automático gibi bir sağlayıcının yönettiği abonelikler dahildir, `EXECUTION_TYPE_NOT_SUPPORTED` nedeniyle `422 PROMOTION_NOT_APPLICABLE` ile reddedilir.
+
+Promosyonun koşulları (ülke, para birimi ve tutar, ödeme yöntemi türü, BIN ve saklanan kartın türü) promosyonu uyguladığınızda bir kez kontrol edilir. Yenilemelerde yeniden kontrol edilmez. Bunları karşılamayan bir promosyon, `CONDITIONS_NOT_MET` nedeniyle `422 PROMOTION_NOT_APPLICABLE` döndürür. Sabit tutarlı bir indirim, aboneliğin para biriminde bir tutar gerektirir, aksi takdirde istek `CURRENCY_MISMATCH` nedenini döndürür.
+
+Bir promosyon bir aboneliğe ilk kez uygulandığında promosyonun kullanım haklarından biri harcanır. Aynı aboneliğe yeniden uygulamak bir hak daha harcamaz. Kullanım hakkı kalmadığında uygulama `USAGE_LIMIT_REACHED` nedeniyle başarısız olur.
+
+Bir promosyonu uygulayan istek başka hiçbir şey taşımaz. `plan_change` ile birleştirilirse `400 INVALID_PARAMETERS` yanıtı verir. `name` veya `metadata` gibi başka bir alanla birleştirilirse `400 BAD_REQUEST` yanıtı verir. Her iki durumda da hiçbir şey değişmez. Diğer değişiklikleri ayrı bir istekte gönderin.
+
+Başarılı bir uygulama, aboneliği bir `promotion` nesnesiyle döndürür. Bkz. [The subscription promotion object](/tr/reference/subscriptions/the-subscription-promotion-object).
+
+### Yeniden uygulama mevcut promosyonun yerine geçer {#applying-again-replaces-the-current-promotion}
+
+Bir promosyon zaten etkinse, başka bir promosyonu (veya aynısını yeniden) uygulamak mevcut kopyayı `end_reason` değeri `REPLACED` ile sonlandırır. Yeni kopya 0 kullanılmış döngüyle başlar. Bir aboneliğe daha fazla indirimli tahsilat bu şekilde verilir. Örneğin USD 100.00’lık bir plandaki aboneliğe “Welcome 20% x3” uygulanır. Döngü 1 ve 2 için her biri USD 80.00 tahsil edilir. Promosyon, döngü 2 tahsil edildikten sonra yeniden uygulanır. Yeni kopya 0 kullanılmış döngüyle başlar, bu yüzden sayaç yeniden başlar:
+
+| Tahsilat | Tahsil edilen net tutar | Sayaç |
+| :----- | :---------- | :---- |
+| Döngü 1 | USD 80.00 | 3’te 1, ilk kopya |
+| Döngü 2 | USD 80.00 | 3’te 2, ilk kopya, ardından `REPLACED` |
+| Döngü 3 | USD 80.00 | 3’te 1, yeni kopya |
+| Döngü 4 | USD 80.00 | 3’te 2, yeni kopya |
+| Döngü 5 | USD 80.00 | 3’te 3, yeni kopya, `COMPLETED` |
+| Döngü 6 | USD 100.00 | Tam fiyat |
+
+Bir promosyon `COMPLETED` veya `ENDED` olduktan sonra aynı promosyonu veya başka birini uygulayabilirsiniz. Yeni kopya 0’dan başlar.
+
+## Her tahsilatın taşıdıkları {#what-each-charge-carries}
+
+Sayılan döngüler `cycles` değerinin altında olduğu sürece her yenileme, plan fiyatından indirimin düşülmüş halini tahsil eder. İndirim her tahsilat için hesaplanır ve saklanır, bu yüzden aynı tahsilatın yeniden denenmesi aynı tutarı kullanır. Yenilemeler için teklif alınmaz, bu yüzden `quote_id` taşımazlar: Yuno, `SUBSCRIPTION_PROMOTION` satırını aboneliğin promosyon kopyasından ekler.
+
+Bir döngü şu durumlarda `cycles` değerine sayılır:
+
+* Tahsilat onaylandıysa.
+* Döngü bir deneme döngüsüyse. Deneme döngüsünün ödemesi olmasa da sayılır.
+* Döngü %100 döngüyse (aşağıya bakın).
+
+Reddedilen bir tahsilat sayılmaz. Onaylanan bir yeniden deneme, aynı indirimli tutarla bir kez sayılır. Geç gelen onaylı bir sonuç, geldiğinde sayılır.
+
+Sayılan döngüler `cycles` değerine ulaştığında promosyon `COMPLETED` olur. Sonraki tahsilat ve ondan sonrakiler indirim satırı olmadan tam fiyat üzerinden tahsil edilir.
+
+Yenilemeler promosyon motorunu çağırmaz. Bir motor kesintisi veya devre dışı bırakılmış, süresi dolmuş ya da plandan kaldırılmış bir promosyon, devam etmekte olan bir yenilemenin indirimini değiştirmez. Yenilemeler ayrıca promosyonların kuruluşunuz için açık olup olmadığını da kontrol etmez.
+
+### Yuvarlama ve tutar türleri {#rounding-and-amount-types}
+
+* Yüzdelerin en fazla 2 ondalığı olur, örneğin `12.5`.
+* Sabit tutarlar para biriminin ondalık basamaklarına sahiptir, örneğin `25.00`.
+* İndirim tam ondalıklarla hesaplanır ve para biriminin en küçük birimine (USD için 2) yarıdan yukarı yuvarlanır. Örneğin USD 19.99’un %33’ü 6.5967’dir, bu da 6.60’a yuvarlanır, dolayısıyla tahsilat USD 13.39 olur.
+* Fiyattan büyük sabit bir indirim tahsilatı 0’da bırakır. Bu durumda döngü bir %100 döngüsüdür.
+
+### Deneme süreleri {#trial-periods}
+
+Bir deneme aşamasına veya başka bir 0 USD’lik aşamaya uygulanan promosyon, aynı aşamaya uygulanır. Promosyon, abonelik oluşturulduğu andan itibaren, kullanılan `cycles` değeri 0 olarak abonelikte bulunur ve deneme döngüsü ilk promosyonlu döngü olarak sayılır (`cycles` içinde 1). Deneme döngüsünde düşülecek bir indirim yoktur: bunun için hiçbir şey tahsil edilmez.
+
+Örneğin 1 aylık denemesi olan ve “50% x3” promosyonu bulunan USD 100.00’lık bir plan, 1. ayda USD 0.00 (3’te 1), 2. ve 3. aylarda USD 50.00 (3’te 2 ve 3) ve 4. aydan itibaren USD 100.00 tahsil eder. “50% x1” ile deneme döngüsü tek promosyonlu döngüdür: promosyon ondan sonra `COMPLETED` olur ve 2. ay USD 100.00 üzerinden tahsil edilir.
+
+Aşamalı bir plan için, deneme döngüsünün `subscription.cycle_executed` olayı, `discount_amount` değeri 0 olan `promotion` nesnesini taşır.
+
+### %100 döngüler {#100-cycles}
+
+İndirim fiyatın tamamını karşılıyorsa döngüden ücret alınmaz. Döngü, `FULL_DISCOUNT` nedeniyle `EXECUTED` olarak işaretlenir, kullanılmış sayılır ve abonelik bir [`subscription.cycle_executed`](/tr/docs/webhooks/events) webhook’u alır. Örneğin “Free first month” (%100 x1), ücretsiz yürütülen ve 1’de 1 olarak sayılan bir ilk döngü verir.
+
+### Birkaç fiyat aşamasına sahip planlar {#plans-with-several-price-phases}
+
+Birkaç fiyat aşaması olan bir planda indirim her aşamanın fiyatına uygulanır. Aşamalar için [Planlar](/tr/docs/payment-features/subscriptions/plans) sayfasına bakın.
+
+### Kullanıma dayalı faturalama {#usage-based-billing}
+
+Kullanım ücretleri (sayaçlar) olan bir planda promosyon yalnızca plan fiyatından indirim yapar. Kullanımdan asla indirim yapmaz. Bkz. [Kullanıma dayalı faturalama](/docs/payment-features/subscriptions/usage-based-billing).
+
+### Yalnızca aboneliğin kendi promosyonu uygulanır {#only-the-subscriptions-own-promotion-applies}
+
+Bir abonelik tahsilatı yalnızca aboneliğin kendi promosyonunu kullanır. Otomatik veya kodlu başka hiçbir promosyon üzerine eklenmez. İndirimli tutar, Yuno’nun abonelik hizmetinin hesapladığı tutardır.
+
+## Otomatik promosyonlar {#automatic-promotions}
+
+`AUTOMATIC` türündeki bir promosyon kod olmadan uygulanır. Bir `AUTOMATIC` promosyon plana eklendiğinde, o planda bir abonelik oluşturulduğunda bir kez uygulanır. Yenilemeler onu yeniden değerlendirmez ve plandaki mevcut abonelikler onu almaz.
+
+Aboneliği oluşturan istek bir `promotion` da gönderirse daha büyük indirim kazanır. İki promosyon birleşmez.
+
+`AUTOMATIC` promosyon, devre dışı olduğu, süresi dolduğu veya kullanım hakkı kalmadığı için abonelik oluşturulurken uygulanamazsa abonelik onsuz oluşturulur ve istek yine de başarılı olur. Promosyon hizmeti yanıt vermezse oluşturma `503` veya `504` ile başarısız olur, hiçbir şey oluşturulmaz ve istek yeniden denenebilir. Bkz. [Create Subscription](/tr/reference/subscriptions/create-subscription).
+
+`first_period_paid` değeri `true` olarak ayarlanmış bir abonelikte ilk dönem Yuno dışında ödenmiştir. Bu dönem promosyona sayılmaz, bu yüzden indirim ilk yenilemeden itibaren, promosyonun izin verdiği döngü sayısı kadar uygulanır. Bu ilk dönem için `subscription.cycle_executed` olayı gönderilmez. `first_period_paid` bir `subscription_agreement_id` gerektirir ve denemeyle başlayan bir planda kabul edilmez (her iki durumda da 400 `BAD_REQUEST`).
+
+<Warning>
+**Otomatik bir plan promosyonu tek seferlik ödemelerden de indirim yapabilir**
+
+Bir plana eklenen `AUTOMATIC` promosyon, hesabın tek seferlik ödemelerinden, yani abonelik tahsilatı olmayan ödemelerden de indirim yapabilir. Bir plana promosyon eklemek onu aboneliklerle sınırlamaz. Abonelik tahsilatları yine yukarıda açıklandığı gibi yalnızca aboneliğin kendi indirimini kullanır. Tek seferlik promosyonların nasıl çalıştığı için [Promosyonlar](/docs/payment-features/promotions) sayfasına bakın.
+</Warning>
+
+## Plan değişiklikleri {#plan-changes}
+
+Bir aboneliğin planını [Update Subscription](/tr/reference/subscriptions/update-subscription) isteğinin `plan_change` nesnesiyle değiştirdiğinizde, etkin promosyona ne olacağını siz seçersiniz. Seçimin iki alanı vardır:
+
+* `promotion_behavior`: `KEEP` (varsayılan) promosyonu kalan döngüleriyle birlikte yeni planda tutar. `END` onu `PLAN_CHANGE` nedeniyle sonlandırır. Abonelikte etkin promosyon yoksa alan yok sayılır.
+* `apply_new_plan_promotion`: `true` (varsayılan), varsa yeni planın `AUTOMATIC` promosyonunu uygular. Mevcut promosyon `PLAN_CHANGE` ile sona erer ve yeni planın promosyonu 0’dan başlar. `false`, yeni planın promosyonunu uygulamadan bırakır ve mevcut promosyona ne olacağını `promotion_behavior` belirler.
+
+Sonuç, değişikliğin ne zaman geçerli olduğuna bağlıdır:
+
+| Değişikliğin geçerli olduğu zaman | `effective` | `billing_cycle_behavior` | `promotion_behavior: KEEP` (varsayılan) | `promotion_behavior: END` |
+| :--------------------------- | :---------- | :----------------------- | :----------------------------------- | :------------------------ |
+| Şimdi, aynı tarih | `IMMEDIATE` | `KEEP` (varsayılan) | Sonraki tahsilat, yeni fiyattan indirimin düşülmüş halidir. Yüzde, yeni fiyat üzerinden yeniden hesaplanır. Sabit tutar aynı kalır. | Sonraki tahsilat tam fiyattır. |
+| Şimdi, döngüyü yeniden başlatarak | `IMMEDIATE` | `RESTART` | Yeni plandaki ilk tahsilatta indirim vardır ve sayılır. | Yeni plandaki ilk tahsilat tam fiyattır. |
+| Sonraki döngüde | `NEXT_BILLING_CYCLE` (varsayılan) | Geçerli değil | Promosyon, geçerlilik tarihine taşınır. | Promosyon geçerlilik tarihine kadar etkin kalır ve orada sona erer. |
+
+Örneğin USD 10.00’lık Basic, bir döngünün ortasında USD 20.00’lık Pro’ya geçer. Abonelikte 3 döngüsü zaten kullanılmış “Welcome 20% x6” promosyonu vardır. `KEEP` ile sonraki üç tahsilat her biri USD 16.00’dır (6’da 4, 6’da 5 ve 6’da 6), ardından USD 20.00 olur. `END` ile promosyon değişiklikte sona erer ve her tahsilat USD 20.00 olur.
+
+Diğer kurallar:
+
+* Başka bir faturalama sıklığına geçmek, örneğin aylıktan yıllığa, promosyonu varsayılan olarak sonlandırmaz. `KEEP` ile kalan döngüler yeni planın faturalama döngülerinde devam eder.
+* Yeni plandaki atlanmayan bir deneme süresi, kalan döngülere sayılır.
+* Planlanmış bir değişikliği iptal etmek, `promotion_behavior` seçimini de geri alır.
+* Başka bir para birimindeki plan `400` ile reddedilir.
+
+Örnek: “Welcome 20%” promosyonu olan bir Monthly abonelik (3 döngünün 1’i kullanılmış), 2 döngü için `AUTOMATIC` “Plus 30%” promosyonu bulunan USD 150.00’lık Plus’a geçer. Varsayılan olarak (`apply_new_plan_promotion: true`) abonelik, bu 2 döngünün her biri için USD 105.00 öder, ardından USD 150.00 öder. `apply_new_plan_promotion: false` ve `promotion_behavior: KEEP` ile bu 2 döngünün her biri için USD 120.00 öder, ardından USD 150.00 öder.
+
+Zaten bir planda olan bir aboneliği [Change Subscription Plan](/tr/reference/subscriptions/change-subscription-plan) ile başka bir plana değiştirmek yeni bir abonelik oluşturur ve asıl aboneliği iptal eder. Asıl aboneliğin promosyonu `CANCELED` nedeniyle sona erer ve aktarılmaz. Yeni abonelik, varsa yeni planın `AUTOMATIC` promosyonunu alır. Bir planda olmayan abonelik plana yerinde bağlanır: hiçbir şey değiştirilmez veya iptal edilmez ve otomatik promosyon eklenmez. Zaten bir planda olan bir aboneliğin mevcut promosyonunu korumak için bunun yerine `promotion_behavior` değeri `KEEP` olan bir plan değişikliği kullanın.
+
+## Duraklatma, iptal ve yeniden etkinleştirme {#pause-cancellation-and-reactivation}
+
+Promosyonu eklerken seçtiğiniz `on_pause` değeri, bir duraklatmanın ne yapacağını belirler:
+
+| `on_pause` | Abonelik duraklatıldığında ne olur |
+| :--------- | :------------------------------------------- |
+| `KEEP` (varsayılan) | Promosyon etkin kalır. Kalan döngüleri, abonelik devam ettiğinde sürer. |
+| `END` | Promosyon `PAUSE` nedeniyle sona erer. Abonelik devam ettiğinde tam fiyat tahsil edilir. |
+
+Bir aboneliği iptal etmek, promosyonunu `CANCELED` nedeniyle sonlandırır. Aboneliği yeniden etkinleştirmek promosyonu yeniden başlatmaz.
+
+## Bir promosyonu abonelikten kaldırma {#remove-a-promotion-from-a-subscription}
+
+Etkin promosyonu kaldırmak için [Remove Promotion from Subscription](/tr/reference/subscriptions/remove-subscription-promotion) çağrısını yapın. Promosyon `REMOVED` nedeniyle sona erer ve sonraki tahsilat tam fiyattır. Abonelikte etkin promosyon yoksa istek `409 SUBSCRIPTION_PROMOTION_NOT_ACTIVE` döndürür.
+
+## Promosyon durumları {#promotion-states}
+
+Uygulanan bir promosyon, döngüleri bitene kadar, ki bu onu `COMPLETED` yapar, veya erken sona erene kadar, ki bu onu `ENDED` yapar, `ACTIVE` kalır. `end_reason` alanı, promosyonun erken neden sona erdiğini söyler:
+
+| `end_reason` | Ne zaman olur |
+| :----------- | :-------------- |
+| `REPLACED` | Aboneliğe başka bir promosyon veya aynısı uygulanır. |
+| `REMOVED` | Promosyon abonelikten kaldırılır. |
+| `PLAN_CHANGE` | Plan değişir ve promosyon, `promotion_behavior: END` veya `apply_new_plan_promotion: true` ile sona erer. |
+| `PAUSE` | Abonelik duraklatılır ve `on_pause` değeri `END`’dir. |
+| `CANCELED` | Abonelik iptal edilir. |
+
+| Olay | Etkin promosyona etkisi |
+| :---- | :----------------------------- |
+| Tahsilat onaylandı veya deneme döngüsü | Bir döngü sayılır. Sayaç `cycles` değerine ulaştığında promosyon `COMPLETED` olur. |
+| Tahsilat reddedildi | Hiçbir şey. Döngü sayılmaz. |
+| Onaylanan yeniden deneme | Döngü, aynı indirimli tutarla bir kez sayılır. |
+| Geç gelen onaylı sonuç | Döngü, sonuç geldiğinde sayılır. |
+| Promosyon plandan kaldırıldı, devre dışı bırakıldı veya süresi doldu | Hiçbir şey. Abonelikteki kopya devam eder. |
+| Kuruluş için kapatıldı | Yeni promosyon uygulanamaz. Devam eden promosyonlar sürer. |
+
+## Webhook’lar {#webhooks}
+
+| Olay | Ne zaman gönderilir | Promosyon verileri |
+| :---- | :-------------- | :------------- |
+| `subscription.promotion_applied` | Bir aboneliğe promosyon uygulandığında: oluşturma sırasında (sizin gönderdiğiniz bir promosyon veya planın `AUTOMATIC` promosyonu), bir ödeme bağlantısı aboneliği oluşturduğunda, [Update Subscription](/tr/reference/subscriptions/update-subscription) ile (mevcut promosyonun yerini alan yeniden uygulama dahil) ve `apply_new_plan_promotion` ile yapılan bir plan değişikliğinde. Almak için `PROMOTION_APPLIED` tetikleyicisini seçin. | `promotion`, yani [subscription promotion object](/tr/reference/subscriptions/the-subscription-promotion-object), `data` içinde ve `data.subscription` içinde. |
+| `subscription.cycle_executed` | Promosyonlu bir aboneliğin döngüsü tahsil edildiğinde veya yürütüldüğünde, %100 döngü dahil. Promosyonsuz tam fiyatlı bir tahsilat bu olayı göndermez. | `id`, `discount_amount` ve `cycles_remaining` içeren `promotion`. |
+
+Bir promosyon sona erdiğinde olay yoktur. Bir promosyonun durumunu görmek için aboneliği okuyun. Olayların tam listesi için [Olaylar ve Tetikleyiciler](/tr/docs/webhooks/events) sayfasına bakın.
+
+## Ödeme bağlantıları ve checkout {#payment-links-and-checkout}
+
+Bir ödeme bağlantısından oluşturulan abonelik, ilk ödemesinde promosyon taşıyabilir. Checkout’ta ve ödeme bağlantılarında yalnızca `AUTOMATIC` promosyonlar ve satıcının bağlantıda ayarladığı promosyon geçerlidir. Müşteri kod giremez.
+
+Promosyon, bağlantı aboneliği oluşturduğunda, müşteri ödeme yapmadan önce aboneliğe kopyalanır. Abonelik ödeme bağlantıları bugün tek kullanımlıktır, kartı kaydeder, tanımlanmış bir müşteri gerektirir ve yalnızca kartları kabul eder. Bu bağlantılardaki promosyonlar aynı koşullara tabidir.
+
+Bir bağlantıya promosyon eklemek için [Create Payment Link](/tr/reference/payment-links/create-payment-link) isteğinin `subscription` nesnesi içinde bir `id` veya bir `code` ile `promotion` gönderin. Promosyonu satıcı bağlantıda ayarlar ve müşterinin kod alanı yoktur.
+
+```json
+{ "subscription": { "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } } }
+```
+
+`code` ile gönderilen bir promosyon, bağlantı oluşturulduğunda sayılır. Bu yüzden tek kullanımlık bir kod ikinci bir bağlantıda kullanılamaz: o bağlantı, `USAGE_LIMIT_REACHED` nedeniyle `422 PROMOTION_NOT_APPLICABLE` yanıtı verir ve hiçbir abonelik oluşturulmaz. Hiç ödenmeyen bir bağlantı da kodunu harcar. `id` ile gönderilen promosyon ve `AUTOMATIC` promosyon abonelik etkinleştiğinde sayılır, bu yüzden ödenmemiş bir bağlantı onu harcamaz.
+
+Bir bağlantının ilk ödemesinde Yuno, herhangi bir tahsilat yapmadan önce promosyonu kontrol eder. Kontrol tamamlanamazsa ödeme `422 PROMOTION_ENGINE_UNAVAILABLE` ile reddedilir. Ödemenin tutarı veya promosyonu aboneliğin ilk tahsilatıyla eşleşmezse `422 PROMOTION_CONTEXT_MISMATCH` ile reddedilir. Her iki durumda da hiçbir tahsilat yapılmaz.
+
+## Bu sürümde desteklenmeyenler {#not-supported-in-this-release}
+
+* Aynı abonelikte aynı anda iki promosyon. Yenisini uygulamak mevcut olanın yerine geçer.
+* Orantılı hesaplama (proration). Plan değişikliği, kullanılan süreyle orantılı olarak tahsil edilmez.
+* Bir promosyonu gelecekteki bir tarihe planlama. Promosyon bir sonraki tahsilattan itibaren uygulanır.
+* Bir eklemeyi veya abonelikteki kopyayı düzenleme. Bunun yerine kaldırın ve yeniden ekleyin.
+* Tek adımlı bir akışla oluşturulan abonelikler, örneğin aboneliği oluşturan bir ödeme, mesela Pix Automático.
+* Bir satıcı için devam eden tüm promosyonları aynı anda kapatma. Özelliği kapatmak yalnızca yeni uygulamaları durdurur.
+* `frequency.execution` değeri `MERCHANT` olan abonelikler, ki buna Pix Automático gibi bir sağlayıcının yönettiği abonelikler dahildir.
+
+## Hatalar {#errors}
+
+Hata kodları, HTTP durumları ve `PROMOTION_NOT_APPLICABLE` nedenleri [Subscription promotion error codes](/tr/reference/subscriptions/subscription-promotion-error-codes) sayfasında listelenir.
+
+## İlgili sayfalar {#related}
+
+* [Planlar](/tr/docs/payment-features/subscriptions/plans)
+* [Promosyonlar](/docs/payment-features/promotions) (tek seferlik ödemelerdeki promosyonlar)
+* [Attach Promotion to Plan](/tr/reference/plans/attach-plan-promotion)
+* [Remove Promotion from Plan](/tr/reference/plans/remove-plan-promotion)
+* [Remove Promotion from Subscription](/tr/reference/subscriptions/remove-subscription-promotion)
+* [The Subscription Promotion Object](/tr/reference/subscriptions/the-subscription-promotion-object)

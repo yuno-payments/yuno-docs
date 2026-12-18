@@ -20,7 +20,7 @@ Le prix local (devis de change) et la collecte des taxes sont désactivés par d
 
 1. **Vous créez le lien ou la session de paiement** avec `external_subscription` : le client Stripe et les prix à vendre. Yuno ne crée encore rien dans Stripe.
 2. **Le client voit le prix local.** Quand le pays du client a un taux publié, la page s'ouvre dans la devise locale avec le taux, et le client peut passer à la devise du prix et revenir. Seuls les prix en USD sont convertis.
-3. **Le client indique l'adresse de facturation.** Le pays est toujours demandé. Le code postal est demandé pour les États-Unis et le Canada. Une entreprise peut ajouter son nom et son numéro fiscal pour obtenir le traitement professionnel (par exemple, l'autoliquidation dans l'UE).
+3. **Le client indique l'adresse de facturation.** Le pays est toujours demandé. Le code postal est demandé pour les États-Unis et le Canada. Une entreprise peut ajouter son nom et son numéro fiscal pour obtenir le traitement professionnel (par exemple, l'autoliquidation dans l'UE). Les champs d'entreprise ne s'affichent que s'ils sont activés pour votre organisation : contactez votre équipe de compte Yuno.
 4. **Yuno calcule le devis de taxe** avec Stripe Tax chaque fois que le pays, le code postal ou le numéro fiscal change, et affiche le total. Un devis de taxe est valable 30 minutes ; passé ce délai, la page demande un nouveau devis avant de débiter.
 5. **Le client paie le total devisé,** dans la devise sélectionnée, via votre routage.
 6. **Yuno crée l'abonnement dans Stripe :** le client, les prix, la carte comme moyen de paiement par défaut, et la première facture marquée payée avec la taxe devisée. Un paiement refusé ne crée rien dans Stripe.
@@ -43,6 +43,7 @@ Créez le lien avec `local_pricing`, `tax_collection` et `external_subscription`
   "amount": { "currency": "USD", "value": 29 },
   "payment_method_types": ["CARD"],
   "one_time_use": true,
+  "vault_on_success": true,
   "customer_payer": { "id": "<yuno_customer_id>" },
   "local_pricing": true,
   "tax_collection": true,
@@ -54,6 +55,7 @@ Créez le lien avec `local_pricing`, `tax_collection` et `external_subscription`
 }
 ```
 
+- `vault_on_success: true` est obligatoire avec `external_subscription` : Yuno crée l'abonnement sur la carte enregistrée. Sans lui, le client est débité et aucun abonnement n'est créé.
 - `amount.value` doit être le sous-total des prix, dans leur devise (prix multiplié par la quantité, additionnés). Sinon, le lien s'ouvre mais le paiement est refusé avec `TAX_QUOTE_INVALID` quand le client paie.
 - La devise locale vient du pays du client, puis du pays de son adresse de facturation. Sans pays, le lien s'ouvre dans la devise du prix.
 - `local_pricing` et `tax_collection` sont indépendants : vous pouvez utiliser l'un sans l'autre.
@@ -86,7 +88,20 @@ Chaque entrée de taxe copie une ligne du devis, avec le `taxable_amount` de la 
 }
 ```
 
-Pour afficher un prix local dans votre propre page, demandez-le avec [Créer un devis de change](/fr/reference/fx-rates/create-fx-quote) et débitez le montant local avant l'expiration du devis.
+Appelez la cotation depuis le navigateur avec la clé publique uniquement. Envoyez `checkout_session` et `address`, et n'exposez jamais la clé secrète privée côté client. Une session de paiement créée sans `external_subscription` ne peut pas être cotée : l'appel renvoie `400` `TAX_QUOTE_NOT_APPLICABLE` (« the checkout session has no external_subscription to quote »). Créez la session avec `tax_collection: true` et `external_subscription`, comme à l'étape 1.
+
+Pour débiter un prix local depuis votre propre page, cotez d'abord la taxe, puis cotez le `total` de la cotation de taxe avec [Créer un devis de change](/fr/reference/fx-rates/create-fx-quote). Envoyez le montant local et le devis dans l'`amount` du paiement, avant l'expiration du devis :
+
+```json
+"amount": {
+  "currency": "GBP",
+  "value": 17.55,
+  "source": "YUNO_FX_QUOTE",
+  "fx_quote_id": "fxq_489ADC389DA445208339882D50D03F46"
+}
+```
+
+`fx_quote_id` est obligatoire lorsque `source` vaut `YUNO_FX_QUOTE` et n'est pas autorisé dans les autres cas. Un montant local envoyé sans eux est débité comme un simple paiement dans cette devise, et aucun abonnement n'est créé. Stripe reste dans la devise du prix : le client paie le montant local et la première facture est payée pour le total coté.
 
 ## Tester dans le sandbox {#testing-in-sandbox}
 

@@ -1,0 +1,126 @@
+---
+title: "Headless kayıt"
+description: "iOS Headless kaydını (Yuno.apiClientEnroll) birleşik Transaction API’sine taşıyın."
+---
+
+Headless kayıt, salt tokenizasyon API’siydi: verileri kendi arayüzünüzde topluyor, `continueEnrollment(data:)` çağırıyor ve `vaultedToken`, `customerSession` ve `status` içeren bir sözlük alıyordunuz.
+
+Birleşik API’de headless kayıt artık ayrı bir istemci değildir. `PaymentMethodSelected` üzerinde `transactionData` ayarlanmış aynı `Transaction.start(paymentSelected:)` çağrısıdır. SDK kaydı dahili olarak çalıştırır ve tamamlanmayı `onStatus` üzerinden bildirir.
+
+## Başlamadan önce {#before-you-start}
+
+- `import YunoSDK` satırını `import SdkPayments` ile değiştirin. Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Oluşturulacak bir ödeme yoktur: `createPayment` kayıt sırasında çağrılmaz, bu nedenle onu geçersiz kılmanın etkisi yoktur.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```swift Before. Headless enrollment
+import YunoSDK
+
+Yuno.initialize(apiKey: "your-public-api-key")
+
+let enrollHeadless = try Yuno.apiClientEnroll(
+    countryCode: "CO",
+    customerSession: "session-from-backend"
+)
+
+// Card fields come from your own form
+let data = EnrollmentCollectedData(
+    customerSession: "session-from-backend",
+    paymentMethod: CollectedData(
+        type: "CARD",
+        vaultedToken: nil,
+        card: CardData(
+            detail: CardData.Detail(
+                number: cardNumber,
+                expirationMonth: expMonth,
+                expirationYear: expYear,
+                securityCode: cvv,
+                holderName: holder
+            )
+        ),
+        customer: nil
+    )
+)
+
+let result = try await enrollHeadless.continueEnrollment(data: data)
+let vaultedToken = result["vaultedToken"]
+let status = result["status"]
+```
+
+```swift After. Unified Transaction
+import SdkPayments
+
+SdkPayments.initialize(apiKey: "your-public-api-key")
+
+final class EnrollmentModel: SdkPayments.TransactionController {
+
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        // On a successful status, retrieve the vaulted token from your
+        // backend's "list customer payment methods" endpoint.
+    }
+
+    func enroll(card: SdkPayments.CardTransactionData) {
+        let paymentSelected = SdkPayments.PaymentMethodSelected(
+            paymentMethodType: "CARD",
+            transactionData: SdkPayments.TransactionData(card: card)
+        )
+
+        let config = SdkPayments.TransactionConfig(
+            customerSession: "session-from-backend",
+            countryCode: "CO",
+            controller: self
+        )
+
+        SdkPayments.Transaction(config: config)
+            .start(paymentSelected: paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import YunoSDK` | `import SdkPayments` | Yeniden adlandırıldı | |
+| `Yuno.initialize(apiKey:)` | `SdkPayments.initialize(apiKey:)` | Yeniden adlandırıldı | `callback:` parametresi kalktı; beklemeniz gerekiyorsa `async` aşırı yüklemesini kullanın. |
+| `YunoConfig.appearance` içinde iletilen `Yuno.Appearance` | `SdkPayments.TransactionConfig.appearance` içinde `SdkPayments.Appearance` | Yeniden adlandırıldı | Aynı başlatıcı; `Yuno.` önekini kaldırın ve başlangıçta bir kez değil, işlem başına iletin. |
+| `EnrollmentCollectedData` / `CollectedData` | `SdkPayments.PaymentMethodSelected` + `SdkPayments.TransactionData` | Yeniden adlandırıldı | Sarmalayıcı ikiye ayrılır: yöntem türü `PaymentMethodSelected` üzerine gider (gerçekte kaydedilen yöntemi oturum belirler), toplanan veriler ise `transactionData` altına gider (sonraki satırlar). |
+| `EnrollmentCollectedData.customerSession` ve `apiClientEnroll` çağrısının `customerSession:` argümanı | `SdkPayments.TransactionConfig.customerSession` | Taşındı | Yapılandırmaya taşınır; bir kez iletin. |
+| `apiClientEnroll` çağrısının `countryCode:` argümanı | `SdkPayments.TransactionConfig.countryCode` | Taşındı | |
+| `CollectedData.type` | `SdkPayments.PaymentMethodSelected.paymentMethodType` | Taşındı | Üst nesneye taşınır. |
+| `CollectedData.card.detail` (`CardData.Detail`) | `SdkPayments.TransactionData.card` (`SdkPayments.CardTransactionData`) | Taşındı | Aynı alanlar, `transactionData` altına alınır. `CardData.save` ve `CardData.installment` kayıtta hiçbir rol oynamıyordu ve hâlâ oynamaz. [`TransactionData`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-data) sayfasına bakın. |
+| `CollectedData.customer` | `SdkPayments.TransactionData.customer` | Taşındı | `transactionData` altına taşınır. |
+| `CollectedData.vaultedToken` | `SdkPayments.PaymentMethodSelected.vaultedToken` | Taşındı | Gerekli bir şey yok. Kayıt sırasında yok sayılır: kayıt, bir vaulted token üretmek için vardır, bu nedenle henüz bağlı bir referans yoktur. |
+
+### Controller {#controller}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| *(yok)* | `SdkPayments.TransactionController` | Yeni | Bir sınıfı uyumlu hale getirin ve `TransactionConfig.controller` olarak iletin. SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `continueEnrollment` sonucu olan `[String: String]` (`vaultedToken`, `customerSession`, `status`) | `onStatus(status:)` | Taşındı | Artık tek sonuç geri çağrısıdır, işlem başına bir kez. `status` ve `substatus` backend’den gelir; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. **Vaulted token artık istemciye döndürülmez**: başarı durumu geldikten sonra onu backend’inizin müşteri ödeme yöntemlerini listeleme endpoint’inden alın. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `apiClientEnroll` ve `continueEnrollment` tarafından fırlatılan `YunoEnrollHeadlessError` | `status == "INTERNAL_ERROR"` ve `message` ile `onStatus` | Taşındı | Hiçbir şey hata fırlatmaz: `INTERNAL_ERROR` durumunu `onStatus` içinde ele alın. |
+
+### Giriş noktaları {#entry-points}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `Yuno.apiClientEnroll(countryCode:customerSession:)` | `SdkPayments.Transaction(config:)` | Yeniden adlandırıldı | Transaction nesnesi headless istemcinin yerini alır. Yapılandırmayı, ardından transaction’ı oluşturun. |
+| `continueEnrollment(data:)` | `start(paymentSelected:)` | Yeniden adlandırıldı | Toplanan verileri `PaymentMethodSelected` üzerinde `transactionData` olarak iletin. Çağrı artık sonuç döndürmez: SDK kaydı dahili olarak çalıştırır ve tamamlanmayı `onStatus` üzerinden bildirir. |
+| `Yuno.receiveDeeplink(_:)` | `SdkPayments.handleDeeplink(_:)` | Yeniden adlandırıldı | Aynı rol: uygulamanızın harici bir yeniden yönlendirmeden sonra aldığı URL’yi iletin. [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+
+## İlgili {#related}
+
+- [Kayıt özelliği](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt anlatımı.
+- [Lite kayıt](/tr/docs/yuno-sdk/migration/ios/enrollment/lite). Formu SDK sizin için sunar.
+- [Render kayıt](/tr/docs/yuno-sdk/migration/ios/enrollment/render). SDK’nın formunu kendiniz yerleştirin.
+- [Geçiş / Headless (ödeme)](/tr/docs/yuno-sdk/migration/ios/payment/headless). Headless alt modunun ödeme karşılığı.
+- [`TransactionData`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Önceden toplanmış verilerin yapısı.

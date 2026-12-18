@@ -1,0 +1,153 @@
+---
+title: "Kayıt"
+description: "Web kayıt entegrasyonlarını (yuno.mountEnrollmentLite + yuno.apiClientEnroll) birleşik Transaction API’sine taşıyın."
+---
+
+Kaydın, ödeme modlarına paralel iki alt modu vardı: arayüz odaklı bir akış (`mountEnrollmentLite`) ve headless bir akış (`apiClientEnroll`). Birleşik API’de ikisi de aynı `Transaction` sınıfında birleşir. Değişen şey **geçirdiğiniz oturum** (`checkoutSession` yerine `customerSession`) ve **`paymentMethod.data` içinde önceden toplanmış veri verip vermediğinizdir**.
+
+## Başlamadan önce {#before-you-start}
+
+- Eski paket yerine birleşik SDK paketini yükleyin ve yan yana bölümünde gösterildiği gibi başlatın: `window.Yuno.initialize(...)` çağrısı `SdkPayments.initialize(...)` olur. Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Oluşturulacak bir ödeme yoktur. Bir kayıt yapılandırması `createPayment`, `showPayButton` veya yalnızca ödemeye özgü diğer alanları kabul etmez. Bunları kaldırın.
+
+## Yan yana {#side-by-side}
+
+### Lite kayıt (arayüz) {#enrollment-lite-ui}
+
+<CodeGroup>
+
+```typescript Before. Enrollment Lite
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.mountEnrollmentLite({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    showPaymentStatus: true,
+    yunoEnrollmentStatus: ({ status, vaultedToken }) => {
+        if (status === 'CREATED' && vaultedToken) {
+            // Store against customer
+            console.log('vault token:', vaultedToken)
+        }
+    },
+})
+```
+
+```typescript After. Unified Transaction (enrollment)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#root',
+    onStatus: (result) => {
+        // Same payload shape as payment flows: status / substatus / message.
+        if (result.status === 'ENROLLED') {
+            // Enrollment succeeded. Retrieve the vaulted token from your
+            // backend's list-customer-payment-methods endpoint.
+        }
+    },
+})
+
+await transaction.start()
+```
+
+</CodeGroup>
+
+### Headless kayıt {#enrollment-headless}
+
+<CodeGroup>
+
+```typescript Before. Enrollment headless
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+const apiClientEnroll = await yuno.apiClientEnroll({
+    customer_session: 'session-from-backend',
+    country_code: 'CO',
+})
+
+const enrollment = await apiClientEnroll.continueEnrollment({
+    payment_method: {
+        type: 'CARD',
+        card: {
+            detail: {
+                holder_name: 'John Doe',
+                number: '4111111111111111',
+                security_code: '123',
+                expiration_month: 12,
+                expiration_year: 28,
+            },
+        },
+    },
+})
+
+console.log('vault token:', enrollment.vaulted_token)
+```
+
+```typescript After. Unified Transaction (enrollment headless)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => {
+        if (result.status === 'ENROLLED') {
+            // Enrollment succeeded. Retrieve the vaulted token from your
+            // backend's list-customer-payment-methods endpoint.
+        }
+    },
+})
+
+await transaction.start({
+    paymentMethod: {
+        type: 'CARD',
+        data: {
+            card: {
+                holderName: 'John Doe',
+                number: '4111111111111111',
+                securityCode: '123',
+                expirationMonth: 12,
+                expirationYear: 28,
+            },
+        },
+    },
+})
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Yeniden adlandırıldı | Global nesne `window.SdkPayments` olarak bulunur. Eskiden olduğu gibi `await` kullanın: işlemleri oluşturduğunuz `SdkPayments` örneğine çözümlenir. |
+| `mountEnrollmentLite` içindeki `customerSession` / `apiClientEnroll` içindeki `customer_session` argümanı | İşlem yapılandırmasındaki `customerSession` | Taşındı | Tek fabrika: hangi oturumu geçirdiğiniz akışı belirler; ödeme için `checkoutSession`, kayıt için `customerSession`. Kayıt için `/v1/payments` karşılığı olmadığından `createPayment`, `showPayButton` ve yalnızca ödemeye özgü diğer yapılandırma alanları kayıt yapılandırmasının parçası değildir. |
+| `mountEnrollmentLite` içindeki `countryCode`, `language` | İşlem yapılandırmasındaki aynı alanlar | Taşındı | |
+| *(yok: SDK kendi kapsayıcısını `body` öğesine ekliyordu)* | İşlem yapılandırmasındaki `elementSelector` | Yeni | İsteğe bağlı: kayıt formu bu öğenin içinde oluşturulur. Onsuz SDK, eskiden olduğu gibi kendi kapsayıcısını `body` öğesine ekler. Headless kayıt bunu yok sayar. |
+| `showPaymentStatus: true` | `showStatusScreen: true` | Yeniden adlandırıldı | `TransactionConfig` üzerinde aynı alan. Kayıt için varsayılan değer `true` olur. |
+| `payment_method.card.detail` altındaki `holder_name`, `number`, `security_code`, `expiration_month`, `expiration_year` (`continueEnrollment` argümanı) | `paymentMethod.data.card` altındaki `holderName`, `number`, `securityCode`, `expirationMonth`, `expirationYear` | Taşındı | Önceden toplanan kart verileri `start()` içinde geçirilir (bkz. Giriş noktaları). |
+
+### Geri çağrılar {#callbacks}
+
+| Kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yunoEnrollmentStatus({ status, vaultedToken })` | `onStatus(result)` | Yeniden adlandırıldı | `result`, ödeme akışlarıyla aynı yapıda `status`, `substatus` ve `message` taşır. `result.status`, kayıt durumunu API’nin bildirdiği haliyle taşır (`CREATED`, `EXPIRED`, `REJECTED`, `READY_TO_ENROLL`, `ENROLL_IN_PROCESS`, `UNENROLL_IN_PROCESS`, `ENROLLED`, `DECLINED`, `CANCELED`, `ERROR`, `UNENROLLED`, `PENDING`) ve iki SDK değeri ekler: `INTERNAL_ERROR` (ayrıntılar `result.message` içinde) ve `USER_CANCEL` (sonuç gelmeden önce bileşeni kaldırdınız). Başarılı bir kayıt `status: 'ENROLLED'` ve `substatus: 'CREATED'` ile gelir: `result.status === 'ENROLLED'` kontrolünü yapın. **`vaultedToken` artık istemciye iletilmez**: onu backend’inizin müşteri ödeme yöntemlerini listeleme endpoint’inden alın ve müşterinizle ilişkilendirerek saklayın. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `yunoError(message, data?)` | *(kaldırıldı)* | Kaldırıldı | Hatalar `onStatus` (`message` ayarlı bir `TransactionStatus`) veya reddedilen bir `start()` Promise’i üzerinden akar. |
+
+### Giriş noktaları {#entry-points}
+
+| Kayıt | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `yuno.mountEnrollmentLite({ customerSession, … })` | `sdkPayments.transaction({ customerSession, elementSelector, … }).start()` | Yeniden adlandırıldı | Argümansız `start()` arayüzlü kayıttır: yapılandırmada `elementSelector` varsa SDK, müşteri oturumunun oluşturulduğu yöntemin formunu bu öğenin içinde oluşturur. |
+| `yuno.apiClientEnroll({ customer_session, country_code })` + `.continueEnrollment({ payment_method })` | `sdkPayments.transaction({ customerSession }).start({ paymentMethod: { type: 'CARD', data: { card } } })` | Yeniden adlandırıldı | `start({ paymentMethod: { type, data } })` headless kayıttır: headless ödemeyle aynı yapı, ancak `customerSession` ile; yapılandırmadaki `elementSelector` yok sayılır. Çağrı artık vaulted token’ı döndürmez (bkz. Geri çağrılar). |
+
+## İlgili {#related}
+
+- [Kayıt](/tr/docs/yuno-sdk/features/enrollment). Tam kayıt kılavuzu.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan başvurusu.
+- [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status). Payload yapısı ve durum değerleri.

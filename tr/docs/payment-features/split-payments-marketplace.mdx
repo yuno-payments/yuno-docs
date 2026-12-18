@@ -1,0 +1,689 @@
+---
+title: "Marketplace bölünmüş ödemeleri"
+description: "Alıcıları onboarding sürecinden geçirin ve bir marketplace ödemesini birden fazla satıcı, ücret ve komisyon arasında bölün"
+---
+
+Bu özellik, **satıcıların ödemeleri birden fazla alıcı arasında bölmesine** olanak tanır; işlemlerin farklı satıcılar veya paydaşlar arasında paylaştırılması gereken marketplace modellerinde özellikle faydalıdır. Satıcılar, tutarlar, alıcılar ve geçerli ücretler dahil olmak üzere ödemenin nasıl bölüneceğini belirleyebilir.
+
+Bölünmüş ödeme işlevi, seçilen ödeme sağlayıcısının desteğine bağlıdır. Yuno yalnızca ödemenin orkestratörü olarak görev yapar, işlemcisi değildir. Bu işlevi kullanmadan önce sağlayıcınızın bölünmüş ödemeleri desteklediğinden emin olun.
+
+## Temel özellikler {#key-features}
+
+Marketplace bölünmüş ödemelerinin temel özellikleri şunlardır:
+
+* **Bölünmüş ödemeler**: Toplam ödeme tutarının farklı alıcılar arasında nasıl dağıtılacağını tanımlayın.
+* **Esnek yapılandırma**: Hem mutlak tutara dayalı hem de otomatik hesaplamalı bölmeleri destekler.
+* **Otomatik bölme yapılandırması**: Her ödeme isteğinde tutar belirtmeden bölme hesaplamalarını otomatikleştirmek için alıcı düzeyinde kurallar (yüzde, sabit veya karma) tanımlayın.
+* **Sağlayıcılarla entegrasyon**: Bölmeler, bu işlevi destekleyen ödeme sağlayıcıları tarafından yürütülebilir.
+* **Ücretlerin ayrıntılı yönetimi**: Sistem, işlem ücretlerinin ve ters ibraz işlemlerinin nasıl yönetileceğinin ince ayarına olanak tanır. Her bölme girdisinde `liability` nesnesi, işlem ücretini kimin ödeyeceğini (`processing_fee`: `MERCHANT`, `RECIPIENT` veya `SHARED`) ve alıcının ters ibraz işlemlerinden sorumlu olup olmadığını (`chargebacks`) belirler. Bkz. [Ödeme bölme entegrasyonu](#3-payment-split-integration).
+* **Onboarding transferi**: Onboarding kayıtlarının farklı alıcılar arasında aktarılmasına olanak tanır.
+
+Bu özelliği kullanmak için bölünmüş ödeme için **önce alıcılarınızı onboarding sürecinden geçirmeniz**, **ardından gerekli bilgileri belirterek ödemeyi oluşturmanız** gerekir.
+
+## 1. Onboarding {#1-onboarding}
+
+Yuno’nun onboarding modeli, marketplace’lerin **alt satıcılarını** **birden fazla ödeme sağlayıcısı** üzerinden sorunsuzca bağlamasına ve yönetmesine yardımcı olmak için tasarlanmıştır. Bu sistemin merkezinde, marketplace ekosistemindeki her bir alt satıcıyı temsil eden **alıcı nesnesi** bulunur.
+
+* Her **marketplace sahibi** **Yuno’da bir kuruluş** olarak temsil edilir.
+* Bir kuruluşun içinde, her biri ödeme sağlayıcılarına ait kendi **bağlantı** kümesiyle yapılandırılmış bir veya daha fazla hesap oluşturulabilir (ör. Stripe, Adyen, dLocal).
+* Her hesap için marketplace bir veya daha fazla **alıcı** kaydedebilir: bunlar onboarding sürecinden geçirilecek alt satıcılardır.
+* Her **alıcı** daha sonra, hangi ödeme işlemcilerini kullanacağına bağlı olarak bir veya daha fazla **bağlantıya** ayrı ayrı bağlanır.
+
+Bu **mimari** şunları sağlar:
+
+* Tek ve birleşik bir onboarding süreci.
+* Sağlayıcı başına bağımsız durum takibi.
+* Alt satıcı operasyonlarının sağlayıcılar arasında kolayca ölçeklenmesi.
+
+Bu tasarım, onboarding yaşam döngüsü boyunca esneklik, şeffaflık ve tam izlenebilirlik sağlar. [Alıcılar endpoint’i](/tr/reference/recipients-for-marketplace/create-recipient-1), her alt satıcı profilini oluşturmak ve yönetmek ve ilgili sağlayıcıya özgü onboarding iş akışlarını tetiklemek için kullanılır.
+
+<Note>
+  **Alıcılar, Satıcılar ve Payouts.** Alıcılar alt satıcı modelidir: bunları sağlayıcı başına onboarding sürecinden geçirir ve `split_marketplace` içinde ve [Bağımsız transferlerde](#4-standalone-transfers) referans gösterirsiniz. [Satıcılar (Franchise)](/tr/reference/sellers/manage-sellers) farklı bir özelliktir: bir franchise satıcısı, Yuno’nun ödeme anında bağlantının doğru `merchant_id` değerini çözümleyebilmesi için sağlayıcı başına satıcı kimlikleri kaydeder. [Payouts](/tr/docs/payouts-and-disputes/payouts), fonları banka, kart veya cüzdan çekim yöntemleriyle lehtarlara gönderen ayrı bir API’dir.
+</Note>
+
+### Onboarding akışları {#onboarding-flows}
+
+Yuno, alt satıcının ödeme sağlayıcılarındaki mevcut durumuna göre esneklik sağlayan iki onboarding akışı sunar.
+
+1. **Önceden onboarding yapılmış hesaplar**: Bir alt satıcı belirli bir sağlayıcıyla onboarding sürecini zaten tamamlamışsa (ör. harici bir dashboard veya platform üzerinden), marketplace oluşturma sırasında ilgili `recipient_id` değerini sağlayabilir. Bu senaryoda başka bir onboarding gerekmez ve durum hemen `SUCCEEDED` olarak ayarlanır (`onboardings.type`=`PREVIOUSLY_ONBOARDED`).
+
+2. **Dinamik onboarding**: Kimlik bilgileri sağlanmazsa Yuno, seçilen sağlayıcı için onboarding sürecini başlatır (`onboardings.type`=`ONE_STEP_ONBOARDING` veya `TWO_STEP_ONBOARDING`). Bu süreç şunları içerebilir:
+   1. Form gönderimi veya barındırılan bir onboarding sayfasına yönlendirme.
+   2. Hukuki veya mali belgelerin yüklenmesi.
+   3. KYC/KYB doğrulama adımlarının tamamlanması.
+
+Onboarding yaşam döngüsü boyunca bir alıcı, sürecin mevcut durumunu yansıtan çeşitli durumlardan geçebilir:
+
+<div className="code-nowrap-table dense-table">
+
+| Durum       | Açıklama                                                                     |
+| ----------- | ---------------------------------------------------------------------------- |
+| `CREATED`   | Oluşturma sonrasındaki ilk durum; onboarding süreci henüz başlamadı.         |
+| `PENDING`   | Veriler gönderildikten sonra sağlayıcının incelemesi bekleniyor.             |
+| `SUCCEEDED` | Alıcının onboarding süreci tamamen bitti ve alıcı etkin.                     |
+| `DECLINED`  | Onboarding sağlayıcı tarafından reddedildi ve yeniden denenemez.             |
+| `BLOCKED`   | Sağlayıcı, uyumluluk sorunları nedeniyle onboarding işlemini açıkça engelledi. |
+| `CANCELED`  | Onboarding süreci tamamlanmadan önce gönüllü olarak iptal edildi.            |
+| `REJECTED`  | Onboarding, hatalı veriler veya başarısız doğrulamalar nedeniyle başarısız oldu. |
+| `ERROR`     | Onboarding akışı sırasında teknik bir hata oluştu.                           |
+
+</div>
+
+Bu durumlar, marketplace’in onboarding yaşam döngüsünü anlamasına ve gerektiğinde uygun yeniden deneme, uyarı veya yedekleme mekanizmalarını uygulamasına yardımcı olur.
+
+Bu esnek yaklaşım, marketplace’lerin onboarding sürecini operasyonel ihtiyaçlarına göre uyarlamasına, kontrolü ve görünürlüğü korumasına olanak tanır.
+
+### İş akışı {#workflow}
+
+Onboarding iş akışı, alt satıcıların marketplace ekosistemine düzgün şekilde entegre edilmesini sağlayan yapılandırılmış bir süreci izler. Aşağıdaki diyagram, ilk kurulumdan ödeme işlemeye kadar tüm akışı göstermektedir.
+
+<Frame><img src="/images/reference/split-payments-marketplace/image1.png" /></Frame>
+
+**İş akışı adımları:**
+
+1. **Kuruluş ve hesap kurulumu**: Marketplace sahibi Yuno’da bir kuruluş oluşturur ve hesapları ödeme sağlayıcısı bağlantılarıyla yapılandırır.
+
+2. **Alıcı oluşturma**: Marketplace, her alt satıcı için [Alıcı oluşturma API’si](/tr/reference/recipients-for-marketplace/create-recipient-1) endpoint’ini kullanarak bir alıcı oluşturur ve şunlardan birini belirtir:
+
+   * Önceden onboarding yapılmış alt satıcılar için `provider_recipient_id`
+   * Yeni onboarding için sağlayıcı bağlantı ayrıntıları
+
+3. **Onboarding yürütme**:
+
+   * **Önceden onboarding yapılmış**: Durum hemen `SUCCEEDED` olur
+   * **Yeni onboarding**: Yuno, durumu `CREATED` → `PENDING` → `SUCCEEDED` şeklinde ilerleyen sağlayıcıya özgü akışı başlatır
+
+4. **Ödeme oluşturma**: Alıcıların onboarding süreci başarıyla tamamlandığında (`SUCCEEDED` durumu), marketplace `split_marketplace` nesnesiyle ödeme oluşturabilir.
+
+5. **Bölme işleme**: Ödeme sağlayıcısı, tanımlanan dağılıma göre bölmeyi yürütür ve fonları her alıcının belirlenen payına aktarır.
+
+## 2. Otomatik bölme yapılandırması {#2-auto-split-configuration}
+
+Yuno, alıcı düzeyinde **otomatik bölme kuralları** tanımlamanıza olanak tanır. `split_marketplace` dizisinde bir alıcı için açık bir `amount` belirtilmeden ödeme oluşturulduğunda Yuno, bölmeyi otomatik olarak hesaplamak için bu kuralları kullanır.
+
+### Hesaplama türleri {#calculation-types}
+
+`split_configuration` nesnesi üç hesaplama yöntemini destekler:
+
+<div className="nowrap-col1-table dense-table">
+
+| Tür | Açıklama | Formül |
+| :--- | :--- | :--- |
+| `PERCENTAGE` | Toplam ödeme tutarının bir yüzdesi. | `Split = Total * (Percentage / 100)` |
+| `FIXED` | Belirli bir para biriminde sabit bir tutar. | `Split = fixed_amount` |
+| `MIXED` | Bir yüzde ile sabit bir tutarı birleştirir. | `Split = (Total * (Percentage / 100)) + fixed_amount` |
+
+</div>
+
+### Yuvarlama modu {#rounding-mode}
+
+Farklı para birimlerinde hassasiyeti sağlamak için Yuno, otomatik hesaplamalar için üç yuvarlama stratejisini destekler:
+
+<div className="code-nowrap-table dense-table">
+
+| Mod | Açıklama | Strateji |
+| :--- | :--- | :--- |
+| `STANDARD` | En yakın çift sayıya yuvarlar (Bankacı yuvarlaması). | `HALF_EVEN` |
+| `ROUND_UP` | Her zaman sıfırdan uzağa yuvarlar. | `CEILING` |
+| `ROUND_DOWN` | Her zaman sıfıra doğru yuvarlar. | `FLOOR` |
+
+</div>
+
+### Uygulama {#implementation}
+ 
+ `split_configuration` yapılandırmasını bir alıcıyı [oluştururken](/tr/reference/recipients-for-marketplace/create-recipient-1) veya [güncellerken](/tr/reference/recipients-for-marketplace/update-recipient-1) tanımlayabilirsiniz.
+ 
+ <div className="nowrap-col1-table dense-table">
+
+ | Alan | Tür | Açıklama | Zorunlu |
+ | :--- | :--- | :--- | :--- |
+ | `calculation_type` | `string` (enum) | Bölmeyi hesaplamak için kullanılan yöntem: `PERCENTAGE`, `FIXED`, `MIXED`. | **Evet** |
+ | `currency` | `string` | ISO 4217 para birimi kodu. Ödeme para birimiyle eşleşmelidir. | **Evet** |
+ | `percentage` | `number` | Toplam ödemenin yüzdesi. | İsteğe bağlı* |
+ | `fixed_amount` | `number` | Bölünecek sabit tutar. | İsteğe bağlı* |
+ | `rounding_mode` | `string` (enum) | Yuvarlama stratejisi: `STANDARD`, `ROUND_UP`, `ROUND_DOWN`. | İsteğe bağlı* |
+
+ </div>
+ 
+ <Note>
+   *Zorunluluk `calculation_type` değerine bağlıdır:
+   - **PERCENTAGE**: `percentage` ve `rounding_mode` zorunludur.
+   - **FIXED**: `fixed_amount` zorunludur.
+   - **MIXED**: `percentage`, `fixed_amount` ve `rounding_mode` zorunludur.
+ </Note>
+ 
+ ```json Example Recipient with Auto Split
+ {
+   "merchant_recipient_id": "seller-123",
+   "split_configuration": {
+     "calculation_type": "PERCENTAGE",
+     "percentage": 10.5,
+     "rounding_mode": "STANDARD",
+     "currency": "USD"
+   }
+ }
+ ```
+
+## 3. Ödeme bölme entegrasyonu {#3-payment-split-integration}
+
+Bu bölümde, bir [ödemeyi](/tr/reference/payments/create-payment) birden fazla alıcı arasında bölmek için `split_marketplace` nesnesinin nasıl kullanıldığını inceliyoruz. Bu nesne, her girdisinde bir alıcıyı ve ödemeden o alıcıya düşen payı belirten bir dizidir.
+
+<Note>
+  **Yuno promosyonlu ödemeler.** Bölme, müşterinin ödediği tutar üzerinden hesaplanır: `amount.value` eksi `discount_amount`. Paylar bu tutarı aşamaz; aşarsa ödeme `400` ile reddedilir. Bkz. [Promosyonlar](/docs/payment-features/promotions).
+</Note>
+
+<Note>
+  Bu adımda, 1. adımda (Onboarding) oluşturulan alıcılara referans verin.
+
+  `type` = `PURCHASE` veya `MARKETPLACE` olduğunda o alıcının `recipient_id` değerini ekleyin.
+
+  `PAYMENTFEE`, `VAT` ve `COMMISSION` için `recipient_id` isteğe bağlıdır.
+</Note>
+
+<table class="code-nowrap-table dense-table">
+  <thead>
+    <tr>
+      <th>
+        Alan
+      </th>
+
+      <th>
+        Tür
+      </th>
+
+      <th>
+        Açıklama
+      </th>
+
+      <th>
+        Zorunlu
+      </th>
+
+      <th>
+        Örnek değer
+      </th>
+    </tr>
+  </thead>
+
+  <tbody>
+    <tr>
+      <td>
+        `recipient_id`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        Alıcının marketplace içindeki benzersiz tanımlayıcısı.
+
+        `type` değeri `PURCHASE` veya `MARKETPLACE` olduğunda, 1. adımda (Onboarding) oluşturulan bir alıcının kimliğini kullanın.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td>
+        `rec_test123`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `provider_recipient_id`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        Varsa, ödeme sağlayıcısı tarafından verilen alıcı kimliği.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td>
+        `prov_rec_abc`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        **Not:**
+      </td>
+
+      <td />
+
+      <td>
+        `recipient_id` veya `provider_recipient_id` alanlarından birini sağlamalısınız.
+
+        Marketplace sahipleri (`type`=`COMMISSION`) için, sağlayıcı tarafından gerekmiyorsa `provider_recipient_id` isteğe bağlıdır.
+      </td>
+
+      <td />
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+        `type`\*
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        İşlem ayrıntısı öğesi türü. Seçenekler: `PURCHASE`, `PAYMENTFEE`, `VAT`, `COMMISSION`, `MARKETPLACE`.
+
+        `PURCHASE` ve `MARKETPLACE` için `recipient_id` zorunludur.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td>
+        `PURCHASE`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        **Not:**
+      </td>
+
+      <td />
+
+      <td>
+        **Aktarım hususları**
+
+        * Öğeler yalnızca sağlayıcı ayrıntıların iletilmesini destekliyorsa sağlayıcıya gönderilir
+
+        * Bu türler fon aktarımını etkilemez, sağlayıcı izin verdiğinde yalnızca bilgilendirme amaçlıdır
+
+        <br />
+      </td>
+
+      <td />
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+        `merchant_reference`
+      </td>
+
+      <td>
+        `string`
+      </td>
+
+      <td>
+        Ödeme işlemi için bir tanımlayıcı. Bu isteğe bağlıdır. Belirtilmezse ana ödemenin merchant reference değeri tüm bölünmüş işlemler için kullanılır. (MAKS. 255; MİN. 3 karakter).
+      </td>
+
+      <td>
+        Hayır
+      </td>
+
+      <td>
+        `AAB01-432245`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `amount`
+      </td>
+
+      <td>
+        `struct`
+      </td>
+
+      <td>
+        Bölme için tutarı belirtir. Alıcının tanımlı bir `split_configuration` yapılandırması varsa **isteğe bağlıdır**.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+            `value`
+      </td>
+
+      <td>
+        `number`
+      </td>
+
+      <td>
+        Bölmenin parasal değeri (ör. 75.00 için 7500). `amount` sağlanırsa zorunludur.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td>
+        `7500`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+            `currency`
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        Ödemenin yapıldığı para birimi (ISO 4217, 3 karakter). `amount` sağlanırsa zorunludur.
+      </td>
+
+      <td>
+        Koşullu
+      </td>
+
+      <td>
+        `COP`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+        `liability`
+      </td>
+
+      <td>
+        `struct`
+      </td>
+
+      <td>
+        Varsa, alıcının ücretlerden ve ters ibraz işlemlerinden sorumluluğuna ilişkin bilgiler.
+      </td>
+
+      <td>
+        Hayır
+      </td>
+
+      <td />
+    </tr>
+
+    <tr>
+      <td>
+            `processing_fee`
+      </td>
+
+      <td>
+        `enum`
+      </td>
+
+      <td>
+        İşlem ücretinden kimin sorumlu olduğunu belirtir: `MERCHANT`, `RECIPIENT`, `SHARED`.
+      </td>
+
+      <td>
+        Hayır
+      </td>
+
+      <td>
+        `MERCHANT`
+      </td>
+    </tr>
+
+    <tr>
+      <td>
+            `chargebacks`
+      </td>
+
+      <td>
+        `boolean`
+      </td>
+
+      <td>
+        Alıcının ters ibraz işlemlerinden sorumlu olup olmadığını belirtir (sorumluysa `true`).
+      </td>
+
+      <td>
+        Hayır
+      </td>
+
+      <td>
+        `false`
+      </td>
+    </tr>
+    <tr>
+      <td>
+        **Not:**
+      </td>
+ 
+      <td />
+ 
+      <td>
+        **Otomatik bölme hesaplaması**
+ 
+        `amount` atlanırsa Yuno, payı hesaplamak için alıcının `split_configuration` yapılandırmasını kullanır. İkisi birlikte varsa istekteki `amount` önceliklidir.
+      </td>
+ 
+      <td />
+ 
+      <td />
+    </tr>
+  </tbody>
+</table>
+
+<br />
+
+```json Example using provider recipients directly
+{
+  "split_marketplace": [
+    {
+      "provider_recipient_id": "recipient_123",
+      "type": "PURCHASE",
+      "amount": {
+        "value": 750,
+        "currency": "EUR"
+      }
+    },
+    {
+      "type": "COMMISSION",
+      "amount": {
+        "value": 30,
+        "currency": "EUR"
+      }
+    }
+  ]
+}
+```
+
+```json Example using Yuno recipients
+{
+  "split_marketplace": [
+    {
+      "recipient_id": "4b31a9b8-4cd2-4e47-93cf-03729241bd68",
+      "type": "PURCHASE",
+      "amount": {
+        "value": 750,
+        "currency": "EUR"
+      }
+    },
+    {
+      "recipient_id": "9104911d-5df9-429e-8488-ad41abea1a4b",
+      "type": "COMMISSION",
+      "amount": {
+        "value": 30,
+        "currency": "EUR"
+      }
+    }
+  ]
+}
+```
+
+```json Example with Implicit Auto-calculation
+{
+  "split_marketplace": [
+    {
+      "recipient_id": "4b31a9b8-4cd2-4e47-93cf-03729241bd68",
+      "type": "PURCHASE"
+      // The amount is omitted, Yuno uses the recipient's split_configuration
+    },
+    {
+      "recipient_id": "9104911d-5df9-429e-8488-ad41abea1a4b",
+      "type": "COMMISSION",
+      "amount": {
+        "value": 50,
+        "currency": "USD"
+      }
+    }
+  ]
+}
+```
+
+### CARD ve PIX için alıcı yedekleme akışı {#recipient-fallback-for-card-and-pix}
+
+`POST /v1/payments` üzerinden oluşturulan CARD ve PIX ödemelerinde, bu ödemelerin devamı dahil, Yuno’nun `RECIPIENT_NOT_FOUND` ile reddettiği bir deneme uygun bir bağlantı üzerinden devam edebilir. Yuno, bölmedeki bir alıcının yönlendirilen sağlayıcıda kullanabileceği bir onboarding kaydı olmadığında (örneğin tek onboarding kaydı `BLOCKED` veya `CANCELLED` ise) bir denemeyi sağlayıcıya göndermeden bu şekilde reddeder. Sağlayıcının reddettiği işlemler için bu yedekleme akışına güvenmeyin. Her bölme girdisi, aksi halde isteğe bağlı olan `PAYMENTFEE`, `VAT` ve `COMMISSION` girdileri dahil, bir Yuno `recipient_id` değerine referans vermelidir.
+
+Bir yedek bağlantı yalnızca **bölmedeki her alıcının** o bağlantıda tam olarak bir etkin onboarding kaydı varsa, bu kayıt `SUCCEEDED` durumundaysa ve boş olmayan bir sağlayıcı alıcı kimliği içeriyorsa uygundur. `BLOCKED`, `CANCELLED` veya `DECLINED` gibi nihai durumdaki onboarding kayıtları sayılmaz. Aynı sağlayıcıya ait başka bir bağlantıdaki onboarding kaydı uygun değildir. `recipient_type` belirtirseniz onboarding kaydı bu türle eşleşmelidir; aksi halde eşleşen onboarding kaydı belirsiz olmamalıdır.
+
+Yapılandırdığınız yönlendirme önceliklidir:
+
+- Başka bir ilk sağlayıcı değerlendirilmeden önce yapılandırılmış bir sonraki adım izlenir. Alıcı yedekleme akışı başladığında, bağlantısındaki tüm alıcıları çözümleyemeyen bir ödeme adımı yerel olarak reddedilir; yapılandırılmış yönlendirmesi bir sonraki adımla devam edebilir.
+- Eşleşen bir ret grubu veya satıcı tavsiye kodu durdurması, durdurma olarak kalır.
+- Yapılandırılmış tahsis yüzdeleri olan yönlendirmelerde, bir ilk sağlayıcının yönlendirmesi aksi halde sona ereceğinde Yuno, aynı koşul kümesi içinde yönlendirmenin ilk adımındaki bağlantılar arasından uygun ve denenmemiş bir sağlayıcı seçebilir. Yönlendirme bir dolandırıcılık veya 3DS adımıyla başlıyorsa Yuno bu yedekleme akışıyla başka bir sağlayıcı aramaz. İç içe yönlendirmeleri veya yalnızca hatalar yoluyla ulaşılan dalları aramaz. Duraklatılmış bağlantılar, bir yönlendirme monitörü tarafından işaretlenen bağlantılar ve yüzde sıfır tahsis edilen bağlantılar hariç tutulur. Birden fazla bağlantı uygunsa Yuno önce en yüksek tahsise sahip olanı dener.
+
+Yedekleme akışı, bölmenin sırasını, Yuno alıcı kimliklerini ve tahsislerini korur. Yuno, seçilen bağlantı için sağlayıcı alıcı kimliklerini çözümler. Örneğin, BRL 60/40 olarak bölünen BRL 100’lük bir ödeme, uygun başka bir sağlayıcıya geçtiğinde de BRL 60/40 olarak kalır.
+
+Reddedilen deneme, ödemenin işlemleri arasında `DECLINED` durumu, `RECIPIENT_NOT_FOUND` yanıt koduyla ve sağlayıcı işlem kimliği olmadan kalır; o sağlayıcıya hiçbir istek gönderilmez. Yedekleme akışı başarılı olduğunda sonraki işlem aynı bölmeyle seçilen bağlantıyı kullanır ve iade, onaylanan işleme uygulanır. Uygun bir alternatif ve yapılandırılmış bir devam adımı yoksa ödeme, başka bir sağlayıcı tahsilatı olmadan sona erer. Kabul edilmiş ve ödeme bekleyen bir PIX ödemesi bu yedekleme akışını tetiklemez.
+
+Bu davranış, Yuno `recipient_id` değeri olmayan girdiler içeren bölmelere (yalnızca `provider_recipient_id` kullanan girdiler dahil) veya doğrulama, tahsilat, iade, iptal ya da kayıt işlemlerine uygulanmaz. Kabul edilmiş bir ödemeyi başka bir sağlayıcıya aktarmaz. Seçilen bağlantıyı değiştiren bir sağlayıcı token’ı, bu seçim üzerinden yedeklemeyi de engeller.
+
+### Ödenmiş bir işlemin bölmesini güncelleme {#update-the-split-of-a-paid-transaction}
+
+Bir sipariş ödemeden sonra değiştiğinde (örneğin siparişi farklı bir satıcı teslim ederse), iade edip yeniden tahsilat yapmak yerine ödenmiş işlemin bölmesini [Ödenmiş bir işlemin bölmesini güncelleme](/tr/reference/recipients-for-marketplace/update-split-marketplace) ile değiştirebilirsiniz. Gönderdiğiniz kalemler önceki bölmenin tamamının yerini alır.
+
+<Note>
+  Bir bölmeyi değiştirme süresini Yuno değil, sağlayıcı belirler. Zoop ile bölme, ödemenin yapıldığı takvim gününün sonuna kadar değiştirilebilir. Süre dolduktan sonra güncelleme `409` `SPLIT_UPDATE_WINDOW_CLOSED` ile reddedilir ve bölme değiştirilmez. Güncelleme, sağlayıcı bağlantısı başına etkinleştirilir; kendi bağlantınız için etkinleştirmek üzere Yuno ile iletişime geçin.
+</Note>
+
+Yetkilendirme ve tahsilat akışlarında [tahsilat başarısı ile bölme eklemenin sonuçları ayrıdır](/tr/docs/direct-integration-use-cases/capture-payments#capture-with-marketplace-splits). Bölme güncelleme yalnızca başarılı satın almalar için geçerlidir; bu nedenle bir tahsilatta başarısız olan bölme eklemeyi onaramaz.
+
+## 3. Onboarding transferi {#3-onboarding-transfer}
+
+Bu akışın amacı, onboarding kayıtlarının alıcılar arasında kontrollü ve geri alınabilir şekilde aktarılmasına olanak tanımaktır.
+
+Süreç birkaç aşamadan oluşur. Önce ilk alıcı, onboarding kaydıyla birlikte oluşturulur (önceki bir adım). Daha sonra bir transfer gerektiğinde, yeni alıcıyı oluşturmak, transfer hizmetini kullanmak ve gerekirse işlemi geri almak için adımları izleyin.
+
+1. **Alıcı ve onboarding (herhangi bir transferden önce)**: [Alıcı oluşturma](/tr/reference/recipients-for-marketplace/create-recipient-1), ardından [onboarding oluşturma](/tr/reference/recipients-for-marketplace/create-onboarding).
+
+<Note>
+  Bu adım, yeni bir alıcı oluşturulup onboarding kaydı atandığında önceden gerçekleşir. Transferin kendisinin bir parçası değildir.
+</Note>
+
+Onboarding kaydını başka bir alıcıya aktarmaya karar verirseniz akışa devam edin:
+
+2. **Yeni alıcıyı ve onboarding kaydını oluşturun**: Transferi alacak alıcıyı ve onboarding kaydını ayarlamak için [alıcı oluşturma](/tr/reference/recipients-for-marketplace/create-recipient-1) ve [onboarding oluşturma](/tr/reference/recipients-for-marketplace/create-onboarding) endpoint’lerini kullanın.
+
+3. **Onboarding kaydını aktarın**: [Onboarding aktarma](/tr/reference/recipients-for-marketplace/transfer-onboarding) endpoint’ini kullanın ve şunları ekleyin:
+
+   * `recipient_id`: hedef alıcı kimliği
+   * `onboarding_id`: aktarılacak onboarding kaydı
+
+   Onboarding kaydı yeni alıcıya aktarılır.
+
+4. **Transferi geri alın (isteğe bağlı)**: Önceki transferi geri almak için aynı `recipient_id` ve `onboarding_id` değerlerini sağlayarak [onboarding transferini geri alma](/tr/reference/recipients-for-marketplace/reverse-onboarding) endpoint’ini kullanın.
+
+`onboarding` nesnesi, onboarding kaydının tam izlenebilirliğini saklayan bir `history` öğesi içerir. Bu geçmiş yalnızca nesne güncellemelerini değil, alıcılar arasındaki transferlerle ilgili olayları da içerir ve yaşam döngüsünün tamamının görünür olmasını sağlar.
+
+## 4. Bağımsız transferler {#4-standalone-transfers}
+
+Satıcıların, alıcılara (satıcılar, tedarikçiler, bağımsız yükleniciler) fon göndermesi çoğu zaman bir ödeme yaşam döngüsünden bağımsız olarak, doğrudan kuruluş bakiyelerinden gerekir. Bu, **Bağımsız transfer** veya **Forward Transfer** olarak bilinir. 
+
+Bu özellik şunları yapmanıza olanak tanır:
+- Bir Marketplace’te satış gelirlerini satıcılara dağıtmak.
+- Tamamlanan işlerden sonra bağımsız yüklenicilere ödeme yapmak (Gig Economy).
+- Abonelikler için gelir paylaşımını veya satış ortakları için komisyon ödemelerini yönetmek.
+- Birden fazla alıcıya toplu payout yürütmek.
+
+### Transfer durumları {#transfer-statuses}
+
+Bağımsız bir transfer akışı, sağlayıcının yanıtına ve sonraki geri almalara bağlı olarak birden fazla durumdan geçer:
+
+<div className="code-nowrap-table dense-table">
+
+| Durum       | Açıklama                                                  | Nihai mi? |
+| ----------- | --------------------------------------------------------- | --------- |
+| `CREATED`   | Transfer akışı oluşturuldu, henüz sağlayıcıya gönderilmedi. | Hayır   |
+| `PENDING`   | Sağlayıcıya gönderildi, onay bekleniyor.                  | Hayır     |
+| `SUCCEEDED` | İleri transfer başarıyla tamamlandı. Sağlayıcı transferi daha sonra iade ederse `DECLINED` durumuna geçebilir. | Hayır     |
+| `DECLINED`  | Sağlayıcı transferi reddetti veya iade etti.              | Evet      |
+| `ERROR`     | İşleme sırasında sağlayıcı hatası. Sağlayıcının sonucu daha sonra geldiğinde `SUCCEEDED` veya `DECLINED` durumuna geçebilir. | Hayır     |
+| `REVERSED`  | Geri alma işlemi başarıyla tamamlandı.                    | Evet      |
+
+</div>
+
+<Note>
+Bazı sağlayıcılar transfer sonucunu oluşturmadan sonra bildirir. Örneğin bir `TABAPAY` transferi `PENDING` olarak oluşturulur ve TabaPay ACH’nin gönderildiğini bildirdiğinde `SUCCEEDED` durumuna, reddedildiğinde `DECLINED` durumuna geçer. Her değişiklik transfer webhook’unu gönderir.
+
+- `SUCCEEDED` durumundaki bir transfer, banka ACH’yi iade ettiğinde daha sonra `DECLINED` durumuna geçebilir; bu, transfer başarılı olduktan günler sonra olabilir. Yuno, aynı transfer için transfer webhook’unu yeniden gönderir. Bu değişiklik bir geri alma değildir ve Yuno bunun için hiçbir fonu hareket ettirmez.
+- `ERROR` durumundaki bir transfer, sağlayıcı oluşturma sırasında zaman aşımına uğradığında ve sonucu sonradan geldiğinde daha sonra `SUCCEEDED` veya `DECLINED` durumuna geçebilir; dolayısıyla `ERROR` her zaman nihai değildir.
+</Note>
+
+### İşlemler ve geri almalar {#transactions-and-reversals}
+
+Bağımsız transfer akışında, açık bir denetim izini korumak için ileri ve geri operasyonlar aynı ve bağımsız işlemler olarak ele alınır. Bu şu anlama gelir:
+
+1. **İleri transfer (`SPLIT_TRANSFER`):** Fonları bakiyenizden alıcının bağlantısına taşıyan bir transfer oluşturursunuz. 
+2. **Geri transfer (`SPLIT_TRANSFER_REVERSE`):** Fonları bakiyenize iade etmek için `SPLIT_TRANSFER` işlemini tamamen veya kısmen geri alabilirsiniz. Geri almanın gerçekleşmesi için orijinal ileri transferin `SUCCEEDED` durumunda _olması gerekir_.
+
+### Idempotency {#idempotency}
+
+Bağımsız transferlerin hem oluşturulması hem de geri alınması, `X-Idempotency-Key` başlığı üzerinden bir **Idempotency Key** gerektirir. Bu, fon dağıtımını yanlışlıkla çoğaltmadan istekleri güvenle yeniden denemenize olanak tanır. Bu anahtarlar 24 saat boyunca saklanır. Aynı `account_id` ve idempotency key kombinasyonunu kullanan yinelenen istekler orijinal transfer nesnesini döndürür.
+
+ 
+ ## Doğrulamalar
+ 
+ Başarılı bölünmüş ödemeler sağlamak için aşağıdaki doğrulamalar uygulanır:
+ 
+- **Toplam bölme eşleşmesi**: Tüm bölmelerin toplamı genel ödeme tutarıyla eşleşmelidir.
+- **Alıcının varlığı**: Bölmeye dahil edilen her `recipient_id`, onboarding süreci başarıyla tamamlanmış bir alıcıya karşılık gelmelidir.
+- **Otomatik bölme para birimi**: Bir alıcının `split_configuration` yapılandırması varsa `currency` değeri ödemenin `amount.currency` değeriyle tam olarak eşleşmelidir.
+- **Tutar tutarlılığı**: `split_configuration` yapılandırması olan bir alıcı için `amount.value` sağlarsanız, bu değer otomatik hesaplamanın sonucuyla eşleşmelidir.
+- **Tekil bölme sınırları**: Her bir bölmenin çözümlenen değeri sıfırdan büyük ve toplam ödeme tutarına eşit veya bundan küçük olmalıdır.
+- **Minimum hassasiyet**: `PERCENTAGE` bölmeleri için hesaplanan değer en az `0.0001` olmalıdır (platform minimumu).
+- **Zorunlu alanlar**:
+    - Manuel bölmeler için (`split_configuration` yok): `amount.value` ve `amount.currency` zorunludur.
+    - Alıcı oluşturma sırasında `split_configuration` sağlanırsa: `calculation_type` ve `currency` her zaman zorunludur.
+- **Dışlama kuralı**: Her bölme öğesi için `recipient_id` veya `provider_recipient_id` değerlerinden birini eklemelisiniz, ancak asla ikisini birden değil.
+- **Birden fazla sağlayıcı**: Birden fazla ödeme sağlayıcısına bağlı alıcılar için bağlantılar arasındaki bölme mantığını yönetmek üzere [alıcılar nesnesini](/tr/reference/recipients-for-marketplace/create-recipient-1) kullanın.
+
+## İlgili API endpoint’leri {#api-endpoints-involved}
+
+Bu bölümde, bölünmüş ödemelerin yönetiminde yer alan API endpoint’leri listelenir.
+
+* **[Alıcı oluşturma](/tr/reference/recipients-for-marketplace/create-recipient-1)**: **POST**: `https://api-sandbox.y.uno/v1/recipients`
+* **[Onboarding oluşturma](/tr/reference/recipients-for-marketplace/create-onboarding)**: **POST**: `https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings`
+* **[Onboarding’e devam etme](/tr/reference/recipients-for-marketplace/continue-onboarding)**: **POST**: `https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/continue`
+* **[Ödeme oluşturma](/tr/reference/payments/create-payment)**: **POST**: `https://api-sandbox.y.uno/v1/payments`
+* **[Yetkilendirmeyi tahsil etme](/tr/reference/payments/capture-authorization)**: **POST**: `https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/capture`
+* **[Ödenmiş bir işlemin bölmesini güncelleme](/tr/reference/recipients-for-marketplace/update-split-marketplace)**: **PUT**: `https://api-sandbox.y.uno/v1/payments/{payment_id}/transactions/{transaction_id}/split-marketplace`
+* **[Ödemeyi iade etme](/tr/reference/payments/refund-payment)**: **POST**: `https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/refund`
+* **[Bir ödemeyi iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-a-payment)**: **POST**: `https://api-sandbox.y.uno/v1/payments/{id}/cancel-or-refund`
+* **[İşlemle bir ödemeyi iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-payment-with-transaction)**: **POST**: `https://api-sandbox.y.uno/v1/payments/{id}/transactions/{transaction_id}/cancel-or-refund`
+* **[Onboarding aktarma](/tr/reference/recipients-for-marketplace/transfer-onboarding)**: **POST**: `https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/transfer`
+* **[Onboarding transferini geri alma](/tr/reference/recipients-for-marketplace/reverse-onboarding)**: **POST**: `https://api-sandbox.y.uno/v1/recipients/{recipient_id}/onboardings/{onboarding_id}/reverse-transfer`
+* **[Bağımsız transfer oluşturma](/tr/reference/transfers/create-standalone-transfer)**: **POST**: `https://api-sandbox.y.uno/v1/split-marketplace/transfers`
+* **[Bağımsız transferi getirme](/tr/reference/transfers/get-standalone-transfer)**: **GET**: `https://api-sandbox.y.uno/v1/split-marketplace/transfers/{transfer_id}`
+* **[Bağımsız transferi geri alma](/tr/reference/transfers/reverse-standalone-transfer)**: **POST**: `https://api-sandbox.y.uno/v1/split-marketplace/transfers/{transfer_id}/reverse`

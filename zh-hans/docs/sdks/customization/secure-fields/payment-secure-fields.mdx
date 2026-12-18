@@ -1,0 +1,364 @@
+---
+title: Secure Fields（支付）
+excerpt: ''
+deprecated: false
+hidden: false
+metadata:
+  title: ''
+  description: ''
+  robots: index
+next:
+  description: ''
+description: "在 Web 上实现 secure-fields checkout，生成一次性令牌并处理 3DS 验证"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+按照以下步骤，在您的应用中实现 Yuno 的 secure-fields checkout。
+
+Yuno 为所有可用方法提供了 [TypeScript 库](https://www.npmjs.com/package/@yuno-payments/sdk-web-types)。
+
+## 第 1 步：在项目中引入库 {#step-1-include-the-library-in-your-project}
+
+在继续实现 secure-fields 之前，请参阅 [SDK 集成概述](/zh-hans/docs/sdks/overview/quickstart)，了解如何将 SDK 正确集成到项目中的详细说明。
+
+集成指南提供了三种灵活的方式：
+
+1. 直接引入 HTML script
+2. 动态注入 JavaScript
+3. 安装 NPM 模块
+
+集成 SDK 后，请继续执行本页的其余步骤。
+
+## 第 2 步：使用公钥初始化 secure fields {#step-2-initialize-secure-fields-with-the-public-key}
+
+在您的 JavaScript 应用中，提供有效的 `PUBLIC_API_KEY` 来创建 `Yuno` 类的实例：
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+```
+
+有关更多信息，请参阅[凭证页面](/zh-hans/reference/getting-started/authentication)。
+
+## 第 3 步：启动 checkout 流程 {#step-3-start-the-checkout-process}
+
+使用 `secureFields` 函数并提供必要的配置参数：
+
+必需的参数是 `countryCode`（决定支付流程所配置的国家/地区）和 `checkoutSession`（指当前支付的结账会话）。
+
+### 参数 {#parameters}
+
+使用以下选项配置 secure fields：
+
+| 参数           | 说明                                                                                                                                                                                                                                                                                   |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `countryCode`       | 指定支付流程所设置的国家/地区。请使用表示所需国家/地区代码的 `ENUM` 值。您可以在[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)页面查看支持的国家/地区及其对应代码的完整列表。 |
+| `checkoutSession`   | 指当前支付的[结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session)。`Example: '438413b7-4921-41e4-b8f3-28a5a0141638'` |
+| `installmentEnable` | 可选，默认为 `false`。设为 `true` 时，`pan` 字段会在其 `onChange` callback 中返回该卡可用的分期付款方案，以便您渲染自己的分期选择器。请参阅 [onChange callback 中可用的数据](#data-available-in-onchange-callback)。 |
+
+```javascript
+const secureFields = await yuno.secureFields({
+  countryCode: country,
+  checkoutSession,
+  installmentEnable: false
+});
+```
+
+支付可以由客户发起（CIT）或由商户发起（MIT）。请参阅[存储凭证](/zh-hans/docs/payment-features/stored-credentials)。以下步骤涵盖客户发起的交易（一次性，无周期性扣款）。
+
+## 第 4 步：挂载 secure-fields {#step-4-mount-the-secure-fields}
+
+定义参数后，请定义、配置并挂载 secure-fields。对于每个字段，请在 `secureFields.create` 中设置 `name` 和 `options`。
+
+配置项：
+
+| 参数                      | 说明                                                                                                                                                                         |
+| :------------------------------ | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                          | 字段名称可选 **cvv**、**pan** 或 **expiration**。 |
+| `options.placeholder`           | 字段的默认占位符。 |
+| `options.styles`                | 当前字段的附加 CSS 样式。 |
+| `options.externalFonts`         | 要在字段 iframe 内加载的字体：`[{ family_name: 'Inter', files: [{ weight: 400, url: 'https://…/inter-400.woff2' }] }]`。仅加载文件，请在 `options.styles` 中通过 `font-family` 引用 `family_name`。每个字段都是独立的 iframe，因此请将其传递给每个使用该字体的字段。字体托管服务必须允许跨域请求。 |
+| `options.label`                 | 字段的可见标签。 |
+| `options.showError`             | 定义是否显示错误。可选值为 `true` 和 `false`。 |
+| `options.onChange`              | 可配置的辅助函数，在字段内容变化时运行。用于指示字段是否有错误或附加数据。 |
+| `options.onBlur`                | 可配置的辅助函数，在输入框失去焦点时运行。 |
+| `options.validationType`        | 何时运行验证。可选值：`'on_change'`（用户输入时）、`'on_blur'`（字段失去焦点时）、`'on_blur_full'`（失去焦点时进行完整验证）。在 checkout 流程中的默认值：`'on_blur_full'`。在 checkout 流程之外：无默认值，如需验证请显式设置。推荐使用，以替代已弃用的 `validateOnBlur`。 |
+| `options.validateOnBlur`        | **已弃用。** 请改用 `validationType`。设为 `true` 时，字段失去焦点时运行验证。已由 `validationType: 'on_blur'`（或失去焦点时进行完整验证的 `'on_blur_full'`）取代。运行时仍可接受，但已从 TypeScript 类型中移除。 |
+| `options.onFocus`               | 可配置的辅助函数，在输入框获得焦点时运行。 |
+| `options.onRenderedSecureField` | 可配置的辅助函数，在元素渲染完成时运行。 |
+| `options.errorMessage`          | 用于定义字段的错误消息。 |
+| `options.inputMode`             | _（仅 v1.2 及以上）_ 定义在移动设备上显示的键盘类型。可选值：`'numeric'`（默认）或 `'text'`。 |
+
+**验证行为（`validationType`）：** 使用 `options.validationType` 控制字段何时进行验证：`'on_change'` 在用户输入时验证；`'on_blur'` 在字段失去焦点时验证；`'on_blur_full'` 在失去焦点时运行完整验证。**默认值：** 在 checkout 流程中为 `'on_blur_full'`。在 checkout 流程之外没有默认值，如需验证请指定 `validationType`。如果您之前使用 `validateOnBlur: true`，请迁移到 `validationType: 'on_blur'`；如需在失去焦点时进行完整验证，请使用 `validationType: 'on_blur_full'`。
+
+设置好参数后，您将使用 `render` 函数渲染已创建的 Secure Field，并通过有效的 CSS 选择器（`#`、`.`、`[data-*]`）选择一个 HTML 元素。
+
+### onChange callback 中可用的数据 {#data-available-in-onchange-callback}
+
+触发 `pan` 字段的 `onChange` callback 时，`data` 参数包含：
+
+* `cardIIN`：发卡机构详情，包括卡组织、品牌、类型和发卡机构。
+* `isCardIINLoading`：卡 IIN 加载期间为 `true`。
+* `installments`：当 `installmentEnable` 为 `true` 时，信用卡的分期付款方案。每一项包含 `installmentId`、`installment`（分期期数）、`amount` 和 `type`。
+* `fullInstallmentsInfo`：完整的分期付款响应，包括方案 `id`。
+* `isInstallmentLoading`：分期付款方案加载期间为 `true`。
+
+使用 `installments` 渲染您自己的分期选择器，然后在生成令牌时发送所选方案：
+
+```javascript
+let selectedInstallment
+let installmentPlanId
+
+const secureNumber = secureFields.create({
+  name: 'pan',
+  options: {
+    onChange: ({ data }) => {
+      if (data?.isInstallmentLoading) return
+      installmentPlanId = data?.fullInstallmentsInfo?.id
+      renderInstallmentSelector(data?.installments ?? [], (plan) => {
+        selectedInstallment = plan
+      })
+    },
+  },
+})
+
+const oneTimeToken = await secureFields.generateToken({
+  cardHolderName: 'John Doe',
+  installment: selectedInstallment && {
+    id: installmentPlanId,
+    value: selectedInstallment.installment,
+    installment_selected_id: selectedInstallment.installmentId,
+    amount: selectedInstallment.amount,
+  },
+})
+```
+
+在 `installment` 中，`id` 是来自 `fullInstallmentsInfo` 的方案 ID，`value` 是分期期数，`installment_selected_id` 是所选选项的 `installmentId`。
+
+包含三个 secure fields 的示例：
+
+```javascript
+const secureNumber = secureFields.create({
+    name: 'pan',
+    options: {
+      placeholder: '0000 0000 0000 0000',
+      styles: ``,
+      label: 'Card Number',
+      showError: true,
+      errorMessage: "Custom Error",
+      validationType: 'on_blur_full', // validates fully on blur (default in checkout)
+      onChange: ({ error,data }) => {
+        if (error) {
+          console.log('error_pan')
+        } else {
+          console.log('not_error_pan')
+        }
+      },
+      onBlur() {
+        console.log('blur_pan')
+      },
+      onFocus: () => {
+        console.log('focus_pan')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureNumber.render('#pan')
+
+  const secureExpiration = secureFields.create({
+    name: 'expiration',
+    options: {
+      placeholder: 'MM / YY',
+      styles: ``,
+      label: 'Card Expiration',
+      showError: true,
+      errorMessage: "Custom Error",
+      onChange: ({ error }) => {
+        if (error) {
+          console.log('error_expiration')
+        } else {
+          console.log('not_error_expiration')
+        }
+      },
+      onBlur() {
+        console.log('blur_expiration')
+      },
+      onFocus: () => {
+        console.log('focus_expiration')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureExpiration.render('#expiration')
+
+
+  const secureCvv = secureFields.create({
+    name: 'cvv',
+    options: {
+      placeholder: 'CVV',
+      styles: ``,
+      label: 'CVV',
+      showError: true,
+      errorMessage: "Custom Error",
+      onChange: ({ error }) => {
+        if (error) {
+          console.log('error_cvv')
+        } else {
+          console.log('not_error_cvv')
+        }
+      },
+      onBlur() {
+        console.log('blur_cvv')
+      },
+      onFocus: () => {
+        console.log('focus_cvv')
+      },
+      onRenderedSecureField: ()=> {
+        console.log('render completed')
+      }
+    },
+  })
+
+  secureCvv.render('#cvv')
+```
+
+下方的 GIF 展示了如何配置 secure-fields：
+
+<div
+  style={{
+  backgroundColor: "#FFFFFF",
+  padding: "16px",
+  display: "flex",
+  justifyContent: "center",
+  borderRadius: "14px",
+  maxWidth: "500px",
+  margin: "auto"
+}}
+>
+  <Image align="center" src="https://files.readme.io/9cca28f-secure-fields-checkout-sdk-1.gif" width="500px" />
+</div>
+
+## 第 5 步：生成 OTT（一次性令牌） {#step-5-generate-an-ott-one-time-token}
+
+获得所有用户信息后，使用函数 `secureFields.generateToken` 创建一次性令牌（OTT）以开始支付。由于这是异步函数，请使用 `try/catch` 处理触发的错误。通过 SDK 使用 vaulted token 时，您在卡路由中配置的各服务提供商的所有欺诈信息都会被收集并附加到一次性令牌上；如果服务提供商要求，您还可以添加分期付款信息和安全码。
+
+### 生成令牌的参数 {#generate-token-parameters}
+
+| 参数         | 说明                                                                            |
+| ----------------- | -------------------------------------------------------------------------------------- |
+| `checkoutSession` | 可选（仅适用于 `generateToken`，请勿传递给 `generateTokenWithInformation`）：用于在支付出错后保留卡数据的另一个结账会话 ID |
+| `cardHolderName`  | 必填：持卡人姓名 |
+| `saveCard`        | 可选：是否保存该卡以用于后续支付 |
+| `vaultedToken`    | 可选：如果您有之前已注册的支付方式，请使用 |
+| `installment`     | 可选：仅当账户配置了分期付款方案时才需要 |
+
+```javascript
+const oneTimeToken = await secureFields.generateToken({
+  checkoutSession: '{{the checkout session id}}',
+  cardHolderName: 'John Deer',
+  saveCard: true,
+  vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+  installment: {
+            id: string,
+            value: number,
+            amount: {
+                currency: string,
+                value: string,
+                total_value: string,
+            },
+        },
+  customer: {
+    document: {
+      document_number: '1090209924',
+      document_type: 'CC',
+    },
+  },
+  cardType: 'CREDIT'
+})
+```
+
+`cardType` 为可选项。如果省略，Yuno 会根据卡号检测卡类型。仅在您确定时才发送，因为类型错误可能导致拒绝。
+
+您也可以使用 `secureFields.generateTokenWithInformation` 接收客户在 checkout 时提供的任何附加信息，例如分期付款或证件类型/号码。创建带有错误处理的一次性令牌：
+
+```javascript
+const oneTimeTokenWithInformation = await secureFields.generateTokenWithInformation({ 
+  cardHolderName: 'John Deer',
+  saveCard: true,
+  vaultedToken: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+  installment: {
+            id: string,
+            value: number,
+            amount: {
+                currency: string,
+                value: string,
+                total_value: string,
+            },
+        },
+  customer: {
+    document: {
+      document_number: '1090209924',
+      document_type: 'CC',
+    },
+  },
+  cardType: 'CREDIT'
+})
+```
+
+<Warning>
+请勿将 `checkoutSession` 传递给 `generateTokenWithInformation`，只需在 `secureFields({ ... })` 对象上设置。有关详细信息，请参阅[支付重试](/zh-hans/docs/sdks/resources/references/web#payment-retry)。
+</Warning>
+
+## 第 6 步：创建支付 {#step-6-create-the-payment}
+
+收到一次性令牌后，您可以使用以下任一选项创建支付：
+
+* 使用[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 创建支付。
+* 使用 `createPayment` 函数。
+
+两种选项都要求您提供 `oneTimeToken` 和 `checkoutSession`。由于创建支付可能引发错误，Yuno 建议在此处使用 try/catch 函数。
+
+使用 `yuno.mountStatusPayment` 检查支付状态。示例（`createPayment` 和 `mountStatusPayment`）：
+
+### 支付创建流程 {#payment-creation-flow}
+
+1. **创建支付**：使用 `createPayment` 函数，传入一次性令牌和结账会话
+2. **检查 SDK 操作**：如果 `sdk_action_required` 为 true，请调用 `yuno.continuePayment()` 以执行客户所需的其他操作
+3. **挂载状态**：如果无需 SDK 操作，请使用 `yuno.mountStatusPayment()` 显示支付状态
+
+### 挂载支付状态的参数 {#mount-status-payment-parameters}
+
+| 参数           | 说明                                            |
+| ------------------- | ------------------------------------------------------ |
+| `checkoutSession`   | 该支付的结账会话 ID |
+| `countryCode`       | 支付流程的国家/地区代码 |
+| `language`          | 状态显示所用的语言 |
+| `paymentResult` | 接收支付状态更新的 callback 函数 |
+
+```javascript
+const payment = await createPayment({ oneTimeToken, checkoutSession })
+
+if (payment.checkout.sdk_action_required) {
+      await yuno.continuePayment()
+} else {
+  await yuno.mountStatusPayment({
+    checkoutSession: checkoutSession,
+    countryCode: 'US',
+    language: 'en',
+    paymentResult(data) {
+      console.log('paymentResult', data)
+    },
+  })
+}
+```
+
+## 互补功能 {#complementary-features}
+
+有关样式、主题、表单选项和其他配置，请参阅 [SDK 自定义](/zh-hans/docs/sdks/resources/references/web)。

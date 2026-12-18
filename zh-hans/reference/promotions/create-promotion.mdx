@@ -1,0 +1,38 @@
+---
+title: "创建促销"
+openapi: "/openapi/zh-hans/promotions/create-promotion.json POST /promotions"
+description: "创建一个促销码促销：您发送的码，或由 Yuno 根据您的前缀生成的码，以及折扣、日期窗口、支付必须满足的条件，还可选择设置最多使用次数。"
+noindex: true
+---
+
+<Warning>
+**促销功能按组织启用**
+
+只有在 Yuno 为您的组织启用促销功能后，此 endpoint 才能使用。在此之前，它会返回 `404 PROMOTION_NOT_FOUND`。请联系您的技术客户经理（Technical Account Manager）或关键客户经理（Key Account Manager）。请参阅[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。
+</Warning>
+
+<Note>
+**促销无法编辑**
+
+没有更新 endpoint，也没有删除 endpoint。如需更改折扣、日期、条件或促销码，请[停用该促销](/reference/promotions/disable-promotion)并创建新的促销。
+</Note>
+
+此 endpoint 用于创建促销码促销。当您的服务器在[创建支付](/zh-hans/reference/payments/create-payment)时发送促销码，客户即可兑换。完整流程请参阅[促销码](/zh-hans/docs/payment-features/promotion-codes)。
+
+## 请求所需内容 {#what-the-request-needs}
+
+* **账户来自 `X-Account-Code` 标头。** 促销属于该账户。如果请求体包含 `account_id`，将被拒绝并返回 `400 INVALID_PARAMETERS`；如果请求体重复了 `redemption` 或其任一成员，也会被拒绝（名称比较时不区分大小写）。
+* **`X-Idempotency-Key` 为必填。** 它可以是 1 到 64 个字符的任意文本。同一账户上使用同一个键会返回第一个促销，状态码为 `201`，Yuno 不会比较请求体。没有有效键的请求会在读取请求体之前被拒绝，并返回 `400`。
+* **`redemption.mode` 为 `CODE`**，并且您只能在 `redemption.code` 和 `redemption.prefix` 中发送其中一个。两者都不发送会返回 `400 INVALID_REQUEST`，并带有 `redemption: CODE_OR_PREFIX_REQUIRED`；两者都发送会返回 `redemption: CODE_AND_PREFIX_EXCLUSIVE`。每种响应都会附带消息 `Send exactly one of redemption.code or redemption.prefix.`。`null`、空文本和仅含空格的文本均视为未发送。与前缀一起发送的无效 `redemption.code` 视为两者都已发送。
+* **您发送的促销码为 3 到 32 个字符：** 字母、数字、`_` 和 `-`，不区分大小写。Yuno 会去除其前后的空格，并以大写形式存储。包含该字符集之外字符的促销码会返回 `redemption.code: CODE_CHARACTERS`，长度不符的会返回 `redemption.code: CODE_LENGTH`。
+* **前缀用于生成促销码。** 前缀为 1 到 8 个字母或数字（`A-Z`、`a-z`、`0-9`）。Yuno 会将其转换为大写，并将促销码生成为前缀加上由 `A-Z` 和 `2-9` 中的 5 个字符组成的随机后缀，其中不含 `0`、`O`、`1`、`I` 和 `L`。例如，前缀 `SUMMER` 可能生成 `SUMMERK7P2X`。`201` 响应会在 `redemption.code` 中显示该促销码。包含 `A-Z`、`a-z` 和 `0-9` 之外字符的前缀会返回 `redemption.prefix: FORMAT`，超过 8 个字符的会返回 `redemption.prefix: LENGTH`。无论状态如何，Yuno 都不会生成您账户中其他促销已使用的促销码。使用前缀创建时绝不会返回 `409 CODE_ALREADY_EXISTS`。使用相同的 `X-Idempotency-Key` 会返回同一个促销和同一个促销码。如果 Yuno 无法生成促销码，创建将失败并返回 `500 INTERNAL_ERROR`，且 Yuno 不会存储任何内容：请重试该请求。
+* **促销码在每个账户内唯一。** 账户中另一个未停用且排期与新促销重叠的促销，不能使用相同的促销码，账户中的任何批量促销码也不能与其相同：请求会返回 `409 CODE_ALREADY_EXISTS`。当之前的促销被停用，或其排期在新促销开始时或之前结束时，该促销码即可再次使用。
+* **条件为 `countries` 和 `amounts`。** 促销码适用于整笔支付，与支付方式无关。`bins`、`payment_methods` 或 `card_types` 条件会返回 `400 INVALID_REQUEST`，并带有 `conditions.bins: FORBIDDEN`、`conditions.payment_methods: FORBIDDEN` 或 `conditions.card_types: FORBIDDEN`。
+* **`limits.total` 为可选。** 它是促销码接受的最多使用次数，为 1 到 2147483647 的整数。没有 `limits` 的促销没有上限，其响应显示 `limits: null`。当支付使用该促销码时，Yuno 会将其计为一次使用。请参阅[使用次数与限制](/zh-hans/docs/payment-features/promotion-codes#uses-and-limits)。
+* **请求体最大为 256 KiB。** 更大的请求体会返回 `413 REQUEST_ENTITY_TOO_LARGE`。
+
+## 响应包含的内容 {#what-the-answer-holds}
+
+`201` 返回促销，格式如[促销对象](/reference/promotions/the-promotion-object)所述，其中 `status` 根据 `schedule` 计算得出，`limits.used` 为 `0`。每个成员都会出现，缺失的值以 `null` 表示。`redemption.code` 包含促销码，无论是您发送的，还是 Yuno 根据您的前缀生成的。
+
+`400` 有两种。`INVALID_PARAMETERS` 来自 Yuno 在读取促销之前所做的检查：标头、`account_id`、`redemption.mode`。`INVALID_REQUEST` 来自促销自身的规则，每个未通过的路径对应一条 `path: RULE` 消息，顺序与检查顺序一致。[促销错误代码](/zh-hans/reference/promotions/promotion-error-codes)列出了这些消息。

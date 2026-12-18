@@ -1,0 +1,38 @@
+---
+title: "Promosyon oluşturun"
+openapi: "/openapi/tr/promotions/create-promotion.json POST /promotions"
+description: "Kod promosyonu oluşturur: gönderdiğiniz bir kod veya Yuno’nun önekinizden oluşturduğu bir kod, bir indirim, bir tarih aralığı, ödemenin karşılaması gereken koşullar ve isteğe bağlı olarak en fazla kullanım sayısı."
+noindex: true
+---
+
+<Warning>
+**Promosyonlar kuruluş bazında etkinleştirilir**
+
+Bu endpoint yalnızca Yuno kuruluşunuz için Promosyonları etkinleştirdikten sonra çalışır. O zamana kadar `404 PROMOTION_NOT_FOUND` yanıtı verir. Technical Account Manager’ınıza veya Key Account Manager’ınıza başvurun. [Promosyonlar](/docs/payment-features/promotions#enable-promotions-for-your-organization) bölümüne bakın.
+</Warning>
+
+<Note>
+**Promosyonlar düzenlenemez**
+
+Güncelleme endpoint’i ve silme yoktur. Bir indirimi, tarihi, koşulu veya kodu değiştirmek için [promosyonu devre dışı bırakın](/tr/reference/promotions/disable-promotion) ve yenisini oluşturun.
+</Note>
+
+Bu endpoint kod promosyonları oluşturur. Bir müşteri, sunucunuz kodunu [Ödeme oluşturma](/tr/reference/payments/create-payment) isteğinde gönderdiğinde onu kullanır. Tüm akış için [Promosyon kodları](/docs/payment-features/promotion-codes) bölümüne bakın.
+
+## İsteğin gereksinimleri {#what-the-request-needs}
+
+* **Hesap `X-Account-Code` başlığından gelir.** Promosyon bu hesaba aittir. `account_id` taşıyan bir gövde `400 INVALID_PARAMETERS` ile reddedilir; `redemption` alanını veya üyelerinden birini tekrarlayan bir gövde de aynı şekilde reddedilir (adlar büyük/küçük harf gözetilmeden karşılaştırılır).
+* **`X-Idempotency-Key` zorunludur.** 1 ile 64 karakter arasında herhangi bir metindir. Aynı hesapta aynı anahtar, ilk promosyonu `201` ile döndürür ve Yuno gövdeyi karşılaştırmaz. Geçerli anahtarı olmayan bir istek, gövde okunmadan önce `400` ile reddedilir.
+* **`redemption.mode` değeri `CODE` olmalıdır** ve `redemption.code` ile `redemption.prefix` alanlarından tam olarak birini gönderirsiniz. İkisi de yoksa `redemption: CODE_OR_PREFIX_REQUIRED` ile `400 INVALID_REQUEST` yanıtı döner, ikisi birden varsa `redemption: CODE_AND_PREFIX_EXCLUSIVE` yanıtı döner. Her yanıt `Send exactly one of redemption.code or redemption.prefix.` mesajını ekler. `null`, boş bir metin ve yalnızca boşluklardan oluşan bir metin gönderilmemiş sayılır. Önekle birlikte gönderilen geçerli olmayan bir `redemption.code`, ikisi de gönderilmiş sayılır.
+* **Gönderdiğiniz kod 3 ile 32 karakter uzunluğundadır:** harfler, rakamlar, `_` ve `-`, her türlü büyük/küçük harfle. Yuno, etrafındaki boşlukları kırpar ve büyük harfle saklar. Bu kümenin dışında bir karakter içeren kod `redemption.code: CODE_CHARACTERS`, yanlış uzunluktaki kod ise `redemption.code: CODE_LENGTH` yanıtı verir.
+* **Bir önek kodu oluşturur.** Önek 1 ile 8 harf veya rakamdan oluşur (`A-Z`, `a-z`, `0-9`). Yuno bunu büyük harfe çevirir ve kodu, önek ile `A-Z` ve `2-9` aralığından seçilen, `0`, `O`, `1`, `I` ve `L` içermeyen 5 karakterlik rastgele bir sonekten oluşturur. Örneğin `SUMMER` öneki `SUMMERK7P2X` kodunu verebilir. `201` yanıtı kodu `redemption.code` içinde gösterir. `A-Z`, `a-z` ve `0-9` dışında bir karakter `redemption.prefix: FORMAT`, 8 karakterden uzun bir önek ise `redemption.prefix: LENGTH` yanıtı verir. Yuno, hesabınızın başka bir promosyonunun, durumu ne olursa olsun, sahip olduğu bir kodu hiçbir zaman oluşturmaz. Önekle yapılan bir oluşturma hiçbir zaman `409 CODE_ALREADY_EXISTS` yanıtı vermez. Aynı `X-Idempotency-Key`, aynı kodla aynı promosyonu döndürür. Yuno bir kod oluşturamazsa oluşturma `500 INTERNAL_ERROR` ile başarısız olur ve Yuno hiçbir şey saklamaz: isteği yeniden deneyin.
+* **Bir kod hesap başına benzersizdir.** Hesabın devre dışı olmayan ve takvimi yenisiyle çakışan başka bir promosyonu aynı koda sahip olamaz, hesabın hiçbir toplu kodu da ona sahip olamaz: istek `409 CODE_ALREADY_EXISTS` yanıtı verir. Önceki promosyon devre dışı bırakıldığında veya takvimi yenisinin başlangıcında ya da öncesinde bittiğinde kod yeniden kullanılabilir hale gelir.
+* **Koşullar `countries` ve `amounts` alanlarıdır.** Bir kod, ödeme yönteminden bağımsız olarak ödemenin tamamına uygulanır. Bir `bins`, `payment_methods` veya `card_types` koşulu `conditions.bins: FORBIDDEN`, `conditions.payment_methods: FORBIDDEN` veya `conditions.card_types: FORBIDDEN` ile `400 INVALID_REQUEST` yanıtı verir.
+* **`limits.total` isteğe bağlıdır.** Kodun kabul ettiği en fazla kullanım sayısıdır, 1 ile 2147483647 arasında bir tam sayı. `limits` içermeyen bir promosyonun üst sınırı yoktur ve yanıtı `limits: null` gösterir. Yuno, bir ödeme kodu aldığında bir kullanım sayar. [Kullanımlar ve sınırlar](/docs/payment-features/promotion-codes#uses-and-limits) bölümüne bakın.
+* **Gövde en fazla 256 KiB olabilir.** Daha büyük bir gövde `413 REQUEST_ENTITY_TOO_LARGE` yanıtı verir.
+
+## Yanıtın içeriği {#what-the-answer-holds}
+
+`201`, [Promosyon nesnesi](/reference/promotions/the-promotion-object) bölümünde açıklandığı şekilde promosyonu döndürür; `status` değeri `schedule` alanından hesaplanır ve `limits.used` değeri `0` olarak gelir. Her üye bulunur; olmayan bir değer için `null` döner. `redemption.code`, kodu içerir; kodu siz göndermiş olun ya da Yuno önekinizden oluşturmuş olsun.
+
+İki tür `400` vardır. `INVALID_PARAMETERS`, Yuno promosyonu okumadan önce yaptığı kontrollerden gelir: başlıklar, `account_id`, `redemption.mode`. `INVALID_REQUEST`, promosyonun kendi kurallarından gelir; kontrol sırasına göre başarısız olan her yol için bir `path: RULE` mesajı verilir. [Promosyon hata kodları](/reference/promotions/promotion-error-codes) bunları listeler.

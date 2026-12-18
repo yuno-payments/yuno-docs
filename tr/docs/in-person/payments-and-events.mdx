@@ -1,0 +1,168 @@
+---
+hidden: true
+noindex: true
+title: "Ödemeler ve olaylar"
+description: "Mağaza içi bir ödemenin Payments API’de neye benzediği, müşteriye ve aboneliklere nasıl bağlandığı, durumları ve ret kodları ve hangi webhook’ları aldığınız."
+---
+
+Mağaza içi satışlar, online olanlarla aynı `payment` kaynağını ve aynı `status` ile `sub_status` değerlerini kullanır. Yeni olan, `channel` alanı ve bir `in_person` bloğudur; böylece ayrı bir entegrasyon olmadan mağaza bazında filtreleyebilir, raporlayabilir ve mutabakat yapabilir, aynı müşteriyi kanallar arasında görebilirsiniz.
+
+## Ödeme {#the-payment}
+
+```json Payment (in-person)
+{
+  "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "channel": "IN_PERSON",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "merchant_order_id": "ORD-48213",
+  "amount": { "currency": "USD", "value": 125.00, "refunded": 0 },
+  "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+  "payment_method": {
+    "type": "CARD",
+    "detail": {
+      "card": {
+        "entry_mode": "CHIP",
+        "cardholder_verification": "ONLINE_PIN",
+        "installments": 6,
+        "authorization_code": "004312",
+        "retrieval_reference_number": "627412003812",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "450799",
+          "lfd": "4242",
+          "type": "CREDIT",
+          "payment_account_reference": "V0010013022298169667651235942"
+        },
+        "emv": { "aid": "A0000000031010", "application_label": "VISA CREDIT" }
+      }
+    }
+  },
+  "in_person": {
+    "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93",
+    "terminal_id": "9b2e4d6f-1a3c-4e5b-8d7f-0c2a4e6b8d13",
+    "lane": "3",
+    "business_date": "2026-10-14",
+    "batch_number": "000118",
+    "routing": { "selected_acquirer": "ACQUIRER_A", "rule_name": "Instalments to Acquirer A" }
+  },
+  "transactions": [
+    {
+      "type": "PURCHASE",
+      "status": "SUCCEEDED",
+      "provider_id": "ACQUIRER_A",
+      "response_code": "SUCCEEDED",
+      "provider_data": {
+        "iso8583_response_code": "00",
+        "stan": "003812",
+        "acquirer_merchant_id": "8012345",
+        "acquirer_terminal_id": "TA104512"
+      }
+    }
+  ],
+  "created_at": "2026-10-14T18:41:07Z"
+}
+```
+
+| Alan | Ne taşır |
+| --- | --- |
+| `id` | Satış başladığında POS terminali tarafından oluşturulur; checkout sisteminin aldığı ID ile aynıdır |
+| `channel` | POS terminalinde alınan her satış için `IN_PERSON`; online ödemeler mevcut kanallarını korur |
+| `customer_payer` | Kartın ait olduğu Yuno müşterisi, online ödemelerde gördüğünüzle aynı |
+| `payment_method.detail.card` | Giriş modu (`CHIP`, `CONTACTLESS`), kart sahibinin nasıl doğrulandığı, taksitler, yetkilendirme kodu, maskelenmiş kart, kartın ödeme hesabı referansı ve EMV uygulaması |
+| `in_person` | Nerede ve ne zaman: mağaza, terminal, kasa hattı, iş tarihi, batch ve acquirer’ı hangi kuralın seçtiği |
+| `transactions[].provider_data` | Acquirer’ın tanımlayıcıları (STAN, RRN, merchant ve terminal ID) ve mutabakat için kullanılan ham yanıt kodu |
+| `merchant_order_id` | Checkout sisteminizin gönderdiği referans; böylece ödemeyi kendi siparişinize bağlayabilirsiniz |
+
+PIN, tam kart numarası, son kullanma tarihi ve kartın kriptogramı checkout sisteminize veya sunucularınıza asla ulaşmaz.
+
+## Müşteriler, kayıtlı kartlar ve abonelikler {#customers-stored-cards-and-subscriptions}
+
+Mağaza içi bir satış, kartın ödeme hesabı referansı üzerinden, kendi Yuno hesabınızın içinde ve satıcılar arasında asla olmamak üzere, o müşterinin online ödemeleriyle aynı `customer_payer` değerine bağlanır. Müşterinin onayıyla kart token olarak saklanabilir ve her iki kanalda tahsil edilebilir; ayrıca bir abonelik kasada başlayıp online faturalandırılabilir.
+
+Bunların hepsi ve sizden ne beklediği [Kanallar arası](/tr/docs/in-person/across-channels) sayfasındadır.
+
+## Durumlar {#statuses}
+
+<Frame caption="Yüz yüze bir ödemenin durumlar arasında nasıl ilerlediği.">
+  <img src="/images/in-person/status-lifecycle.svg" alt="Ödeme durumları: bir satış onaylanmış, reddedilmiş, iptal edilmiş veya geri alınmış olarak biter; onaylanmış bir satış daha sonra iptal edilebilir veya kısmen ya da tamamen iade edilebilir" />
+</Frame>
+
+| `status` / `sub_status` | Anlamı |
+| --- | --- |
+| `SUCCEEDED` / `APPROVED` | Acquirer tarafından yetkilendirildi |
+| `DECLINED` / `DECLINED` | Kartı çıkaran banka veya acquirer reddetti; `response_code` nedeni taşır |
+| `CANCELED` / `ABORTED` | Kart okunmadan önce iptal edildi; hiçbir şey bir acquirer’a ulaşmadı |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | Zamanında yanıt yok; terminal aynı acquirer ile geri aldı; geçerli bir tahsilat yok (geri alma doğrulanırken `PENDING_REVERSE`) |
+| `CANCELED` / `CANCELED` | Batch kapanmadan önce iptal edildi |
+| `REFUNDED` / `REFUNDED` | Tamamen iade edildi |
+| `SUCCEEDED` / `PARTIALLY_REFUNDED` | Tutarın bir kısmı iade edildi |
+
+## Ret nedenleri {#decline-reasons}
+
+Her acquirer’ın yanıt kodu (ISO 8583 alan 39), online ile aynı katalog olan Yuno’nun `response_code` değerine eşlenir. Orijinal değer `provider_data.iso8583_response_code` içinde kalır. Kasiyerlerin en sık gördükleri:
+
+| `response_code` | ISO 8583 | Kasiyer ne yapar |
+| --- | --- | --- |
+| `DO_NOT_HONOR` | 05 | Başka bir kart isteyin |
+| `INSUFFICIENT_FUNDS` | 51 | Başka bir kart veya daha düşük bir tutar isteyin |
+| `EXPIRED_CARD` | 54 | Başka bir kart isteyin |
+| `INCORRECT_PIN` | 55 | Müşteri PIN’i yeniden girebilsin diye yeni bir satış başlatın |
+| `PIN_TRIES_EXCEEDED` | 75 | Başka bir kart isteyin; kart PIN için bloke edildi |
+| `PIN_REQUIRED` | 65 | Temassız reddedildi: kartı takın ve PIN’i girin |
+| `PROVIDER_TIMEOUT` | 68 veya yanıt yok | Hiçbir şey tahsil edilmedi; yeniden deneyin |
+
+## Yüz yüze ödemeleri listeleyin {#list-in-person-payments}
+
+Ödeme listesi kanala, mağazaya, terminale ve iş tarihine göre filtrelenir; bu yüzden bir mağazanın günü tek bir çağrıdır.
+
+```bash List a store's in-person payments
+curl "https://api.y.uno/v1/payments?account_id=<account_id>&channel=IN_PERSON&store_id=<store_id>&business_date=2026-10-14" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+## Olaylar {#events}
+
+Mevcut webhook endpoint’iniz mağaza içi ödemeleri değişiklik olmadan alır: aynı zarf, aynı imza (`x-hmac-signature`), aynı yeniden denemeler. Farklı işlemek isterseniz `data.payment.channel` alanına göre filtreleyin.
+
+| Olay (`type_event`) | Ne zaman | Notlar |
+| --- | --- | --- |
+| `payment.purchase` | Bir satış bitti, onaylandı veya reddedildi | Online ile aynı; `status` ve `sub_status` değerlerini okuyun |
+| `payment.cancel` | Bir satış iptal edildi | Online ile aynı |
+| `payment.refund` | Terminalde veya Dashboard ya da API üzerinden bir iade yapıldı | Online ile aynı |
+| `payment.reverse` | Zaman aşımına uğrayan bir yetkilendirme geri alındı | Yüz yüze. Geçerli bir tahsilat yok |
+| `terminal.online` / `terminal.offline` | Bir POS terminalinin Yuno ile bağlantısı değişir | Yüz yüze. Dashboard’da da görünür |
+| `terminal.app_updated` | Bir POS terminali yeni bir uygulama sürümü kurdu | Yüz yüze |
+| `host.degraded` / `host.recovered` | Bir acquirer’ın zaman aşımları veya hataları eşiği aşar ya da düzelir | Yüz yüze. Terminaller çalışmayan bir acquirer’ı seçmeyi bırakır |
+| `batch.closed` | Bir batch acquirer’da kapandı | Yüz yüze. Terminalin ve acquirer’ın toplamlarını taşır |
+| `reconciliation.difference_detected` | Bir takas dosyası bir mağaza ve acquirer için fark bıraktı | Yüz yüze |
+
+```json Webhook: payment.purchase (in-person)
+{
+  "type": "payment",
+  "type_event": "payment.purchase",
+  "account_id": "5beead35-0cd5-4e1c-9a13-b8f48f7f8f3a",
+  "retry": 0,
+  "version": 2,
+  "data": {
+    "payment": {
+      "id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+      "channel": "IN_PERSON",
+      "status": "SUCCEEDED",
+      "sub_status": "APPROVED",
+      "merchant_order_id": "ORD-48213",
+      "amount": { "currency": "USD", "value": 125.00 },
+      "customer_payer": { "id": "33a9e979-5c1b-4f0e-9d2a-7b3c1e8f6a20" },
+      "in_person": { "store_id": "7d1c0f5e-3b6a-4e2f-9d4b-2a8e6c1f0b93", "lane": "3" }
+    }
+  }
+}
+```
+
+## Teslimat ve idempotency {#delivery-and-idempotency}
+
+- Olaylar, online webhook’larınızla aynı şekilde imzalanır ve yeniden denenir; ödemenin `idempotency_key` değerine göre tekilleştirin.
+- Bir POS terminali Yuno’ya ulaşamadığında satışları, yeniden bağlandığında orijinal `created_at` değerleriyle raporlanır. Her satış terminalin verdiği ID’yi korur; bu yüzden tekrarlanan bir rapor asla ikinci bir ödeme oluşturmaz.
+- Varış sırası terminaller arasında garanti edilmez; ödeme başına sıra garanti edilir.

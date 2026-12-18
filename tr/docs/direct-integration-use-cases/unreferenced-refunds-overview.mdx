@@ -1,0 +1,138 @@
+---
+title: "İadeler"
+description: "Yuno, müşteriye para iadesi yolculuğunun her aşamasını kapsayan eksiksiz bir iade akışları paketi sunar."
+---
+
+Yuno, müşteriye para iadesi yolculuğunun her aşamasını kapsayan eksiksiz bir iade akışları paketi sunar. Her biri farklı bir operasyonel ihtiyaç için tasarlanmış üç desteklenen akış vardır:
+
+- **[Referanslı iadeler](https://docs.y.uno/tr/docs/direct-integration-use-cases/refund-payments)**: Yuno üzerinden tahsil edilmiş tek bir ödemeyi API ile geri alır. Standart müşteri hizmetleri geri ödeme akışıdır.
+- **[Toplu iadeler](https://docs.y.uno/tr/docs/using-yuno/dashboard-overview/payments#batch-refunds)**: Yuno Dashboard’da bir CSV yükleyerek aynı anda en fazla 1.000 iadeyi işler. Operasyon ekipleri tarafından geri çağırma olayları, dolandırıcılık taramaları ve toplu geri ödemeler için kullanılır.
+- **Referanssız iadeler**: Orijinal bir Yuno ödemesine referans vermeden bir ödeme yöntemine fon gönderir. Aşağıdaki [Referanssız iadeler](#unreferenced-refunds) bölümüne bakın.
+
+---
+
+## Yuno’nun desteklediği iade akışları {#refund-flows-yuno-supports}
+
+<div className="dense-table">
+
+| Akış | Kanal | Bir Yuno ödemesine bağlı mı? | Ne zaman kullanılır |
+|---|---|---|---|
+| **Referanslı iade** | `POST /v1/payments/{id}/refunds` API | Evet: bir ödeme `id` ve `transaction_id` değeri gerektirir | Yuno üzerinden yapılan bir tahsilatı geri alın. Standart müşteri hizmetleri geri ödeme akışı. |
+| **Toplu iade** | Dashboard CSV yükleme | Evet: her satır bir Yuno `payment_id` değerine referans verir | Aynı anda en fazla 1.000 iadeyi işleyin. Operasyon ekipleri tarafından geri çağırma olayları, dolandırıcılık taramaları veya toplu geri ödemeler için kullanılır. |
+| **Referanssız iade** | `POST /v1/unreferenced-refunds` API | **Hayır**: fonları doğrudan bir ödeme yöntemine gönderir | Orijinal tahsilatı Yuno dışında işlenen müşterilere iade yapın (ör. eski faturalandırma sistemi, Zuora OPG, abonelik düzeltmesi). Ayrıca jest / promosyon kredileri için. |
+
+</div>
+
+### Referanslı iade (tekil, API ile) {#referenced-refund-single-via-api}
+
+Referanslı iade, Yuno üzerinden tahsil edilmiş bir ödemeyi geri öder. Ödemenin `id` değeri, iade edilecek `transaction_id` ve isteğe bağlı bir `amount` nesnesi ile `POST /v1/payments/{id}/refunds` çağrısını yaparsınız. Tam iade için `amount` alanını boş bırakın veya kısmi iade için bir `value` ve `currency` belirtin. İade, **başlangıçta tahsilatın yapıldığı aynı ödeme yöntemine** geri aktarılır.
+
+Referanslı bir iade başarılı olduğunda ana ödeme `status = REFUNDED` / `sub_status = REFUNDED` durumuna geçer ve `transaction.type = REFUND` ile `transaction.status = SUCCEEDED` olan yeni bir işlem eklenir. Webhook’lar her zamanki gibi tetiklenir.
+
+<Tip>
+**İade işlem süresi**
+
+İadeler Sandbox’ta anında işlenir. Canlı ortamda işlem süresi ödeme yöntemine ve sağlayıcıya göre değişir: kart iadeleri genellikle 1 ila 5 iş günü içinde tamamlanırken ACH ve SEPA 3 ila 10 iş günü sürebilir.
+</Tip>
+
+### Toplu iade (toplu, Dashboard ile) {#batch-refund-bulk-via-dashboard}
+
+Yuno Dashboard’daki toplu iade özelliği, ekibinizin birden fazla işlem için iadeleri aynı anda işlemesini sağlar; zamandan ve elle yapılan işten tasarruf ettirir. Yüklenen CSV’deki her satır mevcut bir Yuno ödemesine referans verir.
+
+**Nasıl kullanılır**
+
+1. **All payments → Batch refunds → Upload** yolunu izleyin.
+2. Örnek şablonu indirin ve doldurun. Zorunlu sütunlar:
+   - `Payment ID`
+   - `Transaction ID`
+   - `Amount to refund`
+   - `Currency`
+   - `Merchant reference`
+   - `Reason`: `DUPLICATE`, `FRAUDULENT`, `REQUESTED_BY_CUSTOMER` değerlerinden biri
+3. CSV’yi yükleyin. Yuno her satırı doğrular ve iadeleri kuyruğa alır.
+4. İlerlemeyi **All payments → Batch refunds → Overview** bölümünden izleyin.
+
+**Limitler**: toplu iş başına en fazla 1.000 ödeme. Daha büyük hacimler için birden fazla toplu işe bölün veya hesap yöneticinizle iletişime geçin.
+
+### Referanssız iade (bağımsız kredi, API ile) {#unreferenced-refund-standalone-credit-via-api}
+
+Referanssız iade, **Kredi** veya **bağımsız iade** olarak da adlandırılır; orijinal bir Yuno ödemesine referans vermeden fonları bir ödeme yöntemine geri gönderir. Geri ödenen tahsilat Yuno dışında bulunduğunda veya satıcının promosyon / jest kredisi göndermesi gerektiğinde bu çok önemlidir.
+
+Bu sayfanın geri kalanı, referanssız iadelerin baştan sona nasıl çalıştığını adım adım anlatır.
+
+---
+
+## Referanssız iadeler {#unreferenced-refunds}
+
+Yuno **Referanssız iadeler**, orijinal bir ödeme işlemine referans vermeden doğrudan bir ödeme yöntemine iade yapmak için tasarlanmış bir API çözümüdür. Gateway terminolojisinde bu, `operation_type: "Credit"` işlemine karşılık gelir.
+
+Tek bir API sözleşmesi altında 28’den fazla ödeme sağlayıcısını birleştirerek, Yuno üzerinden tahsilat yapılmış olması gerekmeyen bir karta, banka hesabına, talimata (mandate) veya cüzdana fon göndermenizi sağlar.
+
+### Referanssız iadeler nasıl çalışır {#how-unreferenced-refunds-work}
+
+Referanssız bir iade, Yuno’nun standart ödeme yaşam döngüsünü yansıtan küçük bir durum makinesinden geçer.
+
+1. **`CREATED`**: Yuno, isteği doğruladıktan ve uyumlu bir sağlayıcıya yönlendirdikten sonra iadeyi kalıcı olarak kaydeder.
+2. **`PENDING`**: Sağlayıcı iadeyi kabul etti ve asenkron takası (ACH takası, SEPA takası vb.) bekliyor.
+3. **Nihai durumlar**:
+   - **`SUCCEEDED`**: Fonlar hedef ödeme yönteminde doğrulandı (ya senkron takas edildi, ör. Stripe; ya da sağlayıcı webhook’u ile asenkron takas edildi).
+   - **`FAILED`**: Sağlayıcı iadeyi reddetti, fonları geri gönderdi, OFAC/yaptırımlara takıldı, SLA’yı aştı veya kurtarılamayan başka bir hata oluştu. Ayrıntı `provider.response_code` ve `provider.response_message` içinde bulunur.
+
+Webhook olayları yalnızca `status` geçişlerinde tetiklenir:
+
+| Olay | `status` şu duruma girdiğinde tetiklenir |
+|---|---|
+| `unreferenced_refund.created` | `CREATED` |
+| `unreferenced_refund.succeeded` | `SUCCEEDED` |
+| `unreferenced_refund.failed` | `FAILED` |
+
+### Yuno Referanssız iadelerini kullanma {#using-yuno-unreferenced-refunds}
+
+Referanssız bir iade yapmak için `POST /v1/unreferenced-refunds` endpoint’ini şunlarla çağırın:
+
+- `account_id`, `merchant_order_id`, `description`, `country`, `amount`
+- Hedefi tanımlayan bir `payment_method` (vaulted token, ham kart, banka havalesi veya cüzdan)
+- Alıcının kimliğini içeren bir `customer_payer` bloğu (ACH / SEPA / PayPal için zorunlu: OFAC ve AML taramasını karşılamak için)
+- İsteğe bağlı olarak belirli bir gateway’e sabitlemek için `provider_data.id`
+
+Örnek: yinelenen bir abonelik tahsilatını vaulted bir Stripe kartına iade etme:
+
+```json
+{
+  "account_id": "9f6e0a4c-1d2b-4e3f-8a9b-1c2d3e4f5a6b",
+  "merchant_order_id": "REFUND-2026-05-14-001",
+  "description": "Subscription correction — duplicate charge",
+  "country": "US",
+  "amount": { "value": 25.00, "currency": "USD" },
+  "provider_data": { "id": "STRIPE" },
+  "payment_method": {
+    "vaulted_token": "vt_01HX2Y3ZP4Q5R6S7T8U9V0W1X2"
+  },
+  "customer_payer": {
+    "id": "cus_01HX2K9PQR3S4T5U6V7W8X9Y0Z"
+  }
+}
+```
+
+`urf_*` önekli bir `id` içeren `201 Created` yanıtı alırsınız ve iade nihai durumuna ulaştığında bir webhook tetiklenir.
+
+#### Desteklenen hedefler {#supported-destinations}
+
+| Hedef              | Yuno `payment_method_type` | Zorunlu alanlar                                                                                                                                        |
+| ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Ham kart           | `CARD`                     | `payment_method.detail.card.card_data.{number, holder_name, expiration_month, expiration_year, brand}`                                                 |
+| Vaulted kart       | `VAULTED_TOKEN`            | `payment_method.vaulted_token`                                                                                                                         |
+| SEPA / IBAN        | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{bank_account, account_type: "IBAN", beneficiary_name}`                                                           |
+| ACH                | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{bank_account, bank_id, account_type, beneficiary_name, beneficiary_document}` + `customer_payer.billing_address` |
+| PayPal             | `WALLET`                   | `payment_method.detail.wallet.payment_token` + `customer_payer.email`                                                                                  |
+| GoCardless talimatı | `BANK_TRANSFER`            | `payment_method.detail.bank_transfer.{provider_token, account_type: "MANDATE", beneficiary_name}`                                                      |
+
+---
+
+## Doğru iade akışını seçme {#choosing-the-right-refund-flow}
+
+| Soru | Önerilen akış |
+|---|---|
+| Orijinal ödeme Yuno üzerinden tahsil edildi mi? | **Referanslı iade** |
+| Yüzlerce veya binlerce Yuno ödemesini aynı anda geri almanız gerekiyor mu? | **Toplu iade** (Dashboard CSV) |
+| Orijinal tahsilat Yuno dışında mı yapıldı veya hiç orijinal tahsilat yok mu (jest kredisi, promosyon kredisi, harici bir faturalandırma sisteminden abonelik düzeltmesi)? | **Referanssız iade** |

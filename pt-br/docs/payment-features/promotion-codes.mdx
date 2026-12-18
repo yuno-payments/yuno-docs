@@ -1,0 +1,346 @@
+---
+title: "Códigos de promoção"
+description: "Crie uma promoção que os clientes resgatam com um código e envie o código no pagamento"
+noindex: true
+---
+
+Um código de promoção é uma promoção que só se aplica quando um pagamento leva o seu código, por exemplo `SUMMER10` para "10% de desconto no verão". Você cria a promoção pela API, seu cliente informa o código e o seu servidor envia o código em [Criar pagamento](/pt-br/reference/payments/create-payment). A Yuno calcula o preço do pagamento com o código e cobra o valor com desconto.
+
+<Warning>
+**As promoções são ativadas por organização**
+
+Até que a Yuno ative as promoções para a sua organização, os endpoints de promoções respondem `404 PROMOTION_NOT_FOUND`, e um pagamento que leva um código é recusado com `422 PROMOTION_NOT_APPLICABLE` e o motivo `PROMOTIONS_NOT_ENABLED`. Nenhum pagamento é criado. Peça ao seu Technical Account Manager ou Key Account Manager para ativá-las. Consulte [Promoções](/pt-br/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+## Como funciona {#how-it-works}
+
+1. **Crie a promoção.** Chame [Criar promoção](/pt-br/reference/promotions/create-promotion) com `redemption.mode` definido como `CODE`. Você define o desconto, as datas, as condições e, se quiser um limite, o máximo de usos (`limits.total`). Você também envia exatamente uma de duas opções: um código próprio (`redemption.code`) ou um prefixo (`redemption.prefix`). Com um prefixo, a Yuno gera o código a partir dele.
+2. **Colete o código.** Seu cliente informa o código no seu próprio checkout.
+3. **Envie o código no pagamento.** Adicione `{ "code": "SUMMER10" }` a `additional_data.order.discounts` em Criar pagamento, com o `amount` original.
+4. **A Yuno cobra o preço com desconto.** A Yuno troca o código por uma cotação, conta um uso do código quando ele se aplica e cobra o valor cotado. A resposta é a descrita em [O que o pagamento leva](/pt-br/docs/payment-features/promotions#what-the-payment-carries).
+
+Um pagamento que não leva nenhum código é cobrado integralmente, como antes.
+
+## Criar uma promoção com código {#create-a-code-promotion}
+
+Envie a promoção para `POST /v1/promotions`. A promoção pertence à conta indicada no cabeçalho `X-Account-Code`. Um corpo que leva `account_id` é recusado com `400 INVALID_PARAMETERS`.
+
+```bash Request
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/promotions \
+     --header 'public-api-key: <PUBLIC_API_KEY>' \
+     --header 'private-secret-key: <PRIVATE_SECRET_KEY>' \
+     --header 'X-Account-Code: 00000000-0000-4000-8000-0000000000a1' \
+     --header 'X-Idempotency-Key: 00000000-0000-4000-8000-0000000000c1' \
+     --header 'content-type: application/json' \
+     --data '{
+       "name": "Summer 10",
+       "schedule": {
+         "starts_at": "2026-11-01T00:00:00Z",
+         "ends_at": "2026-12-01T00:00:00Z"
+       },
+       "redemption": { "mode": "CODE", "code": "SUMMER10" },
+       "discount": { "type": "PERCENTAGE", "value": 10 },
+       "conditions": {
+         "countries": { "values": ["US"] },
+         "amounts": { "values": [{ "currency": "USD", "min": 50.00, "max": 5000.00 }] }
+       },
+       "limits": { "total": 100 }
+     }'
+```
+
+```json Response (201)
+{
+    "id": "00000000-0000-4000-8000-0000000000b1",
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "name": "Summer 10",
+    "description": null,
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "code": "SUMMER10" },
+    "discount": { "type": "PERCENTAGE", "value": 10, "amounts": null },
+    "conditions": {
+        "bins": null,
+        "payment_methods": null,
+        "card_types": null,
+        "countries": { "values": ["US"] },
+        "amounts": { "values": [{ "currency": "USD", "min": 50.00, "max": 5000.00 }] }
+    },
+    "limits": { "total": 100, "used": 0 },
+    "status": "SCHEDULED",
+    "created_at": "2026-10-16T15:04:05Z",
+    "disabled_at": null
+}
+```
+
+O que saber antes de criar uma:
+
+* **`X-Idempotency-Key` é obrigatório.** É qualquer texto de 1 a 64 caracteres. A mesma chave na mesma conta retorna a primeira promoção com `201`, e a Yuno não compara o corpo. Uma requisição sem chave válida é recusada com `400` antes de o corpo ser lido.
+* **O modo é `CODE`.** Qualquer outro `redemption.mode` é recusado com `400 INVALID_PARAMETERS`.
+* **Um código que você envia tem de 3 a 32 caracteres:** letras, dígitos, `_` e `-`, em maiúsculas ou minúsculas. A Yuno remove os espaços ao redor, armazena o código em maiúsculas e compara o código de um pagamento sem diferenciar maiúsculas de minúsculas. Um código com outro tamanho é recusado com `400 INVALID_REQUEST` e a mensagem `redemption.code: CODE_LENGTH`, e um código com outro caractere, com `redemption.code: CODE_CHARACTERS`.
+* **Um código é único por conta.** Outra promoção da conta que não esteja desativada e cujo período se sobreponha a este não pode ter o mesmo código, e nenhum código de lote da conta pode tê-lo também: a requisição responde `409 CODE_ALREADY_EXISTS`. Um código fica livre de novo quando a promoção anterior é desativada ou quando o seu período termina no início da nova promoção ou antes dele.
+* **As condições são apenas `countries` e `amounts`.** Um código se aplica ao pagamento inteiro, seja qual for o meio de pagamento. Uma condição `bins`, `payment_methods` ou `card_types` é recusada com `400 INVALID_REQUEST` e as mensagens `conditions.bins: FORBIDDEN`, `conditions.payment_methods: FORBIDDEN` ou `conditions.card_types: FORBIDDEN`.
+* **`limits.total` é opcional.** É o máximo de usos que o código aceita, um número inteiro de 1 a 2147483647. Sem ele, o código não tem limite e a resposta mostra `limits: null`. Consulte [Usos e limites](#uses-and-limits).
+* **As promoções não podem ser editadas, e não há exclusão.** A única alteração é [Desabilitar promoção](/reference/promotions/disable-promotion), e ela é definitiva. Para mudar um desconto, desative a promoção e crie uma nova.
+
+Para ler uma promoção, chame [Consultar promoção](/reference/promotions/retrieve-promotion). Para listar as promoções da conta, da mais recente para a mais antiga, chame [Listar promoções](/reference/promotions/list-promotions). A lista também retorna as promoções `AUTOMATIC` da conta. [O objeto de promoção](/reference/promotions/the-promotion-object) descreve cada campo.
+
+### Deixe a Yuno gerar o código a partir de um prefixo {#let-yuno-build-the-code-from-a-prefix}
+
+Envie exatamente um entre `redemption.code` e `redemption.prefix`. O prefixo tem de 1 a 8 letras ou dígitos (`A-Z`, `a-z`, `0-9`), em maiúsculas ou minúsculas, e a Yuno o converte para maiúsculas. A Yuno gera o código a partir dele: o prefixo, seguido de um sufixo aleatório de 5 caracteres de `ABCDEFGHJKMNPQRSTUVWXYZ23456789` (as letras e os dígitos sem `0`, `O`, `1`, `I` e `L`), sem nada entre eles. O código não está vinculado ao `id` da promoção. A resposta traz o código em `redemption.code`, e [Consultar promoção](/reference/promotions/retrieve-promotion) retorna o mesmo código. Esta requisição envia um prefixo:
+
+```json Request body, with a prefix
+{
+    "name": "Summer 20",
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "prefix": "SUMMER" },
+    "discount": { "type": "PERCENTAGE", "value": 20 }
+}
+```
+
+```json Response (201), with the code Yuno built
+{
+    "id": "00000000-0000-4000-8000-0000000000b2",
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "name": "Summer 20",
+    "description": null,
+    "schedule": {
+        "starts_at": "2026-11-01T00:00:00Z",
+        "ends_at": "2026-12-01T00:00:00Z"
+    },
+    "redemption": { "mode": "CODE", "code": "SUMMERK7P2X" },
+    "discount": { "type": "PERCENTAGE", "value": 20, "amounts": null },
+    "conditions": {
+        "bins": null,
+        "payment_methods": null,
+        "card_types": null,
+        "countries": null,
+        "amounts": null
+    },
+    "limits": null,
+    "status": "SCHEDULED",
+    "created_at": "2026-10-16T15:04:05Z",
+    "disabled_at": null
+}
+```
+
+* **Envie um código ou um prefixo, não os dois e não nenhum.** Um corpo sem nenhum dos dois responde `400 INVALID_REQUEST` com as mensagens `redemption: CODE_OR_PREFIX_REQUIRED` e `Send exactly one of redemption.code or redemption.prefix.`. Um corpo com os dois responde `redemption: CODE_AND_PREFIX_EXCLUSIVE` com a mesma segunda mensagem. Um `null`, um texto vazio e um texto só com espaços contam como não enviados. Um `code` que não é válido, enviado com um prefixo, conta como os dois.
+* **Um prefixo incorreto é recusado.** Um caractere fora de `A-Z`, `a-z` e `0-9` responde `redemption.prefix: FORMAT`. Mais de 8 caracteres responde `redemption.prefix: LENGTH`.
+* **Uma criação com prefixo nunca responde `409 CODE_ALREADY_EXISTS`.** Essa resposta é para um código que você envia. A Yuno nunca gera um código que outra promoção da sua conta possui, seja qual for o status dela: ativa, agendada, encerrada ou desativada, e nenhum código de lote da sua conta o possui. Se o código sorteado pela Yuno já estiver em uso, a Yuno sorteia outro, até seis sorteios. Se nenhum dos seis estiver livre, a criação falha (veja abaixo).
+* **Uma repetição retorna o mesmo código.** A mesma `X-Idempotency-Key` na mesma conta retorna a primeira promoção com `201` e o código que a Yuno gerou para ela. A repetição mantém esse código e não armazena nada, mesmo quando o prefixo é diferente.
+* **Você não pode mudar o código.** Uma promoção não pode ser editada, então o código dela não pode mudar, seja o código gerado pela Yuno ou enviado por você. Para obter outro código, desative a promoção e crie uma nova.
+* **Se a Yuno não conseguir gerar um código, a criação falha.** A resposta é `500 INTERNAL_ERROR`, e a Yuno não armazena nada. A falha é do lado da Yuno: tente a requisição novamente.
+
+## Criar um lote de códigos {#create-a-batch-of-codes}
+
+Um lote dá a uma promoção com código muitos códigos de uma só vez, por exemplo um código para cada cliente de uma campanha. Cada código do lote tem o seu próprio limite de usos, e a promoção mantém o seu limite total. [Criar códigos de promoção](/reference/promotions/create-promotion-codes) cria o lote, e [Listar códigos de promoção](/reference/promotions/list-promotion-codes) lê os códigos de volta.
+
+A requisição envia os cabeçalhos `X-Account-Code` e `X-Idempotency-Key`, ambos obrigatórios, e um corpo com `quantity` e `prefix`:
+
+```json Request body
+{
+    "quantity": 3,
+    "uses_per_code": 1,
+    "prefix": "SUMMER"
+}
+```
+
+* **`quantity` é obrigatório.** É o número de códigos do lote, um número inteiro de 1 a 1000. Um valor ausente responde `quantity: REQUIRED`, e um valor fora desse intervalo responde `quantity: RANGE`. Ambos são `400 INVALID_REQUEST`.
+* **`prefix` é obrigatório.** Tem de 1 a 8 letras ou dígitos (`A-Z` e `0-9`), em maiúsculas ou minúsculas, e a Yuno o converte para maiúsculas. Um prefixo ausente ou em branco responde `prefix: REQUIRED`. Um caractere fora de `A-Z` e `0-9` responde `prefix: FORMAT`, e mais de 8 caracteres respondem `prefix: LENGTH`.
+* **`uses_per_code` é opcional.** É quantos pagamentos cada código aceita, um número inteiro de 1 a 1000000. Sem ele, cada código aceita um pagamento. Um valor fora desse intervalo responde `uses_per_code: RANGE`.
+* **Um código completo é recusado.** A Yuno gera todos os códigos de um lote a partir do prefixo, então um corpo com um `code` responde `400 INVALID_REQUEST` com `code: NOT_ALLOWED`.
+
+Cada código é o prefixo mais um sufixo aleatório, sem nada entre eles. O sufixo usa `ABCDEFGHJKMNPQRSTUVWXYZ23456789`, as letras e os dígitos sem `0`, `O`, `1`, `I` e `L`. O tamanho dele depende da quantidade da requisição: a Yuno usa o menor sufixo que tenha pelo menos um milhão de valores possíveis para cada código. São 5 caracteres para até 28 códigos, 6 caracteres para 29 a 887 códigos e 7 caracteres para 888 a 1000 códigos.
+
+```json Response, 201
+{
+    "batch_id": "3f6a9c1e-2b7d-8e4a-9f15-6c0d2b8e7a41",
+    "promotion_id": "660e8400-e29b-41d4-a716-446655440001",
+    "quantity": 3,
+    "codes": [
+        { "code": "SUMMERA7KQ9", "uses_per_code": 1 },
+        { "code": "SUMMERM2TX4", "uses_per_code": 1 },
+        { "code": "SUMMERP8W6R", "uses_per_code": 1 }
+    ]
+}
+```
+
+* **A mesma chave retorna o mesmo lote.** Uma `X-Idempotency-Key` repetida na mesma promoção retorna o primeiro lote com `201`, com os mesmos códigos. A Yuno não compara o corpo.
+* **Todo código é único na conta.** Nenhum código do lote é um código que uma promoção da sua conta possui, seja qual for o status dessa promoção, e nenhum código de outro lote. Um código que você envia e um código que a Yuno gera a partir de um prefixo também não podem ser códigos de lote.
+* **Uma promoção comporta até 10.000 códigos de lote.** Um lote que levaria a promoção além de 10.000 códigos responde `422 PROMOTION_NOT_APPLICABLE` com o motivo `BATCH_LIMIT_REACHED` e não armazena nada.
+* **Somente uma promoção com código comporta um lote.** Uma promoção `AUTOMATIC` não tem código e responde `422 PROMOTION_NOT_APPLICABLE` com o motivo `NOT_CODE_PROMOTION`. Uma promoção desativada responde `DISABLED`, e uma encerrada responde `EXPIRED`.
+* **Mantenha os códigos em segredo.** Cada código funciona como uma credencial. Os códigos voltam apenas nesta resposta e em [Listar códigos de promoção](/reference/promotions/list-promotion-codes), e a Yuno não os grava nos seus logs.
+
+### Ler os códigos {#read-the-codes}
+
+[Listar códigos de promoção](/reference/promotions/list-promotion-codes) retorna os códigos de uma promoção, do mais antigo para o mais recente. `limit` aceita de 1 a 500 e tem o padrão 100, e `next_cursor` é `null` na última página. Cada código mostra o seu `uses_per_code` e a sua contagem `used`. Uma promoção desativada também lista os seus códigos.
+
+## Enviar o código no pagamento {#send-the-code-on-the-payment}
+
+Coloque o código em uma linha de desconto de [Criar pagamento](/pt-br/reference/payments/create-payment) (`POST /v1/payments`). Envie o `amount` original, nunca o valor com desconto.
+
+```json Request
+{
+    "account_id": "00000000-0000-4000-8000-0000000000a1",
+    "country": "US",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "code": "SUMMER10" }]
+        }
+    }
+}
+```
+
+Esta é a parte da requisição que importa aqui; o resto é o corpo de [Criar pagamento](/pt-br/reference/payments/create-payment) que você já envia. Envie `X-Idempotency-Key` na requisição, como em todo pagamento.
+
+A linha de desconto segue estas regras. Uma linha que quebra uma delas é recusada com `400 INVALID_PARAMETERS` antes de qualquer outra coisa acontecer, e nenhum pagamento é criado.
+
+| Regra | Mensagem quando a regra é quebrada |
+| --- | --- |
+| `code` tem de 3 a 32 caracteres: letras, dígitos, `-` e `_`. A Yuno remove os espaços ao redor. | `The field 'additional_data.order.discounts[0].code' must have 3 to 32 characters, letters, digits, hyphens and underscores only.` |
+| `code` não está em branco. | `The field 'additional_data.order.discounts[0].code' must not be blank.` |
+| A linha não tem `quote_id`. Uma linha leva um código ou um ID de cotação, nunca os dois. | `The fields 'additional_data.order.discounts[0].code' and 'additional_data.order.discounts[0].quote_id' must not be sent together.` |
+| `type` é omitido ou é `YUNO_PROMOTION`. Uma linha com `code`, sem `type` e sem `id` ou `name` é lida como `YUNO_PROMOTION`. | Um código em uma linha `MERCHANT` é ignorado, sem erro. Veja a nota após esta tabela. |
+| A linha não tem `unit_amount`, e uma linha com `type: YUNO_PROMOTION` não tem `id` nem `name`. A Yuno os preenche depois de aplicar a promoção. | `The field 'additional_data.order.discounts[0].id' must not be sent on a YUNO_PROMOTION discount line.` (o mesmo para `name` e `unit_amount`) |
+| O pagamento tem uma única linha de promoção no total: um código ou um ID de cotação. | `Only one YUNO_PROMOTION discount line is permitted per payment.` |
+
+**Um código em uma linha `MERCHANT` é ignorado.** A Yuno lê uma linha como `MERCHANT` quando o `type` dela é `MERCHANT`, ou quando ela não tem `type` e leva um `id` ou um `name`. A Yuno descarta o `code` dessa linha sem erro: nenhuma promoção é aplicada, e o pagamento segue sem esse desconto. Para resgatar um código, envie-o em uma linha sem `id`, `name` nem `unit_amount`, e com `type` omitido ou definido como `YUNO_PROMOTION`.
+
+Nenhuma resposta repete o seu código. Onde o serviço de promoções cita o código de volta em uma mensagem, a Yuno o substitui por `***`.
+
+### O que a Yuno faz com o código {#what-yuno-does-with-the-code}
+
+A Yuno trata a linha antes de criar o pagamento e antes de tokenizar o cartão:
+
+1. Verifica as regras acima. Uma violação é um `400`.
+2. Verifica se as promoções estão ativadas para a sua organização e se o pagamento pode levar um código. Consulte [Pagamentos que não podem levar um código](#payments-that-cant-carry-a-code).
+3. Pede uma cotação ao serviço de promoções com a sua conta, o `amount` do pagamento, o `country` e o código. Envia a `X-Idempotency-Key` do seu pagamento, para que o serviço conte um uso para o pagamento.
+4. Quando o serviço retorna uma cotação, a Yuno substitui o código pela cotação na linha de desconto, e o pagamento segue como um [pagamento com cotação](/pt-br/docs/payment-features/promotions#create-the-payment-with-the-quote). A Yuno não envia o código adiante com o pagamento.
+5. Quando o serviço não retorna cotação, a Yuno recusa o pagamento, e a resposta diz o motivo (veja [Respostas](#answers)). Nenhum pagamento é criado. A Yuno nunca cobra o preço integral de um pagamento cuja linha `YUNO_PROMOTION` leva um código. Um código em uma linha `MERCHANT` é ignorado (veja a nota após a tabela de regras).
+
+Outros fatos sobre a linha:
+
+* **`payment_method.type` não é obrigatório para um código.** Um código se aplica ao pagamento inteiro, seja qual for o meio de pagamento. A Yuno envia o tipo ao serviço de promoções somente quando o seu pagamento tem um.
+* **Um número de cartão ou token vai para a cotação como o pagamento o leva.** A Yuno envia o BIN (no máximo os primeiros 8 dígitos) de um número de cartão enviado em texto simples, nunca o número. Um token ou vaulted token vai como está.
+* **A `X-Idempotency-Key` é obrigatória.** Criar pagamento a exige em todo pagamento: sem o cabeçalho, a resposta é `400 INVALID_PARAMETERS` e `The header 'x-idempotency-key' is required.` A Yuno também remove os espaços da chave antes de contar um uso, e uma chave vazia depois dessa remoção é recusada com `400 INVALID_PARAMETERS`: `The header 'x-idempotency-key' is required to apply a promotion code.`
+
+### Dry run {#dry-run}
+
+Um dry run não aceita código de promoção. Um pagamento com o cabeçalho `X-Dry-Run: true` que leva um `code` em uma linha `YUNO_PROMOTION` é recusado com `400 INVALID_PARAMETERS`, e nenhum pagamento é criado:
+
+```json Dry run with a code (400)
+{
+    "code": "INVALID_PARAMETERS",
+    "messages": ["Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment."]
+}
+```
+
+A Yuno recusa o pagamento antes de pedir uma cotação, tokenizar um cartão ou chegar a um provedor, então não conta nenhum uso. A mensagem nunca repete o seu código. Somente o valor `true`, em maiúsculas ou minúsculas, faz um dry run. Um dry run sem código, ou com uma linha `quote_id`, não é afetado. Para testar um código de promoção, use o ambiente sandbox.
+
+## Mostrar o preço antes do pagamento {#show-the-price-before-the-payment}
+
+Para mostrar o preço com desconto antes de o seu cliente pagar, chame [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote#price-a-promotion-code) com o `code`. Esse endpoint não envia chave de idempotência, então a resposta é uma **prévia**: a promoção, `original_amount`, `discount_amount` e `charge_amount`, sem `quote_id` e sem `expires_at`. A Yuno não assina, não armazena nem conta nada.
+
+Uma prévia não pode ser paga: não há `quote_id` para colocar em uma linha de desconto. O pagamento leva o próprio código, como descrito em [Enviar o código no pagamento](#send-the-code-on-the-payment).
+
+## Usos e limites {#uses-and-limits}
+
+* **Um uso é contado quando a Yuno aceita o código para um pagamento.** A contagem acontece na tentativa de pagamento, antes de o pagamento chegar a um provedor, e é identificada pela `X-Idempotency-Key` do pagamento.
+* **A mesma chave novamente não conta um segundo uso.** Uma nova tentativa de um pagamento com a mesma chave e o mesmo código é precificada a partir do primeiro uso. Isso vale mesmo que a promoção tenha sido desativada, encerrada ou tenha atingido o limite depois da primeira tentativa.
+* **Uma chave pertence a um código.** A mesma chave com outro código é recusada com `422 PROMOTION_NOT_APPLICABLE` e o motivo `IDEMPOTENCY_KEY_REUSED`.
+* **Um código que deixa uma cobrança de zero não conta nenhum uso.** Quando o código é a promoção que se aplica e o pagamento seria cobrado em zero ou menos (um desconto de 100% ou um desconto fixo igual ou superior ao valor), a Yuno recusa o pagamento com `422 PROMOTION_NOT_APPLICABLE` e o motivo `ZERO_CHARGE` antes de contar um uso. Isso vale para um código com limite e para um sem limite. Um código no limite que também deixa uma cobrança de zero responde `ZERO_CHARGE`, e não `USAGE_LIMIT_REACHED`.
+* **Um pagamento recusado mantém o seu uso.** A Yuno não devolve nenhum uso. A contagem só cresce. Uma nova tentativa após uma recusa precisa de uma nova `X-Idempotency-Key` e conta um novo uso.
+* **O limite impede o próximo uso.** Quando `limits.used` é igual a `limits.total`, um pagamento com o código é recusado com `422 PROMOTION_NOT_APPLICABLE` e o motivo `USAGE_LIMIT_REACHED`. Nenhum pagamento é criado.
+* **`limits.used` conta os usos de um código que tem limite.** Um código sem limite mostra `limits: null`.
+* **Somente a promoção que se aplica conta um uso.** Quando uma promoção automática dá ao cliente um desconto maior que o do código, essa promoção se aplica e o código não conta nenhum uso. Consulte [Quando um código e uma promoção automática se aplicam ao mesmo tempo](#when-a-code-and-an-automatic-promotion-both-apply).
+* **Um código de lote conta no seu próprio limite e no limite total, em uma única etapa.** Um pagamento que usa um código de lote soma um à contagem `used` do código e, quando a promoção tem `limits.total`, um a `limits.used`. As duas contagens acontecem ou nenhuma acontece. Um código no limite, ou uma promoção no limite total, recusa o pagamento com `422 PROMOTION_NOT_APPLICABLE` e o motivo `USAGE_LIMIT_REACHED`. Consulte [Criar um lote de códigos](#create-a-batch-of-codes).
+* **Uma requisição de cotação não conta nenhum uso.** [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote) não envia chave, então uma cotação feita com um `code` é uma prévia: a Yuno não assina, não armazena nem conta nada. Um pagamento com um código conta o uso.
+* **Uma requisição de cotação também responde `ZERO_CHARGE`.** Uma requisição de cotação para um código que vence e deixa uma cobrança de zero recebe `422 PROMOTION_NOT_APPLICABLE` e o motivo `ZERO_CHARGE`, como um pagamento. Ela não conta nada, e o motivo vem antes de `USAGE_LIMIT_REACHED` também nesse caso.
+* **`ZERO_CHARGE` pertence a um código que vence.** Quando uma promoção automática vence a seleção e a sua cotação cobraria zero, o pagamento não é recusado com `ZERO_CHARGE`: a Yuno o recusa com `422 PROMOTION_NOT_APPLICABLE` e o motivo `ENGINE_UNAVAILABLE`. Nenhum pagamento é criado. Uma requisição de cotação nesse caso recebe `204`.
+
+## Quando um código e uma promoção automática se aplicam ao mesmo tempo {#when-a-code-and-an-automatic-promotion-both-apply}
+
+Um pagamento recebe **uma** promoção. As promoções não se somam.
+
+Quando um pagamento leva um código, a promoção do código e as promoções automáticas da conta que correspondem ao pagamento competem em uma única seleção. Vence a que mais economiza para o cliente. Se duas economizam o mesmo valor, vence a mais antiga (menor `created_at`); se isso também empatar, vence o menor `id`. O código não tem vantagem.
+
+| Pagamento de USD 250 | Economia | Resultado |
+| --- | --- | --- |
+| Código `SUMMER10`: 10% de desconto | USD 25 | |
+| Promoção automática: 12% de desconto | USD 30 | **Se aplica** |
+
+Neste exemplo, o pagamento é cobrado em USD 220. O código não conta nenhum uso, e o pagamento não é recusado.
+
+Um código que falha é recusado com o seu próprio motivo, e nenhuma promoção automática toma o lugar dele. Por exemplo, um código que atingiu o limite e teria vencido responde `USAGE_LIMIT_REACHED`; a Yuno não aplica a promoção automática no lugar.
+
+Uma promoção automática que tem uma condição de meio de pagamento só compete quando o pagamento leva `payment_method.type`: sem ele, o pagamento não tem um meio para atender à condição.
+
+## Pagamentos que não podem levar um código {#payments-that-cant-carry-a-code}
+
+Um código se aplica a pagamentos únicos em `POST /v1/payments`. Estes pagamentos são recusados, e nenhum pagamento é criado:
+
+| Pagamento | Resposta |
+| --- | --- |
+| Um pagamento que leva uma `subscription` | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `YUNO_PROMOTION discount lines are not supported on subscriptions.` |
+| Um pagamento que leva uma `external_subscription` ou uma `external_invoice` | `422 PROMOTION_SUBSCRIPTION_UNSUPPORTED`: `Subscription payments cannot carry a promotion quote.` |
+| Um pagamento cujo `amount` leva uma `currency_conversion` ou uma `merchant_currency_conversion` | `422 PROMOTION_CONTEXT_MISMATCH`: `The payment context does not match the promotion quote.` |
+
+A Yuno recusa os três antes de pedir a cotação, então a recusa não conta nenhum uso. Esses corpos têm um `code` e `messages`, e nenhum `reason`.
+
+Toda outra rota que aceita `additional_data.order.discounts` recusa uma linha de código exatamente como recusa uma linha de cotação `YUNO_PROMOTION`: o mesmo status, o mesmo `code` e as mesmas mensagens. Isso abrange sessões de checkout, links de pagamento, assinaturas, captura e `POST /v2/payments`. Consulte [O que ainda não está incluído](/pt-br/docs/payment-features/promotions#whats-not-included-yet).
+
+## Respostas {#answers}
+
+Quando um código não se torna uma cotação, nenhum pagamento é criado e a resposta diz o motivo.
+
+| HTTP | Código | Motivo | Quando |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | Nenhuma promoção da conta possui o código, ou a promoção que o possui ainda não começou. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | A promoção terminou. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | Você desativou a promoção. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | O código não tem mais usos disponíveis. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | A chave do pagamento já contou um uso de outro código. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | O país ou o valor não atende às condições da promoção. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | A promoção não lista nenhuma regra de valor para a moeda do pagamento, ou é um desconto fixo sem valor nessa moeda. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | A promoção não dá nenhum desconto sobre este valor. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | O código se aplica e o pagamento seria cobrado em zero ou menos. A Yuno não conta nenhum uso. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | As promoções não estão ativadas para a sua organização. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | Não foi possível verificar o código, então nenhum pagamento foi criado. Dois tipos de causa compartilham esse motivo: as transitórias, para tentar de novo mais tarde, e uma promoção automática que deixa uma cobrança de zero, algo que uma nova tentativa não muda. Veja a nota após esta tabela. |
+
+**`ENGINE_UNAVAILABLE` cobre duas causas, e a resposta não diz qual é.** Ambas voltam com o mesmo `reason` e a mesma mensagem.
+
+* **Transitória: tente de novo mais tarde.** O serviço de promoções não respondeu a tempo, respondeu com um erro, ou as promoções estão temporariamente desativadas pela Yuno. Tente o mesmo pagamento novamente mais tarde.
+* **Não transitória: uma nova tentativa recebe a mesma resposta.** Uma promoção automática vence a seleção para este pagamento e deixaria uma cobrança de zero. Envie o pagamento **sem o código**. Um pagamento sem código é cobrado integralmente, e a verificação de promoção não o recusa.
+
+A mensagem diz `Try again.` nas duas causas, então ela não diz qual delas tentar de novo. Se o mesmo pagamento ainda receber `ENGINE_UNAVAILABLE` depois de você tentar novamente mais tarde, envie-o sem o código. O cliente então paga o preço integral e perde o desconto desse código para esse pagamento.
+
+```json Code that reached its limit (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion reached its limit of uses."],
+    "reason": "USAGE_LIMIT_REACHED"
+}
+```
+
+```json Unknown code (404)
+{
+    "code": "PROMOTION_NOT_FOUND",
+    "messages": ["The promotion does not exist on the account."]
+}
+```
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+[Códigos de erro de promoção](/pt-br/reference/promotions/promotion-error-codes) lista toda resposta dos endpoints de promoções e de um pagamento com código, com o texto de cada mensagem.

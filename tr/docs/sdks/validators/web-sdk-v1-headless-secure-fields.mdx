@@ -1,0 +1,385 @@
+---
+title: "Doğrulayıcı: Web SDK v1 headless ve Secure Fields"
+sidebarTitle: "Web SDK v1: headless ve Secure Fields"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno Web SDK 1.11 entegrasyonunda headless ödeme ve kaydı, iki kartlı bölmeyi ve Secure Fields’ı denetleyen, yapay zeka kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı projenizin köküne bırakın ve kodlama ajanınıza şunu söyleyin:
+
+> Bu dosyayı izleyerek Yuno Web SDK headless / Secure Fields entegrasyonumu doğrula.
+
+Bu dosya, herhangi bir kodlama ajanıyla bir `CLAUDE.md`, bir `AGENTS.md` veya yapıştırılmış bir prompt olarak çalışır. Yuno Web SDK v1’i
+(1.11 hattı), Yuno’nun checkout arayüzü olmadan kullanıldığında denetler: headless ödeme ve kayıt, iki kartlı bölme ve Secure Fields
+(`pan`, `expiration`, `cvv` iframe’leri), yaşam döngüsü, dolandırıcılık ön yüklemesi ve CSP ile birlikte. Sorunları dosya ve satır belirterek raporlar,
+yalnızca kodu okur ve siz istemedikçe hiçbir şeyi değiştirmez. Arayüz akışları kardeş dosya `web-sdk-v1-checkout-flows.md` kapsamındadır.
+
+## Nasıl kullanılır {#how-to-use}
+
+Önce deponun beş sözleşmeden hangisini kullandığını tespit edin, ardından kesişen kontrolleri (1 ile 4) ve
+geçerli olan grupları çalıştırın, diğerlerini N/A olarak işaretleyin:
+
+`grep -rnE "apiClientPayment|apiClientEnroll|generateToken|generateTokenWithInformation|generateHeadlessToken|getThreeDSecureChallenge|getContinuePaymentAction|continueEnrollment|executeFraudCheck|\.secureFields\(|unmountSync|generateVaultedToken|generateVaultedTokenWithInformation|payment_method: *\[|\.initialize\(|loadScript|sdk-web\.y\.uno" --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.git --exclude-dir=build .`
+
+| Sözleşme | Şunu bulduğunuzda mevcuttur | Gruplar |
+|---|---|---|
+| Headless ödeme | `apiClientPayment(` | Kesişen, Headless ödeme |
+| Headless kayıt | `apiClientEnroll(` | Kesişen, 6, 11, 13, Headless kayıt |
+| Secure Fields ödemesi | `.secureFields({ checkoutSession` | Kesişen, 14, 17, Secure Fields, Yaşam döngüsü |
+| Secure Fields kaydı | `generateVaultedToken(` | Kesişen, Secure Fields, Yaşam döngüsü |
+| İki kartlı bölme | `generateToken({ ... payment_method: [` | Headless ödeme artı İki kartlı bölme |
+
+Her `startCheckout` veya `mount*` çağrısı için kardeş doğrulayıcıyı çalıştırın. Sunucu kodu (oturumlar, Create Payment),
+depoda bulunuyorsa kapsam dahilindedir. Kodun “doğru göründüğü” gerekçesiyle bir kontrolü geçirmeyin: satırı alıntılayın.
+
+## Doğrulanan akışlar {#the-flows-being-validated}
+
+Sayfa başına bir örnek: `const yuno = await Yuno.initialize(PUBLIC_API_KEY)`. Oturumlar sunucunuzdan gelir.
+
+```
+Headless payment:
+  session from your server -> await yuno.executeFraudCheck({ checkoutSession })   (when the card form renders)
+  -> const api = await yuno.apiClientPayment({ country_code, checkout_session })   (async; snake_case)
+  -> submit: await api.generateToken({ checkout_session?, payment_method: { type: 'CARD', card: { detail:
+       { number, expiration_month, expiration_year, security_code, holder_name, type } }, vaulted_token? } })
+  -> server: POST /v1/payments with payment_method.token, checkout.session, absolute callback_url
+  -> 3DS: const { url } = await api.getThreeDSecureChallenge(checkoutSession)  (string; null = no challenge)
+  -> other actions: await api.getContinuePaymentAction({ checkoutSession })  -> final status from the webhook
+
+Headless enrollment:
+  server creates customer + a new customer session + enrollment payment method object
+  -> const enroll = await yuno.apiClientEnroll({ country_code, customer_session })
+  -> const r = await enroll.continueEnrollment({ customer_session?, payment_method: { type: 'CARD', card } })
+  -> success only when r.status === 'ENROLLED'; keep r.vaulted_token
+
+Secure Fields payment:
+  const sf = await yuno.secureFields({ countryCode, checkoutSession, installmentEnable?, language? })  (once)
+  -> for pan, expiration, cvv: const f = sf.create({ name, options }); await f.render('#existing-el')
+  -> onChange({ error, isFieldComplete, ... }) gates your Pay button
+  -> submit: const token = await sf.generateToken({ cardHolderName, saveCard?, ... })   (never checkoutSession)
+  -> server creates payment -> DECLINED/ERROR or sdk_action_required: await yuno.continuePayment()
+  -> teardown: await sf.unmountSync()   (no arguments: closes every field and the hidden mediator)
+
+Secure Fields enrollment:
+  const sf = await yuno.secureFields({ countryCode, customerSession })   (no checkoutSession)
+  -> create/render the fields -> await sf.generateVaultedToken({ cardHolderName }) -> await sf.unmountSync()
+
+Two-card split (headless only, SDK 1.11.43+, enabled per account):
+  await api.generateToken({ checkout_session, total: { currency, value },
+       payment_method: [ { type, amount: { currency, value }, card | vaulted_token }, { ... } ] })
+  -> composite { token, checkout_session, expires_at } -> server POST /v2/payments with callback_url
+  -> per card, in order: getThreeDSecureChallenge(checkoutSession) -> render -> wait until that card leaves
+     PENDING -> call again; stop on url === null; a failed card ends the whole payment
+```
+
+## Kontroller {#checks}
+
+Önem derecesi: (B) bir ödemeyi engeller veya sessizce bozar, (H) olası olay, (M) bozulan davranış veya güvenlik
+hijyeni, (L) hijyen. Her biri için PASS / FAIL / N/A raporlayın. Doğrulama hataları `<key>=<value> is not
+valid` olarak fırlatılır; bir FAIL’i açıklarken bunları aynen alıntılayın.
+
+### Kesişen kontroller {#cross-cutting}
+
+#### 1. Sayfa başına tek `Yuno.initialize`, beklenir, örnek korunur (H1, H) {#1-one-yunoinitialize-per-page-awaited-instance-kept-h1-h}
+- Bileşen gövdelerinde, korumasız effect’lerde, tıklama işleyicilerinde, deneme başına yardımcılarda ve `await` olmadan
+  `Yuno.initialize(` ile `loadScript(` çağrılarına bakın.
+- Şu durumlarda FAIL: sayfa yüklemesi başına birden fazla çağrı yolu; `await` yok; örneğin modül kapsamında, context veya ref içinde tutulmaması.
+- Neden: `await` olmadan `yuno` bir Promise’tir ve ilk çağrı `TypeError: yuno.secureFields is not a
+  function` (veya `apiClientPayment`) hatası fırlatır; her `initialize` global API istemcisinin yerini alır, bu yüzden önceki istemcilerin ana makine tarafı çağrıları (dolandırıcılık,
+  3DS, headless) en yeni anahtara geçer. Secure Fields kart çağrıları kendi istemcisini korur.
+
+#### 2. Tarayıcıya yalnızca genel API anahtarı ulaşır (H2, B) {#2-only-the-public-api-key-reaches-the-browser-h2-b}
+- İstemci kodunda `private-secret-key`, `PRIVATE_SECRET_KEY`, `NEXT_PUBLIC_*`, `VITE_*`,
+  `REACT_APP_*` içindeki gizli anahtarları veya `Yuno.initialize(` çağrısına verilen bir gizli anahtarı arayın.
+- Şu durumlarda FAIL: tarayıcıdan erişilebilir kodda herhangi bir eşleşme.
+- Neden: gizli anahtar Create Payment ve iadeleri yetkilendirir; paketi okuyan herkes para hareket ettirebilir.
+
+#### 3. CSP ve ağ Yuno ana makinelerine izin verir (H3, H) {#3-csp-and-network-allow-the-yuno-hosts-h3-h}
+- `Content-Security-Policy` (meta, sunucu, `next.config.js`, nginx) ile reklam engelleyici veya WAF izin listelerini kontrol edin.
+- Şu durumlarda FAIL: `https://sdk-web-card.<env>.y.uno` ve `https://sdk-3ds.<env>.y.uno` olmadan `frame-src` (veya `default-src`);
+  API ana makinesi (`api.y.uno`, `api-sandbox.y.uno`) ve `wss://<env>.y.uno` olmadan `connect-src`;
+  `https://sdk-web.y.uno` ve tembel parça ana makinesi olmadan `script-src`; `*.y.uno` adreslerini engelleyen kurallar. Dolandırıcılık
+  sağlayıcıları kendi scriptlerini ve frame’lerini yükler, bu yüzden hesaptaki sağlayıcıların ana makineleri de gereklidir.
+- Neden: aracı bağlanamazsa bir alanın `render()` çağrısı hiç sonuçlanmaz (bir SDK kusurudur, bu yüzden `render().catch` hiçbir şey
+  göstermez; kendi arayüz zaman aşımınızı ekleyin) ve `generateToken` 30 sn sonra `bridge: child did not connect
+  within 30000ms` ile reddedilir; engellenen bir 3DS frame’i takılmış bir doğrulama gibi görünür. Takılmayı çalışma zamanında doğrulayın.
+- Yuno dokümantasyonu bir CSP izin listesi yayımlamaz; bu liste SDK kodundan gelir. AB, MENA, white-label: çalışma zamanında doğrulayın.
+
+#### 4. White-label `apiUrl` / `assetUrl` yalnızca eksiksiz bir proxy’nin arkasında (H4, M) {#4-white-label-apiurl--asseturl-only-behind-a-complete-proxy-h4-m}
+- `Yuno.initialize(` seçeneklerinde `apiUrl:` veya `assetUrl:` arayın.
+- Şu durumlarda FAIL: `/v<card-version>/pages/*` ve 3DS ana makinesi dahil her Yuno yolunu ileten bir proxy olmadan ayarlanması;
+  satıcının kendi proxy’si olmayan bir ana makineyi gösteren `apiUrl`.
+- Neden: `*.y.uno` üzerinden sunulan kart iframe’leri yabancı bir `apiUrl` değerini reddeder (`API_URL_REJECTED` olarak günlüğe yazılır) ve yine de Yuno’nun
+  API’sini kullanır; eksik bir proxy alanları veya simgeleri boş bırakır.
+
+### Headless ödeme {#headless-payment}
+
+#### 5. `apiClientPayment` beklenir ve yalnızca gerçek metotlar çağrılır (H5, B) {#5-apiclientpayment-is-awaited-and-only-real-methods-are-called-h5-b}
+- `await` olmadan `.apiClientPayment(`; `apiClientEnrollment`, `getPaymentMethods`, `api.continuePayment` ve
+  `account_id` olmadan `api.generateHeadlessToken` çağrılarına bakın.
+- Şu durumlarda FAIL: istemcinin await olmadan kullanılması veya var olmayan bir metot. Headless istemcide yalnızca
+  `generateToken`, `getThreeDSecureChallenge`, `getContinuePaymentAction` ve `generateHeadlessToken` bulunur.
+- Neden: bir Promise üzerinde `api.generateToken` değeri `undefined` olur ve `TypeError: ... is not a function` fırlatır.
+
+#### 6. `country_code` snake_case, büyük harfli ISO ve enum’dandır (H6, B) {#6-countrycode-is-snakecase-uppercase-iso-from-the-enum-h6-b}
+- `apiClientPayment({` ve `apiClientEnroll({` çağrılarının argüman anahtarlarına bakın.
+- Şu durumlarda FAIL: burada `countryCode` (camelCase); küçük harfli `'co'`; bir ülke adı; `CountryCode` dışında bir değer.
+- Neden: `country_code=undefined is not valid` veya `country_code=co is not valid` hatası fırlatır; token oluşturulamaz.
+
+#### 7. Dolandırıcılık toplama, Öde tıklamasında değil, form oluşturulduğunda başlar (H7, H) {#7-fraud-collection-starts-when-the-form-renders-not-at-the-pay-click-h7-h}
+- Aynı gönderme işleyicisinde, daha önce `executeFraudCheck(` ve daha önce `apiClientPayment({ checkout_session })` olmadan
+  `apiClientPayment(` ile `generateToken(` çağrılarını arayın.
+- Şu durumlarda FAIL: gönderme işleyicisinden önce ne `executeFraudCheck({ checkoutSession })` ne de `apiClientPayment({ checkout_session })` çalışır.
+  `executeFraudCheck` sonrasında `checkout_session` olmayan bir istemci doğrudur (önbelleğe alınmış sonuç).
+- Neden: token, çalışan bir toplamayı hesabın dolandırıcılık zaman aşımına (varsayılan 3 sn) kadar bekler; toplama
+  tıklamada başlar ve daha uzun sürerse token cihaz parmak izi taşımaz ve sağlayıcı reddedebilir.
+
+#### 8. `executeFraudCheck` camelCase argümanlar kullanır (H8, H) {#8-executefraudcheck-uses-camelcase-arguments-h8-h}
+- `executeFraudCheck({` çağrısına bakın. `checkout_session` / `country_code` anahtarlarında FAIL (dokümantasyonun gösterdiği gibi).
+- Neden: promise `checkoutSession=undefined is not valid` ile reddedilir, bu yüzden satıcının çalıştığını düşündüğü ön yükleme
+  hiç başlamaz. `countryCode` isteğe bağlıdır ve yalnızca EBANX toplayıcısı onu okur: eksik olması
+  yalnızca EBANX’e yönlendiren hesaplarda FAIL’dir.
+
+#### 9. `generateToken` ve `getThreeDSecureChallenge` try/catch içinde beklenir (H9, M) {#9-generatetoken-and-getthreedsecurechallenge-are-awaited-inside-trycatch-h9-m}
+- Bu çağrıların `try` dışında, yalnızca bir `.then().catch()` zincirinde veya boş bir `catch {}` ile kullanımını arayın.
+- Şu durumlarda FAIL: bunlardan herhangi biri.
+- Neden: argüman doğrulaması eşzamanlı olarak fırlatır, bu yüzden bir `.catch` zinciri bunu görmez ve sayfa çöker; API
+  hataları faydalı metni `error.response.data` içinde taşır (örneğin `INVALID_PARAMS: holder_name value less than
+  allowed (3 chars minimum)`). Secure Fields hataları bunun yerine `error.data` ve `error.code` alanlarını sunar.
+
+#### 10. Bir ödeme oturumu `generateToken` çağrısına ulaşır (H10, B) {#10-a-checkout-session-reaches-generatetoken-h10-b}
+- Her ikisi de oturumsuz `apiClientPayment({ country_code })` ve `generateToken({ payment_method })` çağrılarını arayın.
+- Şu durumlarda FAIL: hiçbir çağrı oturumu taşımaz; token oturumu Create Payment’a gönderilenden farklıdır.
+- Neden: `generateToken`, `checkout session is required` ile reddedilir.
+
+#### 11. `payment_method.type` büyük harfli bir `Payment.Type` değeridir (H11, B) {#11-paymentmethodtype-is-an-uppercase-paymenttype-h11-b}
+- `payment_method` içindeki `type:` değeri `'card'`, `'credit_card'`, `'CREDIT_CARD'` veya boş ise FAIL.
+- Neden: `type=card is not valid` fırlatır (bölme: `payment_method[0].type=CARDS is not valid`), kayıtta da.
+
+#### 12. Yalnızca dokümantasyonda geçen `device_fingerprint` / `third_party_session_id` yoktur (H12, H) {#12-no-docs-only-devicefingerprint--thirdpartysessionid-h12-h}
+- `payment_method` içinde `device_fingerprint:` veya `third_party_session_id:` arayın.
+- Şu durumlarda FAIL: `device_fingerprints` (`{ provider_id, id }` dizisi) veya `third_party_data` (`{ provider_id, session_id }` dizisi)
+  biçimleri olmadan bulunması.
+- Neden: SDK bu iki adı hiçbir zaman okumaz, bu yüzden değer düşer (kaybolan bir parmak izi, bir satıcı için Mercado Pago’nun
+  her ödemeyi reddetmesine yol açtı).
+
+#### 13. Ham PAN: tam maskelenmemiş numara, sizin tarafınızdan doğrulanır, asla günlüğe yazılmaz (H13, H) {#13-raw-pan-full-unmasked-number-validated-by-you-never-logged-h13-h}
+- `card.detail.number` değerini neyin beslediğine bakın: `maskedPan`, `lastFour`, `*` veya madde işareti karakterleri, boşluklar veya tireler;
+  Luhn veya uzunluk kontrolü yok; çağrı argümanının `console.log`, analitik, Sentry veya sunucu günlükleri.
+- Neden (herhangi birinde FAIL): headless numarayı Luhn veya marka uzunluğu kontrolü yapmadan aldığı gibi iletir, bu yüzden maskelenmiş veya
+  bozuk bir PAN sağlayıcıda reddedilir (`CardNumber: Invalid parameter size`); günlüğe yazmak kart verilerini günlüklere yazar.
+- PAN içindeki boşluklar veya 2 haneli yıl dizesi: kodda doğrulanmadı, çalışma zamanında doğrulayın. Dokümantasyon SAQ A’yı yalnızca
+  Full, Lite ve Secure Fields için listeler; Headless ile PAN sayfanızdan geçer (bilgi olarak raporlayın).
+
+#### 14. Create Payment: yalnızca token, mutlak `callback_url`, aynı oturum (H14, B) {#14-create-payment-token-only-absolute-callbackurl-same-session-h14-b}
+- Create Payment gövdesini oluşturan sunucu kodunu okuyun (Secure Fields için de).
+- Şu durumlarda FAIL: `token` yanında `vaulted_token`; eksik, null, göreli veya `https://` olmayan `callback_url`;
+  token’ın oturumundan farklı `checkout.session`; DIRECT akışlı bir oluşturmada kendi `checkout_session_id` değeriniz.
+- Neden: `vaulted_token`, parmak izi dahil tüm ödeme yöntemini geçersiz kılar; protokolsüz bir `callback_url`
+  3DS sayfasını bozdu ve null bir değer doğrulamayı boş bıraktı (SDK kodu değil, olay bulgularıdır: çalışma zamanında doğrulayın).
+
+#### 15. 3DS doğrulaması: `url` korunur, bozulmadan tutulur, köken kontrol edilir (H15, B) {#15-3ds-challenge-guard-url-keep-it-intact-check-the-origin-h15-b}
+- `getThreeDSecureChallenge(`, iframe `src` değerini ayarlayan kodu ve `addEventListener('message'` çağrısını arayın.
+- Şu durumlarda FAIL: (a) `url === null` veya `'work in progress'` değişmezi için kontrol yok; (b) URL’nin ayrıştırılıp yeniden oluşturulması,
+  `session`, `challenge-url` veya `access-token` değerlerinin düşmesi; (c) iframe kullanımı için `embedded=true` eksik; (d) herhangi bir kökü
+  kabul eden veya white-label kurulumda `includes('sdk-3ds')` ile eşleşen bir dinleyici, 3DS kökünden gelen
+  `data.origin === 'CHALLENGE'` ve `data.status` değerlerini kontrol etmek yerine; (e) dize yerine bir nesne argümanı (`{ checkoutSession }`);
+  (f) oturumun oluşturulduğu kökten farklı bir kökte çerçeveleyen sayfa.
+- Neden: `{ url: null }` doğrulamasız normal yanıttır, bu yüzden `null&embedded=true` bir hata sayfası gösterir; doğrulama
+  sonucunu yalnızca `session` token’ında imzalanan köke gönderir (nasıl türetildiği: çalışma zamanında doğrulayın).
+
+#### 16. Headless içinde çıplak `yuno.continuePayment()` yoktur (H16, M) {#16-no-bare-yunocontinuepayment-in-headless-h16-m}
+- `apiClientPayment` kullanan ve hiçbir zaman `startCheckout` veya `secureFields` çağırmayan bir depoda
+  `yuno.continuePayment(` arayın.
+- Şu durumlarda FAIL: `{ checkoutSession }` olmadan çağrılması. Neden: headless SDK durumunu hiç ayarlamaz, bu yüzden çıplak bir çağrı
+  `null` döndürür ve hiçbir şey göstermez; bir oturumla Yuno’nun arayüzünü oluşturur. Bunun yerine headless istemci çağrılarını kullanın.
+
+#### 17. Ödeme sonucu webhook’tan veya Retrieve Payment’tan gelir (H17, H) {#17-the-payment-result-comes-from-the-webhook-or-retrieve-payment-h17-h}
+- Yalnızca `paymentResult`, `yunoPaymentResult`, iframe `message` olayı veya yönlendirme iniş sayfasına bağlı sipariş
+  karşılamayı arayın.
+- Şu durumlarda FAIL: sipariş durumunun yalnızca tarayıcıdan ayarlanması.
+- Neden: yönlendirmeli bir 3DS, herhangi bir sayfa içi callback çalışmadan önce sayfadan ayrılır ve bir istemci sinyali sahtelenebilir.
+
+#### 18. Token’daki `card_data.fingerprint` üzerinde mantık yoktur (H18, L) {#18-no-logic-on-carddatafingerprint-from-the-token-h18-l}
+- Tekilleştirme veya risk için kullanılan token yanıtındaki `.card_data.fingerprint` veya `.fingerprint` değerini arayın.
+- Neden: ilk kez kullanılan, saklanmamış kart için null, ödeme yanıtında ayarlanır (backend kuralı: çalışma zamanında doğrulayın).
+
+### Headless kayıt {#headless-enrollment}
+
+#### 19. Yeni `customer_session`, beklenen istemci, durum kontrolü (H19, H) {#19-fresh-customersession-awaited-client-status-check-h19-h}
+- `apiClientEnroll(`, `continueEnrollment(` ve müşteri oturumları oluşturan sunucu kodunu arayın.
+- Şu durumlarda FAIL: kayıtlar arasında yeniden kullanılan tek bir `customer_session`; `await` olmadan `apiClientEnroll`; `status === 'ENROLLED'` olmadan
+  başarının varsayılması; `ENROLL_IN_PROCESS` veya `PENDING` değerinin başarısızlık sayılması; iki çağrıda da oturum yok
+  (`customer_session is required` fırlatır).
+- Neden: `DECLINED`, `REJECTED`, `ERROR` kayıtlı bir kart değildir; `ENROLL_IN_PROCESS` ve `PENDING` webhook ile sonuçlanır,
+  bu yüzden bunları başarısız saymak daha sonra kaydolacak bir kartı düşürür. Yeniden kullanılan bir oturumun vault çağrısını başarısız kılması: çalışma zamanında doğrulayın.
+
+### Secure Fields {#secure-fields}
+
+#### 20. Form başına bir `secureFields` örneği, bir ref içinde tutulur, alanlar ve token için kullanılır (H20, B) {#20-one-securefields-instance-per-form-kept-in-a-ref-used-for-fields-and-token-h20-b}
+- Bir bileşen gövdesinde, render fonksiyonunda, `onSubmit` içinde veya sonucu saklanmayan bir effect içinde `.secureFields(` arayın;
+  iki çağrı noktası; `useRef` veya modül değişkeni yok.
+- Şu durumlarda FAIL: bağlama başına iki kez çalışabilen `yuno.secureFields()`;
+  alanları oluşturan örnekten başka bir örnekte `generateToken`.
+- Neden: her örnek kendi gizli aracısına ve alan haritasına sahiptir, bu yüzden ikinci örnekten gelen bir token API’nin reddettiği boş bir
+  kart gönderir (yanıtı çalışma zamanında doğrulayın); ayrıca yeniden deneme kancasını ve oturum dinleyicisini devralır.
+
+#### 21. Her alan bir kez oluşturulur, kendi mevcut görünür öğesine render edilir, `render` beklenir (H21, B) {#21-each-field-created-once-rendered-into-its-own-existing-visible-element-render-awaited-h21-b}
+- Bir ad için tekrarlanan `.create({ name:` çağrılarına; framework’ün daha sonra oluşturduğu veya yeniden oluşturduğu bir öğeyi hedefleyen `.render('#...')`;
+  `await` / catch olmadan `render`; `pan`, `expiration`, `cvv`, `cardPin`,
+  `cardLoadPreview` dışındaki adlara; iki alan için tek kapsayıcıya; `display:none` içeren veya `overflow:hidden` ile kırpılan
+  bir kapsayıcıya (veya üst öğeye) bakın.
+- Şu durumlarda FAIL: bunlardan herhangi biri, ancak `cardPin` ve `cardLoadPreview` değerlerini (desteklenir, belgelenmemiştir) bilgi olarak raporlayın.
+  Kart sahibi adı alanı yoktur; ad `cardHolderName` içinde gider (kontrol 23).
+- Neden: `render`, `Element #pan doesn't exist in the DOM` ile reddedilir (beklenmezse yakalanmamış bir reddedilme); bilinmeyen
+  bir ad `bridge: url is required` ile başarısız olur; iframe kendi piksel yüksekliğini alt öğeden ayarlar, bu yüzden sıfır
+  yükseklikli bir kapsayıcı sorun değildir ancak gizli veya kırpan bir kapsayıcı hiçbir şey göstermez. Aynı adla ikinci bir `create` çağrısının
+  eski iframe’i DOM’da bırakması kod okumasıdır: çalışma zamanında doğrulayın.
+
+### Yeniden oluşturma ve framework yaşam döngüsü (Secure Fields) {#re-render-and-framework-lifecycle-secure-fields}
+
+#### 22. Bileşen başına bir bağlama, kaldırmada temizlik, StrictMode ve yeniden bağlama güvenliği (H22, H) {#22-one-mount-per-component-cleanup-on-unmount-strictmode-and-remount-safety-h22-h}
+- React: `initialize` bir kez (modül düzeyinde promise veya korumalı ref); `secureFields()` ve `create` / `render`
+  sırası, her `await` sonrasında bir `cancelled` korumasıyla tek bir effect içinde; alan adı başına bir alan örneği; bağımlılıklar
+  `[yuno, checkoutSession, countryCode]` ile sınırlı, callback’ler bir ref’ten okunur; temizlik `cancelled = true` ayarlar ve
+  argümansız `await sf.unmountSync()` çağırır. StrictMode geliştirmede effect’i iki kez çalıştırır, bu yüzden ilk
+  bağlama tamamen kaldırılmalıdır. Alanları asla render sırasında veya `onChange` içinde oluşturmayın.
+- Yeniden oluşturma: aynı alan üzerinde `f.render(selector)` çağrısını yeniden yapın (iframe’inin yerini alır); `sf.unmountSync()` sonrasında
+  örnek ölüdür, bu yüzden yeni bir `yuno.secureFields()` oluşturun.
+- Next.js: bileşen `'use client'` veya `dynamic(..., { ssr: false })` ile yüklenir; sunucu kodunda `loadScript` veya
+  `initialize` yoktur (`document is not defined`). Vue / Angular / SPA (rehber niteliğinde, Yuno dokümantasyonunda yok): `onMounted` / `ngAfterViewInit` içinde oluşturun,
+  `unmountSync()` çağrısını `onBeforeUnmount` / `ngOnDestroy` içinde veya rota terk edildiğinde yapın.
+- Şu durumlarda FAIL: temizlik yok; yalnızca alan başına `field.unmountSync()` çağıran temizlik; temizlik yerine bir `renderedFlag`
+  (Yuno React demosu bunu yapar; kopyalamayın); her renderda değişen bağımlılıklar; `cancelled` koruması yok;
+  eski durumu yakalayan callback’ler; ölü bir örnekte `create`; eski formu bağlı bırakan bir rota değişikliği.
+- Neden: sızan ilk bağlama ikinci bir iframe ve aracı kümesi ekler (SPA gezinmesinden sonra rekabet eden formlar girdiyi ve
+  taksitleri kaybetti); `render()` aracıyı bekler, bu yüzden daha önceki bir temizlik bir iframe’i geride bırakabilir;
+  `sf.unmountSync()` sonrasındaki çağrılar `bridge closed` ile reddedilir. Alan başına `unmountSync` çağrısının aracıyı canlı bırakması
+  kod okumasıdır: kaldırmadan sonra `document.body` içindeki iframe’leri sayarak çalışma zamanında doğrulayın.
+
+### Secure Fields (devam) {#secure-fields-continued}
+
+#### 23. Render sonrası `generateToken`, `cardHolderName` ile, `checkoutSession` olmadan, form durumu kontrol edilir (H23, B) {#23-generatetoken-after-render-with-cardholdername-without-checkoutsession-form-state-checked-h23-b}
+- Secure Fields örneğinde `.generateToken(` / `.generateTokenWithInformation(` çağrılarına bakın.
+- Şu durumlarda FAIL: `cardHolderName` yok; hesapta ödeme yeniden denemesi açıkken bir `checkoutSession` anahtarı (veya örneğin geçerli oturumundan
+  farklı olabilen bir değer); üç alanın oluşturulduğunu ve geçerli olduğunu kontrol etmeme
+  (`onChange` bayrakları veya `await field.validate()`); başka bir örnekten çağrı (kontrol 20).
+- Neden: yerel doğrulama yok (Luhn kontrolü yalnızca günlüğe yazar), bu yüzden boş bir alan `''` olarak gider ve API 400 yanıtı verir, örn.
+  `INVALID_PARAMS: holder_name value less than allowed (3 chars minimum)`; iletilen bir `checkoutSession`,
+  kopyalanmış yeniden deneme oturumunu geçersiz kılar. Yeniden deneme olmadan dokümantasyon bunu `generateToken` üzerinde kabul eder.
+
+#### 24. Alan yardımcıları yalnızca `render` sonrası, kaldırmadan sonra korumalı (H24, M) {#24-field-helpers-only-after-render-guarded-after-unmount-h24-m}
+- Koruma olmadan `.focus(`, `.blur(`, `.validate(`, `.setError(`, `.clearError(`, `.resetFields(`, `.setCardType(` çağrılarında FAIL:
+  `await render()` tamamlanmadan önce, kaldırma sonrasındaki temizlikte veya olasılıkla `undefined` olan `getElement()` üzerinde.
+- Neden: alan aracıya ulaşmadan önce aracı haritasını null kontrolü olmadan dizinler ve
+  `Cannot read properties of undefined (reading 'validateElement')` ile reddeder (`clearValueElement`
+  çökmesiyle aynı aile); bir alan veya tam kaldırmadan sonra çağrı `bridge closed` ile reddedilir.
+
+#### 25. Temizlik `unmountSdk` değil, `secureFields.unmountSync()` kullanır (H25, M) {#25-teardown-uses-securefieldsunmountsync-not-unmountsdk-h25-m}
+- Ek eylem gerektirmeyen bir ödemeden sonra dahil, Secure Fields için tek temizlik olarak `unmountSdk(` kullanımında FAIL.
+- Neden: `unmountSdk` yalnızca SDK’nın React kökünü kaldırır (örneğin bir `continuePayment` çıktısı), Secure
+  Fields iframe’lerini veya aracıyı asla kaldırmaz; bunlar ödemeden sonra sayfada kalır ve ikinci bir göndermeyi yakalayabilir.
+
+#### 26. Yeniden deneme bayrağı açıkken ödeme yeniden deneme bağlantısı (H26, H) {#26-payment-retry-wiring-when-the-retry-flag-is-on-h26-h}
+- Create Payment sonrasındaki işlemeye, `continuePayment(` ve `updateCheckoutSession(` çağrılarına bakın.
+- Şu durumlarda FAIL: ardından `yuno.continuePayment()` gelmeyen bir `DECLINED` / `ERROR` kart sonucu; yeniden denemeden önce yok edilen `pan` alanı;
+  token çağrısına iletilen `checkoutSession`.
+- Neden: form sonraki adım olmadan açık kalır veya yeniden deneme eski bir oturumda çalışır; yeniden deneme `pan` adlı alanı okur.
+  Yeniden deneme, organizasyon başına bir sunucu bayrağıdır (sandbox’ta olup olmadığı: çalışma zamanında doğrulayın).
+
+#### 27. Stil ve seçenekler iframe’e saygı gösterir (H27, L) {#27-styling-and-options-respect-the-iframe-h27-l}
+- `options.styles`, `designType`, `validateOnBlur`, `validationType` ve `onChange` veri okumalarına bakın.
+- Şu durumlarda FAIL: `float-label`, `float-label-static`, `label-placeholder` dışında `designType`; iframe’in içine ulaşması beklenen sayfa CSS’i;
+  `?.` olmadan `onChange` veri okuması. `validateOnBlur` hâlâ çalışır (`on_blur` olarak ele alınır):
+  bunu bilgi olarak raporlayın, çünkü ödeme dokümantasyonu sayfası onu `validationType` lehine kullanımdan kaldırılmış olarak adlandırır.
+- Neden: `designType=<value> is not valid` fırlatılır; `styles` yalnızca iframe’e enjekte edilen bir CSS dizesidir; sarmalayıcıyı
+  `focus`, `hover`, `error` sınıfları üzerinden biçimlendirin (SDK `font-size:0`, `margin:-1px` ayarlar).
+
+#### 28. Secure Fields kaydı: yalnızca `customerSession`, `cardHolderName` iletilir (H28, H) {#28-secure-fields-enrollment-customersession-only-cardholdername-passed-h28-h}
+- `customerSession` ile `secureFields({` çağrısına ve `generateVaultedToken(` çağrısına bakın.
+- Şu durumlarda FAIL: hem `checkoutSession` hem de `customerSession` (SDK ödeme modunda çalışır); hiç müşteri oturumu yok
+  (`generateVaultedToken` çağrısına iletilen bir `customerSession` kabul edilen bir yedektir); `cardHolderName` yok.
+- Neden: `secureFields()` hiçbir şeyi doğrulamaz, bu yüzden eksik bir oturum yalnızca daha sonra iframe’lerin içinde başarısız olur.
+
+### İki kartlı bölme (headless) {#two-card-split-headless}
+
+#### 29. Bileşik token: biçim, toplamlar ve sıra (H29, B) {#29-composite-token-shape-totals-and-order-h29-b}
+- `generateToken({ ... payment_method: [` çağrısına bakın.
+- Şu durumlarda FAIL: ikiden az öğe; ne `card` ne de `vaulted_token` içeren bir öğe; eksik, sıfır veya
+  dize (`"60"`) olan `amount.value`; boş `amount.currency`; `total.currency` değerinden farklı bir para birimi; tam olarak
+  toplanmayan tutarlar; bilinmeyen bir `type`. `total` yokluğunu ve üçüncü bir öğeyi uyarı olarak raporlayın: dokümantasyon `total` ve tam olarak
+  iki öğe gerektirir, SDK gerektirmez.
+- Neden: SDK, herhangi bir istekten önce fırlatır: `payment_method must have at least two items; use an object for one
+  payment method`, `payment_method[1] needs card or vaulted_token`, `payment_method[0].amount.value=0 is not valid`,
+  `payment_method[0].amount.currency= is not valid`, `payment_method[0].type=CARDS is not valid`,
+  `payment_method[1].amount.currency=EUR does not match total.currency=USD`, `payment_method amounts add up to 60 +
+  30 but total.value=100`,
+  `payment_method must be an object or an array of payment methods`, `total.currency=<v> is not valid`,
+  `total.value=<v> is not valid`. `total`, SDK’da ve çekirdekte isteğe bağlıdır; dokümantasyon `POST /v2/payments` çağrısının onsuz bir
+  ödemeyi reddettiğini söyler: üçüncü bir öğede olduğu gibi çalışma zamanında doğrulayın. Öğe başına `device_fingerprints` ve
+  `third_party_data` bugün v2 token rotası tarafından düşürülür, bu yüzden bölünmüş token’lar satıcıya ait dolandırıcılık verisi taşımaz.
+
+#### 30. Bileşik token v2 üzerinde kullanılır, doğrulamalar tek tek çalıştırılır (H30, B) {#30-composite-token-redeemed-on-v2-challenges-run-one-by-one-h30-b}
+- Bileşik token’ı alan sunucu kodunu ve `getThreeDSecureChallenge` etrafındaki döngüyü okuyun.
+- Şu durumlarda FAIL: token’ın `/v1/payments` adresine gönderilmesi; `callback_url` yok; bir sonraki doğrulamanın, önceki
+  kartın `THREE_D_SECURE` işlemi `PENDING` durumundan çıkmadan (webhook veya `GET /v2/payments/{id}`) veya `CHALLENGE`
+  mesajından önce istenmesi; `url === null` durumunda durmak yerine sabit sayıda döngü; `status ===
+  'ERROR'` sonrasında diğer kartın sunulması; bileşik sonuçtan `card_data` okunması.
+- Neden: erken bir çağrı aynı kartı yeniden döndürür (ilk kart hâlâ bekliyor) ve `ERROR` sonrasında SDK yine de bir sonraki
+  kartı verir, bu yüzden durmak sizin işinizdir. Dokümantasyon, token’ın yalnızca `POST /v2/payments` üzerinde çalıştığını ve diğer
+  kartın bir başarısızlıktan sonra iade edildiğini söyler: çalışma zamanında doğrulayın. Bölme, Yuno tarafından hesapta etkinleştirilmelidir.
+
+#### 31. SDK sürümü bölmeyi ve burada başvurulan düzeltmeleri destekler (H31, M) {#31-sdk-version-supports-split-and-the-fixes-referenced-here-h31-m}
+- `package.json` ve kilit dosyasındaki `@yuno-payments/sdk-web` değerini ve script URL’lerini (`sdk-web.y.uno/v1.xx/main.js`,
+  `loadScript`) okuyun.
+- Şu durumlarda FAIL: 1.11.43’ten eski bir hatta kullanılan bölme; başvurulan bir düzeltmenin yer aldığı sürümden eski sabitlenmiş bir yama (örneğin
+  Secure Fields `clearValueElement` koruması).
+- Neden: 1.11.42 ve eskisinde dizi tek kartlı doğrulayıcıdan geçer ve herhangi bir istekten önce
+  `type=undefined is not valid` fırlatır. `v1.11` URL’si zaten 1.11.43 veya sonrasını sunar.
+
+## Rapor biçimi {#report-format}
+
+```
+CHECK H1   One initialize per page              FAIL  src/pay/CardForm.tsx:18 Yuno.initialize in component body
+CHECK H6   country_code snake_case uppercase    FAIL  src/pay/headless.ts:12 countryCode -> country_code=undefined is not valid
+CHECK H8   executeFraudCheck camelCase          FAIL  src/pay/headless.ts:9 { checkout_session } -> checkoutSession=undefined is not valid
+CHECK H29  Composite token shape                N/A   no split payment in this repository
+...
+SDK: @yuno-payments/sdk-web 9.7.0 (package-lock.json), bundle v1.11; sdk-web-card from iframe URL v1.93.0
+```
+
+Başarısızlıkları etkiye göre sıralayarak bitirin (ödeme engellendi veya kart verisi ifşa oldu, ardından kaybolan dolandırıcılık verisi veya yanlış
+sonuç, ardından kötüleşen kullanıcı deneyimi), her biri tek satırlık bir düzeltmeyle.
+
+## Yakalanacak tanılama bilgileri {#diagnostics-to-capture}
+
+1. SDK sürümü (script URL’si veya `@yuno-payments/sdk-web`) ve iframe `src` değerinden sdk-web-card sürümü
+   (`sdk-web-card.<env>.y.uno/v<version>/pages/...`); kart sürümü yüklenen `main.js` dosyasını izler.
+2. Ödeme oturumu kimliği (kayıt için müşteri oturumu) ve UTC saati.
+3. Tarayıcı konsol hataları, özellikle `bridge: child did not connect within 30000ms`, `bridge closed`,
+   `Element #<id> doesn't exist in the DOM` ve her `<key>=<value> is not valid`.
+4. CSP ihlal raporları, engellenen `*.y.uno` istekleri, hiç sonuçlanmayan bir alan `render()` çağrısı ve yeniden bağlamadan sonra
+   `sdk-web-card` iframe sayısı.
+5. Kart verisi veya anahtarlar olmadan başarısız olan çağrı ve `error.response.data` veya `error.code` / `error.data`.
+
+## Dokümantasyon ile kod arasındaki farklar {#docs-versus-code}
+
+Herkese açık dokümantasyon ile kod uyuşmadığında kodu esas alın ve satıcıya dokümantasyonun düzeltildiğini söyleyin.
+
+| Konu | Dokümantasyon diyor ki | Kod ne yapıyor |
+|---|---|---|
+| `executeFraudCheck` argümanları | `{ checkout_session, country_code }` | `{ checkoutSession, countryCode }`; `checkoutSession` doğrulanır |
+| `generateToken` içindeki parmak izi alanları | `device_fingerprint`, `third_party_session_id` | yalnızca `device_fingerprints` ve `third_party_data` dizileri okunur |
+| Bölme `total` | zorunlu, onsuz reddedilir | SDK’da ve çekirdekte isteğe bağlı; backend reddi doğrulanmadı |
+| Bölme öğe sayısı | tam olarak iki | SDK en az iki zorunlu kılar, üst sınır yok |
+| Secure Fields temizliği | yapılacak başka bir şey kalmadığında `unmountSdk` | `unmountSdk` alanları ve aracıyı bırakır; `secureFields.unmountSync()` kullanın |
+| `validationType` varsayılanı | checkout akışları dışında varsayılan yok | değişiklikte doğrular |
+| `validateOnBlur` | ödeme sayfasında kullanımdan kaldırılmış, kayıt sayfasında belgelenmiş | hâlâ tiplidir ve `on_blur` olarak dikkate alınır |
+| Secure Fields token çağrılarında `checkoutSession` | yalnızca `generateTokenWithInformation` için yasak | her iki token çağrısında da yeniden deneme oturumunu geçersiz kılar |
+| React temizliği | alan başına `field.unmountSync()` | yalnızca argümansız `secureFields.unmountSync()` aracıyı kapatır |
+
+Kaynaklar: Web SDK 1.11.47 kaynak kodu (sunulan `v1.11` paketi 1.11.45), kart formu 1.93.0,
+`@yuno-payments/sdk-web-types` 5.8.1 ve herkese açık Yuno dokümantasyonu. Araştırma 2026-10-29.

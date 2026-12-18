@@ -1,0 +1,205 @@
+---
+title: "Aşamalı dijital cüzdan operatörleri (SDWO)"
+description: "Cüzdana para yükleme ve cüzdanla yapılan satın alma işlemlerini Payments API üzerinden aşamalı dijital cüzdan operatörü trafiği olarak işaretleyin"
+---
+
+## Giriş {#introduction}
+
+**Aşamalı dijital cüzdan**, müşterinin önce bakiye yüklediği ve ardından bu bakiyeyi iki ayrı kart işleminde harcadığı bir cüzdandır. Her iki işlem de müşterinin nihayetinde alışveriş yaptığı mağaza tarafından değil, cüzdanı işleten şirket olan **cüzdan operatörü** tarafından tahsil edilir. Bu nedenle kart ağları, her işlemin **SDWO (aşamalı dijital cüzdan operatörleri)** trafiği olarak işaretlenmesini zorunlu kılar. İşlemin doğru işaretlenmesi, ona doğru interchange ücretini, doğru uyumluluk muamelesini ve temiz bir onay oranını kazandırır.
+
+SDWO yeni bir ödeme yöntemi değildir. Her iki işlemde de ödeme yöntemi yine müşterinin kartıdır ve zaten gönderdiğiniz [Create payment](/tr/reference/payments/create-payment) isteğinin aynısını gönderirsiniz. Değişen, isteğe eklediğiniz verilerdir; Yuno bu verileri sağlayıcının beklediği cüzdan yapısına dönüştürür.
+
+## İki operasyon {#the-two-operations}
+
+| Operasyon | Nedir | Nasıl işaretlenir |
+| --- | --- | --- |
+| **Cash-in** | Müşteri kendi cüzdan bakiyesini kartıyla yükler. | `additional_data.order.account_funding` nesnesini gönderin. |
+| **Satın alma** | Cüzdan, müşterinin yüklediği bakiyeyle bir alt satıcıya ödeme yapar. | `account_funding` göndermeyin. Alt satıcıyı `additional_data.seller_details` içinde gönderin. |
+
+**İki operasyonu birbirinden ayıran tek alan `account_funding` nesnesinin varlığıdır.** Operasyon türü, işlem kodu veya cüzdan kimliği göndermezsiniz: Yuno, sağlayıcıya özgü değerleri gönderdiğiniz nesneden ve bağlantı yapılandırmanızdan türetir.
+
+<Note>
+Bu, [Hesap finansman işlemleri (AFT)](/tr/docs/payment-features/account-funding-transactions-afts) sayfasında açıklanan `account_funding` nesnesiyle aynıdır. SDWO, bir AFT’nin aşamalı cüzdan durumudur: cash-in *bir* hesap finansman işlemidir, satın alma ise yalnızca aşamalı cüzdanlarda bulunan ikinci işlemdir.
+</Note>
+
+## Desteklenen sağlayıcılar {#supported-providers}
+
+| Sağlayıcı | Ülke | Cash-in | Satın alma |
+| --- | --- | --- | --- |
+| Rede (e.Rede) | Brezilya | Evet | Evet |
+
+Rede, bugün SDWO desteği olan tek sağlayıcıdır. `account_funding` nesnesi, her Yuno hesap finansman entegrasyonunun okuduğu nesneyle aynıdır; bu nedenle ileride başka bir sağlayıcıyı etkinleştirmek entegrasyonunuzu değiştirmez.
+
+## Cash-in oluşturma {#creating-a-cash-in}
+
+Normal bir kart ödemesine ek olarak, işlemi kimin finanse ettiğini ve bakiyeyi kimin aldığını belirten `account_funding` nesnesini ve cüzdan operatörünü belirten `seller_details` alanını gönderin.
+
+```json Cash-in request
+{
+  "account_id": "d2b7e0f2-1c3a-4f6b-9f2a-8e1d4c5b6a70",
+  "merchant_order_id": "ORDER-91827",
+  "description": "Wallet cash-in",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 100.00
+  },
+  "customer_payer": {
+    "merchant_customer_id": "CUSTOMER-5521",
+    "first_name": "Marina",
+    "last_name": "Ribeiro",
+    "document": {
+      "document_type": "CPF",
+      "document_number": "06202173165"
+    }
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "50bae77e-c65c-11ec-9d64-0242ac120002",
+    "detail": {
+      "card": {
+        "soft_descriptor": "MYWALLET*CASHIN",
+        "stored_credentials": {
+          "reason": "UNSCHEDULED_CARD_ON_FILE",
+          "usage": "USED",
+          "network_transaction_id": "016153570198200"
+        }
+      }
+    }
+  },
+  "additional_data": {
+    "order": {
+      "account_funding": {
+        "sender": {
+          "first_name": "Marina",
+          "last_name": "Ribeiro",
+          "country": "BR",
+          "document": {
+            "document_type": "CPF",
+            "document_number": "06202173165"
+          },
+          "address": {
+            "address_line_1": "Rua Sebastiana Muller Pimentel",
+            "building_number_1": "260",
+            "city": "Sorriso",
+            "country": "BRA"
+          }
+        },
+        "beneficiary": {
+          "first_name": "Marina",
+          "last_name": "Ribeiro",
+          "country": "BR",
+          "document": {
+            "document_type": "CPF",
+            "document_number": "06202173165"
+          },
+          "account_number": "1111111"
+        }
+      }
+    },
+    "seller_details": {
+      "name": "My Wallet",
+      "merchant_category_code": "6051",
+      "document": {
+        "document_type": "CNPJ",
+        "document_number": "16577631000299"
+      },
+      "address": {
+        "address_line_1": "Rua Funchal 418",
+        "city": "Sao Paulo",
+        "state": "SP",
+        "country": "BRA",
+        "zip_code": "04551-060"
+      }
+    }
+  }
+}
+```
+
+### Cash-in alanları {#cash-in-fields}
+
+| Alan | Zorunlu | Açıklama |
+| --- | --- | --- |
+| `additional_data.order.account_funding.beneficiary` | Zorunlu | Bakiyeyi alan cüzdan hesap sahibi. Bu alanın varlığı, ödemeyi bir cash-in yapar. |
+| `account_funding.beneficiary.first_name`, `last_name` | İsteğe bağlı | Hesap sahibinin, cüzdanınızda kayıtlı olduğu şekliyle adı. |
+| `account_funding.beneficiary.country` | İsteğe bağlı | Hesap sahibinin ISO ülke kodu. |
+| `account_funding.beneficiary.document.document_number` | Zorunlu | Hesap sahibinin vergi kimlik numarası (Brezilya’da CPF veya CNPJ). Sağlayıcılar bu olmadan cash-in işlemini reddeder. |
+| `account_funding.beneficiary.account_number` | Zorunlu | Müşterinin **cüzdanınız içindeki** hesap tanımlayıcısı. Bu vergi kimlik numarası değildir: bakiyenin yüklendiği cüzdan hesabıdır ve kart ağları bunu cash-in işleminde zorunlu tutar. En fazla 255 karakter. |
+| `account_funding.sender.country` | İsteğe bağlı | İşlemi finanse eden kişinin ISO ülke kodu. |
+| `account_funding.sender.document.document_number` | Zorunlu | İşlemi finanse eden kişinin vergi kimlik numarası. |
+| `account_funding.sender.first_name`, `last_name`, `address` | İsteğe bağlı | İşlemi finanse eden kişinin kimlik bilgileri. Visa, Elo ve American Express’e gönderilir. Mastercard gönderen verilerini taşımaz ve Yuno bunları sizin için çıkarır. |
+| `additional_data.seller_details.merchant_category_code` | Zorunlu | Cüzdan operasyonunun MCC’si. Cash-in normalde `6051` kullanır; işletmeniz için sağlayıcınızla kararlaştırılan MCC’yi kullanın. |
+| `additional_data.seller_details.document.document_number` | Zorunlu | Cüzdan operatörünün CNPJ’si. |
+| `additional_data.seller_details.name`, `address` | İsteğe bağlı | Cüzdan operatörünün kimlik bilgileri. Bazı kart ağları tam adresi zorunlu tutar. |
+| `payment_method.detail.card.soft_descriptor` | İsteğe bağlı | Müşterinin kart ekstresinde gördüğü metin. SDWO bunu 18 karakterle sınırlar, biçimi `WalletName*Recipient` şeklindedir. |
+| `payment_method.detail.card.stored_credentials` | Koşullu | Cash-in, kayıtlı bir kart üzerinden otomatik yinelenen bir tahsilat olduğunda zorunludur. Bkz. [Saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials). |
+
+## Satın alma oluşturma {#creating-a-purchase}
+
+Satın alma, alt satıcının `seller_details` içinde yer aldığı ve `account_funding` nesnesinin **bulunmadığı** standart bir kart ödemesidir.
+
+```json Purchase request
+{
+  "account_id": "d2b7e0f2-1c3a-4f6b-9f2a-8e1d4c5b6a70",
+  "merchant_order_id": "ORDER-91828",
+  "description": "Purchase paid with wallet balance",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 59.90
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "50bae77e-c65c-11ec-9d64-0242ac120002",
+    "detail": {
+      "card": {
+        "soft_descriptor": "MYWALLET*STORE"
+      }
+    }
+  },
+  "additional_data": {
+    "seller_details": {
+      "name": "Store Name",
+      "merchant_category_code": "5814",
+      "document": {
+        "document_type": "CNPJ",
+        "document_number": "16577631000299"
+      },
+      "address": {
+        "address_line_1": "Rua Funchal 418",
+        "city": "Sao Paulo",
+        "state": "SP",
+        "country": "BRA",
+        "zip_code": "04551-060"
+      }
+    }
+  }
+}
+```
+
+Burada `seller_details`, cüzdan operatörünü değil, **ödeme yapılan alt satıcıyı** tanımlar.
+
+## Yanıt {#response}
+
+SDWO yanıta alan eklemez. Standart [ödeme nesnesini](/tr/reference/payments/the-payment-object) alırsınız ve ödeme durumunu herhangi bir kart ödemesinde olduğu gibi takip edersiniz. Gönderdiğiniz cüzdan verileri sağlayıcı isteğini oluşturmak için kullanılır; ödemede veya sonraki `GET` çağrılarında döndürülmez, bu yüzden her ödemenin hangi cüzdan hesabını finanse ettiğine dair kendi kaydınızı tutun.
+
+## Yuno’nun sizin için yaptıkları {#what-yuno-handles-for-you}
+
+Sağlayıcıya özgü cüzdan değerlerini asla göndermezsiniz. Yuno bunları bağlantınızdan ve kart ağından türetir:
+
+* **İşlem kodu.** Rede için, işlemi `01` satın alma veya `02` cash-in olarak işaretleyen `processingType`.
+* **Cüzdan kimliği.** Her kart ağına kaydedilir ve bağlantınızda saklanır; her birinin biçimi farklıdır.
+* **Ödeme hedefi.** Sağlayıcıya cash-in işleminin türünü bildiren kod. Her istekte değil, bağlantınızda ayarlanır. Aşağıdaki sınırlamaya bakın.
+* **Her kart ağının kuralları.** Her birinin hangi veriyi taşıdığı: Mastercard gönderen verilerini almaz, Elo tam alt satıcı adresini zorunlu tutar, soft descriptor 18 karaktere kısaltılır.
+
+## Canlıya geçmeden önce {#before-you-go-live}
+
+1. **İşleyeceğiniz her kart ağına cüzdan kimliğinizi kaydettirin.** Sağlayıcınız bunu Mastercard ve Visa için talep eder; Elo için ağdan doğrudan siz talep edersiniz. Kayıtlı bir cüzdan kimliği olmadan sağlayıcı cüzdan işlemini reddeder.
+2. **Sağlayıcınızdan satıcı hesabınızda cüzdan kapsamını etkinleştirmesini isteyin.** Cüzdan operasyonları satıcı hesabı bazında etkinleştirilir ve bu operasyonların etkin olmadığı bir hesap, istek doğru olsa bile parametreye izin verilmediğini belirten bir hata döndürür.
+3. **SDWO trafiği için özel bir bağlantı kullanın.** SDWO bağlantı düzeyinde etkinleştirilir; bu nedenle SDWO’nun açık olduğu bir bağlantı, üzerinden yönlendirilen her kart ödemesini işaretler. Normal kart satışlarınızı ayrı bir bağlantıda tutun.
+
+## Sınırlamalar {#limitations}
+
+* **Bağlantı başına tek cash-in varyantı.** Ödeme hedefi her istekte gönderilmez, Yuno Dashboard’da bağlantınızda yapılandırılır; bu nedenle tek bir bağlantı her zaman aynı türde cash-in üretir. İşletmenizin birden fazla varyanta ihtiyacı varsa Yuno iletişim kişinizden varyant başına bir bağlantı isteyin.
+* **Consumer Bill Payment Service (CBPS) desteklenmez.** Cüzdan bakiyesiyle bir faturayı veya boleto’yu kart ağı fatura ödeme programı olarak ödemek bugün mümkün değildir.
+* **`funding_type` alanı kullanılmaz.** `account_funding.funding_type` API tarafından kabul edilir ancak henüz hiçbir sağlayıcı entegrasyonu bunu okumaz; bu nedenle işlemin nasıl işleneceğini değiştirmez.

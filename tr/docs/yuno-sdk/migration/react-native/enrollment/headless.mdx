@@ -1,0 +1,109 @@
+---
+title: "Headless kayıt"
+description: "React Native headless kaydını (YunoSdk.continueEnrollment) birleşik Transaction API’sine taşıyın."
+---
+
+Headless kayıt, salt tokenizasyon çağrısıydı: verileri kendi arayüzünüzde topluyor, `YunoSdk.continueEnrollment(collectedData, customerSession, countryCode)` çağırıyor ve `{ vaultedToken }` alıyordunuz. Birleşik API’de bu, `PaymentMethodSelected` üzerinde `transactionData` ayarlanmış aynı kayıt `Transaction` nesnesidir. SDK kendi formunu atlar, kaydı çalıştırır ve tamamlanmayı `onStatus` üzerinden bildirir.
+
+## Başlamadan önce {#before-you-start}
+
+- `@yuno-payments/yuno-sdk-react-native` paketini 2.0.0 sürümüne yükseltin ve `pod install` çalıştırın. Public API anahtarınız ve backend’inizin oluşturduğu müşteri oturumları değişmez ([Kayıt: başlamadan önce](/tr/docs/yuno-sdk/features/enrollment#before-you-start)).
+- Android’de `minSdkVersion` artık 23’tür. `android/build.gradle` dosyanız Compose derleyici eklentisini Yuno modülüne uyguluyorsa (1.x için bir geçici çözüm), bu bloğu kaldırın: 2.0.0 ile derleme “The Compose Compiler requires the Compose Runtime to be on the class path” hatasıyla başarısız olur.
+- Oluşturulacak bir ödeme yoktur: kayıt sırasında `createPayment` çağrılmaz.
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Headless enrollment
+import { YunoSdk, CardType } from '@yuno-payments/yuno-sdk-react-native';
+
+const { vaultedToken } = await YunoSdk.continueEnrollment(
+  {
+    customerSession,
+    paymentMethod: {
+      type: 'CARD',
+      card: {
+        save: true,
+        detail: {
+          number: cardNumber,
+          securityCode: cvv,
+          expirationMonth: 12,
+          expirationYear: 28,
+          holderName: holder,
+          type: CardType.CREDIT,
+        },
+      },
+    },
+  },
+  customerSession,
+  'CO'
+);
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const enrollment = new Transaction({
+  customerSession,
+  countryCode: 'CO',
+  controller: {
+    onStatus: (status) => {
+      console.log('Enrollment status:', status.status);
+    },
+  },
+});
+
+await enrollment.start({
+  type: 'CARD',
+  transactionData: {
+    card: {
+      number: cardNumber,
+      securityCode: cvv,
+      expirationMonth: 12,
+      expirationYear: 28,
+      holderName: holder,
+      type: 'CREDIT',
+    },
+  },
+});
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | Yeniden adlandırıldı | Artık yalnızca anahtarı alır. `countryCode` ve `language` değerleri `TransactionConfig` içine taşınır. |
+| `EnrollmentCollectedData` / `EnrollmentMethod` | `PaymentMethodSelected` + `TransactionData` | Yeniden adlandırıldı | Sarmalayıcı ikiye ayrılır: yöntem `PaymentMethodSelected` üzerine, toplanan veriler onun `transactionData` alanı altına girer (sonraki satırlar). |
+| `EnrollmentCollectedData.customerSession` ve `continueEnrollment` içindeki `customerSession` argümanı | `TransactionConfig.customerSession` | Taşındı | Yapılandırmada bir kez geçirin. |
+| `continueEnrollment` içindeki `countryCode` argümanı | `TransactionConfig.countryCode` | Taşındı | |
+| `paymentMethod.type` | `PaymentMethodSelected.type` | Taşındı | Üst nesneye taşınır. |
+| `paymentMethod.card.detail` | `transactionData.card` | Taşındı | Aynı alanlar, `transactionData` altında ve düz yapıda: `detail` sarmalayıcısı yok. `CardType.CREDIT` ve `CardType.DEBIT`, `'CREDIT'` ve `'DEBIT'` dizelerine dönüşür. [`TransactionData`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-data) sayfasına bakın. |
+| `paymentMethod.card.save` | *(kaldırıldı)* | Kaldırıldı | Silin: bir kayıt her zaman yöntemi saklar. |
+| `paymentMethod.customer` | `transactionData.customer` | Taşındı | `transactionData` altına alınır. |
+
+### Controller {#controller}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| *(yok)* | `TransactionConfig.controller` | Yeni | `onStatus` içeren, yapılandırmada geçirilen düz bir nesne. |
+| `continueEnrollment` işleminin döndürdüğü `{ vaultedToken, error }` | `onStatus(status)` | Taşındı | Artık tek sonuç geri çağrısıdır, işlem başına bir kez. `status` ve `substatus` backend’den gelir: başarılı bir kayıt `ENROLLED` bildirir. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. **Vaulted token artık uygulamaya döndürülmez**: başarı durumu geldikten sonra onu backend’inizin müşteri ödeme yöntemlerini listeleme endpoint’inden alın. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Headless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoSdk.continueEnrollment(data, customerSession, countryCode)` | `new Transaction(config).start(paymentSelected)` | Yeniden adlandırıldı | Toplanan verileri `PaymentMethodSelected` üzerinde `transactionData` olarak geçirin. Çağrı artık sonuç döndürmez: SDK kaydı çalıştırır ve tamamlanmayı `onStatus` üzerinden bildirir. |
+
+## İlgili {#related}
+
+- [Kayıt](/tr/docs/yuno-sdk/features/enrollment). Birleşik API kayıt adım adım anlatımı.
+- [Lite kayıt](/tr/docs/yuno-sdk/migration/react-native/enrollment/lite). Formu SDK sizin yerinize gösterir.
+- [Headless modu](/tr/docs/yuno-sdk/migration/react-native/payment/headless). Ödeme karşılığı.
+- [`TransactionData`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Önceden toplanan verilerin yapısı.

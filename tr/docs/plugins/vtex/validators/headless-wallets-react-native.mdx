@@ -1,0 +1,337 @@
+---
+title: "Doğrulayıcı: VTEX headless cüzdanlar (React Native)"
+sidebarTitle: "Headless cüzdanlar (React Native)"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Ertelenmiş preflight akışıyla VTEX headless üzerindeki bir React Native uygulamasında Google Pay, Apple Pay ve Click to Pay’i denetleyen, AI kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı React Native uygulamanızın kök dizinine bırakın ve Claude Code’dan şunu isteyin:
+
+> Yuno VTEX headless cüzdan entegrasyonumu CLAUDE.md dosyasını izleyerek doğrulayın.
+
+Uygulamayı, VTEX headless üzerindeki cüzdanlar (Google Pay, Apple Pay,
+Click to Pay) için aşağıdaki akışta açıklanan ertelenmiş preflight sözleşmesine göre denetler ve neyin yanlış olduğunu dosya ve satırla bildirir. Yalnızca kodu okur,
+siz istemedikçe hiçbir şeyi değiştirmez.
+
+SDK: `@yuno-payments/yuno-sdk-react-native` ([doküman](https://docs.y.uno/tr/docs/sdks/additional-platforms/react-native/index)).
+Burada kullanılan entegrasyon **Lite SDK**’dır (`startPaymentLite`), Full Checkout, Seamless veya Headless değildir.
+
+## Doğrulanan akış {#the-flow-being-validated}
+
+```
+VTEX cart (Steps 1–5, total final)
+  → POST /session/preflight                     → { checkoutSession, publicApiKey }
+  → (optional) POST /installments/apm           → plans for the wallet
+  → YunoSdk.initialize({ apiKey: publicApiKey, countryCode })   → the key preflight returned, nothing else
+  → YunoSdk.onOneTimeToken(...) subscribed
+  → YunoSdk.startPaymentLite({ checkoutSession,
+        methodSelected: { paymentMethodType: APPLE_PAY | GOOGLE_PAY | CLICK_TO_PAY, vaultedToken: null },
+        showPaymentStatus: false }, countryCode)
+  → OTT arrives in onOneTimeToken               ← the flow only continues here
+  → POST /session/preflight/payments            → body with the token, createPaymentInAuth: true → { deferred: true }
+  → VTEX Step 6 transaction → Step 7 payments → Step 8 gatewayCallback
+  → the connector creates the payment in Yuno during authorization and answers VTEX
+  → the gatewayCallback response + GET /api/checkout/pub/orders/order-group/{orderGroup} → outcome
+```
+
+Sıra önemlidir: VTEX siparişi (6 ile 8 arasındaki adımlar) **yalnızca** `/session/preflight/payments` gövdeyi
+token ile sakladıktan sonra verilir. Ödeme 8. Adıma kadar Yuno’da var olmaz; bu yüzden `onPaymentStatus` bu akışta hiçbir zaman
+ödeme sonucu bildirmez. Sonuç VTEX’ten gelir (17. kontrol).
+
+Endpoint’ler VTEX mağaza ana makinesinde bulunur: `https://<store-host>/_v/<connector-app>/v4`.
+
+## Kontroller {#checks}
+
+Her birini kanıtla (dosya:satır) birlikte PASS / FAIL / N/A olarak bildirin. Kod "doğru görünüyor" diye bir kontrolün
+geçtiğini varsaymayın: bunu kanıtlayan satırı alıntılayın.
+
+### 1. Devir yalnızca OTT’den sonra gerçekleşir {#1-the-hand-off-happens-only-after-the-ott}
+
+En yaygın hata. `/session/preflight/payments`, **`onOneTimeToken` (veya `onOneTimeTokenInfo`) callback’inin
+içinden**, boş olmayan bir token ile çağrılmalıdır; asla
+`startPaymentLite` öncesinde ve asla bir zamanlayıcıyla değil.
+
+- `YunoSdk.onOneTimeToken` / `onOneTimeTokenInfo` aboneliğini (veya `YunoSdk.startPaymentLite`
+  çağıranı) bulun ve token’ın nereye gittiğini izleyin.
+- Preflight-payments çağrısına token olmadan ulaşılabiliyorsa, `token: ''`/`null`/`undefined` gönderiyorsa veya
+  `await YunoSdk.startPaymentLite(...)` hemen ardından çalışıyorsa FAIL. Bu promise, cüzdan **başladığında** çözülür,
+  bittiğinde değil; token’ı asla taşımaz.
+- VTEX siparişi (6 ile 8 arasındaki adımlar) devir `{ deferred: true }` döndürmeden önce verilebiliyorsa veya
+  token `/session/preflight/payments` yerine `/payments/yuno` (Payment App yönlendirmesi) adresine gönderiliyorsa FAIL.
+- Devir bir deneme için iki kez çalışabiliyorsa FAIL. SDK, iki yerel callback’i aynı
+  `YunoOneTimeToken` olayına bağlar; bu yüzden olay aynı token ile birden
+  fazla kez gelebilir ve hem `onOneTimeToken` hem de `onOneTimeTokenInfo`
+  aboneliği bunu bir kez daha ikiye katlar. Siparişin bir kez verilmesi için bunu koruyun (devredilmiş token’ı tutan bir ref).
+- Neden: konnektör token’sız bir gövdeyi kabul eder ve `{ deferred: true }` yanıtı verir; hata yalnızca
+  yetkilendirmede, `Deferred preflight payment creation failed` ile reddedilen bir sipariş olarak ortaya çıkar. Önce siparişi veren,
+  token’sız bir devir gönderen ve ardından token’ı `/payments/yuno` adresine post eden bir uygulama bir ödemeyi tamamlayabilir,
+  ancak yalnızca yetkilendirme devirden önce ulaştığı sürece; devirden sonra ulaştığı gün
+  konnektör token’sız gövdeyi kullanır ve sipariş reddedilir.
+
+### 2. `createPaymentInAuth: true` {#2-createpaymentinauth-true}
+
+`/session/preflight/payments` gövdesinde bulunmalıdır. Bu olmadan ödeme, bir VTEX
+siparişi var olmadan hemen oluşturulur.
+
+### 3. SDK, preflight’ın döndürdüğü anahtarla birebir başlatılır {#3-the-sdk-is-initialized-with-exactly-the-key-preflight-returned}
+
+- `YunoSdk.initialize({ apiKey, countryCode })`, **aynı preflight
+  yanıtındaki** `publicApiKey` değerini almalıdır.
+- Her başlatma noktasını, JavaScript ve yerel, arayın:
+  `grep -rnE "YunoSdk\.initialize|YunoSdkModule\.initialize|Yuno\.initialize|markAsInitialized" --include='*.ts' --include='*.tsx' --include='*.js' --include='*.kt' --include='*.java' --include='*.swift' --exclude-dir=node_modules --exclude-dir=Pods --exclude-dir=.git --exclude-dir=build .`
+- **İşlemin ilk başlatması geçerli olandır.** Android’de bu kesindir: SDK başlatıldıktan sonra JavaScript’ten
+  `YunoSdk.initialize`, yerel SDK’ya dokunmadan döner; bu yüzden preflight anahtarıyla yapılan sonraki
+  bir çağrı hiçbir şeyi değiştirmez. iOS’a da aynı şekilde yaklaşın.
+- Şunlarda FAIL: `App.tsx` içinde sabit kodlanmış bir anahtar, `.env` / uzak yapılandırma / derleme flavor’ından gelen bir anahtar veya
+  `MainApplication.onCreate()` içindeki `YunoSdkModule.initialize(this, "<key>")`, **ancak** bu değerin bu mağaza ve ortam için
+  preflight’ın döndürdüğü anahtarla aynı olduğu kanıtlanmadıysa. SDK’nın kurulum kılavuzu bu yerel çağrıyı ister,
+  bu yüzden çoğu Android uygulamasında vardır: anahtarın ortam önekini (`sandbox_`, `prod_`, asla tam değer değil),
+  preflight’ın döndürdüğü anahtarın önekinin yanında bildirin.
+- Mağaza birden fazla Yuno affiliation’ı kullanıyorsa (preflight `affiliationName` ile çağrılır) ve uygulama
+  siparişler arasında anahtar değiştirmeyi bekliyorsa FAIL: ikinci anahtar, uygulama yeniden başlatılana kadar yok sayılır. 4. kontrol, her çağrının hangi
+  adı göndermesi gerektiğini söyler.
+- Eski bir anahtar, oturumun ilk çağrılarının 401 ile başarısız olmasına neden olur ve cüzdan mesaj vermeden kapanır.
+
+### 4. Her iki preflight çağrısı da canlı affiliation’ı adlandırır {#4-both-preflight-calls-name-the-production-affiliation}
+
+VTEX konnektörü 4.2.378 ve sonrası için geçerlidir. `affiliationName`, hem `/session/preflight`
+(`orderFormId`, `amount`, `currency`, `country`, `affiliationName`) hem de
+`/session/preflight/payments` (`orderFormId`, `payment`, `affiliationName`, `createPaymentInAuth`) gövdelerinde isteğe bağlıdır, ancak
+uygulama bunu ikisinde de göndermelidir.
+
+- Olmadan veya boş bir dizeyle konnektör, uygulama adı "Yuno" içeren (herhangi bir harf biçimi) mağazanın ilk affiliation’ını,
+  VTEX’in listelediği sırayla alır. Bir VTEX affiliation’ı test veya
+  canlı bayrağı taşımaz; bu yüzden canlı olandan önce listelenen bir test
+  affiliation’ı (VTEX yönetiminde "Teste" durumu) kullanılan olur. Oturum bu durumda test affiliation’ının kimlik bilgileriyle
+  açılır ve bunlar canlı ortam için geçerli olmadığında (örneğin var olmayan bir Account ID) başarısız olur
+  ve preflight `500 {"error":"Failed to create preflight session"}` yanıtı verir.
+- Bir adla konnektör, tam olarak o ada, aynı yazım ve harf biçimine sahip bir affiliation arar. Mağazada olmayan bir ad,
+  her iki yönlendirmede de `404 {"error":"Yuno affiliation not found"}` yanıtı verir.
+- Ad mağaza başınadır. Uygulama, her mağazanın canlı Yuno affiliation’ının adını, VTEX yönetiminde
+  Payments > Affiliations altında gösterildiği gibi bilmelidir.
+- Her iki çağrıda da aynı adı gönderin. Ödeme, ilk çağrının açtığı oturuma ve ikinci çağrının çözümlediği
+  affiliation’ın Yuno hesabına bağlıdır; bu yüzden iki farklı ad, bir hesabın oturumunu
+  başka bir hesapla eşleştirir.
+- Çağrılardan biri `affiliationName` göndermiyorsa veya `''`, `null` ya da `undefined` gönderiyorsa FAIL.
+- Ad tek bir değere sabit kodlanmışken uygulama, canlı affiliation’ı farklı adlı mağazalara hizmet veriyorsa FAIL.
+- İki çağrı bir sipariş için farklı adlar gönderebiliyorsa FAIL.
+- Her çağrıda gönderilen değeri, uygulamanın bunu nereden okuduğunu ve mağazada Yuno sağlayıcısının birden fazla
+  affiliation’ı olup olmadığını bildirin. Kod bunu söyleyemiyorsa bunu belirtin ve mağazanın affiliation listesini isteyin.
+- Belirti: aynı uygulama derlemesiyle cüzdan düğmesi bazı mağazalarda başarısız olur, bazılarında çalışır, preflight
+  yukarıdaki 500 yanıtını verir ve aynı mağazalardaki kart ödemeleri çalışır. Aynı
+  500, mağazanın affiliation aramasının VTEX tarafında başarısız olması durumunda da,
+  hangi ad gönderilirse gönderilsin görünür; bu yüzden tek başına bir 500, yanlış bir adı kanıtlamaz.
+
+### 5. Ödeme yöntemi türü, VTEX’in yetkilendirdiğiyle eşleşir {#5-payment-method-type-matches-what-vtex-authorizes}
+
+`methodSelected.paymentMethodType` ve devrin `payment_method.type` değeri (`APPLE_PAY` / `GOOGLE_PAY` /
+`CLICK_TO_PAY`) aynı değer olmalı ve siparişin verildiği VTEX ödeme yöntemine
+(`Apple Pay` / `Google Pay` / `C2P`) karşılık gelmelidir. 5. Adımda / 7. Adımda kullanılan `paymentSystem` değerini
+devirde gönderilen türle karşılaştırın. Uyumsuzluk, konnektörün saklanan ödemeyi yok saymasına neden olur.
+
+### 6. Tutar, para birimi ve ülke preflight ve devirde aynıdır {#6-amount-currency-and-country-are-identical-in-preflight-and-hand-off}
+
+- Tutar, cent (`84590`) veya dize değil, **ondalık birimlerde** bir JSON **sayısıdır** (`845.90`).
+- Aynı `amount:currency:country` üçlüsü her iki çağrıya da gider; parmak izi alınır. Uyumsuzluk `409` olur.
+- Tutar iki çağrıda farklı bir kaynaktan okunuyorsa (örneğin sepet toplamı ve sipariş toplamı) veya
+  çağrılardan biri sepet toplamı kesinleşmeden önce gerçekleşiyorsa FAIL.
+- `YunoSdk.initialize` ve `startPaymentLite` işlevlerine verilen `countryCode` aynı ülkedir. Mağaza birden fazla ülkede satış yaparken
+  bir sabitse FAIL.
+
+### 7. Toplam preflight öncesinde kilitlenir ve değişirse akış yeniden başlar {#7-the-total-is-locked-before-preflight-and-the-flow-restarts-if-it-changes}
+
+Teslimat, kuponlar ve taksitlerin hepsi `/session/preflight` öncesinde çözülmelidir. Toplam bundan sonra değişirse
+uygulama preflight’tan yeniden çalıştırmalı ve cüzdanı yeni `checkoutSession` ile başlatmalıdır. Kod, bir oturum canlıyken
+oturumu yeniden oluşturmadan sepeti değiştirebiliyorsa FAIL.
+
+### 8. Sipariş başına bir mağaza ana makinesi {#8-one-store-host-per-order}
+
+Preflight, preflight/payments ve sipariş verme aynı VTEX hesap ana makinesini kullanmalıdır. Konnektör
+temel URL’si ile checkout temel URL’si farklı hesapları gösteriyorsa FAIL.
+
+### 9. `showPaymentStatus` kapalıdır {#9-showpaymentstatus-is-off}
+
+`startPaymentLite({ ..., showPaymentStatus: false })`. Atlandığında varsayılanı `true` olur, bu yüzden alan
+eksikse FAIL. Sonuç SDK’nın ekranında değil, VTEX siparişinde yer alır (17. kontrol).
+
+### 10. Dinleyicilere cüzdan başlamadan önce abone olunur ve abone kalınır {#10-the-listeners-are-subscribed-before-the-wallet-starts-and-stay-subscribed}
+
+Token yerel bir olay olarak gelir. O anda var olmayan bir abonelik onu kaçırır: iOS’ta
+hiçbir şey token’ı saklamaz, bu yüzden kaybolur.
+
+- `onOneTimeToken` aboneliği `startPaymentLite` sonrasında, cüzdanı başlatan aynı işleyicinin içinde veya
+  cüzdan ekranı açıkken bileşen kaldırılabiliyorsa (bir modal veya bottom sheet, başka yere
+  geçen bir ekran) FAIL.
+- Bir abonelik hiç kaldırılmıyorsa FAIL (effect temizliğinde `subscription.remove()`): iki kez bağlanan bir ekran
+  bu durumda iki kez devir yapar.
+- Yalnızca Android: `YunoSdk.getLastOneTimeToken()`, olay JavaScript duraklatılmışken yayınlandığında mevcut denemenin token’ını döndürür
+  (`startPaymentLite` başladığında temizlenir). Uygulama ön plana token’sız döndüğünde bunu okumak geçerli bir
+  kurtarmadır. iOS’ta her zaman `null` döndürür.
+
+Yalnızca token’ı değil, her olayı günlüğe yazın:
+
+```typescript
+useEffect(() => {
+  const token = YunoSdk.onOneTimeToken((ott) => {
+    console.log(`[yuno] token=${ott ? 'present' : '-'}`);
+    if (ott) handOffToConnector(ott); // guarded, runs once per attempt (check 1)
+  });
+  const status = YunoSdk.onPaymentStatus((state) => {
+    console.log(`[yuno] status=${state.status}`);
+  });
+  return () => {
+    token.remove();
+    status.remove();
+  };
+}, []);
+```
+
+Token’ın kendisini asla günlüğe yazmayın. `state.status` değerini dize olarak karşılaştırın ve her iki yazımı da ele alın: platformlar
+aynı değerleri yaymaz (iOS `CANCELLED_BY_USER` / `PROCESSING` / `INTERNAL_ERROR`, Android `CANCELLED` /
+`PENDING` / `ERROR`) ve `YunoStatus` enum’u yalnızca iOS değerlerini listeler. Cüzdan ekranının kapatılması
+yalnızca `YunoStatus.CANCELLED_BY_USER` ile algılanıyorsa FAIL.
+
+### 11. Cüzdanlarla bölünmüş siparişler sunulmaz {#11-split-orders-are-not-offered-with-wallets}
+
+Birden fazla satıcı tarafından karşılanan bir sepet birden fazla VTEX siparişine dönüşür ve tek bir cüzdan token’ı bunları kapsayamaz.
+Sepetin tek bir sipariş üretebildiği kontrol edilmeden cüzdanlar sunuluyorsa FAIL.
+
+### 12. Taksitler (yalnızca sunuluyorsa, Apple Pay / Google Pay) {#12-installments-only-if-offered-apple-pay--google-pay}
+
+- `/installments/apm`, preflight’tan **sonra**, o oturumun `checkoutSession` + `publicApiKey` değerleriyle,
+  cüzdan başına bir kez, `country` ve tam bir `locale` (`pt-BR`) ile çağrılır.
+- Seçilen sayı, devir gövdesinde `payment_method.detail.card.installments` olarak gider; asla
+  `CLICK_TO_PAY` ile değil ve tutar sipariş toplamı olarak kalır.
+- Boş liste, hata veya zaman aşımı, hepsinde seçici gösterilmemeli ve cüzdanın devam etmesine izin verilmelidir. Checkout bu çağrı tarafından
+  engelleniyorsa FAIL.
+
+### 13. Yerel kurulum {#13-native-setup}
+
+- Uygulama Expo Go içinde çalışmıyordur: SDK yerel bir modüldür ve bir geliştirme derlemesine veya yalın bir
+  projeye ihtiyaç duyar. Yerel projelerin nasıl üretildiğini bildirin (yalın, `expo prebuild`, EAS).
+- Android:
+  - Yuno Maven deposu (`https://yunopayments.jfrog.io/artifactory/snapshots-libs-release`), proje düzeyindeki
+    depolarındadır;
+  - `minSdkVersion` 21+, `compileSdkVersion` 35+, Java 17, Kotlin 1.9.24+. Kotlin sürümünü bildirin: SDK
+    modülü, Kotlin 1.9 için derleyici uzantısıyla Jetpack Compose kullanır; bu yüzden Kotlin 2.x’te
+    modülün derlenip derlenmediğini bildirin;
+  - `MainApplication.onCreate()` içinde `YunoSdkModule.initialize(...)` (anahtarı 3. kontrolde değerlendirilir);
+  - `MainActivity.onCreate()` içinde `super.onCreate()` **öncesinde** `YunoSdkModule.registerYunoCallbacks(this)`.
+    Android’de ödeme durumu olaylarını ileten odur; bu olmadan müşterinin kapattığı bir cüzdan ekranı
+    uygulama tarafından görülmez. Var olup olmadığını bildirin.
+- iOS: `Podfile` içinde `platform :ios, '14.0'` veya üzeri, uygulamanın
+`.entitlements` dosyasında **bu affiliation için Yuno’ya kayıtlı satıcı kimliğini**
+  listeleyen `com.apple.developer.in-app-payments` bulunur ve App ID’de Apple Pay yeteneği vardır. Yuno tarafıyla
+  karşılaştırılabilmesi için bulunan satıcı kimliğini bildirin. Expo ile entitlement, uygulama yapılandırmasındaki `ios.entitlements` değerinden gelir.
+
+### 14. Gerçek derlemelerde test {#14-testing-on-real-builds}
+
+Cüzdanlar bir simülatörde/emülatörde veya debug derlemesinde doğrulanamaz: Google Pay, Google Pay & Wallet Console’da kayıtlı
+release keystore’a, Apple Pay ise yukarıdaki entitlement’a sahip imzalı bir derlemeye ihtiyaç duyar.
+Depodaki test talimatları aksini söylüyorsa FAIL.
+
+### 15. SDK sürümü {#15-sdk-version}
+
+`package.json` içindeki `@yuno-payments/yuno-sdk-react-native`. Lockfile’ın çözümlediği sürümü ve sabitlediği
+yerel sürümleri bildirin, çünkü cüzdan davranışına JavaScript katmanı değil, yerel SDK karar verir:
+
+- Android: `node_modules/@yuno-payments/yuno-sdk-react-native/android/build.gradle` içindeki
+  `com.yuno.payments:android-sdk`
+- iOS: `node_modules/@yuno-payments/yuno-sdk-react-native/YunoSdkReactNative.podspec` içindeki `YunoSDK`
+  (1.3.0’a kadar `YunoSdk.podspec`) ve `ios/Podfile.lock` içinde gerçekte kurulu sürüm
+
+| React Native SDK | Android SDK | iOS SDK |
+|---|---|---|
+| 1.3.0 | 2.17.2 | 2.18.0 |
+| 1.4.0 | 2.21.1 | 2.22.0 |
+
+`Podfile.lock`, podspec’in sabitlediğinden farklı bir `YunoSDK` içeriyorsa FAIL (yükseltmeden sonra `pod install`
+yeniden çalıştırılmadı).
+
+### 16. Yerel SDK token servisine ulaşır (çalışma zamanı, imzalı derleme) {#16-the-native-sdk-reaches-the-token-service-runtime-signed-build}
+
+Uygulama kodundaki hiçbir şey bunu kanıtlayamaz: tek kullanımlık token’ı JavaScript değil, yerel SDK ister.
+İmzalı bir derlemede, cihaz trafiği yakalanarak (iPhone veya Android cihaz proxy’lenmiş
+Proxyman / Charles, `*.y.uno` için SSL proxy’leme etkin) bir deneme çalıştırın,
+cüzdan ekranını tamamlayın ve `startPaymentLite` sonrasında Yuno API’sine yapılan şu çağrılardan hangilerinin sırayla göründüğünü bildirin:
+
+1. cüzdan kurulum çağrısı: Apple Pay: `.../payments/transactions/APPLE_PAY` (merchant session);
+   Google Pay: ekran açılmadan önceki config/`sdk` çağrıları
+2. `.../wallet/decrypt`: cüzdan payload’u ekrandan geri geldi ve Yuno’ya devredildi
+3. token oluşturma çağrısı (`.../token` veya `.../one-time-token`): OTT mevcut
+
+Görülen son çağrıyı ve ekranın kapandığında ne gösterdiğini bildirin. Sonucu okuma:
+
+- Yalnızca 1 → ekran hiçbir zaman bir ödeme döndürmedi: entitlement / satıcı kimliği uyumsuzluğu (13. kontrol) veya kullanıcı
+  iptal etti. SDK hatası değildir.
+- 1 ve 2, 3 yok → yerel SDK, decrypt ile token arasında durdu. Sürüm çiftini bildirin (15. kontrol).
+- 1, 2 ve 3, ancak dinleyici token günlüğe yazmadı → olay kimse abone değilken yayınlandı (10. kontrol).
+  Android’de token’ın var olduğunu doğrulamak için `YunoSdk.getLastOneTimeToken()` değerini okuyun.
+- Üçü de var ve dinleyici token’ı günlüğe yazdı → SDK tarafı sorunsuz; sorun devirde (1. kontrol).
+
+Köprü ayrıca cihaz konsoluna da günlük yazar (`adb logcat | grep -i yuno`, iOS’ta Xcode konsolu) ve
+Yuno hesabındaki `enable_logs_ios` / `enable_logs_android` bu çağrıları yerel SDK’dan yazdırır, ancak
+varsayılan olarak kapalıdır; bu yüzden güvenilir seçenek proxy yakalamasıdır. Yakalamayı asla herkese açık bir kanala yapıştırmayın:
+decrypt ve token gövdeleri kart verisi taşır.
+
+### 17. Sonuç dinleyiciden değil, VTEX’ten okunur {#17-the-outcome-is-read-from-vtex-not-from-the-listener}
+
+Devirden sonra uygulama `onPaymentStatus` değerini beklememelidir: bu akışta hiçbir ödeme sonucu gelmez.
+Sonuç 8. Adımdan ve siparişten gelir:
+
+| `gatewayCallback` yanıtı | Anlamı | Uygulama ne yapar |
+|---|---|---|
+| **428** | Konnektör saklanan gövdeyi kullanmadı ve Payment App payload’uyla yanıt verdi (ödeme yöntemi uyumsuzluğu veya bu order form id için saklanmış oturum yok) | Hata ekranı; yanıtı günlüğe yazın |
+| **2xx dışındaki diğer yanıtlar** (örneğin 500 `CHK0223`) | Ödeme reddedildi; hata gövdesi konnektörün mesajını taşır, örneğin tutar/para birimi/ülke uyumsuzluğunda veya 5 saatten eski bir oturumda `Preflight session expired or does not match the order. Please retry.` | Hata ekranı; yanıtı günlüğe yazın |
+| **2xx** | Reddedilmedi: **onaylandı veya hâlâ beklemede**; VTEX ikisine de aynı şekilde yanıt verir | Siparişi okuyun |
+
+Bir 2xx sonrasında `GET /api/checkout/pub/orders/order-group/{orderGroup}` çağırın ve her siparişin `status` değerinden karar verin:
+`payment-approved` (veya sonraki herhangi bir durum) başarıdır, `payment-pending` ödemenin hâlâ
+işlendiği anlamına gelir.
+
+- Başarı/hata ekranı `onPaymentStatus` değerine, `continuePayment` işlevine veya
+  `startPaymentSeamlessLite` dönüş değerine bağlıysa ya da sipariş okunmadan bir 2xx onaylanmış sayılıyorsa FAIL.
+- Uygulama token ile sonuç arasında hiçbir şey göstermiyorsa FAIL. SDK, token verildiğinde arayüzünü kapatır
+  (SDK 1.4.0’da `keepLoader`’ın etkisi yoktur ve `hideLoader()` Android’de hiçbir şey yapmaz); bu yüzden
+  ilerleme durumu uygulamanın kendisine aittir ve sonuç bilinene kadar ödeme düğmesi devre dışı kalmalıdır.
+
+## Rapor biçimi {#report-format}
+
+```
+CHECK  1  Hand-off after OTT            FAIL  src/checkout/PaymentScreen.tsx:212 — preflight/payments is called
+                                              right after startPaymentLite, no token at that point
+CHECK  2  createPaymentInAuth           PASS  src/api/yunoConnector.ts:64
+CHECK  3  SDK key                       FAIL  android/app/src/main/java/com/store/MainApplication.kt:41 —
+                                              native key prefix sandbox_, preflight returns prod_
+...
+CHECK 16  Native token call             FAIL  capture 2026-09-22 13:07 UTC — merchant session only, no decrypt,
+                                              no token; sheet closed with "Payment Not Completed"
+SDK: @yuno-payments/yuno-sdk-react-native 1.4.0 (Android 2.21.1, iOS 2.22.0), React Native 0.76.3, new architecture on
+```
+
+Hataları etkiye göre sıralayarak, her biri tek satırlık düzeltmeyle bitirin.
+
+## Başarısız bir cihaz çalıştırmasından toplanacak tanılama verileri {#diagnostics-to-capture-from-a-failing-device-run}
+
+Kontroller geçtiği hâlde cüzdan hâlâ tamamlanmıyorsa şunları yakalayıp gönderin:
+
+1. Preflight yanıtındaki `checkoutSession`, her iki preflight çağrısında gönderilen `affiliationName`
+   ve denemenin UTC zaman damgası.
+2. 10. kontroldeki her dinleyici satırı, sırayla, ayrıca Yuno’dan söz eden yerel konsol satırları. React
+   Native olayları yalnızca durumu taşır; alt durum ve mesaj yalnızca yerel günlüklerde bulunur.
+3. Cihaz modeli ve işletim sistemi sürümü, uygulama derlemesi (release/debug), React Native sürümü ve mimarisi
+   (eski / yeni) ve 15. kontroldeki SDK sürümleri.
+4. Yerel cüzdan ekranının görünüp görünmediği ve kapandığında ne gösterdiği.
+5. VTEX `orderGroup`, `gatewayCallback` HTTP durumu ve gövdesi ve sonrasında okunan sipariş durumu.
+
+Bu, istemci olaylarını Yuno tarafında oturumun sunucu izleriyle eşleştirmek için yeterlidir.
+
+## SDK sürümleri {#sdk-versions}
+
+Bu akışı bozduğu bilinen bir yerel SDK sürümü yoktur. Akış ve konnektör sözleşmesi, diğer yerel entegrasyonlarda
+doğrulananlardır (iOS 2.23.1 Apple Pay token’ını oluşturdu ve onaylanmış bir ödemeyi tamamladı); 3, 10, 13 ve 17. kontrollerdeki
+React Native’e özgü ayrıntılar SDK’nın 1.4.0 kaynağından gelir. Token dinleyiciye hiç ulaşmıyorsa
+SDK’dan şüphelenmeden önce 16. kontrolü çalıştırın.

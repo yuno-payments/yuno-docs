@@ -1,0 +1,525 @@
+---
+title: Flutter
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno’nun Flutter SDK’sını ödeme ve kayıt akışları, stil, özelleştirme ve sorun giderme dahil olmak üzere entegre edin"
+---
+Lite ödeme ve kayıt akışları için Yuno’nun Flutter SDK’sını bu adımları izleyerek entegre edin.
+
+## Gereksinimler {#requirements}
+
+* Flutter SDK yüklü (Dart dahil).
+* iOS 14.0 veya üzeri.
+* Android minSdkVersion 21 veya üzeri.
+* Java 8 ve AndroidX etkin.
+* Android Gradle plugin 4.0.0 veya üzeri.
+* Proguard 6.2.2 veya üzeri.
+* Kotlin Gradle plugin 1.4.0 veya üzeri.
+* Android’de `MainActivity` için `FlutterFragmentActivity`.
+
+## SDK’yı projenize ekleme {#adding-the-sdk-to-your-project}
+
+Bu bölüm hem Ödeme hem de Kayıt akışları için geçerlidir. Her iki akıştan birini uygulamadan önce bu adımları tamamlayın.
+
+### Flutter paketi {#flutter-package}
+
+Yuno paketini Flutter projenize ekleyin:
+
+```bash
+flutter pub add yuno
+```
+
+### Android yapılandırması {#android-configuration}
+
+Yuno Maven deposunu proje düzeyindeki `android/build.gradle` dosyanıza ekleyin:
+
+```groovy
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+  }
+}
+```
+
+`MainActivity.kt` içinde `FlutterFragmentActivity` kullanın:
+
+```kotlin
+class MainActivity: FlutterFragmentActivity()
+```
+
+Özel bir `Application` oluşturun ve yerel SDK’yı başlatın:
+
+```kotlin
+import android.app.Application
+import com.yuno_flutter.yuno_sdk_android.YunoSdkAndroidPlugin
+
+class MyApp : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    YunoSdkAndroidPlugin.initSdk(this, "YUNO_API_KEY")
+  }
+}
+```
+
+Ardından uygulama sınıfını `AndroidManifest.xml` içinde kaydedin:
+
+```xml
+<application
+  android:name=".MyApp">
+```
+
+### iOS yapılandırması {#ios-configuration}
+
+Flutter paketinin kurulumu dışında iOS’a özgü ek bir yapılandırma gerekmez. iOS görünüm özelleştirmesi, SDK başlatılırken `IosConfig` ile yapılandırılır ([Özelleştirmeler](#customizations) bölümüne bakın).
+
+## Ödeme {#payment}
+
+Flutter uygulamanızda Yuno ödeme akışını entegre etmek için bu adımları izleyin.
+
+<Steps>
+  <Step title="Müşteri ve ödeme oturumu oluşturun">
+    Bir ödeme başlatmadan önce Yuno’nun sunucu tarafı API’sini kullanarak bir müşteri ve ödeme oturumu oluşturun.
+    * Ödemeyi yapan kişiyi temsil etmek için [Create customer](/tr/reference/customers/create-customer) kullanın.
+    * İşlem ayrıntılarını tanımlamak için [Create checkout session](/tr/reference/checkout-sessions/create-checkout-session) kullanın.
+    Döndürülen `checkout_session` kimliğini sonraki adımlar için saklayın.
+  </Step>
+
+  <Step title="SDK’yı başlatın">
+    Yuno SDK’yı Flutter uygulamanızda, genellikle `main.dart` içinde `runApp` öncesinde başlatın.
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+      yunoConfig: const YunoConfig(),
+      iosConfig: const IosConfig(),
+    );
+    ```
+  </Step>
+
+  <Step title="Ödeme sürecini başlatın">
+    Olayları almak için widget ağacınızda bir ödeme dinleyicisi (ör. `YunoPaymentListener`) kurun.
+    ```dart
+    YunoPaymentListener(
+      listener: (context, state) {
+        final ott = state.token;
+        if (ott.isNotEmpty) {
+          // Send ott to your backend
+        }
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="Ödemeyi başlatın">
+    Seçilen ödeme yöntemiyle `startPaymentLite` çağırarak Lite ödeme akışını başlatın.
+    ```dart
+    await Yuno.startPaymentLite(
+      arguments: StartPayment(
+        checkoutSession: checkoutSessionId,
+        methodSelected: const MethodSelected(
+          paymentMethodType: 'CARD',
+        ),
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="OTT’yi (tek kullanımlık token) alın">
+    Kullanıcı formu tamamladıktan sonra SDK, `YunoPaymentListener` dinleyicinize iletilen bir OTT üretir.
+    ```dart
+    listener: (context, state) {
+      final ott = state.token;
+      if (ott.isNotEmpty) {
+        // Send ott to your backend
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Ödemeyi oluşturun">
+    5. Adım’daki OTT’yi kullanarak backend’inizde [Create payment](/tr/reference/payments/create-payment) endpoint’i ile ödemeyi oluşturun.
+  </Step>
+
+  <Step title="Ödemeye devam edin">
+    Yanıt `sdk_action_required: true` içeriyorsa 3DS veya yeniden yönlendirmeleri yönetmek için `continuePayment` çağırın.
+    ```dart
+    await Yuno.continuePayment(showPaymentStatus: true);
+    ```
+  </Step>
+</Steps>
+
+### Ödeme durumu doğrulama {#payment-status-validation}
+
+SDK, kullanıcılar ödeme akışlarıyla etkileşime girdiğinde frontend SDK durumu ile backend ödeme durumu arasındaki ilişkiyi yönetir. Bu ayrımı anlamak, uygulamanızda ödeme durumlarını doğru yönetmenize yardımcı olur.
+
+#### Senkron ödeme yöntemleri (Apple Pay ve Google Pay) {#sync-payment-methods-apple-pay-and-google-pay}
+
+Apple Pay ve Google Pay gibi senkron ödeme yöntemlerinde, kullanıcı ödeme hizmeti sağlayıcısından (PSP) yanıt gelmeden cüzdan arayüzünü iptal ederse veya kapatırsa:
+
+* **SDK durumu**: `cancelByUser` (CANCELLED_BY_USER) döndürür
+* **Backend ödeme durumu**: PSP zaman aşımına veya satıcının iptaline kadar `PENDING` olarak kalır
+* **Önemli**: SDK bu senaryoda `reject` veya `processing` döndürmez
+
+#### Asenkron ödeme yöntemleri (PIX ve QR tabanlı yöntemler) {#async-payment-methods-pix-and-qr-based-methods}
+
+Asenkron ödeme yöntemlerinde, kullanıcı ödemeyi tamamlamadan ödeme penceresini kapatırsa:
+
+* **SDK durumu**: `cancelByUser`\* döndürür.
+* **Backend ödeme durumu**: `PENDING` olarak kalır ve ödeme kodu süresi dolana kadar geçerli kalır.
+* **Ödeme oturumunun yeniden kullanımı**: Aynı ödeme oturumunu yeniden açmak aynı geçerli ödeme kodunu gösterebilir.
+* **Otomatik iptal yok**: Kullanıcı pencereyi kapattığında ödeme backend’de otomatik olarak iptal edilmez.
+* **Durumu doğrulama**: `cancelByUser`, müşterinin ekrandan ayrıldığı anlamına gelir, ödemenin başarısız olduğu anlamına gelmez. Bir iptal göstermeden önce nihai durumu webhook ile veya `GET /v1/payments/{payment_id}` ile doğrulayın.
+
+<Note>
+\* Ödeme kodu veya dekont gösteren ödeme yöntemleri (PIX QR kodu, boleto, OXXO ve benzerleri) ile Pix Parcelado, kullanıcı ekranı kapattığında `cancelByUser` yerine `CLOSED_BY_USER` alt durumuyla `processing` döndürür. Ödeme backend’de `PENDING` olarak kalır ve yine de tamamlanabilir.
+</Note>
+
+#### Süresi dolan asenkron ödemeler {#expired-async-payments}
+
+Bir PIX QR kodunun süresi doğal olarak dolarsa:
+
+* **Backend durumu**: `EXPIRED` olarak güncellenir
+* **SDK durumu**: SDK callback’leri ve yoklama endpoint’leri tutarlı biçimde `EXPIRED` döndürür
+
+### Durum mesajını ve alt durumu okuma {#reading-the-status-message-and-substatus}
+
+`yuno` **1.0.19** sürümünden itibaren (yerel Android SDK 2.22.0 / iOS 2.23.1) ödeme ve kayıt sonuçları, durumun yanında dinleyicinin `state` nesnesinden okuyabileceğiniz ek ayrıntılar taşır:
+
+```dart
+YunoPaymentListener(
+  listener: (context, state) {
+    final status = state.paymentStatus; // reject, succeeded, fail, processing, internalError, cancelByUser
+    final substatus = state.substatus;  // e.g. CLOSED_BY_USER (nullable)
+    final message = state.message;      // structured detail (nullable)
+
+    if (message != null) {
+      debugPrint('${message.source} · ${message.code} · ${message.reason}');
+    }
+  },
+  child: YourWidget(),
+)
+```
+
+Aynı alanlar `YunoEnrollmentListener` içinde `state.enrollmentStatus`, `state.substatus` ve `state.message` üzerinden kullanılabilir.
+
+**`state.message` (`YunoStatusMessage?`)**
+
+| Alan | Tür | Açıklama |
+| --- | --- | --- |
+| `source` | `String` | Mesajın kaynağı, genellikle `backend` veya `sdk`. |
+| `code` | `String?` | Durum için makine tarafından okunabilir kod. |
+| `reason` | `String?` | İnsanın okuyabileceği açıklama. |
+| `raw` | `String?` | Yerel SDK’nın sağladığı ham payload. |
+| `context` | `String?` | Durum hakkında ek bağlam. |
+
+**`state.substatus` (`String?`)**
+
+Daha ayrıntılı bir durum. iOS’ta `Yuno.Result.substatus` ile, Android’de yerel `PaymentSubStates` değeriyle eşleşir (örneğin `CLOSED_BY_USER`). Yerel katman bir değer sağlamadığında `null` olur; Android kaydı da buna dahildir.
+
+<Note>
+`state.message` yalnızca işlem **reddedildiğinde** veya **geri çevrildiğinde** ya da durum bir **dahili hata** olduğunda doldurulur. Diğer tüm sonuçlarda (başarılı veya işlenen bir ödeme gibi) `null` olur.
+</Note>
+
+Hem `message` hem de `substatus` `null` olabilir, bu nedenle kullanmadan önce her zaman null kontrolü yapın.
+
+## Kayıt {#enrollment}
+
+Flutter uygulamanızda ödeme yöntemlerini kaydetmek için bu adımları izleyin.
+
+<Steps>
+  <Step title="Müşteri ve oturum oluşturun">
+    [Create customer session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’ini kullanarak backend’inizde bir müşteri ve bir `customer_session` oluşturun.
+  </Step>
+
+  <Step title="SDK’yı başlatın">
+    SDK’nın API anahtarınız ve yapılandırmanızla başlatıldığından emin olun.
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+    );
+    ```
+  </Step>
+
+  <Step title="Kayıt sürecini başlatın">
+    Durum güncellemelerini almak için bir `YunoEnrollmentListener` kurun.
+    ```dart
+    YunoEnrollmentListener(
+      listener: (context, state) {
+        final status = state.enrollmentStatus;
+        // Handle status updates
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="Kaydı başlatın">
+    Müşteri oturumu kimliğiyle `enrollmentPayment` çağırın.
+    ```dart
+    await Yuno.enrollmentPayment(
+      arguments: EnrollmentArguments(
+        customerSession: customerSessionId,
+        showPaymentStatus: true,
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="Durumu dinleyin">
+    Kayıt durumunu dinleyicinizin callback’i üzerinden izleyin.
+    ```dart
+    listener: (context, state) {
+      final status = state.enrollmentStatus;
+      // Handle completion or errors
+    }
+    ```
+  </Step>
+
+  <Step title="Deep link’leri yönetin (isteğe bağlı)">
+    Harici kimlik doğrulama kullanan yöntemler için yeniden yönlendirme URL’sini SDK’ya iletin. `uri` değerinin nasıl yakalanacağı için [Deeplink dönüşünü yönetme](#handling-the-deeplink-return) bölümüne bakın.
+    ```dart
+    await Yuno.receiveDeeplink(url: uri);
+    ```
+  </Step>
+</Steps>
+
+## Deeplink dönüşünü yönetme {#handling-the-deeplink-return}
+
+Yeniden yönlendirme tabanlı yöntemler (bazı APM’ler, harici 3DS ve harici kimlik doğrulamalı kayıt) kullanıcıyı uygulamanızdan çıkarır ve bir deeplink ile geri getirir. Dönen URL’yi yakalayın ve `Yuno.receiveDeeplink` metoduna iletin. Bu, hem Ödeme hem de Kayıt akışları için geçerlidir.
+
+Gelen bağlantıları dinleyin (örneğin [`app_links`](https://pub.dev/packages/app_links) paketiyle) ve URL’yi `Yuno.receiveDeeplink` metoduna iletin. Hem soğuk başlatma bağlantısını (uygulamanın deeplink ile açılması) hem de uygulama zaten çalışırken alınan bağlantıları yönetin.
+
+```dart
+late AppLinks _appLinks;
+StreamSubscription<Uri>? _linkSubscription;
+
+Future<void> _initDeepLinks() async {
+  _appLinks = AppLinks();
+
+  // App opened from a deeplink (cold start)
+  final initialLink = await _appLinks.getInitialLink();
+  if (initialLink != null) _handleDeepLink(initialLink);
+
+  // App already running
+  _linkSubscription = _appLinks.uriLinkStream.listen(_handleDeepLink);
+}
+
+void _handleDeepLink(Uri uri) {
+  // Forward the redirect back to the SDK
+  // (optionally gate on your own callback scheme/host)
+  Yuno.receiveDeeplink(url: uri);
+}
+```
+
+## Parametreler {#parameters}
+
+Parametrelerin ve seçeneklerin tam listesi için aşağıdaki alt bölümlere bakın.
+
+### `Yuno.init` {#yunoinit}
+
+| Parametre     | Açıklama                                                                     |
+| :------------ | :------------------------------------------------------------------------------ |
+| `apiKey`      | Yuno herkese açık API anahtarınız.                                                       |
+| `countryCode` | Ödemenin gerçekleştirildiği ülke. [Ülke kapsamı](/tr/docs/sdks/resources/country-coverage) sayfasına bakın. |
+| `yunoConfig`  | SDK yapılandırma seçenekleri. Aşağıdaki `YunoConfig` bölümüne bakın.                              |
+| `iosConfig`   | iOS görünüm yapılandırması. Aşağıdaki `IosConfig` bölümüne bakın.                            |
+
+### `YunoConfig` {#yunoconfig}
+
+| Parametre             | Açıklama                                                                                                                                                                                                                                                                                                                                   |
+| :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lang`                | Ödeme formlarında kullanılan dili tanımlar. Mevcut seçeneklerden birine ayarlayın: en (İngilizce), es (İspanyolca), pt (Portekizce), ms (Malayca), id (Endonezce), th (Tayca), ar (Arapça), hi (Hintçe), bn (Bengalce), ml (Malayalamca), ur (Urduca). Daha fazla bilgi için [Desteklenen diller](#supported-languages) bölümüne bakın.                                                                                       |
+| `saveCardEnable`      | Kart akışlarında Kartı kaydet onay kutusunu etkinleştirir ve kullanıcıların kartlarını gelecekteki ödemeler için kaydetmesine olanak tanır. Varsayılan: `false`.                                                                                                                                                                                                                    |
+| `keepLoader`          | Akış boyunca SDK yükleyicisini görünür tutar, böylece `Yuno.hideLoader()` ile manuel olarak gizleyebilirsiniz. Varsayılan: `false`.                                                                                                                                                                                                                        |
+
+### `IosConfig` {#iosconfig}
+
+| Parametre    | Açıklama                                                                                                                                                  |
+| :----------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appearance` | Yalnızca iOS için görünüm özelleştirmesi. Aşağıdaki [`Appearance`](#appearance-ios) bölümüne ve ayrıntılı stil seçenekleri için [Özelleştirmeler](#customizations) bölümüne bakın. |
+
+### `Appearance` (iOS) {#appearance-ios}
+
+| Parametre                              | Açıklama                                      |
+| :------------------------------------- | :----------------------------------------------- |
+| `fontFamily`                           | iOS yazı tipi ailesi adı.                            |
+| `accentColor`                          | Vurgular ve etkin öğeler için vurgu rengi. |
+| `buttonBackgrounColor`                | Birincil düğme arka plan rengi.                 |
+| `buttonTitleBackgrounColor`           | Birincil düğme başlık rengi.                    |
+| `buttonBorderBackgrounColor`          | Birincil düğme kenarlık rengi.                   |
+| `secondaryButtonBackgrounColor`       | İkincil düğme arka plan rengi.               |
+| `secondaryButtonTitleBackgrounColor`  | İkincil düğme başlık rengi.                  |
+| `secondaryButtonBorderBackgrounColor` | İkincil düğme kenarlık rengi.                 |
+| `disableButtonBackgrounColor`         | Devre dışı düğme arka plan rengi.                |
+| `disableButtonTitleBackgrounColor`    | Devre dışı düğme başlık rengi.                   |
+| `checkboxColor`                        | Onay kutusu rengi.                                  |
+
+### `StartPayment` (Lite) {#startpayment-lite}
+
+| Parametre           | Açıklama                                                                                                                                                                                      |
+| :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`   | Backend’inizde [Create checkout session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’i kullanılarak oluşturulan `checkout_session` kimliği. Ödeme akışını başlatmak için bu oturum tanımlayıcısı gereklidir. |
+| `methodSelected`    | Seçilen ödeme yöntemi bilgisi. Ödeme yöntemi türünü ve isteğe bağlı vaulted token’ı belirtme ayrıntıları için aşağıdaki `MethodSelected` bölümüne bakın.                                                |
+| `showPaymentStatus` | SDK’nın ödeme tamamlandıktan sonra yerleşik ödeme durumu ekranlarını gösterip göstermeyeceğini belirler. Durum gösterimini kendi arayüzünüzde yönetmek istiyorsanız `false` olarak ayarlayın. Varsayılan: `true`.             |
+
+### `MethodSelected` {#methodselected}
+
+| Parametre           | Açıklama                                                                                                                                                                                                               |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paymentMethodType` | Kullanıcının seçtiği ödeme yöntemi türü. Yaygın değerler: `CARD`, `PIX`, `PAYPAL`, `MERCADO_PAGO`, `GOOGLE_PAY`, `APPLE_PAY`. Bu değer, ödeme oturumunuzda bulunan ödeme yöntemlerinden biriyle eşleşmelidir. |
+| `vaultedToken`      | Daha önce kaydedilmiş bir ödeme yöntemini yeniden kullanmak için isteğe bağlı vaulted token. Sağlandığında SDK, yeni ödeme bilgileri istemek yerine kayıtlı ödeme yöntemini kullanır. Yeni ödeme yöntemleri için boş bırakın.            |
+
+### `EnrollmentArguments` {#enrollmentarguments}
+
+| Parametre           | Açıklama                                                                                                                                                                                                          |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`   | Backend’inizde [Create customer session](/tr/reference/customer-sessions-enrollment/create-customer-session) endpoint’i kullanılarak oluşturulan `customer_session` kimliği. Bu oturum, kaydedilen ödeme yöntemini belirli bir müşteriyle ilişkilendirmek için kullanılır. |
+| `showPaymentStatus` | SDK’nın kayıt tamamlandıktan sonra yerleşik kayıt durumu ekranlarını gösterip göstermeyeceğini belirler. Durum gösterimini kendi arayüzünüzde yönetmek istiyorsanız `false` olarak ayarlayın. Varsayılan: `true`.                           |
+| `countryCode`       | Bu kayıt için isteğe bağlı ülke kodu geçersiz kılma değeri. Sağlanmazsa SDK, `Yuno.init()` içindeki ülke kodunu kullanır. Desteklenen ülkeler için [Ülke kapsamı](/tr/docs/sdks/resources/country-coverage) sayfasına bakın.                               |
+
+## Özelleştirmeler {#customizations}
+
+SDK davranışını ve görünümünü yapılandırma seçenekleriyle özelleştirebilirsiniz:
+
+* Dil, kartı kaydetme ve yükleyici yönetimi için `YunoConfig`
+* iOS arayüz stili için `IosConfig.appearance`
+* Yerel yapılandırma üzerinden Android stili (aşağıya bakın)
+
+### iOS özelleştirmesi {#ios-customization}
+
+iOS görünümü, `Yuno.init()` içindeki `IosConfig.appearance` parametresiyle tamamen özelleştirilebilir. Renkler, yazı tipleri ve düğme tasarımları dahil olmak üzere görsel stili marka kimliğinize uyacak şekilde değiştirebilirsiniz.
+
+#### Kullanılabilir iOS özelleştirme seçenekleri {#available-ios-customization-options}
+
+| Parametre                              | Tür   | Açıklama                                                                                                 |
+| -------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
+| `fontFamily`                           | String | Tüm SDK metinleri için özel yazı tipi ailesi adı. Yazı tipi adını iOS projenizin Info.plist dosyasında kayıtlı olduğu şekilde kullanın. |
+| `accentColor`                          | Color  | SDK genelinde vurgular, etkin durumlar ve etkileşimli öğeler için kullanılan birincil vurgu rengi.     |
+| `buttonBackgrounColor`                | Color  | Birincil eylem düğmeleri için arka plan rengi (ör. "Öde", "Onayla").                                       |
+| `buttonTitleBackgrounColor`           | Color  | Birincil düğme etiketleri için metin rengi.                                                                       |
+| `buttonBorderBackgrounColor`          | Color  | Birincil düğmeler için kenarlık rengi. Kenarlıksız düğmeler için arka planla aynı olacak şekilde ayarlayın.                         |
+| `secondaryButtonBackgrounColor`       | Color  | İkincil/iptal düğmeleri için arka plan rengi.                                                              |
+| `secondaryButtonTitleBackgrounColor`  | Color  | İkincil düğme etiketleri için metin rengi.                                                                     |
+| `secondaryButtonBorderBackgrounColor` | Color  | İkincil düğmeler için kenarlık rengi.                                                                 |
+| `disableButtonBackgrounColor`         | Color  | Devre dışı düğmeler için arka plan rengi (kullanıcı devam edemediğinde).                                          |
+| `disableButtonTitleBackgrounColor`    | Color  | Devre dışı düğme etiketleri için metin rengi.                                                                      |
+| `checkboxColor`                        | Color  | "Kartı gelecekteki ödemeler için kaydet" gibi onay kutuları için renk.                                                  |
+
+iOS görünüm özelleştirmesi için `Color(0xFF...)` kullanırken dosyanızın en üstüne `import 'dart:ui';` ekleyin.
+
+Daha fazla iOS özelleştirme seçeneği için [SDK özelleştirmeleri (iOS)](/tr/docs/sdks/customization/ios) sayfasına bakın.
+
+### Android özelleştirmesi {#android-customization}
+
+Android için Flutter SDK, yerel Android SDK’nın stil sistemini kullanır. Özelleştirme, SDK `YunoSdkAndroidPlugin.initSdk()` ile başlatılırken yerel Android katmanında Kotlin/Java kodu kullanılarak yapılır.
+
+#### YunoConfig (Android) {#yunoconfig-android}
+
+Android SDK, `YunoConfig` veri sınıfı aracılığıyla kapsamlı stil desteği sunar:
+
+<Warning>
+**cardFlow, YunoConfig’den kaldırıldı (Android 2.11.0+)**
+
+Kart akışı yapılandırması artık yalnızca Dashboard’daki **CheckoutBuilder** üzerinden yönetilir. `cardFlow` değerini `YunoConfig` içinden çıkarın.
+</Warning>
+
+```dart
+class YunoConfig {
+  bool saveCardEnable;
+  YunoConfig({
+    this.saveCardEnable = false,
+  });
+}
+```
+
+#### YunoStyles {#yunostyles}
+
+SDK bileşenlerinin görsel görünümünü kontrol edin:
+
+```kotlin
+data class YunoStyles(
+    val buttonStyles: YunoButtonStyles? = null,
+    val fontFamily: FontFamily? = null
+)
+```
+
+| Parametre      | Tür             | Açıklama                                                                                                                                                        |
+| -------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `buttonStyles` | YunoButtonStyles | SDK’da gösterilen tüm birincil eylem düğmelerini arka plan, metin, kenarlıklar ve durum renkleri dahil olmak üzere özelleştirir. Ayrıntılı seçenekler için aşağıdaki YunoButtonStyles bölümüne bakın. |
+| `fontFamily`   | FontFamily       | SDK genelindeki tüm metin öğeleri için özel bir yazı tipi ailesi belirler. Android uygulamanızda kayıtlı bir FontFamily kullanın.                                               |
+
+#### YunoButtonStyles {#yunobuttonstyles}
+
+Düğme görünümüne bu seçeneklerle ince ayar yapın:
+
+```kotlin
+data class YunoButtonStyles(
+    val backgroundColor: Color? = null,
+    val contentColor: Color? = null,
+    val cornerRadius: Dp? = null,
+    val elevation: Dp? = null,
+    val padding: Dp? = null,
+    val fontFamily: FontFamily? = null,
+    val fontSize: TextUnit? = null,
+    val fontStyle: FontStyle? = null
+)
+```
+
+| Parametre         | Tür       | Açıklama                                                              |
+| ----------------- | ---------- | ------------------------------------------------------------------------ |
+| `backgroundColor` | Color      | Düğmeler için arka plan rengi.                                            |
+| `contentColor`    | Color      | Düğmeler için metin ve simge rengi.                                            |
+| `cornerRadius`    | Dp         | Yuvarlatılmış köşeler için düğme köşe yarıçapı. Kare düğmeler için `0.dp` kullanın. |
+| `elevation`       | Dp         | Material Design yükseklik efekti için gölge yüksekliği.                   |
+| `padding`         | Dp         | Düğmelerin iç boşluğu.                                        |
+| `fontFamily`      | FontFamily | Yalnızca düğme metni için yazı tipi ailesi (genel fontFamily değerini geçersiz kılar).  |
+| `fontSize`        | TextUnit   | Düğme metni için yazı tipi boyutu.                                             |
+| `fontStyle`       | FontStyle  | Düğme metni için yazı tipi stili (normal, italik, kalın).                      |
+
+Stilleri SDK başlatılırken `MyApp.kt` içindeki `Application` sınıfınızda yapılandırın. XML temaları ve drawable özelleştirmesi dahil olmak üzere daha fazla Android özelleştirme seçeneği için [SDK özelleştirmeleri (Android)](/tr/docs/sdks/customization/android) sayfasına bakın.
+
+## Ortam değişkenleri (önerilir) {#environment-variables-recommended}
+
+Anahtarları koda gömmemek için `--dart-define` kullanın:
+
+```bash
+flutter run --dart-define="YUNO_API_KEY=apiKey"
+```
+
+Ardından Dart içinde okuyun:
+
+```dart
+const apiKey = String.fromEnvironment('YUNO_API_KEY', defaultValue: '');
+```
+
+Anahtara Android yerel tarafında da ihtiyacınız varsa `dart-defines` değerlerini `BuildConfig` içine eşleyin. Ardından `MyApp` içinde `BuildConfig.YUNO_API_KEY` değerini okuyun (tam kod parçası için Flutter SDK README dosyasına bakın).
+
+## Sorun giderme {#troubleshooting}
+
+| Sorun                                                            | Neden                                                                                                                                                 | Çözüm                                                                                                                                                                                                                                                  |
+| :--------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Country code has not been initialized. Call Yuno.init() first.` | Ödeme/kayıt metotları çağrılmadan önce `Yuno.init()` çağrılmadı veya başarısız oldu.                                                                     | Herhangi bir SDK çağrısından önce `Yuno.init()` çağrısının tamamlandığından emin olun ve Android yapılandırma değişiklikleri için hot reload kullanmaktan kaçının. Başlatma değişikliklerinden sonra tam yeniden başlatma yapın.                                                                                     |
+| Android yerel başlatma sessizce başarısız oluyor                     | Android yerel SDK `Application` sınıfında başlatılmadı veya özel `Application` sınıfı `AndroidManifest.xml` içinde kaydedilmedi. | Şunları doğrulayın: 1) `YunoSdkAndroidPlugin.initSdk()` özel `Application` sınıfınızın `onCreate()` metodunda çağrılıyor, 2) Özel `Application` sınıfı `AndroidManifest.xml` içinde `android:name=".MyApp"` ile kayıtlı, 3) API anahtarı doğru.        |
+| Hot reload Android başlatma sorunlarına neden oluyor                 | Flutter’ın hot reload özelliği yerel platform başlatma kodunu yeniden çalıştırmaz.                                                                        | `Yuno.init()` veya Android yerel yapılandırmasında değişiklik yaparken hot reload yerine uygulamayı tamamen yeniden başlatın (durdurun ve yeniden başlatın).                                                                                                            |
+| Ödeme durumu dinleyicisi tetiklenmiyor                            | Dinleyici widget’ı, ödemenin başlatıldığı noktanın üzerinde widget ağacında değil veya dinleyici gezinme sırasında yeniden oluşturuluyor.                 | `YunoPaymentListener` veya `YunoMultiListener` widget ağacınızın ilgili bölümünü sardığından ve gezinme boyunca kalıcı olduğundan emin olun. Widget ağacında yüksekte konumlandırın (ör. `MaterialApp` veya üst düzey bir ekranı saracak şekilde).                               |
+| Android derlemesi Maven deposu hatasıyla başarısız oluyor                  | Yuno Maven deposu eklenmedi veya `build.gradle` içinde yanlış yere eklendi.                                                                         | `maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }` satırını proje düzeyindeki `android/build.gradle` dosyanızda `repositories` bloğuna ekleyin (uygulama düzeyindeki `build.gradle` dosyasına değil). `allprojects` bölümünün içinde olduğundan emin olun. |
+| `MainActivity` Android’de çöküyor                                | `MainActivity`, Yuno SDK’nın gerektirdiği şekilde `FlutterFragmentActivity` sınıfını genişletmiyor.                                                                  | `MainActivity` sınıfınızı `FlutterActivity` yerine `FlutterFragmentActivity` sınıfını genişletecek şekilde değiştirin: `class MainActivity: FlutterFragmentActivity()`                                                                                                         |
+| Ödeme dinleyicisinde token boş veya null                       | Ödeme formu doğrulaması başarısız oldu veya kullanıcı formu tamamlamadan iptal etti.                                                                      | Ödeme formunda doğrulama hatalarını kontrol edin. Tüm zorunlu alanların doğru doldurulduğundan emin olun. Token’ı kullanmadan önce dinleyicinizde null/boş kontrolleri ekleyin.                                                                                     |
+| Özelleştirme uygulanmıyor                                        | Platforma özgü özelleştirme doğru yapılandırılmadı veya önbelleğe alınmış derleme çıktıları var.                                                                   | iOS için: `IosConfig.appearance` değerinin `Yuno.init()` içinde doğru ayarlandığını doğrulayın. Android için: XML veya programatik yapılandırmadaki yerel stili kontrol edin. Derleme önbelleğini `flutter clean` ile temizleyin ve yeniden derleyin.                                                 |
+
+## Notlar {#notes}
+
+* Lite ödeme akışı, ödeme yöntemi listesini sizin render etmenizi ve seçilen `paymentMethodType` değerini iletmenizi gerektirir.
+* OTT/durum güncellemelerini almak ve backend çağrılarını yönlendirmek için `YunoPaymentListener`/`YunoEnrollmentListener` kullanın.
+
+## Desteklenen diller {#supported-languages}
+
+Flutter SDK şu `YunoLanguage` değerlerini destekler:
+
+`en` (İngilizce), `es` (İspanyolca), `pt` (Portekizce), `ms` (Malayca), `id` (Endonezce), `th` (Tayca), `ar` (Arapça), `hi` (Hintçe), `bn` (Bengalce), `ml` (Malayalamca), `ur` (Urduca).

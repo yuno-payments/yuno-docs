@@ -1,0 +1,167 @@
+---
+title: "Aboneliği yeniden etkinleştirin"
+openapi: "/openapi/tr/subscriptions/reactivate-subscription.json POST /subscriptions/{subscription_id}/reactivate"
+description: "İptal edilmiş veya tamamlanmış bir aboneliği aynı abonelik ve geçmişi koruyarak ACTIVE durumuna döndürür."
+---
+
+Bu endpoint’i geri kazanım kampanyaları için kullanın. Çağırmak, `CANCELED` veya `COMPLETED` bir
+aboneliği `ACTIVE` durumuna, yeniden etkinleştirilen döngüyü bir deneme aşaması kapsıyorsa `TRIALING` durumuna
+döndürür; aynı `id` ve tüm ödeme geçmişi korunur. Hiçbir zaman ardıl abonelik oluşturulmaz
+ve bu çağrıyla `previous_subscription_id` hiçbir zaman ayarlanmaz. Çağrının kendisinde tahsilat yapılmaz.
+
+<Note>
+**Yalnızca izin listesindeki kuruluşlar**
+
+Yeniden etkinleştirme kuruluş bazında kısıtlanır ve bu, aboneliğin durumundan önce kontrol edilir. Çağrılarınız
+`409` `"Subscription reactivation is not enabled for this organization."` döndürüyorsa,
+etkinleştirilmesi için Yuno temsilcinizle iletişime geçin.
+</Note>
+
+## Hangi abonelikler yeniden etkinleştirilebilir {#which-subscriptions-can-be-reactivated}
+
+| Mevcut `status` | Sonuç |
+| --- | --- |
+| `CANCELED` | Yeniden etkinleştirilir. |
+| `COMPLETED` | Faturalama döngüleri kalmışsa yeniden etkinleştirilir. Aşağıdaki [Faturalama döngüleri tükendiğinde](#when-the-billing-cycles-are-used-up) bölümüne bakın. |
+| Diğer her durum | Mevcut durumu `current_status` içinde belirten `409` `INVALID_SUBSCRIPTION_STATUS`. `PAUSED` bir abonelik bunun yerine [Aboneliği devam ettirin](/tr/reference/subscriptions/resume-subscription) ile devam ettirilir. |
+
+```json 409 — status is not CANCELED or COMPLETED
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "Only a CANCELED or COMPLETED subscription can be reactivated."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+`availability.finish_at` değeri zaten geçmiş olan bir abonelik, durumu ne olursa olsun
+`400` `INVALID_DATE` ile reddedilir:
+
+```json 400 — availability window already closed
+{
+  "code": "INVALID_DATE",
+  "messages": [
+    "The subscription can not be resume due to a conflict with the availability dates. Please update availability dates and try again if you want to keep using the subscription"
+  ]
+}
+```
+
+## Faturalama döngüleri tükendiğinde {#when-the-billing-cycles-are-used-up}
+
+`billing_cycles.total` içindeki her döngüyü kullanmış bir `COMPLETED` abonelik,
+`409` `INVALID_SUBSCRIPTION_STATUS` ile reddedilir:
+
+```json 409 — no billing cycles left
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "The subscription exhausted its 1 billing cycles. Send billing_cycles.total greater than 1 in the reactivate body."
+  ],
+  "current_status": "COMPLETED"
+}
+```
+
+Sınırı yükseltmek ve aynı çağrıda yeniden etkinleştirmek için `billing_cycles.total` değerini mevcut değerden
+yüksek bir değerle gönderin. Bu, ardıl abonelik oluşturmaz: sınırı **aynı abonelikte** yükseltir ve `id` ile
+geçmişi korur:
+
+```json Raise the limit and reactivate
+{
+  "billing_cycles": { "total": 24 }
+}
+```
+
+`billing_cycles.total` gönderildiğinde:
+
+| Koşul | Sonuç |
+| --- | --- |
+| Mevcut toplamdan büyük değil | `400` `BAD_REQUEST`: `"billing_cycles.total must be greater than the current total (N)."` |
+| Aboneliğin hiç faturalama döngüsü sınırı yok | `400` `BAD_REQUEST`: `"billing_cycles.total cannot be set on a subscription without a billing cycle limit."` |
+| Pozitif bir tam sayı değil | `400` `BAD_REQUEST`: `"billing_cycles.total must be a positive integer."` |
+
+Hâlâ döngüsü kalmış bir abonelik için `billing_cycles.total` göndermek de aynı şekilde
+kabul edilir: sınırı yükseltir, tükenmiş aboneliklerle sınırlı değildir. Açıkça
+`billing_cycles.total: null` göndermek, alanı hiç belirtmemekle aynı şekilde ele alınır: mevcut toplam
+değişmeden kalır.
+
+## Sonraki faturalama tarihini seçme {#choosing-the-next-billing-date}
+
+`billing_cycle_behavior`, devam ettirmede ve plan değişikliklerinde kullanılan aynı eksendir.
+
+<CodeGroup>
+```json KEEP (default, or omitted)
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged while it is still in the future,
+// otherwise rolled forward to its next future occurrence
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the reactivation instant plus the subscription's frequency
+// frequency.monthly_billing_day -> stamped to the day of the reactivation,
+// on a monthly subscription that had none
+```
+</CodeGroup>
+
+Her iki durumda da çağrıda tahsilat yapılmaz. Geçersiz bir değer `400` `BAD_REQUEST` döndürür:
+`"billing_cycle_behavior must be one of KEEP, RESTART."` Yeniden etkinleştirmenin kendine ait
+gateway tarafı doğrulaması yoktur: aynı metin gateway üzerinden değişmeden geri gelir.
+
+<Note>
+**RESTART ve aylık faturalama günü**
+
+`frequency.monthly_billing_day` ayarlanmamış aylık bir abonelikte `RESTART`, bu alanı
+yeniden etkinleştirme gününe ayarlar: Aboneliği güncelleyin ve Aboneliği devam ettirin işlemlerinin uyguladığı aynı kural. Zaten bir
+faturalama günü tanımlayan bir abonelik onu korur.
+</Note>
+
+## Ödeme yöntemi {#the-payment-method}
+
+Vault’ta saklanan ödeme yöntemi, abonelik yeniden etkinleştirilmeden önce yeniden doğrulanır. Artık
+kayıtlı değilse çağrı `400` `PAYMENT_METHOD_STATUS_INVALID` döndürür ve abonelik
+değiştirilmez: ödeme yöntemi kontrolü durum yazımından önce çalışır:
+
+```json 400 — payment method no longer enrolled
+{
+  "code": "PAYMENT_METHOD_STATUS_INVALID",
+  "messages": [
+    "The payment method is a state that does not allow payments to be made."
+  ]
+}
+```
+
+## Yeniden etkinleştirmenin temizledikleri {#what-reactivation-clears}
+
+Bir aboneliği yeniden etkinleştirmek şunları temizler:
+
+- `cancellation_time`
+- `cancellation_source`
+- `ending_time`
+- `reason`
+- zamanlanmış her iptal (`cancel_scheduled`)
+- kendiliğinden sona ermesi zamanlanmış her duraklatma: yeniden etkinleştirilen bir abonelik
+  hiçbir zaman `pause_until` taşımaz
+
+`subscription.reactivate` webhook’u, yeniden etkinleştirilen aboneliği taşıyarak bir kez tetiklenir.
+
+## Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | Yeniden etkinleştirme kuruluş için etkin değil. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | Aboneliğin durumu `CANCELED` veya `COMPLETED` değil. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | Abonelik `billing_cycles.total` içindeki her faturalama döngüsünü kullandı ve istek bunu yükseltmedi. |
+| `400` | `INVALID_DATE` | `availability.finish_at` değeri zaten geçti. |
+| `400` | `BAD_REQUEST` | `billing_cycles.total` mevcut toplamdan büyük değil, döngü sınırı olmayan bir aboneliğe gönderildi veya pozitif bir tam sayı değil. |
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` değeri `KEEP` veya `RESTART` değil. |
+| `400` | `BAD_REQUEST` | Çağrı motora ulaşmadan önce gateway’in kendi JSON bağlamasında yakalanan, tanınmayan bir üst düzey anahtar: `"Bad request"` |
+| `400` | `BAD_REQUEST` | `billing_cycles` içinde `total` dışında bir anahtar, motora ham olarak iletilir ve orada reddedilir: `"Unknown field(s): foo."` |
+| `400` | `PAYMENT_METHOD_STATUS_INVALID` | Vault’ta saklanan ödeme yöntemi artık kayıtlı değil. |
+| `400` | `OPERATION_IN_PROCESS` | Aynı aboneliğe karşı başka bir yazma işlemi hâlâ sürüyor: `"Operation over the same subscription is already in process. Try again in a few seconds."` |
+
+</div>

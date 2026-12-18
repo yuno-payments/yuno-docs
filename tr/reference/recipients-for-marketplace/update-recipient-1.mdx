@@ -1,0 +1,38 @@
+---
+title: "Alıcıyı güncelleyin"
+openapi: "/openapi/tr/recipients-for-marketplace/update-recipient-1.json PATCH /recipients/{recipient_id}"
+description: "Mevcut bir marketplace alıcısının ayrıntılarını, recipient_id ile tanımlanarak güncelleyin."
+---
+
+Mevcut bir alıcıyı günceller. Yalnızca belirtilen alanlar güncellenir.
+
+## Banka hesabı güncellemeleri {#bank-account-updates}
+
+Sağlayıcı alıcı ID’si olan Zoop ve Pagar.me onboarding’leri için, açık bir `withdrawal_methods.bank` güncellemesi sağlayıcı sonucunu bekler. Diğer alıcı alanları mevcut güncelleme davranışını korur.
+
+`onboarding_id` olmadan Yuno, gönderdiğiniz banka alanlarını alıcının kayıtlı banka hesabıyla birleştirerek uygun onboarding’ler için tek bir hesap oluşturur. İsteğinizi her sağlayıcının farklı banka hesabıyla birleştirmez. Kayıtlı hesap eksik alanları sağlamıyorsa tam bir hesap gönderin. Kabul edilen hesap türleri `CHECKINGS` ve `SAVINGS` değerleridir.
+
+`onboarding_id` ile banka güncellemesi yalnızca o onboarding’i hedefler ve alıcı varsayılanını ve diğer onboarding’leri değiştirmeden bırakır. Atlanan alanlar, onboarding’in kayıtlı hesabından veya onboarding’in kayıtlı banka kaydı yoksa alıcı varsayılanından alınır. Onboarding hiçbir banka hesabı göstermiyorsa tam bir hesap gönderin.
+
+Örneğin bir mağaza payout hesabını A’dan B’ye değiştirir. Zoop B’yi onaylar, ancak Pagar.me değişikliği onaylamaz. Yuno, Zoop için B’yi korur, Pagar.me’nin önceki kayıtlı hesabını muhafaza eder ve alıcı varsayılanını B olarak günceller. İstek, sonuçları açıklayan bir hata döndürür. **Bir hata, her sağlayıcının değişmeden kaldığı anlamına gelmez.** Başarılı sağlayıcı değişiklikleri geri alınmaz.
+
+Alıcı varsayılanı, en az bir sağlayıcı güncellemeyi onayladıktan sonra ilerler. Denenen her sağlayıcı reddederse veya sonucu bilinmiyorsa eski varsayılan kalır. Uygun bir sağlayıcıya bağlı hedef olmadığında hesap yerel olarak kaydedilebilir. Kayıtlı bir hesabı Yuno’dan okumak, bilinmeyen bir sağlayıcı sonucunun bağımsız bir onayı değildir.
+
+`ERROR`, `BLOCKED`, `CANCELLED`, `INACTIVE`, `TRANSFERRED` veya `TERMINATED` durumundaki onboarding’lere banka güncellemeleri uygulanmaz. Bunlardan birini hedeflemek (`onboarding_id` ile, [Onboarding’i güncelleyin](/tr/reference/recipients-for-marketplace/update-onboarding) veya [Onboarding’e devam edin](/tr/reference/recipients-for-marketplace/continue-onboarding) ile) `400 INVALID_STATE` döndürür; `onboarding_id` olmadan alıcı düzeyinde bir güncelleme bunları atlar ve önceki hesaplarını korur.
+
+## Banka hataları ve yeniden denemeler {#bank-errors-and-retries}
+
+| Yanıt | Anlam | Eylem |
+| --- | --- | --- |
+| `400 INVALID_PARAMETERS` | Hesap eksik veya geçersiz ya da bir sağlayıcı bunu açıkça reddetti. Çok sağlayıcılı bir istek yine de başka bir sağlayıcıya uygulanmış olabilir. | Tüm sonuç mesajlarını okuyun ve belirtilen alanları düzeltin. |
+| `400 INVALID_STATE` | Hedeflenen onboarding, banka güncellemelerini kabul etmeyen bir durumda. Hiçbir sağlayıcı isteği gönderilmez. | Bu onboarding’de banka güncellemesini yeniden denemeyin. |
+| `400 REQUEST_CANNOT_BE_PROCESSED` | Ya banka güncellemesi kabulü kullanılamıyordu ve hiçbir sağlayıcı isteği gönderilmedi ya da en az bir sağlayıcı bankayı onayladı (mesajlarda `APPLIED` olarak listelenir) ve sonraki bir banka dışı güncelleme başarısız oldu. | Bir sağlayıcı `APPLIED` olarak listelenmişse bankayı yeniden göndermeyin; yalnızca kalan banka dışı değişiklikleri yeniden gönderin. Aksi halde aynı amaçlanan isteği yeniden deneyin. |
+| `400 OPERATION_NOT_SUPPORTED_BY_PROVIDER` | `onboarding_id` olmadan, alıcının sağlayıcısı banka güncellemelerini desteklemeyen bir onboarding’i de var. `APPLIED` olarak listelenen desteklenen sağlayıcılar güncellendi. | Sonuç mesajlarını okuyun. Yalnızca desteklenen bir sağlayıcıyı değiştirmek için `onboarding_id` gönderin. |
+| `409 PROVIDER_TIMEOUT_AMBIGUOUS` | En az bir sonuç doğrulanmadı. Bu, connector’ın belirsiz bir yazma işleminden ayıramadığı sağlayıcı retlerini içerebilir. | Önce sonuç mesajlarını okuyun. Mesajlar sağlayıcının hesabı oluşturduğunu ama takas hesabı yapmadığını veya takas hesabının değiştiğini söylüyorsa, yeniden göndermek yerine bunu sağlayıcıda düzeltin. Aksi halde farklı bir banka göndermeden önce sağlayıcı hesabını inceleyin ve yaklaşık üç dakikalık bekleme süresinden sonra aynı amaçlanan hesabı yeniden gönderin. |
+| `409 ONBOARDING_OPERATION_IN_PROGRESS` | Başka bir işlem hesabı tutuyor veya bir ya da daha fazla hedef denenemedi. | Yanıt yönergesini izleyin ve aynı amaçlanan isteği yeniden deneyin. |
+
+Bekleme süresi çakışan işlemleri azaltır; geç gelen bir sağlayıcı yazmasının tamamlandığını garanti etmez. Farklı bir hesapla otomatik olarak yeniden denemeyin. Tanılama mesajları hassas sağlayıcı ayrıntılarını dışarıda bırakırken güvenli alan adlarını tanımlayabilir.
+
+Hem banka hem de diğer alıcı alanlarını içeren bir istekte Yuno önce bankayı işler. Sağlayıcı güncellemeleri denendiğinde, diğer alanlar yalnızca en az bir sağlayıcı bankayı onayladıktan sonra işlenir. Yuno yine de kalan sağlayıcılar için bir hata döndürebilir. Sonraki bir banka dışı güncelleme başarısız olursa onaylanmış banka değişiklikleri geri alınmaz.
+
+Banka sonuçları onboarding yaşam döngüsü durumunu kendiliğinden değiştirmez. Sağlayıcılar bir banka değişikliğinden sonra bağımsız olarak onboarding olayları gönderebilir, bu yüzden bir onboarding webhook’u yine de gelebilir.

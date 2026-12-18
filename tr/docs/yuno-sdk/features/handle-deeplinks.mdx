@@ -1,0 +1,138 @@
+---
+title: "Deeplink’leri işleme"
+sidebarTitle: "Uygulamaya yeniden yönlendirmeleri işleme"
+description: "Harici bir uygulamadan veya sayfadan döndükten sonra işlemi sürdürebilmesi için gelen URL’leri SDK’ya iletin."
+---
+
+Bir işlem kullanıcıyı harici bir hedefe yeniden yönlendirdiğinde: başka bir uygulama, bir cüzdan, bir banka akışı veya barındırılan bir sayfa. Kullanıcı sonunda uygulamanıza veya sitenize döner. iOS, Android ve React Native SDK’ları, gelen URL’yi iletip SDK’nın işlemi sürdürmesini sağlamanız için `handleDeeplink` sunar.
+
+Web SDK’sında `handleDeeplink` yoktur. Müşteri dönüş URL’nize geri geldiğinde sayfa baştan yüklenir ve SDK yeniden yönlendirme boyunca hiçbir durum tutmaz. Sakladığınız ödeme oturumunu veya dönüş URL’nizdeki oturumu okuyun ve `sdkPayments.transactionStatus({ checkoutSession, elementSelector })` çağırın. SDK, o oturumun ödeme sonucunu `elementSelector` içinde gösterir. Özgün işlemle eşleşmesi için `language` ve `countryCode` iletin. Ekran yalnızca görüntüleme içindir; bu nedenle sonucu webhook’lar veya ödemeler API’si ile doğrulayın.
+
+## Davranış {#behavior}
+
+`handleDeeplink(url)` her URL’yi kabul eder. Ne zaman çağıracağınıza URL’nin kendisine bakarak karar verin. Örneğin, onu bir Yuno işlemine ait olarak tanımlayan `customer` veya `checkoutSession` gibi sorgu parametrelerini taşıdığında.
+
+Yöntem, işlemin sürdürülüp sürdürülemediğini belirten bir boolean döndürür. İşlemin nihai sonucunu yansıtmaz. Nihai durum yine `onStatus` aracılığıyla gelir.
+
+iOS’ta [Revolut Pay modülü](/tr/docs/yuno-sdk/features/native-modules#revolut-pay) kuruluysa aynı çağrı bir Revolut Pay ödemesinin dönüş URL’sini de alır.
+
+## Nerede çağrılır {#where-to-call-it}
+
+`handleDeeplink` işlevini uygulamanızın gelen bir URL aldığı her yerden çağırın.
+
+<Tabs>
+  <Tab title="iOS">
+
+UIKit kullanıyorsanız `AppDelegate` sınıfını, uygulamanız SwiftUI tabanlıysa SwiftUI yaşam döngüsünü kullanın.
+
+**UIKit (`AppDelegate`)**
+
+```swift
+func application(
+    _ app: UIApplication,
+    open url: URL,
+    options: [UIApplication.OpenURLOptionsKey : Any] = [:]
+) -> Bool {
+    if SdkPayments.handleDeeplink(url) {
+        return true
+    }
+    // Handle other URLs here.
+    return false
+}
+```
+
+**SwiftUI (`onOpenURL`)**
+
+```swift
+@main
+struct MyApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .onOpenURL { url in
+                    SdkPayments.handleDeeplink(url)
+                }
+        }
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+`handleDeeplink`, `Transaction` üzerinde bir yöntemdir. URI’yi deeplink intent’ini alan Activity’den iletin ve bu Activity’yi ilk bağımsız değişken olarak geçin: SDK, sürdürülen akışın ekranlarını ondan başlatır. Hem soğuk başlatmayı (`onCreate`) hem de sıcak dönüşü (`onNewIntent`) kapsayın. URL’de taşınan bir oturum, `TransactionConfig` içindekine göre önceliklidir; URL yalnızca bir token taşıyorsa yapılandırmadaki oturum yedek olarak kullanılır.
+
+```kotlin
+class MainActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        intent?.data?.let(::forwardDeeplink)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.data?.let(::forwardDeeplink)
+    }
+
+    private fun forwardDeeplink(uri: Uri) {
+        val handled = Transaction(
+            TransactionConfig(
+                countryCode = "US",
+                checkoutSession = "session-from-backend",
+                controller = controller,
+            ),
+        ).handleDeeplink(this, uri)
+        if (!handled) {
+            // Handle other URLs here.
+        }
+    }
+}
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+Uygulamanızın URL şemasını React Native’in `Linking` yapısına bağlayın (iOS’ta URL’yi React Native belgelerinde anlatıldığı gibi `AppDelegate` sınıfınızdan iletin), ardından her URL’yi başlattığınız işleme verin. Soğuk başlatmada `Linking.getInitialURL()` içindeki URL’yi aynı şekilde iletin.
+
+```tsx
+useEffect(() => {
+  const subscription = Linking.addEventListener('url', ({ url }) => {
+    transaction.handleDeeplink(url).then((handled) => {
+      if (!handled) {
+        // Handle other URLs here.
+      }
+    });
+  });
+  return () => subscription.remove();
+}, [transaction]);
+```
+
+`SdkPayments.handleDeeplink(url)` aynı işi işlem referansı olmadan yapar: son başlatılan işlemi kullanır.
+
+  </Tab>
+</Tabs>
+
+## İmza {#signature}
+
+```swift
+// iOS
+@discardableResult
+func handleDeeplink(_ url: URL) -> Bool
+```
+
+```kotlin
+// Android: method of Transaction
+fun handleDeeplink(activity: ComponentActivity, uri: Uri): Boolean
+```
+
+```typescript
+// React Native
+transaction.handleDeeplink(url: string): Promise<boolean>
+SdkPayments.handleDeeplink(url: string): Promise<boolean>
+```
+
+## İlgili sayfalar {#related}
+
+- [İşlemler](/tr/docs/basic-concepts/transactions). Bir ödemenin Yuno içinde nasıl aktığı.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). İşlemin nihai durumunu alır.

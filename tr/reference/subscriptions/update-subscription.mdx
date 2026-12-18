@@ -1,0 +1,140 @@
+---
+title: "Aboneliği güncelleyin"
+openapi: "/openapi/tr/subscriptions/update-subscription.json PATCH /subscriptions/{subscription_id}"
+description: "Bir aboneliğin alanlarını günceller; saklanan kimlik bilgisi kullanım verisini geriye dönük ekleme dahil."
+---
+
+<Warning>
+**Abonelik geçişi**
+
+`billing_cycles` ve `availability.finish_at` alanları birbirini etkiler. Abonelik oluşturulurken ikisi de doldurulursa abonelik, bu alanlarda tanımlanan en yakın olaya, yani faturalama döngüsüne veya ilgili `finish_at` değerine ulaşıldığında `COMPLETED` durumuna geçer. Bunlar bağımsız bitiş koşullarıdır: hangisine önce ulaşılırsa aboneliği tamamlar.
+
+`availability` nesnesi eklendiğinde `finish_at` gönderildiği gibi uygulanır: atlarsanız veya `null` gönderirseniz daha önce ayarlanmış herhangi bir bitiş tarihi kaldırılır; abonelik süresiz hale gelir ve iptal edilene kadar yenilenmeye devam eder. Bu nedenle `availability.start_at` değerini güncellerken bitiş tarihini korumak istiyorsanız `finish_at` alanını aynı istekte eklemelisiniz. `start_at` bu şekilde davranmaz: atlamak mevcut başlangıç tarihini değiştirmez. Tüm `availability` nesnesini atlamak her iki tarihi de değiştirmez.
+
+`availability.start_at` değerinin güncellemede yalnızca daha erkene alınabileceğini unutmayın. Daha ileri bir tarih göndermek 400 hatası döndürür: `The availability start date cannot be greater than the current availability start date`.
+</Warning>
+
+<Note>
+**Geriye dönük kimlik bilgisi güncellemesi**
+
+Eksik kimlik bilgisi kullanımı nedeniyle (örn. ilk CIT ödemesinden) yeniden faturalamada başarısız olan mevcut abonelikleriniz varsa, sorunu gidermek için `payment_method.card.usage` alanını geriye dönük olarak ayarlamak üzere bu `PATCH` endpoint’ini kullanabilirsiniz.
+</Note>
+
+<Note>
+**Planlanmış plan değişiklikleri**
+
+Bir aboneliği bir sonraki faturalama döngüsünde geçerli olacak şekilde başka bir plana taşımak için `plan_change` bloğunu kullanın: orantılı hesaplama yok, döngü ortasında tahsilat yok. Abonelik `ACTIVE` veya `TRIALING` durumunda olmalı ve zaten bir planda bulunmalıdır; hedef plan etkin olmalı ve aynı anda yalnızca bir değişiklik beklemede olabilir. Beklemedeki bir değişikliği geri almak için `"plan_change": null` gönderin; alanı atlamak ona asla dokunmaz. Beklemedeki değişiklik bu endpoint’te ve abonelik nesnesinde `pending_plan_change` olarak döndürülür; `subscription.plan_change_scheduled`, `subscription.plan_change_canceled` ve `subscription.plan_changed` webhook’ları yaşam döngüsünü izler.
+
+`amount`, `frequency`, `billing_date` ve `country` alanları plan tarafından yönetilir ve bir plana bağlı abonelik için gönderilemez: bunlardan herhangi birini `plan_change` ile birleştirmek `400` döndürür.
+</Note>
+
+<Note>
+**Anında plan değişiklikleri**
+
+Değişikliği planlamak yerine bu çağrıda uygulamak için `plan_change` içinde `"effective": "IMMEDIATE"` gönderin: abonelik `id` değerini korur, yeni planın fiyatı bir sonraki tahsilattan itibaren faturalanır ve planlanmış bir değişikliğin aksine bu, son faturalama döngüsünde bile çalışır. Başka bir değişiklik beklemedeyken yapılan anında değişiklik `409 PLAN_CHANGE_ALREADY_SCHEDULED` döndürür; önce beklemedekini `"plan_change": null` ile geri alın.
+
+`billing_cycle_behavior`, plan yerinde değiştiğinde faturalama çapasına ne olacağını belirler:
+
+- `KEEP` (varsayılan, alanı atlamak aynı şekilde davranır): bir sonraki tahsilat tarihine dokunulmaz, yalnızca fiyat değişir.
+- `RESTART`: bir sonraki tahsilat, değişiklik anı artı yeni planın sıklığı olarak yeniden sabitlenir. **Yalnızca çapa sıfırlanır**: faturalama döngüsü sayıları, yeniden deneme yapılandırması ve aboneliğin durumu korunur. `RESTART`, `effective: IMMEDIATE` gerektirir ve planlanmış bir değişiklikle birlikte `400` döndürür; planlanmış bir değişiklikle birlikte `KEEP` kabul edilir ve değişikliği her zamanki gibi planlar: planlanmış bir değişiklik çapayı zaten hiçbir zaman hareket ettirmez.
+
+Anında bir değişiklik, çağrı anında `subscription.plan_changed` webhook’unu yayınlar: `subscription.plan_change_scheduled` bunun için hiçbir zaman tetiklenmez ve `pending_plan_change` baştan sona `null` kalır.
+
+`billing_cycle_behavior` **yalnızca yazılır**: istekte kabul edilir ve hiçbir yanıtta geri döndürülmez.
+
+Açık bir `frequency.monthly_billing_day` olmadan oluşturulmuş aylık bir abonelikte `RESTART`, bu alanı yeniden başlatma gününe ayarlar ve gelecekteki her yenileme onu okur: ayın 15’inde yeniden başlatmak, yalnızca bir sonraki döngü için değil, bundan sonra da her ayın 15’inde faturalama yapar. Zaten bir faturalama günü tanımlayan bir abonelik onu korur: tarih yeniden başlatma gününe taşınmaz, yalnızca günün saati yeniden sabitlenir. Değer abonelik nesnesinde döndürülür, böylece değişiklikten sonra geri okunabilir. Aynı kural, [Aboneliği devam ettirin](/tr/reference/subscriptions/resume-subscription#keep-and-restart-compared) sayfasındaki `RESTART` için de geçerlidir: her iki endpoint’te de tek bir kuraldır.
+</Note>
+
+<Note>
+**Plan olmadan faturalama döngüsünü yeniden başlatma**
+
+Bir plana bağlı *olmayan* bir abonelikte `billing_cycle_behavior`, bu endpoint’te üst düzey bir alan olarak kullanılabilir ve genellikle aynı çağrıdaki bir `frequency` değişikliğiyle birleştirilir; örneğin bir aboneyi aylıktan yıllığa taşıyıp döngüyü bugünden yeniden başlatmak. Aynı `KEEP`/`RESTART` semantiği geçerlidir ve henüz başlamamış bir abonelikte yeniden sabitlenen tarih `availability.start_at` değerine sıkıştırılır.
+
+Yerleştirme kuralları: plana bağlı bir abonelikte üst düzey alan `400` döndürür (çapa `plan_change` üzerinden yönetilir) ve üst düzey alanı bir `plan_change` bloğuyla birleştirmek `400` döndürür; bunun yerine `plan_change.billing_cycle_behavior` kullanın. `PAUSED` bir abonelik `409 INVALID_SUBSCRIPTION_STATUS` döndürür: yeniden başlatma, abonelik `ACTIVE`, `TRIALING` veya `PAST_DUE` iken kabul edilir ya da hâlâ `CREATED` iken kabul edilir; bu durumda (`plan_change` bloğunun aksine) istek izinlidir ve yeniden sabitlenen tarih `availability.start_at` değerine sıkıştırılır. Üst düzey bir yeniden başlatma webhook yayınlamaz: yeni çapayı abonelik nesnesinden okuyun.
+</Note>
+
+<Note>
+**Abonelik promosyonları**
+
+Aboneliğin planına bağlı bir promosyonu uygulamak için bir `id` veya `code` ile `promotion` gönderin. Abonelik `ACTIVE` veya `TRIALING` durumunda olmalıdır. İndirim bir sonraki tahsilattan itibaren geçerli olur. Yanıt `promotion` nesnesini içerir. Başka bir promosyon etkinken yeni bir promosyon uygulamak onu değiştirir: mevcut promosyon `end_reason` değeri `REPLACED` ile sona erer ve yenisi 0 kullanılmış döngüyle başlar.
+
+```json
+{ "promotion": { "code": "WELCOME50" } }
+```
+
+Etkin promosyonu kaldırmak için [Promosyonu abonelikten kaldırın](/tr/reference/subscriptions/remove-subscription-promotion) sayfasını kullanın.
+
+`promotion` gönderen bir istek başka hiçbir şey göndermemelidir. `plan_change` ile birleştirildiğinde `400 INVALID_PARAMETERS` ile `A promotion and a plan change cannot be sent in the same update, so send them in two requests.` mesajını yanıtlar. `name` veya `metadata` gibi başka herhangi bir alanla birleştirildiğinde `400 BAD_REQUEST` ile `a promotion must be sent alone; send the other changes in a separate request` mesajını yanıtlar. Her iki durumda da hiçbir şey değişmez. Alanları ayrı isteklerde gönderin.
+</Note>
+
+<Note>
+**Plan değişikliğinde promosyonlar**
+
+`plan_change` içindeki iki isteğe bağlı alan, etkin bir promosyona ne olacağını belirler:
+
+* `promotion_behavior`: `KEEP` (varsayılan) promosyonu kalan döngüleriyle birlikte yeni planda korur. `END` onu `end_reason` değeri `PLAN_CHANGE` ile sonlandırır. Etkin bir promosyon yoksa yok sayılır.
+* `apply_new_plan_promotion`: `true` (varsayılan) varsa yeni planın `AUTOMATIC` promosyonunu uygular ve mevcut promosyonu `PLAN_CHANGE` ile sonlandırır. `false` yeni planın promosyonunu uygulanmadan bırakır ve mevcut olana ne olacağını `promotion_behavior` belirler.
+
+Her zamanlamadaki sonuç için [Plan değişiklikleri](/tr/docs/payment-features/subscriptions/promotions#plan-changes) sayfasına bakın.
+</Note>
+
+### Plan değişikliği hataları {#plan-change-errors}
+
+Aşağıdaki `409` ve `422` hatalarının her biri `code` ve `messages` yanında, isteğin reddedildiği andaki aboneliğin durumunu tutan bir `current_status` alanı taşır. Reddedilen istek hiçbir değişiklik yapmaz.
+
+```json 409 Conflict
+{
+  "code": "PLAN_CHANGE_ALREADY_SCHEDULED",
+  "messages": [
+    "A plan change is already scheduled for this subscription. Undo it first with plan_change: null."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | Hedef plan mevcut değil veya bu hesaba bağlı değil. |
+| `409` | `PLAN_CHANGE_ALREADY_SCHEDULED` | Bir değişiklik zaten beklemede. Önce `plan_change: null` ile geri alın. |
+| `409` | `PLAN_CHANGE_ALREADY_APPLIED` | `plan_change: null` geri alma isteği, beklemedeki değişiklik yenilemede zaten yürürlüğe girdikten sonra ulaştı. |
+| `409` | `TARGET_PLAN_NOT_ACTIVE` | Hedef plan etkin değil. |
+| `409` | `SUBSCRIPTION_NOT_ON_A_PLAN` | Abonelik bir planda değil. |
+| `409` | `PLAN_CHANGE_NOT_AVAILABLE` | Abonelik son faturalama döngüsünde veya kullanılabilirlik penceresi bir sonraki yenilemeden önce bitiyor. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | Abonelik `PAUSED`, `CREATED` veya `ERROR` durumunda. |
+| `422` | `SAME_PLAN` | Abonelik zaten bu planda. |
+
+</div>
+
+`CANCELED` veya `COMPLETED` bir abonelik daha önce `400 INVALID_STATE` ile reddedilir ve bu `current_status` taşımaz.
+
+Bloğun kendisindeki doğrulama sorunları (eksik bir `plan_id`, desteklenmeyen bir `effective`, başka bir para birimindeki hedef plan veya kalan faturalama döngülerinden uzun bir `HONOR_PHASES` aşama dizisi) `current_status` olmadan `400 BAD_REQUEST` döndürür. Aynısı `billing_cycle_behavior` yerleştirme hataları için de geçerlidir: `effective: IMMEDIATE` olmadan `RESTART`, `plan_change` ile birleştirilmiş üst düzey alan veya plana bağlı bir abonelikte üst düzey alan, her biri çözümü adlandıran bir mesajla `400 BAD_REQUEST` döndürür. Geçersiz bir `billing_cycle_behavior` **değerinin** nerede yakalandığı, bulunduğu konuma bağlıdır: üst düzey alan API kenarında `400 INVALID_PARAMETERS` olarak reddedilir (`"The field 'billing_cycle_behavior' has an invalid value."`), `plan_change` içine yerleştirilmiş hatalı bir değer ise motora ulaşır ve `400 BAD_REQUEST` döndürür (örn. `"RESET is invalid for plan_change.billing_cycle_behavior field"`). İki kodu da doğrulama hatası olarak değerlendirin.
+
+Yukarıdaki plan değişikliği hata tablosuna bir istisna: `PLAN_CHANGE_NOT_AVAILABLE` yalnızca *planlanmış* değişiklikler için geçerlidir. `IMMEDIATE` bir değişiklik yaklaşan bir döngüye ihtiyaç duymaz, bu nedenle son faturalama döngüsünde kabul edilir.
+
+## İade kuralı ayarlama {#setting-a-refund-rule}
+
+`refund_rule`, sonraki bir iptal isteği kendi `refund_amount` değerini taşımadığında `CUSTOM` bir iadenin nasıl boyutlandırılacağını yapılandırır. Burada veya oluşturma sırasında ayarlanır ve `"refund_rule": null` göndermek onu temizler.
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 10000, "currency": "COP" } } }
+```
+
+```json Clear the rule
+{ "refund_rule": null }
+```
+</CodeGroup>
+
+`PERCENT` ve `FIXED` birbirini dışlar: hem `percent` hem de `amount` taşıyan bir kural reddedilir, kendi `type` değeri için ikisini de taşımayan da reddedilir. Bir `FIXED` kuralının `amount.currency` değeri aboneliğin kendi para birimine eşit olmalıdır; uyuşmayan bir değer göndermek `400` `REFUND_RULE_CURRENCY_MISMATCH` döndürür: `"refund_rule.amount.currency USD must match the subscription currency COP."` (para birimleri isteğe göre değişir).
+
+Aynı kontrol, güncelleme aboneliğin kendi `amount.currency` değerini değiştirirken eski para biriminde bir `FIXED` kural hâlâ saklanıyorsa ve aynı istekte `refund_rule` alanına dokunulmuyorsa da geçerlidir: `400` `REFUND_RULE_CURRENCY_MISMATCH` ve `"stored refund rule is FIXED in COP; send refund_rule in USD or refund_rule: null in the same request."` (ilgili para birimlerini adlandırır). Kuralı yeni para biriminde yeniden gönderin veya `amount.currency` değerini değiştiren aynı istekte temizleyin.
+
+Temizlemeden sonra `refund_rule`, yanıttaki abonelik nesnesinden çıkarılır; asla `null` olarak geri gönderilmez.
+
+Kuralın nasıl kullanıldığı için [Aboneliği iptal edin](/tr/reference/subscriptions/cancel-subscription#custom) sayfasına, alan başvurusu için [Abonelik nesnesi](/tr/reference/subscriptions/the-subscription-object) sayfasına bakın. Bunun için etkinleştirilmiş kuruluşlarda kullanılabilir; Yuno ile iletişime geçin. Etkinleştirilmemiş bir kuruluşta `refund_rule` göndermek (`null` dahil) sessizce yok sayılır ve hiçbir şey değişmez.

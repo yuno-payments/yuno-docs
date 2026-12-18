@@ -1,0 +1,114 @@
+---
+title: "onCardInfoChanged"
+sidebarTitle: "Kart bilgileri (onCardInfoChanged)"
+description: "Müşteri kart numarasını yazarken kart markası, türü, kategorisi, kartı çıkaran banka ve ülke bilgisiyle çağrılır."
+---
+
+`onCardInfoChanged`, müşteri kart formunda kart numarasını yazarken kartın markası, türü, kategorisi, kartı çıkaran bankası ve ülkesiyle çağrılır. Bu bilgileri müşteri formu göndermeden önce alırsınız, böylece checkout’unuzu gerçek zamanlı uyarlayabilirsiniz: kart markasını veya kartı çıkaran bankayı sipariş özetinizde gösterin, yalnızca kredi kartları için geçerli bir promosyonu açıklayın veya bir mesajı kartı çıkaran bankanın ülkesine göre uyarlayın.
+
+Yalnızca bilgilendiricidir: ödeme, bununla veya bunsuz aynı çalışır. SDK, markayı göstermek ve taksitleri yüklemek için kart bilgilerini altıncı haneden itibaren zaten sorgular; bu controller size aynı sorgunun sonucunu verir. Ek bir ağ çağrısı yapmaz ve kartın tam numarasını, güvenlik kodunu, son kullanma tarihini veya kart sahibinin adını asla içermez.
+
+SDK `3.1.0` sürümünden itibaren iOS ve Android’de kullanılabilir. SDK, yeni bir kart için gösterdiği her kart formundan, ödemelerde ve kayıtlarda bunu çağırır. Müşteri numara yazmadığı için kayıtlı kartlar için çağrılmaz.
+
+## Aldığınız veriler {#what-you-receive}
+
+Bir `CardInfo` nesnesi veya `null` (iOS’ta `nil`).
+
+| Alan | Anahtar | Tür | Açıklama |
+|---|---|---|---|
+| `iin` | `iin` | String (Android’de String?) | Kart numarasının 6 ile 8 arasındaki ilk haneleri. Hiçbir zaman tam numara değildir. |
+| `brand` | `brand` | String? | Kart markası, örneğin `VISA` veya `MASTERCARD`. |
+| `scheme` | `scheme` | String? | Kart şeması. |
+| `type` | `type` | String? | Kart türü, genellikle `CREDIT` veya `DEBIT`. |
+| `category` | `category` | String? | Kart kategorisi veya seviyesi, örneğin `GOLD` veya `PREPAID`. Ön ödemeli kartlar `type` içinde değil, burada işaretlenir. |
+| `issuerName` | `issuer_name` | String? | Kartı çıkaran bankanın adı. |
+| `issuerCode` | `issuer_code` | String? | Kartı çıkaran bankanın kodu. |
+| `countryCode` | `country_code` | String? | Kartı çıkaran bankanın ISO ülke kodu, örneğin `BR`. |
+| `countryName` | `country_name` | String? | Kartı çıkaran bankanın ülke adı. |
+
+- Değerler, kart sorgusunun döndürdüğü haliyle iletilir. SDK bunları çevirmez veya normalleştirmez.
+- Sorgunun döndürmediği bir değer `null` (iOS’ta `nil`) olur. `issuerCode` gibi bazı alanlar sıklıkla boştur, bu nedenle bunları mantığınızda zorunlu tutmayın.
+- `iin` uzunluğu 6 ile 8 hane arasında değişir. Buna güvenmeyin.
+- Her değere anahtarıyla da erişilebilir: iOS’ta `rawData` ve Android’de `toMap()` her zaman yukarıdaki dokuz anahtarı döndürür. iOS’ta `rawData` içindeki eksik bir değer `NSNull` olur.
+
+## Ne zaman çağrılır {#when-it-is-called}
+
+- Müşteri en az 6 hane yazdıktan sonra kart sorgusu yanıt verdiğinde.
+- Yalnızca sonuç değiştiğinde tekrar. Aynı kartın daha fazla hanesini yazmak, sorgu farklı bilgiler döndürmedikçe tekrar çağırmaz. iOS’ta, sorgu aynı kartın daha uzun bir önekiyle eşleştiğinde yalnızca `iin` değişmiş yeni bir çağrı da gelebilir.
+- Ana thread üzerinde, böylece arayüzünüzü doğrudan güncelleyebilirsiniz.
+
+Müşteri bir sorgu sürerken yazmaya devam eder veya numarayı düzenlerse eski yanıtlar atılır, böylece müşterinin zaten değiştirdiği bir numaranın bilgilerini asla almazsınız.
+
+Her kart formu sıfırdan başlar. Müşteri formu kapatıp tekrar açarsa, yeni formdaki ilk sonuç öncekiyle aynı kart olsa bile iletilir.
+
+| Müşterinin yaptığı | Aldığınız |
+|---|---|
+| İlk 5 haneyi yazar | Hiçbir şey. |
+| 6. haneyi yazar | Sorgu yanıt verdiği anda kart bilgileri. |
+| Aynı kartı yazmaya devam eder | Sorgu farklı bilgiler döndürmedikçe hiçbir şey. |
+| 6’dan az hane kalana kadar hane siler | `null` (iOS’ta `nil`). |
+| Farklı bir kartın numarasını yazar | Yeni kartın bilgileri. |
+| Sorgu başarısız olur, örneğin bağlantı yokken | Daha önce bir kart aldıysanız `null` (iOS’ta `nil`). |
+| Öder, formu kapatır veya başka bir yöntem seçer | Başka bir şey. Son değer geçerli kalır. |
+
+## `null` iletimi {#the-null-delivery}
+
+Daha önce aldığınız bir kart artık geçerli olmadığında controller `null` (iOS’ta `nil`) alır: numara 6 haneden aşağı düşer, alan temizlenir veya sorgu başarısız olur. Önceki kart için gösterdiğiniz her şeyi temizleyin veya gizleyin. İlk çağrı asla `null` değildir.
+
+Kart formu kapandığında, müşteri ödediğinde veya başka bir ödeme yöntemi seçtiğinde hiçbir şey gönderilmez. Arayüzünüzün bu durumlarda sıfırlanması gerekiyorsa bunu kendi tarafınızda yapın.
+
+## İmza {#signature}
+
+iOS’ta metodu `TransactionController` üzerinde uygulayın. Android’de ödemenin veya kaydın `TransactionConfig` nesnesine `onCardInfoChanged` zincirleyin: yeni bir yapılandırma döndürür, bu nedenle döndürülen değeri kullanın.
+
+<Tabs>
+  <Tab title="iOS">
+
+```swift
+func onCardInfoChanged(_ cardInfo: CardInfo?) {
+    if let cardInfo {
+        orderSummary.showCardDetails(
+            brand: cardInfo.brand,
+            type: cardInfo.type,
+            issuer: cardInfo.issuerName,
+            country: cardInfo.countryCode
+        )
+    } else {
+        orderSummary.clearCardDetails()
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+```kotlin
+val config = TransactionConfig(
+    countryCode = countryCode,
+    checkoutSession = checkoutSession,
+    controller = controller,
+).onCardInfoChanged { cardInfo ->
+    if (cardInfo != null) {
+        orderSummary.showCardDetails(cardInfo.brand, cardInfo.type, cardInfo.issuerName, cardInfo.countryCode)
+    } else {
+        orderSummary.clearCardDetails()
+    }
+}
+```
+
+  </Tab>
+</Tabs>
+
+Android’de her işlem kendi yapılandırmasının callback’ini kullanır. `onCardInfoChanged` olmadan veya `onCardInfoChanged(null)` ile oluşturulmuş bir yapılandırma hiçbir şey almaz.
+
+## En iyi uygulamalar {#best-practices}
+
+- İşleyiciyi hafif tutun. Müşteri yazarken ana thread üzerinde çalışır, bu nedenle backend’inize yapılan çağrı gibi yavaş işleri ana thread dışına taşıyın.
+- Her çağrıyı nihai bir değer olarak değil, formun mevcut durumu olarak ele alın. Müşteri ödemeden önce numarayı hâlâ değiştirebilir.
+- Ödemeyi bu değerlere göre engellemeyin veya geciktirmeyin. SDK kartı kendi başına doğrular.
+
+## İlgili {#related}
+
+- [Olayları dinleme](/docs/yuno-sdk/controllers/listen-to-events). Diğer bilgilendirici controller’lar.
+- [`onInstallmentSelected`](/tr/docs/yuno-sdk/controllers/on-installment-selected). Müşterinin aynı kart formunda seçtiği taksit seçeneği.
+- [Controller’lara genel bakış](/tr/docs/yuno-sdk/controllers/overview). Controller’ların platforma göre nasıl bağlandığı.

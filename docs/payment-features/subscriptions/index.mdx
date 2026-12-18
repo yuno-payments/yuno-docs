@@ -14,14 +14,20 @@ Yuno's subscription service lets you manage recurring payments and automate subs
 
 ## Yuno subscriptions
 
-A subscription in Yuno's environment can go through several stages, starting with its creation status. When a subscription is created, it automatically receives the **CREATED** status. However, it is a transitory status that is active while the payment isn't processed. After that, the subscription will be **ACTIVE** or **CANCELED**, depending on the payment confirmation.
+A subscription in Yuno's environment can go through several stages, starting with its creation status. When a subscription is created, it automatically receives the **CREATED** status. However, it is a transitory status that is active while the payment isn't processed. What happens next depends on how you create the subscription:
+
+| How you create it | First payment succeeds | First payment is declined |
+| :--- | :--- | :--- |
+| [Create Subscription](/reference/subscriptions/create-subscription), default (`initial_payment_validation` is `false`) | The subscription becomes **ACTIVE**, or **TRIALING** if it starts in a trial phase. | The subscription keeps its schedule and future charges are still attempted. See Declined Payments below. |
+| Create Subscription with `initial_payment_validation: true` | The subscription waits in **CREATED** for the first payment, then becomes **ACTIVE** (or **TRIALING**). | The subscription becomes **CANCELED**. |
+| [First payment in one call](/docs/payment-features/subscriptions/start-with-payment) (`subscription` block on Create Payment) | Yuno creates the subscription from that charge. | No subscription is created. |
 
 When the payment related to the subscription is confirmed, the subscription status changes to **ACTIVE** — or to **TRIALING** if it starts inside a plan's trial phase, which becomes **ACTIVE** on its own once the trial ends. It remains active while the subscription is within its availability date range and the customer pays the bills. From there it can change to four different statuses:
 
-* **COMPLETED**: The subscription finish date was reached. In this case, the current subscription is terminated, and it is not possible to reactivate it. If your client wants to continue using your product/service using recurring payments, you need to create a new subscription.
+* **COMPLETED**: The subscription finish date was reached, and billing stops. This status is terminal unless you call [Reactivate Subscription](/reference/subscriptions/reactivate-subscription). Reactivation is enabled per organization, and a completed subscription needs billing cycles left. Otherwise, create a new subscription if your client wants to continue with recurring payments.
 * **PAUSED**: At any moment, you can pause the subscription. Use this option in case your customer has delayed a payment, for example. You can always activate a paused subscription.
 * **PAST_DUE**: A recurring charge failed and the subscription is awaiting recovery. It keeps billing, and the next successful charge returns it to the status it came from. This status is enabled per account — where it is not enabled, a failed charge leaves the subscription active while the retries run.
-* **CANCELED**: If your customer decides to cancel the recurring payment, you can cancel the subscription. After canceling it, the subscription is terminated, and it is not possible to reactivate it.
+* **CANCELED**: If your customer decides to cancel the recurring payment, you can cancel the subscription. After canceling it, billing stops. This status is terminal unless you call [Reactivate Subscription](/reference/subscriptions/reactivate-subscription), which is enabled per organization.
 
 <Frame>
   <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Subscription lifecycle: CREATED to TRIALING or ACTIVE, with PAUSED, PAST_DUE, COMPLETED and CANCELED, plus a transversal ERROR state" />
@@ -46,12 +52,12 @@ To start using the subscriptions feature, you need a Yuno account and integratio
 
 ## New concepts
 
-* **Subscriptions**: A subscription involves recurring charges directly tied to a customer and a particular payment method. When stopping or updating, the impact is solely on the same.
+* **Subscriptions**: A subscription involves recurring charges directly tied to a customer and a particular payment method. Pausing, updating or canceling a subscription affects only that subscription.
 * **Payment methods available**
-  * **Enrolled**: Customers can pay with a previously enrolled payment method. Only the vaulted token is needed when creating the subscription to associate it with the charges.
+  * **Enrolled**: Customers can pay with a previously enrolled payment method (a card, a PayPal account or a Pix Automático mandate). Only the vaulted token is needed when creating the subscription to associate it with the charges.
 * **Capabilities**:
   * **Frequency**: Define the frequency at which subscription charges will occur — daily, weekly, monthly, or yearly (see [Create Subscription](/reference/subscriptions/create-subscription) for the values each endpoint accepts) — specifying the amount that needs to be charged for the next billing cycle.
-  * **Billing cycles**: The number of billing cycles (following the frequency criterion) that will be completed to fulfill the subscription. If neither an `end_date` is sent nor defined, we will continue attempting charges until it is stopped.
+  * **Billing cycles**: The number of billing cycles (following the frequency criterion) that will be completed to fulfill the subscription. If neither the number of billing cycles nor `availability.finish_at` is set, we will continue attempting charges until the subscription is stopped.
   * **Billing date**: By specifying the `billing_date` object, the merchant can define the logic behind the exact date for the billing of the subscription. This is mutually exclusive with the frequency object.
   * **Availability**: The start and end dates of the subscription. If they are not defined, nor the billing cycles, charges will continue until it is stopped.
     * The fields `billing_cycles` and `availability.finish_at` impact each other. If both are completed during the subscription creation, it will transition to the COMPLETED state upon reaching the nearest event defined in these fields, whether it is the billing cycle or the corresponding `finish_at`.
@@ -67,8 +73,8 @@ Yuno provides subscription management functionalities through its API. You can u
 To use the subscription solution, normally, you will follow the steps described below:
 
 1. To begin, [Create a Customer](/reference/customers/create-customer). You will need to provide personal customer information and the `merchant_customer_id`, a unique identifier for the customer used in your system. Upon completing the customer creation process, you will receive an `id` that identifies the user within the Yuno system. This `id` will be used to create the subscription.
-2. After creating the customer, you will need to [enroll a credit card](/docs/payment-features/enrollment/enroll-payment-methods) to generate a `vaulted_token` for use in the subscription creation.
-3. [Create a Subscription](/reference/subscriptions/create-subscription) for your customer and the enrolled card. At this step, you will configure the subscription and define the payment method. When creating the subscription, you can customize:
+2. After creating the customer, you will need to [enroll a payment method](/docs/payment-features/enrollment/enroll-payment-methods), such as a card or a PayPal account, to generate a `vaulted_token` for use in the subscription creation. For Pix Automático, follow the mandate flow on the [Pix Automático](/docs/payment-features/subscriptions/pix-automatico) page.
+3. [Create a Subscription](/reference/subscriptions/create-subscription) for your customer and the enrolled payment method. At this step, you will configure the subscription and define the payment method. When creating the subscription, you can customize:
    * The amount the subscription charges.
    * The billing frequency: daily, weekly, monthly, or yearly (see [Create Subscription](/reference/subscriptions/create-subscription) for the values each endpoint accepts).
    * The total number of billing cycles.
@@ -88,13 +94,15 @@ Subscriptions support `CARD`, `PAYPAL_ENROLLMENT` and `PIX_AUTOMATIC` as payment
 `PIX_AUTOMATIC` bills a Brazilian Pix Automático mandate. The rail restricts it to weekly, monthly, quarterly, half-yearly or yearly billing with a frequency value of `1`, and Yuno hands each debit instruction to the rail four days ahead of the debit date, so it does not bill like a card. See [Pix Automático](/docs/payment-features/subscriptions/pix-automatico).
 </Note>
 
-<Danger>
+<Note>
 **Declined Payments**
 
-If a payment from a subscription created with [Create Subscription](/reference/subscriptions/create-subscription) is declined (including the first payment attempt), the subscription will continue its schedule for future payment attempts, giving the merchant the possibility to charge the client the pending amount through a different process and continue with the ongoing subscription. If you want to cancel a subscription, feel free to use the [cancel subscription endpoint](/reference/subscriptions/cancel-subscription).
+If a payment from a subscription created with [Create Subscription](/reference/subscriptions/create-subscription) is declined (including the first payment attempt), the subscription will continue its schedule for future payment attempts, giving the merchant the possibility to charge the client the pending amount through a different process and continue with the ongoing subscription. The exception is `initial_payment_validation: true`, which cancels the subscription when the first payment fails. If you want to cancel a subscription, feel free to use the [cancel subscription endpoint](/reference/subscriptions/cancel-subscription).
 
-On the one-call route a declined first charge creates no subscription at all — see [Start a subscription with the first payment](/docs/payment-features/subscriptions/start-with-payment).
-</Danger>
+To retry declined card charges automatically, use [Smart Retries](/docs/payment-features/subscriptions/retries). Retries are off by default (`retry_on_decline` defaults to `false`) and apply to card payments. Pix Automático subscriptions use their own retry ladder, described on the [Pix Automático](/docs/payment-features/subscriptions/pix-automatico) page.
+
+On the one-call route a declined first charge creates no subscription at all. See [Start a subscription with the first payment](/docs/payment-features/subscriptions/start-with-payment).
+</Note>
 
 In the response to the [Create Subscription](/reference/subscriptions/create-subscription) endpoint, you receive an `id` which is used to identify the created subscription. You will use the `id` if you decide to pause, resume, or cancel the subscription. If you created the subscription with the first payment, the same identifier comes back as `subscription_code` on the payment response.
 
@@ -102,10 +110,21 @@ In the response to the [Create Subscription](/reference/subscriptions/create-sub
 
 `subscription.active` is sent when the subscription first becomes active (at `billing_cycles.current` = 2); it is not re-sent on subsequent renewals. Track each renewal via the per-cycle `payment.purchase` webhook (outcome in `status`/`sub_status`). `$0`/trial cycles generate no payment webhook by design — on plan-based subscriptions they are reported as `subscription.cycle_executed` instead.
 
-A failed renewal charge also emits `subscription.past_due` where that status is enabled for the account, and `subscription.active` — or `subscription.trialing` — again once a later charge recovers the subscription. See [Webhooks](/docs/webhooks#subscription-events) for the full event list.
+A failed renewal charge also emits `subscription.past_due` where that status is enabled for the account, and `subscription.active` — or `subscription.trialing` — again once a later charge recovers the subscription. See [Webhooks](/docs/webhooks/events#subscription) for the full event list.
 
 <Note>
 **`code` vs `id` mapping**
 
 Subscription webhook payloads use `code` while the API uses `id`, and they are the same values: `subscription.code` equals the `id` returned from `POST /v1/subscriptions`, and `customer_payer.code` equals the customer `id`.
 </Note>
+
+## Go deeper
+
+* [Plans](/docs/payment-features/subscriptions/plans): define a reusable pricing catalog and subscribe customers to it.
+* [Promotions](/docs/payment-features/subscriptions/promotions): attach a discount to a plan for a set number of charges.
+* [Usage-Based Billing](/docs/payment-features/subscriptions/usage-based-billing): meter usage and bill it on each renewal.
+* [Smart Retries](/docs/payment-features/subscriptions/retries): recover declined recurring card charges.
+* [Statement descriptor](/docs/payment-features/subscriptions/soft-descriptor): control what appears on the bank statement.
+* [Start with the first payment](/docs/payment-features/subscriptions/start-with-payment): create the payment and the subscription in one call.
+* [Pix Automático](/docs/payment-features/subscriptions/pix-automatico): bill a Brazilian Pix Automático mandate.
+* Stripe Billing: [guide](/docs/payment-features/subscriptions/stripe-billing), [every flow at a glance](/docs/payment-features/subscriptions/stripe-billing-flows), [pay a Stripe invoice](/docs/payment-features/subscriptions/stripe-billing-top-ups) and [local price and taxes](/docs/payment-features/subscriptions/local-price-and-taxes).

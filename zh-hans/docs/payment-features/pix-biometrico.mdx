@@ -1,0 +1,111 @@
+---
+title: "Pix Biométrico"
+description: "通过 Getnet 使用 PIX_BIOMETRIC 收取 Pix Biométrico（Open Finance，无跳转流程）：必填字段、链接有效期，以及与 Adyen 注册的区别"
+keywords: ["PIX_BIOMETRIC", "PIX_BIOMETRICO", "pix biometrico", "Pix Biométrico", "Pix biometric", "biometric Pix", "Getnet", "JSR", "Jornada Sem Redirecionamento", "Open Finance", "生物识别 Pix", "无跳转 Pix"]
+---
+
+Pix Biométrico 是无需跳转到银行应用的 Pix 流程（Jornada Sem Redirecionamento，JSR）。买家无需离开页面前往银行应用：他们在 Getnet 页面上使用设备生物识别确认支付，所用银行账户通过 Open Finance 关联。首次使用时，买家在同一页面上关联账户。在 Yuno API 中，支付方式类型为 `PIX_BIOMETRIC`。
+
+<Note>
+  本页适用于直接 API 集成。如果您使用 Yuno SDK，`PIX_BIOMETRIC` 在您的账户中启用后会显示在收银台中，并由 SDK 处理该流程。
+</Note>
+
+## 服务提供商
+
+根据您的路由将 `PIX_BIOMETRIC` 发送到哪个服务提供商，其行为会有所不同：
+
+| 服务提供商 | 流程 | 用途 |
+| :--- | :--- | :--- |
+| Getnet<br />`GETNET` | 支付 | [创建支付](/zh-hans/reference/payments/create-payment) |
+| Adyen<br />`ADYEN` | 注册 | [注册支付方式](/zh-hans/docs/payment-features/enrollment/enroll-payment-methods) |
+
+<Warning>
+  使用 Getnet 时，`PIX_BIOMETRIC` 是支付，而不是注册。在发往 Getnet 的路由上对 `PIX_BIOMETRIC` 发起注册请求会失败。在支付中设置 `vault_on_success` 不会存储任何内容。
+</Warning>
+
+## Getnet
+
+### 要求
+
+* 在您的账户中已启用 Getnet 的 `PIX_BIOMETRIC`。启用不是自助操作：请联系您的 Yuno 对接人为您开通。您的 Getnet 商户还需要获得 Getnet 对 Pix Biométrico 的批准。
+* 用于 `PIX_BIOMETRIC` 的 Getnet [连接](/zh-hans/docs/using-yuno/dashboard-overview/connections)和[路由](/zh-hans/docs/using-yuno/dashboard-overview/routing)。
+* 币种为 `BRL`。其他币种会被拒绝。
+* 每笔支付都需要以下 `customer_payer` 字段：
+
+| 字段 | 描述 |
+| :--- | :--- |
+| `customer_payer.document.document_type` | `CPF` 或 `CNPJ` |
+| `customer_payer.document.document_number` | CPF（11 位数字）或 CNPJ（14 位数字） |
+| `customer_payer.first_name` | 付款人名字 |
+| `customer_payer.last_name` | 付款人姓氏 |
+
+### 创建支付
+
+发送[创建支付](/zh-hans/reference/payments/create-payment)请求，`payment_method.type` 为 `PIX_BIOMETRIC`：
+
+```bash Create a Pix Biométrico payment with Getnet
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "description": "Order 4812",
+       "account_id": "<account_id>",
+       "merchant_order_id": "4812",
+       "country": "BR",
+       "amount": {
+         "currency": "BRL",
+         "value": 90
+       },
+       "customer_payer": {
+         "first_name": "João",
+         "last_name": "Silva",
+         "email": "joao.silva@example.com",
+         "document": {
+           "document_type": "CPF",
+           "document_number": "47033278802"
+         }
+       },
+       "workflow": "DIRECT",
+       "payment_method": {
+         "type": "PIX_BIOMETRIC"
+       }
+     }'
+```
+
+响应会在 `payment_method.payment_method_detail.bank_transfer.redirect_url` 中返回 Getnet 链接。该链接会打开 Getnet 页面，买家在此关联账户并通过生物识别确认。请在链接过期前将买家引导至该链接（参见[链接有效期](#link-expiration)）。
+
+每笔 `PIX_BIOMETRIC` 支付都会返回各自的链接，且买家需要确认每一笔支付。没有买家参与，您无法向其扣款，因此 `PIX_BIOMETRIC` 不支持定期支付或商户发起的支付。
+
+Yuno 不会将您的 `callback_url` 发送给 Getnet，因此请不要指望 Getnet 页面会将买家跳回您的网站。请保持订单页面打开，并在收到最终状态时更新它。
+
+### 支付状态
+
+Getnet 以异步方式确认支付。请使用 [webhook](/zh-hans/docs/webhooks) 接收最终状态，而不是轮询。
+
+| 交易状态 | `response_code` | 时机 |
+| :--- | :--- | :--- |
+| `PENDING` | `PENDING_PROVIDER_CONFIRMATION` | 链接已创建，买家尚未确认 |
+| `SUCCEEDED` | `SUCCEEDED` | 买家已确认，Getnet 已批准支付 |
+| `DECLINED` | `DECLINED_BY_PROVIDER` | Getnet 或银行拒绝了支付 |
+| `EXPIRED` | `EXPIRED_BY_PROVIDER` | 买家未在链接过期前确认 |
+| `ERROR` | `PROVIDER_INTERNAL_ERROR` | Getnet 返回了错误 |
+
+完整列表请参阅[交易状态和响应代码](/zh-hans/reference/payments/status-and-response-codes/transaction)。
+
+### 链接有效期 {#link-expiration}
+
+链接在支付创建 180 秒后过期。如果买家未及时完成流程，支付将以已过期状态结束。
+
+如需更改有效期，请在 Dashboard 中编辑 Getnet 连接：启用 **Custom expiration time for PIX Biométrico**，并输入 1 到 1800 秒之间的值。该值适用于此连接上的所有 `PIX_BIOMETRIC` 支付。
+
+### 退款和取消
+
+通过 Getnet 对 `PIX_BIOMETRIC` 支付进行退款和取消，在 Yuno API 中不可用。
+
+### 在沙盒中测试
+
+如需在沙盒中测试 `PIX_BIOMETRIC`，请联系您的 Yuno 对接人为此设置 Getnet 沙盒连接。

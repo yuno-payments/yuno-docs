@@ -1,0 +1,175 @@
+---
+title: "Full modu"
+description: "Android Full entegrasyonlarını (Activity.startCheckout + Activity.startPayment) birleşik Transaction API’sine taşıyın."
+---
+
+Full modu, tüm arayüzü SDK’ya devrediyordu: başlatıcıyı bağlamak için `startCheckout(…)`, ardından `startPayment(showPaymentStatus = …)` çağırıyordunuz ve SDK yöntem listesini, formu, sonuç ekranını sunuyor ve lambda’larınız üzerinden geri bildiriyordu.
+
+Birleşik API’de yöntem listesi artık örtük değildir. `Transaction.start(activity, paymentSelected)` her zaman null olmayan bir `PaymentMethodSelected` gerektirir, bu nedenle Full karşılığı iki adımlı bir akıştır: `transaction.getPaymentMethodsViews(…)` ile SDK’dan listeyi isteyin, kullanıcının seçimini `onPaymentSelected` içinde yakalayın, ardından kendi Öde butonunuzdan `start(paymentSelected = selection)` çağırın.
+
+## Başlamadan önce {#before-you-start}
+
+- `com.yuno.sdk.*` import’larını `com.yuno.payments.sdk.api.*` karşılıklarıyla değiştirin (yan yana bölümü bunları listeler). Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Full modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | `callbackOTT` / `callBackTokenWithInformation` uygulanmıştı (headless varyantı) | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | `callbackOTT` / `callBackTokenWithInformation` yok | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Full mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.YunoConfig
+import com.yuno.sdk.payments.startCheckout
+import com.yuno.sdk.payments.startPayment
+
+class CheckoutActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        Yuno.initialize(
+            applicationContext,
+            apiKey = "your-public-api-key",
+            config = YunoConfig(saveCardEnabled = true, styles = customStyles),
+        )
+
+        // 2. Wire up the checkout launcher and result callbacks
+        startCheckout(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            callbackPaymentState = { state, subState -> handle(state, subState) },
+        )
+    }
+
+    // 3. Hand control off to the SDK: it renders methods + form + result
+    fun pay() {
+        startPayment(showPaymentStatus = true)
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import android.os.Bundle
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.PaymentListController
+import com.yuno.payments.sdk.api.models.PaymentMethodType
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity :
+    ComponentActivity(),
+    TransactionController,
+    PaymentListController {
+
+    private var transaction: Transaction? = null
+    private var selectedPayment: PaymentMethodSelected? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        // 2. Build the transaction and embed the SDK's method list in your layout
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            appearance = customAppearance,
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        val tx = Transaction(config = config)
+        transaction = tx
+
+        val views = tx.getPaymentMethodsViews(
+            host = this,
+            types = listOf(
+                PaymentMethodType.GooglePay(),
+                PaymentMethodType.PaymentMethodList,
+            ),
+            controller = this,
+        )
+
+        views[PaymentMethodType.PaymentMethodList]?.let { view ->
+            findViewById<ViewGroup>(R.id.yuno_method_list_container).addView(view)
+        }
+    }
+
+    // 3. Capture the user's choice (do NOT start the transaction here)
+    override fun onPaymentSelected(paymentSelected: PaymentMethodSelected) {
+        selectedPayment = paymentSelected
+    }
+
+    // 4. Trigger the payment from your own "Pay" button
+    fun onPayButton() {
+        selectedPayment?.let { transaction?.start(activity = this, paymentSelected = it) }
+    }
+
+    override fun onStatus(status: TransactionStatus) {
+        // status.status: "SUCCEEDED" / "DECLINED" / "REJECTED" / "ERROR" / "PENDING" / "INTERNAL_ERROR" / "USER_CANCEL"
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Yeniden adlandırıldı | |
+| `Yuno.initialize(context, apiKey, YunoConfig)` | `SdkPayments.initialize(context, apiKey)` | Yeniden adlandırıldı | `YunoConfig` kalktı: işlem başına ayarları `TransactionConfig` içine taşınır veya ortadan kalkar (sonraki satırlar). |
+| `YunoConfig.styles` | `TransactionConfig.appearance` | Taşındı | Başlangıçta bir kez değil, işlem başına iletin. |
+| `YunoConfig.language` | `TransactionConfig.language` | Taşındı | Başlangıçta bir kez değil, işlem başına iletin. |
+| `YunoConfig.saveCardEnabled` | *(kaldırıldı)* | Kaldırıldı | Silin: bayrak artık sunucu tarafında denetlenir. |
+| `YunoConfig.keepLoader` | *(kaldırıldı)* | Kaldırıldı | SDK yükleyicisini korur. Vazgeçip kendi yükleyicinizi oluşturmak için `showLoading` geçersiz kılın. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+| `YunoConfig.isDynamicViewEnabled` | *(kaldırıldı)* | Kaldırıldı | Silin: dinamik görünüm akışı birleşik API’deki tek akıştır. |
+| `startCheckout` çağrısının `checkoutSession`, `countryCode` argümanları | `TransactionConfig` üzerindeki aynı alanlar | Taşındı | Kurulum çağrısının argümanları yapılandırma alanları olur. |
+| `startPayment` çağrısının `showPaymentStatus` argümanı | `TransactionConfig.showStatusScreen` | Taşındı | Aşağıdaki nota bakın. |
+
+<Note>
+**SDK sonuç ekranı artık varsayılan olarak kapalıdır.** Onu korumak için `showStatusScreen = true` ayarlayın.
+</Note>
+
+### Controller {#controller}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `startCheckout` çağrısına iletilen lambda’lar (`callbackOTT`, `callbackPaymentState`, `callBackTokenWithInformation`) | `TransactionController` + `PaymentListController` | Yeniden adlandırıldı | Üç ayrı lambda `TransactionController` arayüzünde birleşir; yalnızca ihtiyacınız olan metotları uygularsınız. Liste olayları `PaymentListController` üzerine gider; bunu yukarıdaki örnekte olduğu gibi aynı sınıfta uygulayabilirsiniz. Bunu `TransactionConfig.controller` olarak ve `getPaymentMethodsViews` çağrısının `controller` değeri olarak iletin. SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez, SDK sonuç ekranını gösterdiğinde de. Ham `(state, subState)` çifti bir `TransactionStatus` nesnesi olur: `status` ve `substatus` backend’den, backend’in döndürdüğü haliyle gelir. Eski `REJECT`, `FAIL` ve `PROCESSING` string’leri artık iletilmez: bunların yerine `DECLINED`, `REJECTED`, `ERROR` ve `PENDING` değerlerini ele alın. `CANCELED_BY_USER` artık `USER_CANCEL`. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `callbackOTT` / `callBackTokenWithInformation` | `createPayment(token: Map<String, Any>)` | Yeniden adlandırıldı | İsteğe bağlı. Full’da bunlar yalnızca headless varyantında tetikleniyordu. Kullandıysanız geçersiz kılın: tek bir işleyici her iki lambda’nın yerini alır ve `token`, map olarak tam tek kullanımlık token’dır. Ödemeyi oluşturup dönün; SDK ardından durumu sorgular, gerekirse 3DS çalıştırır ve `onStatus` çağırır. İşleyici hata fırlatırsa akış durur ve `onStatus` çağrılmaz, bu nedenle hatayı kendiniz gösterin. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) ve [Headless geçişi](/tr/docs/yuno-sdk/migration/android/payment/headless) sayfalarına bakın. |
+| *(seçim SDK içinde tutuluyordu)* | `PaymentListController` üzerinde `onPaymentSelected(paymentSelected)` | Yeni | Zorunlu. Size verdiği `PaymentMethodSelected` değerini saklayın ve işlemi orada başlatmayın: `start` buna kendi Öde butonunuzdan ihtiyaç duyar (bkz. Giriş noktaları). |
+
+### Giriş noktaları {#entry-points}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| *(örtük: SDK yöntem listesini kendi arayüzünde oluşturuyordu)* | `transaction.getPaymentMethodsViews(host, types, controller)` | Yeni | SDK artık listeyi otomatik oluşturmadığı için Full karşılığı için zorunludur: onu düzeninize yerleştirin (veya kendi seçicinizi oluşturun). Bir `Map<PaymentMethodType, View?>` döndürür; `views[PaymentMethodType.PaymentMethodList]` değerini okuyun. [Ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list) sayfasına bakın. |
+| `startCheckout(…)` + `startPayment(showPaymentStatus)` | `transaction.start(activity, paymentSelected)` | Yeniden adlandırıldı | Artık iki açık adım: `getPaymentMethodsViews` (önceki satır), ardından kendi butonunuzdan `start`. SDK artık seçimi hatırlamaz: `start` her zaman null olmayan bir `PaymentMethodSelected` alır, bu nedenle `onPaymentSelected` içinden sakladığınızı iletin. `Activity` uzantı fonksiyonları, normal bir `Transaction` örneği üzerindeki çağrılar olur. `showPaymentStatus` yapılandırmaya taşındı (bkz. Başlatma ve yapılandırma). |
+
+## İlgili {#related}
+
+- [Başlarken](/tr/docs/yuno-sdk/get-started). Birleşik API’nin tam anlatımı.
+- [Ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list). Yeni `getPaymentMethodsViews` API’si.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan referansı.
+- [Geçiş / Lite](/tr/docs/yuno-sdk/migration/android/payment/lite). Daha basit durum (önceden seçilmiş tek yöntem).

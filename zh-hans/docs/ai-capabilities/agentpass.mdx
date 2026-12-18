@@ -1,0 +1,589 @@
+---
+title: "AgentPass"
+description: "让 AI 智能体在您使用 Visa 通行密钥批准的限额内代为购买：通过 MCP 连接助手，或集成商户 API 来注册购物者并接收一次性凭据。"
+---
+
+AgentPass 让 AI 智能体在您批准的限额内进行购买。智能体只能提出建议：您批准商户、单笔购买上限、预算以及权限的有效期，并使用 Visa Payment Passkey 确认。每次购买，智能体都会获得一个根据这些限额校验的一次性 Visa 凭据，并且永远看不到您的卡号。
+
+Yuno 构建并运营 AgentPass。卡片存储在 Yuno Vault 中，Visa 购买使用 Visa Intelligent Commerce。
+
+使用 AgentPass 有两种方式：
+
+* **[连接 AI 助手](#connect-an-ai-assistant)**：将 AgentPass MCP 服务器添加到 ChatGPT、Claude、Cursor 或任何 MCP 客户端，并批准智能体可以购买的内容。
+* **[商户 API](#merchant-api)**：将 AgentPass 集成到您自己的 checkout、应用或智能体平台中。您的 backend 负责注册购物者、请求购买批准并接收凭据，托管页面使用您的品牌。
+
+<Note>
+  AgentPass 提供技术和凭据。它从不提交、捕获、退款或结算支付，Yuno 也不持有资金。商户像处理其他购买一样对卡片收费。
+</Note>
+
+## 连接 AI 助手 {#connect-an-ai-assistant}
+
+| 设置 | 值 |
+| --- | --- |
+| MCP 服务器 URL | `https://prod.y.uno/wallet-mcp/mcp` |
+| 传输方式 | Streamable HTTP |
+| 登录 | OAuth 2.1 和 PKCE |
+| 账户 | 连接时创建（如果您还没有账户） |
+| 访问有效期 | 直到您断开连接，或客户端连续 30 天未刷新其令牌 |
+
+### 将服务器添加到您的助手 {#add-the-server-to-your-assistant}
+
+<Tabs>
+  <Tab title="ChatGPT">
+    <Steps>
+      <Step title="开启 Developer mode">
+        在 ChatGPT 中，打开 **Settings** → **Security and login**，并开启 **Developer mode**。
+      </Step>
+      <Step title="添加 MCP URL">
+        打开 **Plugins**，选择加号按钮，并使用 OAuth 认证添加 MCP 服务器 URL。
+      </Step>
+      <Step title="登录并批准">
+        登录 AgentPass 或创建您的账户，并批准连接。
+      </Step>
+    </Steps>
+
+    不同版本的 ChatGPT 标签会有所变化。如果您的界面不同，请参考[OpenAI 的连接指南](https://developers.openai.com/plugins/deploy/connect-chatgpt)。
+  </Tab>
+  <Tab title="Claude">
+    <Steps>
+      <Step title="添加自定义连接器">
+        在 Claude（网页版或桌面版）中，打开 **Settings** → **Connectors**，并选择 **Add custom connector**。
+      </Step>
+      <Step title="粘贴 URL">
+        粘贴 MCP 服务器 URL 并保存。
+      </Step>
+      <Step title="连接并批准">
+        选择 **Connect**，登录 AgentPass，并批准连接。
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Claude Code">
+    ```bash
+    claude mcp add --transport http yuno-wallet https://prod.y.uno/wallet-mcp/mcp
+    ```
+
+    运行该命令，在 Claude Code 中打开 `/mcp`，选择 **Authenticate**，然后在 AgentPass 中批准。
+  </Tab>
+  <Tab title="Codex">
+    ```bash
+    codex mcp add yuno-wallet --url https://prod.y.uno/wallet-mcp/mcp
+    codex mcp login yuno-wallet
+    ```
+
+    运行这两条命令，在浏览器中登录 AgentPass，然后启动新的 Codex 会话。
+  </Tab>
+  <Tab title="Cursor">
+    将服务器添加到 `~/.cursor/mcp.json`，或添加到项目的 `.cursor/mcp.json`：
+
+    ```json
+    {
+      "mcpServers": {
+        "yuno-wallet": {
+          "url": "https://prod.y.uno/wallet-mcp/mcp"
+        }
+      }
+    }
+    ```
+
+    打开 **Cursor Settings** → **MCP**，在 `yuno-wallet` 旁选择 **Connect**，然后在 AgentPass 中批准。
+  </Tab>
+  <Tab title="其他 MCP 客户端">
+    任何支持 Streamable HTTP 和 OAuth 2.1 的客户端都可以连接。它会从该 URL 发现所有信息：
+
+    * 受保护资源元数据位于 `/.well-known/oauth-protected-resource`
+    * 授权服务器元数据位于 `/.well-known/oauth-authorization-server`
+    * 动态客户端注册，然后是使用 S256 PKCE 的授权码流程
+
+    无需 API 密钥、客户端密钥或预先注册。
+  </Tab>
+</Tabs>
+
+批准后，助手会出现在 AgentPass 的 **Agents** 下。请让它调用 `get_account` 以确认连接。
+
+### 登录与权限 {#sign-in-and-permissions}
+
+* 连接使用标准 OAuth。助手会获得自己的限定范围的令牌，您的 AgentPass 登录信息绝不会与其共享。
+* 批准之前，您会看到助手的名称、它报告的运营方，以及它来自的网站。来自 chatgpt.com、claude.ai、cursor.com 和 grok.com 的连接会标记为已验证，其他来源则按原样显示。
+* 每个新连接都需要您的同意。注册客户端只是识别它，并不授予访问权限。
+* 每个工具在每次调用时都会检查其范围、您的账户和连接。超出授予范围的工具不会列出，也无法调用。
+
+| 范围 | 允许 | 工具 |
+| --- | --- | --- |
+| `wallet:read` | 读取已脱敏的卡片元数据、就绪状态和授权。对照某项授权检查购买。 | `get_account`, `get_payment_setup_link`, `get_authorization`, `check_purchase`, `get_credential_request` |
+| `wallet:authorize` | 提出支出授权。在您批准之前，任何操作都不被允许。 | `create_authorization` |
+| `wallet:credentials` | 在已批准的授权内请求一次性 Visa 凭据，并报告 checkout 结果。 | `issue_purchase_credential`, `report_credential_outcome` |
+| `wallet:purchase` | 签发合成的、无法实际扣款的测试卡。仅限允许模拟模式的部署环境。 | `issue_temporary_card` |
+
+### 工具 {#tools}
+
+金额为以最小货币单位表示的整数（在 USD 中，`2500` 表示 25.00）。币种为 ISO 4217 代码，商户按主机名匹配。
+
+| 工具 | 类型 | 功能 |
+| --- | --- | --- |
+| `get_account` | 读取 | 返回已连接的 AgentPass：已脱敏的卡片（品牌和后四位数字）、默认卡片、是否已可用于 Visa 购买，以及智能体的授权。请首先调用它。绝不返回卡号、安全码或令牌。 |
+| `get_payment_setup_link` | 读取 | 返回安全的 AgentPass 页面，您可在其中通过 Yuno 的托管表单添加卡片。智能体把链接发给您，由您自己输入卡片信息；智能体绝不能在聊天中索要卡片详情。 |
+| `create_authorization` | 请求 | 提出一项授权：用途、单笔购买上限、预算和周期、允许的商户以及有效期。为您返回一个批准 URL。提议一经提出便无法更改；要更改限额，智能体需提出新的授权。 |
+| `get_authorization` | 读取 | 读取您是批准、拒绝还是撤销了某项授权，以及其限额、有效期和剩余预算。智能体在向您发送批准链接后会轮询它。 |
+| `check_purchase` | 读取 | 检查某次购买是否符合有效授权，并解释任何拒绝原因。不签发任何内容，不预留任何额度，也不联系任何商户。 |
+| `issue_purchase_credential` | 凭据 | 在已批准且经通行密钥确认的授权下，为一次购买签发一个 Visa 支付凭据。预算在调用 Visa 之前预留。该凭据只能在该商户、针对该金额使用一次，并会过期。 |
+| `get_credential_request` | 读取 | 读取凭据请求的安全视图：状态、令牌后四位数字、动态数据类型和有效期。绝不返回凭据的值。 |
+| `report_credential_outcome` | 请求 | 记录 checkout 结果（已批准、已拒绝、错误或已取消），并将交易确认发送给 Visa。智能体应在每次 checkout 之后调用它。报告不会转移资金。 |
+| `issue_temporary_card` | 凭据 | 仅限测试部署环境。签发一张合成的、无法实际扣款的卡片，绑定到一次购买，最长有效期为 5 分钟。 |
+
+对于网络模式下的 `create_authorization`（您的 Visa 卡，并通过通行密钥确认），在 `merchants_allow` 中只能放入一个商户主机名。支持的币种：BHD、BRL、CLP、COP、EUR、GBP、JPY、KWD、MXN、OMR、PEN、TND 和 USD。批准链接的有效期为 30 分钟，且仅限已登录的所有者使用。
+
+### 一次购买的完整步骤 {#a-purchase-step-by-step}
+
+<Steps>
+  <Step title="检查卡片">
+    `get_account` 会确认有可用的卡片。如果没有，`get_payment_setup_link` 会为您提供添加卡片的页面。
+  </Step>
+  <Step title="提出限额">
+    `create_authorization` 提出限额。例如：
+
+    ```json
+    {
+      "title": "Coffee beans",
+      "natural_language_description": "Reorder one bag of house-blend coffee beans when we run low.",
+      "mode": "network",
+      "policy": {
+        "currency": "USD",
+        "per_purchase_max_minor": 3000,
+        "budget_minor": 6000,
+        "budget_period": "month",
+        "timezone": "America/New_York",
+        "valid_until": "2026-12-31T23:59:59Z",
+        "merchants_allow": ["shop.example.com"],
+        "categories_allow": []
+      },
+      "idempotency_key": "coffee-2026-11"
+    }
+    ```
+  </Step>
+  <Step title="使用通行密钥批准">
+    智能体会把 `approval_url` 发给您。您在 30 分钟内批准，并使用 Visa 通行密钥确认。`get_authorization` 会显示您的决定。
+  </Step>
+  <Step title="检查购买">
+    购物车准备好后，`check_purchase` 会确认其符合限额。不会预留任何额度。
+  </Step>
+  <Step title="获取凭据并支付">
+    `issue_purchase_credential` 会预留金额，并返回针对该商户和该金额的一次性凭据。智能体在 checkout 时使用它，并遵循其处理规则。
+  </Step>
+  <Step title="报告结果">
+    `report_credential_outcome` 会记录结果。每一步都会显示在 AgentPass 的 **Activity** 中。
+  </Step>
+</Steps>
+
+### 安全 {#safety}
+
+* **您批准每一项授权**。智能体只能提出建议。在您从自己已登录的 AgentPass 中批准之前，不能花费任何款项，Visa 购买还需要您的通行密钥。
+* **每次购买都会检查限额**。会检查商户、单笔购买上限、预算和有效期，并且在签发任何凭据之前预留预算。已批准的授权无法编辑，只能替换。
+* **您的卡号不会出现在聊天中**。您通过 Yuno 的托管表单将卡片添加到 Yuno Vault，账户读取只会以已脱敏的元数据显示已保存的卡片。签发购买凭据会返回 checkout 所需的支付数据，其中可能包含您的账单地址、送货地址和联系方式。
+* **凭据为一次性**。每个凭据绑定到一个商户和一个金额，只能使用一次，并会过期。签发之后不会再次显示。
+* **重试不会造成重复支出**。会更改内容的请求需要携带幂等性密钥。请使用相同的密钥和相同的输入重试；不同的购买需要新的密钥。凭据一旦签发，重试会返回 `CREDENTIAL_ALREADY_ISSUED`。
+* **您可以停止任何操作**。在 **Agents** 中断开助手：其令牌会立即失效。在 **Authorizations** 中撤销授权：已签发的凭据可能仍会完成，但不会再签发新的凭据。
+
+### 故障排查 {#troubleshooting}
+
+**助手无法连接到服务器**
+
+请检查 URL 是否以 `/mcp` 结尾，并且是上面的 MCP 服务器 URL，而不是 AgentPass 网站地址。
+
+**连接后缺少工具**
+
+请在浏览器中完成登录和批准，然后开始新的对话或会话，以便客户端重新加载工具列表。
+
+**智能体提示没有可用的卡片**
+
+在 AgentPass 的 **Cards** 中添加一张卡片，或让智能体提供设置链接。Visa 购买需要已通过通行密钥为 Visa 注册的卡片。
+
+**购买被拒绝**
+
+响应会说明原因：例如商户不在列表中、金额超过限额或预算已用完。智能体可以提出新的授权供您批准。
+
+**批准链接已过期**
+
+链接的有效期为 30 分钟。请让智能体重新提出授权。
+
+## 商户 API {#merchant-api}
+
+将 AgentPass 集成到您自己的 checkout、应用或智能体平台中。您的 backend 注册购物者，请购物者使用其 Visa Payment Passkey 批准一笔确切的购买，并接收一次性 Visa 凭据，通过您自己的集成完成支付。购物者在 AgentPass 托管页面上输入卡片信息，而不是在您的应用中。
+
+### 商户流程如何运作 {#how-the-merchant-flow-works}
+
+您的 backend 调用 API。同意、卡片和通行密钥步骤在 AgentPass 托管页面上进行。
+
+| 步骤 | 操作 | 位置 | 结果 |
+| --- | --- | --- | --- |
+| 1 | 注册购物者 | 您的 backend | `customer_id` |
+| 2 | 购物者创建其 AgentPass，并添加账单地址和 Visa 卡 | 托管页面 | `next_action.url` |
+| 3 | 购物者注册并验证 Visa Payment Passkey | 托管页面和 Visa | |
+| 4 | 确认购物者和卡片已就绪 | 您的 backend | `ready: true` |
+| 5 | 为确切金额创建购买 | 您的 backend | `requires_action` |
+| 6 | 购物者查看、批准并使用通行密钥签名 | 托管页面和 Visa | `credential_ready` |
+| 7 | 获取一次性凭据 | 您的 backend | `credential_issued` |
+| 8 | 使用凭据扣款 | 您的支付集成 | 您的支付 |
+| 9 | 报告支付结果 | 您的 backend | `outcome_reported` |
+
+**您的平台**负责验证购物者身份、从其 backend 调用 API、打开托管页面、通过自己的支付集成使用凭据扣款，并报告结果。
+
+**AgentPass** 负责卡片设置、同意和通行密钥流程，与 Visa 一起生成购买委托，并为每次获批的购买交付一个凭据。
+
+### 开始之前 {#before-you-start}
+
+您的账户由 AgentPass 团队配置。请通过 email 联系[agentpass@y.uno](mailto:agentpass@y.uno)申请以下内容：
+
+| 项目 | 涵盖内容 |
+| --- | --- |
+| API 密钥 | sandbox 和生产环境的合作伙伴 API 密钥。仅保存在您的 backend 上。 |
+| 商户身份 | 购物者在批准时看到的商户名称和 URL。 |
+| 国家和币种 | 每次购买都必须使用您配置的币种。 |
+| 返回 URL | 购物者返回的确切 URL。任何其他 URL 都会被拒绝。 |
+| 品牌 | 名称、徽标、颜色、字体和导航。请参阅[为托管页面设置品牌](#brand-the-hosted-pages)。 |
+| 法律信息 | 您的公司，在 Visa 隐私声明中作为数据控制方。 |
+
+所有调用都是通过 HTTPS 进行的服务器到服务器 JSON 调用。每个环境都有各自的合作伙伴 API 密钥和配置：请先在 sandbox 中构建和测试。
+
+| 环境 | 基础 URL |
+| --- | --- |
+| 生产环境 | `https://prod.y.uno/wallet-api` |
+| sandbox | `https://sandbox.y.uno/wallet-api` |
+
+每个请求都要发送这些标头；在 endpoint 需要时，还要发送 `Idempotency-Key`：
+
+```http
+Authorization: Bearer {partner_api_key}
+Content-Type: application/json
+Accept: application/json
+```
+
+| 方法 | 路径 | 用途 | `Idempotency-Key` |
+| --- | --- | --- | --- |
+| `POST` | `/v1/customers/enroll` | 创建或恢复购物者，并获取设置链接 | |
+| `GET` | `/v1/customers/{customer_id}` | 购物者就绪状态和已脱敏的卡片 | |
+| `POST` | `/v1/purchases` | 创建购买并获取批准链接 | 必填 |
+| `GET` | `/v1/purchases/{purchase_id}` | 购买状态和已报告的结果 | |
+| `POST` | `/v1/purchases/{purchase_id}/sessions` | 续期批准链接 | |
+| `POST` | `/v1/purchases/{purchase_id}/credentials` | 交付凭据，仅一次 | 必填 |
+| `POST` | `/v1/purchases/{purchase_id}/outcome` | 报告您的支付结果 | 必填 |
+
+* 金额为币种最小单位的整数：`15990` 表示 159.90 BRL。
+* ID 带有前缀：购物者为 `usr_p`，卡片为 `ins_`，购买为 `pur_`。请按返回的原样存储。
+* `Idempotency-Key` 接受 1 到 128 个可打印的 ASCII 字符。
+* 请求体最大为 32 KiB，未知字段会被拒绝。
+* 成功的调用返回 HTTP 200。请务必读取响应体中的 `status`，以及存在时的 `reason`。
+
+### 1. 注册购物者 {#1-enroll-the-shopper}
+
+您负责验证购物者身份。AgentPass 在其托管页面上进行卡片设置和 Visa 验证。
+
+```http
+POST /v1/customers/enroll
+```
+
+```json
+{
+  "external_customer_id": "shopper-123",
+  "name": "Ana Souza",
+  "email": "ana@example.com",
+  "return_url": "https://merchant.example/agentpass/return"
+}
+```
+
+`external_customer_id` 是您为购物者设置的稳定 ID，最多 128 个字符。您也可以传入 `saved_card_reference`：购物者已在您处保存的卡片的 Yuno vault 支付方式引用。AgentPass 会检查它是否属于该购物者。切勿发送卡号或安全码。
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "external_customer_id": "shopper-123",
+  "status": "requires_action",
+  "cards": [],
+  "next_action": {
+    "type": "redirect",
+    "url": "{single_use_hosted_link}",
+    "expires_at": "2026-11-27T15:10:00Z"
+  }
+}
+```
+
+在购物者的浏览器中打开 `next_action.url`。购物者确认账户，添加账单详情和 Visa 卡，接受 AgentPass 声明和您的数据共享同意书，并注册其通行密钥。
+
+<Warning>
+  通行密钥需要完整的浏览器。在依赖它们之前，请先测试应用内 WebView。
+</Warning>
+
+返回到您的 `return_url` 并不能证明设置已完成。请检查：
+
+```http
+GET /v1/customers/{customer_id}
+```
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "external_customer_id": "shopper-123",
+  "status": "ready",
+  "cards": [
+    {
+      "card_id": "ins_{id}",
+      "brand": "VISA",
+      "last4": "4242",
+      "status": "active",
+      "ready": true
+    }
+  ]
+}
+```
+
+当 `status` 为 `ready` 时继续，并使用 `ready: true` 的卡片。
+
+* 使用相同身份重复调用注册接口会返回同一个购物者，如果设置未完成，还会返回新的链接。
+* 重试之间，姓名、email 和已保存卡片的引用不能更改。
+* 购物者按商户隔离，绝不按 email 匹配。
+
+### 2. 创建购买并获得批准 {#2-create-the-purchase-and-get-it-approved}
+
+AgentPass 会将该购买转换为针对您的商户、此确切金额、有效期 30 分钟的一次性 Visa 委托。每次购买发送一个 `Idempotency-Key`：
+
+```http
+POST /v1/purchases
+Idempotency-Key: {one_key_per_purchase}
+```
+
+```json
+{
+  "customer_id": "usr_p{32_hex}",
+  "card_id": "ins_{id}",
+  "order_reference": "order-456",
+  "amount_minor": 15990,
+  "currency": "BRL",
+  "description": "Running shoes, size 41",
+  "credential_format": "network_token",
+  "return_url": "https://merchant.example/agentpass/return"
+}
+```
+
+响应包含 `purchase_id`、`status: requires_action` 和 `next_action`。请存储购买 ID 和密钥。使用相同的密钥和相同的请求体重试会返回同一个购买。相同的密钥搭配不同的请求体会被拒绝，并返回 HTTP 409。
+
+打开 `next_action.url`。购物者会看到您的商户名称、金额和描述，批准并使用通行密钥签名。如果链接已过期，请在状态为 `requires_action` 时请求新的一次性链接：
+
+```http
+POST /v1/purchases/{purchase_id}/sessions
+```
+
+```json
+{}
+```
+
+返回到您的应用并不能证明已获批准。请读取该购买：
+
+```http
+GET /v1/purchases/{purchase_id}
+```
+
+```json
+{
+  "purchase_id": "pur_{32_hex}",
+  "customer_id": "usr_p{32_hex}",
+  "order_reference": "order-456",
+  "amount_minor": 15990,
+  "currency": "BRL",
+  "credential_format": "network_token",
+  "status": "credential_ready"
+}
+```
+
+* 金额、币种、卡片和凭据格式在创建之后无法更改。
+* 购买在创建 30 分钟后过期。续期链接不会延长有效期。
+* 如需再次尝试，请使用新的密钥创建新的购买。
+
+### 3. 获取凭据（仅一次） {#3-retrieve-the-credential-once}
+
+当购买处于 `credential_ready` 状态时，您的 backend 请求凭据：
+
+```http
+POST /v1/purchases/{purchase_id}/credentials
+Idempotency-Key: {key}
+```
+
+```json
+{}
+```
+
+响应包含实时支付数据，格式为您创建购买时选择的格式：
+
+<Tabs>
+  <Tab title="network_token（默认）">
+    ```json
+    {
+      "purchase_id": "pur_{32_hex}",
+      "status": "credential_issued",
+      "format": "network_token",
+      "expires_at": "{timestamp}",
+      "network_token": {
+        "number": "{visa_token_number}",
+        "expiration_month": "{MM}",
+        "expiration_year": "{YYYY}",
+        "cryptogram": "{cryptogram}",
+        "eci": "{eci}",
+        "holder_name": "{name}"
+      }
+    }
+    ```
+
+    适用于接受带加密凭证和 ECI 的网络令牌的处理商。
+  </Tab>
+  <Tab title="card_form">
+    ```json
+    {
+      "purchase_id": "pur_{32_hex}",
+      "status": "credential_issued",
+      "format": "card_form",
+      "expires_at": "{timestamp}",
+      "card_form": {
+        "number": "{visa_token_number}",
+        "expiration_month": "{MM}",
+        "expiration_year": "{YYYY}",
+        "security_code": "{dynamic_code}",
+        "holder_name": "{name}"
+      }
+    }
+    ```
+
+    适用于需要卡号、有效期和安全码的 checkout。安全码是动态的，且只能使用一次。
+  </Tab>
+</Tabs>
+
+切勿将加密凭证放入安全码字段。请与您的处理商确认其接受哪种格式。
+
+| 响应 | 处理方式 |
+| --- | --- |
+| `credential_issued` | 立即通过您的支付集成对其扣款，须在 `expires_at` 之前。 |
+| `requires_action`（`CUSTOMER_ACTION_REQUIRED`、`PRIVACY_ACCEPTANCE_REQUIRED`） | 购物者必须完成设置、批准购买，或接受声明和同意。暂时不要重试。 |
+| `refused`（`CREDENTIAL_ALREADY_ISSUED`） | 已交付。使用新的密钥也不会再次交付。 |
+| `refused`（`PROVIDER_OUTCOME_UNKNOWN`） | 签发被中断。请读取该购买，并联系 AgentPass 团队进行对账。不要创建重复项。 |
+| `refused`（`PURCHASE_NOT_READY`） | 已过期、已撤销或失败。新的尝试需要新的购买和新的批准。 |
+
+<Warning>
+  仅通过您的服务器端支付流程发送凭据。切勿记录、存储它，也不要将其暴露给浏览器、聊天、AI 模型或遥测数据。它只由此调用返回，绝不会通过 `GET` 返回。
+</Warning>
+
+<Note>
+  收到凭据并不意味着支付已获批准。支付结果来自您的支付集成。
+</Note>
+
+### 4. 报告支付结果 {#4-report-the-payment-outcome}
+
+在您对凭据扣款之后，请告诉 AgentPass 发生了什么。AgentPass 会将结果作为购买确认转发给 Visa。
+
+```http
+POST /v1/purchases/{purchase_id}/outcome
+Idempotency-Key: {key}
+```
+
+```json
+{
+  "outcome": "approved",
+  "merchant_order_id": "order-456"
+}
+```
+
+```json
+{
+  "purchase_id": "pur_{32_hex}",
+  "status": "outcome_reported",
+  "reported_outcome": "approved",
+  "outcome_source": "partner_reported",
+  "visa_confirmation": "accepted"
+}
+```
+
+* `outcome` 取值为 `approved`、`declined`、`error` 或 `cancelled` 之一。请报告您支付的真实结果，包括拒绝。
+* 金额和币种来自该购买，因此无需再次发送。
+* 如果响应为 `outcome_pending`（`visa_confirmation: pending`），请稍后再次发送相同的报告。针对同一购买的不同报告会被拒绝。
+* 仅在凭据已交付之后才报告。否则，该调用会返回 409 `CREDENTIAL_NOT_ISSUED`。
+
+### 购买状态 {#purchase-statuses}
+
+| 状态 | 含义 |
+| --- | --- |
+| `setup_required` | 该购买尚无委托，因为购物者的设置未完成。 |
+| `requires_action` | 等待购物者批准并使用通行密钥签名。 |
+| `credential_ready` | 已批准。请获取凭据。 |
+| `credential_issued` | 凭据已交付。请对其扣款，然后报告结果。 |
+| `requires_reconciliation` | 签发结果未知。请联系 AgentPass 团队，并且不要创建替代项。 |
+| `outcome_pending` | 您的报告已存储，Visa 确认待处理。请重试相同的报告。 |
+| `outcome_reported` | 您的报告已向 Visa 确认。 |
+| `expired` | 在凭据交付之前，30 分钟的窗口已过。 |
+| `failed`, `paused`, `revoked`, `retired` | 无法继续。如果购物者想重试，请创建新的购买。 |
+
+### 为托管页面设置品牌 {#brand-the-hosted-pages}
+
+购物者在托管页面上设置 AgentPass 并批准购买。默认情况下，页面使用 AgentPass 的外观。启用品牌设置后，页面会带有您的名称、徽标、颜色和字体。品牌设置由 AgentPass 团队配置，不能通过 API 设置。
+
+| 设置 | 更改内容 | 默认值 |
+| --- | --- | --- |
+| `name` | 页眉和声明中显示的品牌名称。1 到 80 个字符。 | 您的合作伙伴名称，后接“Agent Pass” |
+| `logo_url` | 您的徽标。不带查询字符串的绝对 HTTPS URL。如果加载失败，则以文本形式显示名称。 | 无：以文本形式显示名称 |
+| `primary_color` | 按钮、链接和高亮。六位十六进制值，例如 `#e4572e`。 | `#3e4fe0` |
+| `font` | 托管页面的字体：`geist`、`inter` 或 `manrope`。 | `geist` |
+| `hide_navigation` | 隐藏 AgentPass 菜单、个人资料和导航，使购物者只看到您的设置和批准步骤。 | `false` |
+
+示例配置：
+
+```json
+{
+  "branding": {
+    "name": "Aurora Pay",
+    "logo_url": "https://cdn.aurora.example/logo.svg",
+    "primary_color": "#e4572e",
+    "font": "manrope",
+    "hide_navigation": true
+  }
+}
+```
+
+默认外观与示例配置下的同一组托管页面（Aurora Pay 是虚构的商户）：
+
+<Frame><img src="/images/reference/agentpass/branding-default-vs-branded.png" alt="AgentPass 设置和购买批准页面并排显示：默认外观，以文本显示合作伙伴名称，使用蓝色按钮和 Geist 字体；以及 Aurora Pay 品牌，带有徽标、橙色按钮和 Manrope 字体" /></Frame>
+
+品牌设置不会更改：
+
+* **Powered by Yuno**：Yuno 标识会保留在每个托管页面上。
+* **Visa 屏幕**：通行密钥和 Visa 验证步骤保持 Visa 自己的设计。
+* **同意和条款**：AgentPass 声明和您的数据共享同意书始终显示。
+* **必要步骤**：品牌设置绝不会跳过设置、批准或返回您的应用。
+
+如需申请，请通过 email 联系[agentpass@y.uno](mailto:agentpass@y.uno)，并提供您的值、您的徽标（SVG，或托管在 HTTPS 上、透明背景的高分辨率 PNG）以及要应用到的环境。请先申请 sandbox，以便在品牌设置上线生产环境之前进行审阅。
+
+### 错误 {#errors}
+
+错误会返回带有 `code` 和 `message`（或 `messages`）的 JSON 正文：
+
+```json
+{ "code": "RATE_LIMITED", "message": "Retry after the current minute" }
+```
+
+| HTTP | 代码 | 处理方式 |
+| --- | --- | --- |
+| 400 | `INVALID_REQUEST`, `IDEMPOTENCY_KEY_REQUIRED` | 修复请求：字段、币种、未列入白名单的返回 URL，或缺少的密钥。 |
+| 401 | `NOT_AUTHENTICATED` | 合作伙伴 API 密钥缺失或无效。 |
+| 403 | `PARTNER_NOT_ALLOWED` | 您的合作伙伴访问权限在此环境中未启用。请联系 AgentPass 团队。 |
+| 404 | `NOT_FOUND` | 未知的 ID，或属于其他商户的购物者或购买。 |
+| 409 | 冲突代码 | 例如，对不同请求体重复使用的 `Idempotency-Key`、设置未完成、`PARTNER_ACCESS_REVOKED`（购物者已断开与您的连接）或 `ACTION_NOT_REQUIRED`。 |
+| 413, 415 | `REQUEST_TOO_LARGE`, `INVALID_CONTENT_TYPE` | 请将请求体控制在 32 KiB 以内，并发送 `application/json`。 |
+| 429 | `RATE_LIMITED` | 退避，并在当前分钟结束后重试。 |
+| 502 | `BACKEND_UNAVAILABLE` | 使用相同的密钥重试相同的调用。对于凭据，请先读取该购买。 |
+
+### 上线检查清单 {#go-live-checklist}
+
+* 合作伙伴 API 密钥仅存储在服务器端，并有轮换计划。
+* 已与 AgentPass 团队确认返回 URL、商户身份、币种和品牌设置。
+* 每次 `POST` 之前存储幂等性密钥，并在重试时重复使用。
+* 已在您支持的每种浏览器和应用外壳中测试托管页面。
+* 每次返回之后都读取状态。绝不要只信任重定向。
+* 您的处理商端到端接受该凭据格式。
+* 凭据不进入日志、存储、分析和 AI 上下文。
+* 报告每一笔支付结果，包括拒绝和取消。
+
+如需凭据、品牌设置、配置更改或支持，请通过 email 联系 AgentPass 团队：[agentpass@y.uno](mailto:agentpass@y.uno)。请附上 `purchase_id` 或 `customer_id`，切勿附上凭据或 API 密钥。

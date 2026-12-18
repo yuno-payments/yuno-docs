@@ -1,0 +1,246 @@
+---
+title: Yazarken kart bilgileri
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Müşteri iOS ve Android’de kart formunda kart numarasını yazarken kart markasını, türünü, kategorisini, kartı çıkaran bankayı ve ülkeyi alın"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Müşteri kart formunda kart numarasını yazarken kartın markasını, türünü, kategorisini, kartı çıkaran bankayı ve ülkeyi almak için isteğe bağlı `onCardInfoChanged` callback’ini kaydedin. Bu bilgileri müşteri formu göndermeden önce alırsınız, böylece checkout’unuzu gerçek zamanlı uyarlayabilirsiniz: sipariş özetinizde kart markasını veya kartı çıkaran bankayı gösterebilir, yalnızca kredi kartları için geçerli bir promosyonu açıklayabilir ya da bir mesajı kartı çıkaran bankanın ülkesine göre uyarlayabilirsiniz.
+
+Callback yalnızca bilgilendiricidir ve isteğe bağlıdır: kaydetmezseniz SDK davranışı değişmez. SDK, markayı göstermek ve taksitleri yüklemek için kart bilgilerini altıncı haneden itibaren zaten sorgular; callback size aynı sorgunun sonucunu verir. Ek bir ağ çağrısı yapmaz ve kartın tam numarasını, güvenlik kodunu, son kullanma tarihini veya kart sahibinin adını asla içermez.
+
+| Platform | Kullanılabildiği sürüm | Nerede kaydedilir |
+| -------- | -------------- | ----------------- |
+| iOS      | SDK `2.30.0`   | `YunoPaymentDelegate` veya `YunoEnrollmentDelegate` üzerinde `onCardInfoChanged(_:)`. Seamless için `SeamlessParams.onCardInfoChanged` |
+| Android  | SDK `2.29.0`   | `setOnCardInfoChanged { }`, checkout’u veya kaydı başlatmadan önce çağrılır |
+
+Callback, SDK’nın yeni bir kart için gösterdiği her kart formunda, ödemelerde ve kayıtlarda tetiklenir. Müşteri numara yazmadığı için kayıtlı (kaydedilmiş) kartlar için ya da SDK orada kart formu göstermediği için headless entegrasyonlarda çağrılmaz.
+
+## Aldığınız veriler {#what-you-receive}
+
+Bir kart bilgisi nesnesi veya [Ne zaman çağrılır](#when-it-is-called) bölümünde açıklandığı gibi `null` (iOS’ta `nil`).
+
+| Özellik       | Anahtar        | Açıklama                                                                                                |
+| ------------- | -------------- | ------------------------------------------------------------------------------------------------------- |
+| `iin`         | `iin`          | Kart numarasının 6 ile 8 arasındaki ilk haneleri. Hiçbir zaman tam numara değildir.                     |
+| `brand`       | `brand`        | Kart markası, örneğin `VISA` veya `MASTERCARD`.                                                         |
+| `scheme`      | `scheme`       | Kart şeması.                                                                                            |
+| `type`        | `type`         | Kart türü, genellikle `CREDIT` veya `DEBIT`.                                                            |
+| `category`    | `category`     | Kart kategorisi veya seviyesi, örneğin `GOLD` veya `PREPAID`. Ön ödemeli kartlar `type` içinde değil, burada işaretlenir. |
+| `issuerName`  | `issuer_name`  | Kartı çıkaran bankanın adı.                                                                             |
+| `issuerCode`  | `issuer_code`  | Kartı çıkaran bankanın kodu.                                                                            |
+| `countryCode` | `country_code` | Kartı çıkaran bankanın ISO ülke kodu, örneğin `BR`.                                                     |
+| `countryName` | `country_name` | Kartı çıkaran bankanın ülke adı.                                                                        |
+
+* Değerler, kart sorgusunun döndürdüğü haliyle iletilir. SDK bunları çevirmez veya normalleştirmez.
+* Sorgunun döndürmediği bir değer `null` (iOS’ta `nil`) olur. `issuerCode` gibi bazı alanlar sıklıkla boştur, bu nedenle bunları mantığınızda zorunlu tutmayın.
+* iOS’ta `iin` her zaman bulunur. Diğer tüm alanlar her iki platformda da isteğe bağlıdır.
+* `iin` uzunluğu 6 ile 8 hane arasında değişir. Buna güvenmeyin.
+* Her değere anahtarıyla da erişilebilir: iOS’ta `rawData` ve Android’de `toMap()` her zaman yukarıdaki dokuz anahtarı, her iki platformda aynı adlarla döndürür. iOS’ta `rawData` içindeki eksik bir değer `NSNull` olur.
+
+## Ne zaman çağrılır {#when-it-is-called}
+
+* Müşteri en az 6 hane yazdıktan sonra kart sorgusu yanıt verdiğinde.
+* Yalnızca sonuç değiştiğinde tekrar. Aynı kartın daha fazla hanesini yazmak, sorgu farklı bilgiler döndürmedikçe tekrar çağırmaz. iOS’ta, sorgu aynı kartın daha uzun bir önekiyle eşleştiğinde yalnızca `iin` değişmiş yeni bir çağrı da gelebilir.
+* Daha önce aldığınız bir kart artık geçerli olmadığında `null` (iOS’ta `nil`) ile: numara 6 haneden aşağı düşer, alan temizlenir veya sorgu başarısız olur. İlk çağrı asla `null` değildir.
+* Ana thread üzerinde, böylece arayüzünüzü doğrudan güncelleyebilirsiniz.
+
+Müşteri bir sorgu sürerken yazmaya devam eder veya numarayı düzenlerse eski yanıtlar atılır, böylece müşterinin zaten değiştirdiği bir numaranın bilgilerini asla almazsınız.
+
+Kart formu kapandığında, müşteri ödeme yaptığında veya başka bir ödeme yöntemi seçtiğinde hiçbir şey gönderilmez: aldığınız son değer geçerli kalır. Arayüzünüzün bu durumlarda bunu sıfırlaması gerekiyorsa bunu kendi tarafınızda yapın.
+
+Her kart formu sıfırdan başlar. Müşteri formu kapatıp yeniden açarsa, yeni formdaki ilk sonuç önceki kartla aynı olsa bile iletilir.
+
+| Müşteri ne yapar                                 | Ne alırsınız                                               |
+| ------------------------------------------------ | ---------------------------------------------------------- |
+| İlk 5 haneyi yazar                               | Hiçbir şey.                                                |
+| 6. haneyi yazar                                  | Sorgu yanıt verir vermez kart bilgileri.                   |
+| Aynı kartı yazmaya devam eder                    | Sorgu farklı bilgiler döndürmedikçe hiçbir şey.            |
+| 6’dan az hane kalana kadar haneleri siler        | `null` (iOS’ta `nil`).                                     |
+| Farklı bir kartın numarasını yazar               | Yeni kartın bilgileri.                                     |
+| Sorgu başarısız olur, örneğin bağlantı yoktur    | Daha önce bir kart almışsanız `null` (iOS’ta `nil`).       |
+| Ödeme yapar, formu kapatır veya başka yöntem seçer | Başka hiçbir şey. Son değer geçerli kalır.               |
+
+## Uygulama {#implementation}
+
+<Tabs>
+<Tab title="iOS">
+
+SDK’ya ilettiğiniz delegate üzerinde isteğe bağlı `onCardInfoChanged(_:)` yöntemini uygulayın: ödemeler için `YunoPaymentDelegate` (Full, Lite ve Render) ve kayıtlar için `YunoEnrollmentDelegate`. Yöntem her ikisinde de aynıdır.
+
+```swift
+class CheckoutViewController: UIViewController, YunoPaymentDelegate {
+
+    // ... required YunoPaymentDelegate implementation ...
+
+    func onCardInfoChanged(_ cardInfo: YunoCardInfo?) {
+        guard let cardInfo else {
+            // The card you received no longer applies
+            orderSummary.clearCardDetails()
+            return
+        }
+        orderSummary.showCardDetails(
+            brand: cardInfo.brand,
+            type: cardInfo.type,
+            issuer: cardInfo.issuerName,
+            country: cardInfo.countryCode
+        )
+    }
+}
+```
+
+Yöntem, Objective-C’den de erişilebilen bir `YunoCardInfo?` payload’ı alır:
+
+```swift
+@objc public final class YunoCardInfo: NSObject {
+    @objc public let iin: String
+    @objc public let brand: String?
+    @objc public let scheme: String?
+    @objc public let type: String?
+    @objc public let category: String?
+    @objc public let issuerName: String?
+    @objc public let issuerCode: String?
+    @objc public let countryCode: String?
+    @objc public let countryName: String?
+    @objc public let rawData: [String: Any]
+}
+```
+
+Değerleri anahtarıyla okumak için `rawData` kullanın:
+
+```swift
+func onCardInfoChanged(_ cardInfo: YunoCardInfo?) {
+    guard let values = cardInfo?.rawData else { return }
+    let category = values["category"] as? String
+    if category == "PREPAID" {
+        orderSummary.showPrepaidNotice()
+    }
+}
+```
+
+Seamless için bunun yerine `SeamlessParams.onCardInfoChanged` ayarlayın, çünkü Seamless delegate almaz. Closure’ı `startPaymentSeamlessLite` çağırmadan önce ayarlayın: ödeme başladığında bir kez okunur.
+
+```swift
+let params = SeamlessParams(
+    checkoutSession: checkoutSession,
+    countryCode: "CO",
+    language: "en",
+    viewController: self
+)
+params.onCardInfoChanged = { [weak self] cardInfo in
+    self?.orderSummary.update(with: cardInfo)
+}
+let result = await Yuno.startPaymentSeamlessLite(with: params, paymentSelected: paymentSelected)
+```
+
+Objective-C’de:
+
+```objectivec
+- (void)onCardInfoChanged:(YunoCardInfo * _Nullable)cardInfo {
+    if (cardInfo == nil) {
+        [self.orderSummary clearCardDetails];
+        return;
+    }
+    [self.orderSummary showBrand:cardInfo.brand type:cardInfo.type];
+}
+```
+
+</Tab>
+
+<Tab title="Android">
+
+Checkout’u, ödemeyi veya kaydı başlatmadan önce `setOnCardInfoChanged` yöntemini bir kez çağırın. Tek bir kayıt, siz onu değiştirene kadar her kart formunu (`startPayment`, `startPaymentLite`, `startPaymentSeamlessLite`, `startPaymentRender`, `startEnrollment` ve `startEnrollmentRender`) kapsar.
+
+```kotlin
+import com.yuno.sdk.payments.CardInfo
+import com.yuno.sdk.payments.setOnCardInfoChanged
+
+class CheckoutActivity : AppCompatActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setOnCardInfoChanged { cardInfo -> renderCardDetails(cardInfo) }
+        startCheckout(
+            checkoutSession = "checkout_session",
+            countryCode = "country_code_iso",
+            callbackPaymentState = { state, subState, message -> /* ... */ },
+        )
+    }
+
+    override fun onDestroy() {
+        setOnCardInfoChanged(null)
+        super.onDestroy()
+    }
+
+    private fun renderCardDetails(cardInfo: CardInfo?) {
+        if (cardInfo == null) {
+            orderSummary.clearCardDetails()
+            return
+        }
+        orderSummary.showCardDetails(cardInfo.brand, cardInfo.type, cardInfo.issuerName, cardInfo.countryCode)
+    }
+}
+```
+
+Artık ihtiyacınız kalmadığında, örneğin `onDestroy` içinde, `setOnCardInfoChanged(null)` çağırın. SDK, siz değiştirene veya `null` iletene kadar callback’i tutar; bu nedenle bir `Activity` yakalayan bir lambda aksi halde onu bellekte tutardı.
+
+Callback’i kart formu açıldıktan sonra kaydederseniz, ekrandaki kartı değil, sonraki değişikliği alırsınız.
+
+Değerleri anahtarıyla okumak için `toMap()` kullanın:
+
+```kotlin
+setOnCardInfoChanged { cardInfo ->
+    val values: Map<String, String?> = cardInfo?.toMap() ?: return@setOnCardInfoChanged
+    if (values["category"] == "PREPAID") {
+        orderSummary.showPrepaidNotice()
+    }
+}
+```
+
+Java’da:
+
+```java
+import com.yuno.sdk.payments.PaymentsFlowKt;
+import kotlin.Unit;
+
+PaymentsFlowKt.setOnCardInfoChanged(cardInfo -> {
+    if (cardInfo == null) {
+        orderSummary.clearCardDetails();
+    } else {
+        orderSummary.showCardDetails(cardInfo.getBrand(), cardInfo.getType());
+    }
+    return Unit.INSTANCE;
+});
+```
+
+Callback’iniz içinde oluşan bir istisna SDK tarafından yakalanır ve günlüğe kaydedilir, bu nedenle kart formunu bozamaz. Yine de kendi hatalarınızı yönetin, çünkü SDK çağrıyı yeniden denemez.
+
+</Tab>
+</Tabs>
+
+## En iyi uygulamalar {#best-practices}
+
+* İşleyiciyi hafif tutun. Müşteri yazarken ana thread üzerinde çalışır, bu nedenle backend’inize yapılan bir çağrı gibi yavaş işleri ana thread’den çıkarın.
+* `null` (iOS’ta `nil`) durumunu yönetin: önceki kart için gösterdiğiniz her şeyi temizleyin veya gizleyin.
+* Her çağrıyı formun güncel durumu olarak ele alın, nihai bir değer olarak değil. Müşteri ödeme yapmadan önce numarayı yine de değiştirebilir.
+* Ödemeyi bu değerlere göre engellemeyin veya geciktirmeyin. SDK kartı kendi başına doğrular.
+
+## Test {#testing}
+
+1. Sandbox’ta, callback kayıtlıyken uygulamanızdan bir kart formu açın.
+2. Bir test kartı numarası yazın. Altıncı haneden sonra kart bilgilerini alırsınız.
+3. 6’dan az hane kalana kadar haneleri silin. `null` (iOS’ta `nil`) alırsınız.
+4. Başka bir markanın kart numarasını yazın. Yeni bilgileri alırsınız.
+5. Kayıtlı bir kartla ödeme yapın. Callback çağrılmaz.
+
+Değerler, kullandığınız ortamın kart sorgusundan gelir, bu nedenle sandbox’taki test kartları genel kartı çıkaran banka verileri döndürebilir.
+
+## İlgili {#related}
+
+* [Taksit](/tr/docs/sdks/additional-features/installments). Müşterinin seçtiği taksit seçeneği için benzer bir callback.
+* [Yuno SDK’da `onCardInfoChanged`](/tr/docs/yuno-sdk/controllers/on-card-info-changed). Aynı bilgi Yuno SDK’da (iOS ve Android v3.x).

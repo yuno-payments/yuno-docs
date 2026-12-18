@@ -1,0 +1,160 @@
+---
+title: "促销错误代码"
+description: "促销 endpoint 以及携带促销码的支付的每一种响应，包含各自的错误代码、原因和消息。"
+noindex: true
+---
+
+<Warning>
+**促销功能按组织启用**
+
+在 Yuno 为您的组织启用促销功能之前，促销 endpoint 会返回 `404 PROMOTION_NOT_FOUND`，携带促销码的支付会被拒绝，并返回 `422 PROMOTION_NOT_APPLICABLE` 及原因 `PROMOTIONS_NOT_ENABLED`。请参阅[促销](/zh-hans/docs/payment-features/promotions#enable-promotions-for-your-organization)。
+</Warning>
+
+每个错误都使用标准响应体：一个 `code` 和 `messages[]`。只有 `422 PROMOTION_NOT_APPLICABLE` 会额外包含 `reason`。请根据 `code` 和 `reason` 进行分支处理：`messages[]` 仅为提示性文本，因此切勿解析它。
+
+```json
+{
+  "code": "PROMOTION_NOT_APPLICABLE",
+  "messages": ["The promotion reached its limit of uses."],
+  "reason": "USAGE_LIMIT_REACHED"
+}
+```
+
+有关通用的 HTTP 状态语义，请参阅 [HTTP 响应码](/zh-hans/reference/getting-started/response-codes)。
+
+## 促销 endpoint {#the-promotions-endpoints}
+
+以下响应属于[创建促销](/zh-hans/reference/promotions/create-promotion)、[查询促销](/reference/promotions/retrieve-promotion)、[促销列表](/reference/promotions/list-promotions)和[停用促销](/reference/promotions/disable-promotion)。
+
+| HTTP | `code` | 返回方 | 触发条件 |
+| --- | --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | 全部 | 缺少 `X-Account-Code` 标头（`x-account-code header is required.`）。 |
+| `400` | `INVALID_PARAMETERS` | 创建、创建促销码 | 没有 `X-Idempotency-Key`、其为空白，或超过 64 个字符（`The header 'X-Idempotency-Key' is required and must not exceed 64 characters.`）。 |
+| `400` | `INVALID_PARAMETERS` | 创建、创建促销码 | 请求体为空（`The request body is required.`）、不是有效的 JSON（`Invalid json.`）、不是 JSON 对象（`The request body must be a JSON object.`），或包含多个 JSON 对象（`The request body must hold one JSON object only.`）。 |
+| `400` | `INVALID_PARAMETERS` | 创建、创建促销码 | 请求体包含 `account_id`（`The field 'account_id' is not accepted in the body: the promotion belongs to the account of the x-account-code header.`）。 |
+| `400` | `INVALID_PARAMETERS` | 创建 | 请求体重复了 `redemption` 或其成员，名称比较时不区分大小写。 |
+| `400` | `INVALID_PARAMETERS` | 创建 | `redemption.mode` 不是 `CODE`（`The field 'redemption.mode' must be CODE: merchants create promotions that customers redeem with a code.`）。 |
+| `400` | `INVALID_PARAMETERS` | 查询、停用、创建促销码、列出促销码 | 促销 ID 不是 UUID v4（`The path parameter in url 'promotion_id' must be a valid uuid v4.`）。 |
+| `400` | `INVALID_PARAMETERS` | 停用 | `status` 缺失或不是 `DISABLED`。 |
+| `400` | `INVALID_REQUEST` | 创建、创建促销码、列表、列出促销码、停用 | 促销或请求的某条规则未通过。`messages[]` 中每个未通过的路径对应一条 `path: RULE` 消息。请参阅[这些消息](#the-path-rule-messages)。对于 `status` 以外的请求体字段，停用也会返回 `INVALID_REQUEST`（`The field 'name' is not allowed`）。 |
+| `400` | `BAD_REQUEST` | 创建、创建促销码 | Yuno 无法读取请求体（`The request body could not be read.`）。 |
+| `400` | `BAD_REQUEST` | 停用 | 请求体不是有效的 JSON（`Invalid json.`），或某个字段的类型错误（`The field 'status' wrong data type.`）。 |
+| `404` | `PROMOTION_NOT_FOUND` | 查询、停用、创建促销码、列出促销码 | 账户中没有促销使用该 ID（`The promotion does not exist on the account.`）。其他账户的促销会返回同样的响应。 |
+| `404` | `PROMOTION_NOT_FOUND` | 全部 | 您的组织未启用促销功能。响应体包含 `code`，没有 `messages`。 |
+| `409` | `CODE_ALREADY_EXISTS` | 创建 | 账户中另一个未停用的促销在重叠的排期内使用该促销码，或账户的某个批量促销码使用它（`Another promotion of the account holds this code in an overlapping schedule.`）。 |
+| `413` | `REQUEST_ENTITY_TOO_LARGE` | 创建、创建促销码 | 请求体大于 256 KiB（`The request body must not exceed 256 KiB.`）。 |
+| `500` | `INTERNAL_ERROR` | 全部 | 促销服务失败（`Internal error`）。 |
+| `500` | `INTERNAL_ERROR` | 创建 | 请求带有 `redemption.prefix`，且 Yuno 无法生成促销码（`Internal error`）。Yuno 不会存储任何内容：请重试该请求。 |
+| `500` | `INTERNAL_ERROR` | 创建促销码 | 该批次无法抽取到足够的空闲促销码（`Internal error`）。Yuno 不会存储任何内容：请重试该请求。 |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | 全部 | 促销服务未配置或不可用（`The promotions service is unavailable.`）。 |
+| `503` | `STORE_UNAVAILABLE` | 全部 | 促销服务无法读取或写入其存储（`The store is unavailable.`）。 |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | 全部 | 促销服务未在规定时间内响应（`The promotions service did not answer in time.`）。 |
+
+### `path: RULE` 消息 {#the-path-rule-messages}
+
+每条消息都会指出一个字段及其违反的规则，例如 `limits.total: RANGE`。列表项会带有其索引，例如 `discount.amounts[0].currency: UNKNOWN_CURRENCY`。每个路径只有一条消息：它的第一个失败项。
+
+| 消息 | 含义 |
+| --- | --- |
+| `name: REQUIRED`、`name: LENGTH` | 名称为空白，或超过 255 个字符。 |
+| `description: LENGTH` | 描述超过 1000 个字符。 |
+| `schedule.starts_at: REQUIRED` | 促销没有开始时间。 |
+| `schedule.starts_at: FORMAT`、`schedule.ends_at: FORMAT` | 该值不是 RFC 3339 时间戳。 |
+| `schedule.ends_at: NOT_AFTER_START` | 结束时间等于或早于开始时间。 |
+| `redemption.mode: REQUIRED` | 请求体没有 `redemption.mode`。 |
+| `redemption: CODE_OR_PREFIX_REQUIRED` | 请求体既没有 `redemption.code`，也没有 `redemption.prefix`。`null`、空文本和仅含空格的文本均视为未发送。响应会附带消息 `Send exactly one of redemption.code or redemption.prefix.`。 |
+| `redemption: CODE_AND_PREFIX_EXCLUSIVE` | 请求体两者都有。与前缀一起发送的无效 `redemption.code` 也视为两者都有。响应会附带消息 `Send exactly one of redemption.code or redemption.prefix.`。 |
+| `redemption.prefix: FORMAT` | 前缀包含 `A-Z`、`a-z` 和 `0-9` 之外的字符。Yuno 会先检查字符，再检查长度。 |
+| `redemption.prefix: LENGTH` | 前缀超过 8 个字符（Yuno 去除空格之后）。 |
+| `redemption.code: CODE_CHARACTERS` | 促销码包含 `A-Z`、`0-9`、`_` 和 `-` 之外的字符（Yuno 转换为大写之后）。Yuno 会先检查字符，再检查长度。 |
+| `redemption.code: CODE_LENGTH` | 促销码少于 3 个或多于 32 个字符（Yuno 去除空格之后）。 |
+| `discount.type: REQUIRED`、`discount.type: UNKNOWN` | 折扣没有类型，或类型不是 `PERCENTAGE` 或 `FIXED`。 |
+| `discount.value: RANGE`、`discount.value: DECIMALS` | 百分比为零或大于 100，或小数位多于两位。 |
+| `discount.value: FORBIDDEN` | `FIXED` 折扣带有 `value`。 |
+| `discount.amounts: FORBIDDEN` | `PERCENTAGE` 折扣带有 `amounts`。 |
+| `discount.amounts: REQUIRED`、`discount.amounts: EMPTY`、`discount.amounts: TOO_MANY` | `FIXED` 折扣没有 `amounts`、列表为空，或条目超过 50 个。 |
+| `discount.amounts[0].currency: UNKNOWN_CURRENCY`、`discount.amounts[0].currency: DUPLICATE` | 该币种不是 Yuno 已知的 ISO 4217 代码，或之前的条目已使用该币种。 |
+| `discount.amounts[0].value: RANGE`、`discount.amounts[0].value: DECIMALS`、`discount.amounts[0].value: EXPONENT_MISMATCH` | 金额低于一个最小货币单位，不是该币种最小货币单位的整数倍，或其指数与币种的指数不同。 |
+| `conditions.bins: FORBIDDEN`、`conditions.payment_methods: FORBIDDEN`、`conditions.card_types: FORBIDDEN` | 促销码促销带有关于卡 BIN、支付方式或卡类型的条件。促销码适用于整笔支付，与支付方式无关。 |
+| `conditions.countries.values: EMPTY`、`conditions.amounts.values: EMPTY` | 该条件存在但列表为空。如无需该条件，请省略它。 |
+| `conditions.amounts.values: FIXED_CURRENCY` | `FIXED` 折扣与 `amounts` 条件列出了不同的币种。 |
+| `limits.total: RANGE` | `limits.total` 小于 1 或大于 2147483647。 |
+| `<field>: UNKNOWN` | 请求体包含请求中不存在的字段，例如 `status`。 |
+| `body: REQUIRED`、`body: MALFORMED`、`body: TYPE`、`body: TOO_LARGE` | 请求体为空、不是有效的 JSON、不是 JSON 对象，或大于 256 KiB。 |
+| `quantity: REQUIRED`、`quantity: RANGE` | 创建促销码：批次没有 `quantity`，或其不在 1 到 1000 之间。 |
+| `uses_per_code: RANGE` | 创建促销码：`uses_per_code` 不在 1 到 1000000 之间。 |
+| `prefix: REQUIRED`、`prefix: FORMAT`、`prefix: LENGTH` | 创建促销码：前缀为空白或缺失，包含 `A-Z` 和 `0-9` 之外的字符，或超过 8 个字符。 |
+| `code: NOT_ALLOWED` | 创建促销码：请求体带有 `code`。Yuno 会根据前缀生成批次中的每个促销码。 |
+| `status: UNKNOWN`、`limit: RANGE`、`limit: FORMAT`、`cursor: FORMAT` | 列表筛选条件：未知的状态、不在 1 到 100 之间的 limit、不是最多 3 位整数的 limit，或无效的 cursor。对于列出促销码，适用相同的 `limit` 和 `cursor` 检查，范围为 1 到 500。 |
+
+## 批量促销码 {#batch-codes}
+
+以下响应来自[创建促销码](/reference/promotions/create-promotion-codes)。无法创建的批次会返回 `422 PROMOTION_NOT_APPLICABLE` 及以下原因之一，且 Yuno 不会存储任何内容。
+
+| HTTP | `code` | `reason` | 触发条件 |
+| --- | --- | --- | --- |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `NOT_CODE_PROMOTION` | 该促销没有促销码，例如 `AUTOMATIC` 促销就没有。只有促销码促销才能拥有批次。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | 您已停用该促销。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | 该促销已结束。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `BATCH_LIMIT_REACHED` | 新促销码会使该促销的批量促销码超过 10,000 个。 |
+## 携带促销码的支付 {#a-payment-that-carries-a-code}
+
+以下响应属于[创建支付](/zh-hans/reference/payments/create-payment)。在每种情况下，都不会创建支付。没有任何响应会重复您的促销码。
+
+| HTTP | `code` | `reason` | 触发条件 |
+| --- | --- | --- | --- |
+| `400` | `INVALID_PARAMETERS` | | 折扣行违反了[在支付中发送促销码](/zh-hans/docs/payment-features/promotion-codes#send-the-code-on-the-payment)中的规则。 |
+| `400` | `INVALID_PARAMETERS` | | 支付以 `X-Dry-Run: true` 发送：试运行不接受促销码（`Promotion codes can't be used on a dry-run payment (X-Dry-Run). Test promotion codes in the sandbox environment.`）。 |
+| `400` | `INVALID_PARAMETERS` | | 支付的 `X-Idempotency-Key` 在 Yuno 去除空格后为空（`The header 'x-idempotency-key' is required to apply a promotion code.`）。没有 `X-Idempotency-Key` 标头的支付会收到 `The header 'x-idempotency-key' is required.` |
+| `400` | `INVALID_PARAMETERS` | | 支付服务认为报价请求无效而拒绝了它。消息为其自身的消息，其中的促销码被替换为 `***`。如果它没有给出消息，则消息为 `The promotion code request was rejected as invalid, so the payment was not created.` |
+| `404` | `PROMOTION_NOT_FOUND` | | 账户中没有促销使用该促销码，或使用它的促销尚未开始。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED` | 该促销已结束。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `DISABLED` | 您已停用该促销。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `USAGE_LIMIT_REACHED` | 该促销码已没有剩余使用次数。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `IDEMPOTENCY_KEY_REUSED` | 该支付的键已为另一个促销码计过一次使用。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CONDITIONS_NOT_MET` | 国家/地区或金额不满足该促销的条件。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `CURRENCY_MISMATCH` | 该促销没有列出适用于该支付币种的金额规则，或者它是固定折扣但没有该币种的金额。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_DISCOUNT` | 该促销对此金额不提供折扣。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | 该促销码是适用的促销，且支付将被收取零或更少的金额。Yuno 不计使用次数。它先于限制检查。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `PROMOTIONS_NOT_ENABLED` | 您的组织未启用促销功能。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ENGINE_UNAVAILABLE` | 无法检查该促销码，因此未创建支付。此原因对应两类成因：暂时性成因（稍后重试），以及导致收费为零的自动促销（重试不会改变结果）。请参阅此表之后的说明。 |
+| `422` | `PROMOTION_SUBSCRIPTION_UNSUPPORTED` | | 支付带有 `subscription`、`external_subscription` 或 `external_invoice`。 |
+| `422` | `PROMOTION_CONTEXT_MISMATCH` | | 支付的 `amount` 带有 `currency_conversion` 或 `merchant_currency_conversion`。 |
+
+**`ENGINE_UNAVAILABLE` 涵盖两种成因，且响应不会说明是哪一种。** 两者返回相同的 `reason` 和相同的消息。
+
+* **暂时性：稍后重试。** 促销服务未在规定时间内响应、返回了错误，或 Yuno 暂时停用了促销功能。请稍后重试同一笔支付。
+* **非暂时性：重试会得到相同的响应。** 某个自动促销在此次支付的选择中胜出，并会导致收费为零。请**不带促销码**发送该支付。不带促销码的支付按全额收费，促销检查不会拒绝它。
+
+两种成因的消息都是 `Try again.`，因此它无法告诉您应该重试哪一种。如果您稍后重试后同一笔支付仍然收到 `ENGINE_UNAVAILABLE`，请不带促销码发送。这样客户将支付全价，并失去该促销码在该笔支付上的折扣。
+
+每个 `reason` 的文本：
+
+| `reason` | 消息 |
+| --- | --- |
+| `EXPIRED` | `The promotion expired.` |
+| `DISABLED` | `The promotion is disabled.` |
+| `USAGE_LIMIT_REACHED` | `The promotion reached its limit of uses.` |
+| `IDEMPOTENCY_KEY_REUSED` | `The idempotency key was used for another promotion code.` |
+| `CONDITIONS_NOT_MET` | `The payment does not meet the conditions of the promotion.` |
+| `CURRENCY_MISMATCH` | `The promotion does not apply to the currency of the payment.` |
+| `ZERO_DISCOUNT` | `The promotion gives no discount on this amount.` |
+| `ZERO_CHARGE` | `The promotion leaves a charge of zero on this amount.` |
+| `PROMOTIONS_NOT_ENABLED` | `Promotion codes are not enabled for this organization, so the payment was not created.` |
+| `ENGINE_UNAVAILABLE` | `The promotion code could not be checked, so the payment was not created. Try again.` |
+
+带有 `subscription` 的支付，其 `PROMOTION_SUBSCRIPTION_UNSUPPORTED` 消息为 `YUNO_PROMOTION discount lines are not supported on subscriptions.`；带有 `external_subscription` 或 `external_invoice` 的支付，其消息为 `Subscription payments cannot carry a promotion quote.`。`PROMOTION_CONTEXT_MISMATCH` 消息为 `The payment context does not match the promotion quote.` 这两种响应体都没有 `reason`。
+
+当促销码转为报价时，支付将作为带报价的支付继续进行，[客户支付报价金额，否则支付被拒绝](/zh-hans/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected)中的拒绝规则适用于它。
+
+## 携带促销码的报价请求 {#a-quote-request-that-carries-a-code}
+
+[创建促销报价](/zh-hans/reference/promotions/create-promotion-quote)会以下列方式响应带有 `code` 的请求。每种情况的 `reason` 和消息与上述表格中的相同。
+
+| HTTP | `code` | `reason` | 触发条件 |
+| --- | --- | --- | --- |
+| `404` | `PROMOTION_NOT_FOUND` | | 账户中没有促销使用该促销码，使用它的促销尚未开始，或促销码包含 `A-Z`、`0-9`、`_` 和 `-` 之外的字符，或长度不在 3 到 32 之间。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `EXPIRED`、`DISABLED`、`USAGE_LIMIT_REACHED`、`CONDITIONS_NOT_MET`、`CURRENCY_MISMATCH` 或 `ZERO_DISCOUNT` | 该促销码不适用于此支付。 |
+| `422` | `PROMOTION_NOT_APPLICABLE` | `ZERO_CHARGE` | 该促销码是适用的促销，且支付将被收取零或更少的金额。 |
+
+报价请求不发送幂等性键，因此永远不会返回 `IDEMPOTENCY_KEY_REUSED`。对于导致收费为零的促销码，它与支付一样返回 `ZERO_CHARGE`。对适用的促销码发起的报价请求会得到 `200` 预览，没有 `quote_id` 和 `expires_at`。会导致收费为零的自动促销会得到 `204`。

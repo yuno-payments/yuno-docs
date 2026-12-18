@@ -1,0 +1,134 @@
+---
+title: "UPI Autopay"
+description: "Ön borçlandırma bildirimleri, talimatlar (mandate) ve NPCI uyumlu yeniden deneme planlamasıyla UPI düzenli borçlandırmalarını yapılandırır"
+---
+
+Bu kılavuz, Yuno’nun Ön Borçlandırma Bildirimi (PDN) ile UPI Autopay düzenli ödemeleri için sunduğu desteği kapsar.
+
+UPI Autopay, müşterinin onayladığı bir talimat (mandate) kullanır; bu talimat müşterinin düzenli borçlandırmalar için verdiği kalıcı yetkilendirmedir. Talimat oluşturulduktan sonra Yuno, müşterinin her seferinde işlem yapmasına gerek kalmadan planlanmış borçlandırmaları başlatabilir. Yuno, her düzenli borçlandırmadan önce müşteriye önceden bir Ön Borçlandırma Bildirimi (PDN) gönderir. Bu bildirim süresi, müşteriye yaklaşan tahsilatı inceleme ve gerekirse iptal etme imkânı verir; borçlandırma yalnızca müşteri vazgeçmezse gerçekleştirilir.
+
+Müşteri tarafından başlatılan işlemler (**CIT**), satıcı tarafından başlatılan işlemler (**MIT**) ve kullanım değerleri hakkında bilgi için [Saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials) sayfasına bakın.
+
+Autopay, `stored_credentials` alanı aracılığıyla Yuno’nun mevcut ödeme akışlarıyla doğrudan entegre olur.
+
+## Nasıl çalışır {#how-it-works}
+
+* **İlk tahsilat**: İlk ödeme, talimatı oluşturmak ve gelecekteki borçlandırmaları yetkilendirmek için doğrudan ödeme sağlayıcısıyla işlenen, müşteri tarafından başlatılan bir işlemdir (CIT).
+* **PDN’ler**: Düzenli borçlandırmalar için Yuno, müşterinin SMS veya email ile aldığı bir ön borçlandırma bildirimi (PDN) gönderir, gerekli bildirim süresini bekler ve müşteri iptal etmedikçe borçlandırmayı otomatik olarak gerçekleştirir.
+* **Mesajlaşma ve vazgeçme**: PDN’ler satıcı adını, tutarı ve planlanan tarihi, ayrıca bir iptal bağlantısını içerir. Mesajlar yerelleştirilir (örneğin İngilizce, Hintçe, Tamilce, Teluguca, Bengalce, Marathice). Email şablonları satıcı markasıyla white-label olarak hazırlanır.
+* **Webhook ile iptal**: Müşteri iptal bağlantısına tıklarsa Yuno işlemi doğrular, planlanan borçlandırmayı iptal eder, ödeme durumunu günceller ve satıcıyı bilgilendirir.
+* **Planlama ve yeniden denemeler**: Borçlandırmalar, bildirim süresinden sonra onaylı IST aralıklarında çalışacak şekilde planlanır. Bir borçlandırma başarısız olursa Yuno, yapılandırılmış plana ve yeniden deneme sınırlarına göre yeniden denemeler planlar.
+* **Asenkron durum ve webhook’lar**: Ödeme durumu güncellemeleri asenkron çalışır ve PDN gönderildi, iptaller, başarılı işlemler, yeniden deneme planlandı ve nihai başarısızlık için satıcı olayları üretir.
+* **Sağlayıcı desteği**: PDN’li Autopay başlangıçta Adyen ve Billdesk üzerinden kullanıma sunulmaktadır.
+
+```mermaid
+flowchart TB
+  A[Merchant creates payment]
+  B[Yuno payments API]
+  C[Provider]
+
+  A --> B --> C
+
+  C --> D[usage:FIRST]
+  C --> E[usage:USED]
+  C --> F[Scheduler]
+
+  D --> R[Payment results]
+
+  E --> M[Messaging]
+  E --> S[Scheduler 36-48h]
+  F --> S
+
+  M --> CA[Customer action]
+  S --> CA
+
+  CA -->|Yes| CL[Cancel payment link]
+  CA -->|No| PD[Provider debit triggered]
+
+  CL --> R
+  PD --> R
+
+  R --> FS[Final status]
+```
+
+## Ödeme akışları {#payment-flows}
+
+Autopay, bir tahsilatın MIT olarak çalışıp çalışamayacağını veya müşteri tarafından başlatılan bir ödeme (CIT) olarak ele alınması gerekip gerekmediğini belirlemek için tutar eşikleri kullanır. Bu, düzenli borçlandırmaların uyumlu kalmasını sağlar ve müşteriden beklenen işlemi netleştirir.
+
+* **Eşiğin altı (≤ INR 50,000)**: Yuno müşteriye PDN gönderir, 36-48 saatlik bildirim süresini bekler ve ardından MIT borçlandırmasını bir IST aralığında gerçekleştirir. Müşteri bildirim süresi içinde iptal ederse borçlandırma gerçekleştirilmez.
+* **Eşiğin üstü (> INR 50,000)**: Yuno, 72-48 saat önceden müşteriye ödemeyi tamamlaması için bir yol sunan bir CIT bildirimi gönderir. Müşterinin ödemeyi kendisi yapması gerekir; yapmazsa MIT borçlandırması gerçekleştirilmez.
+
+## `stored_credentials` alanları {#storedcredentials-fields}
+
+Autopay’i [Ödeme oluşturma](/tr/reference/payments/create-payment) gibi endpoint’lerde bulunan `stored_credentials` alanı aracılığıyla uygulayın. Ödeme oluşturma için tam yol `payment_method.detail.bank_transfer.stored_credentials` şeklindedir.
+
+Amacı belirtmek için `stored_credentials.usage` alanını kullanın:
+
+| Alan   | Değer   | Davranış                                                                       |
+| ------- | ------- | ------------------------------------------------------------------------------ |
+| `usage` | `FIRST` | Doğrudan tahsilatı (CIT) çalıştırın ve gelecekteki borçlandırmalar için talimat referansını saklayın. |
+| `usage` | `USED`  | PDN gönderin, 24 saatlik bildirim süresini bekleyin, ardından MIT borçlandırmasını çalıştırın.          |
+
+## API ile ön borçlandırma bildirimleri {#api-driven-pre-debit-notifications}
+
+Kendi faturalandırma planınızı yönetiyorsanız ön borçlandırma bildirimini kendiniz tetikleyin ve borçlandırmada ona referans verin. Bugün API üzerinden kullanılabilen akış budur:
+
+1. Talimatın `vaulted_token` değerini, yaklaşan `amount` tutarını ve `billing_date` tarihini ileterek [Ön borçlandırma bildirimi oluşturma](/tr/reference/pre-debit-notifications/create-pre-debit-notification) ile **bildirimi gönderin**. Dönen `id` değerini saklayın ve durumun `SENT` olduğunu doğrulayın.
+
+```json
+{
+  "account_id": "<ACCOUNT_ID>",
+  "merchant_reference": "subscription-2026-08-INV-00187",
+  "description": "Your subscription renews soon",
+  "amount": { "currency": "INR", "value": "499.00" },
+  "billing_date": "2026-08-01",
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": { "type": "UPI_AUTOPAY", "vaulted_token": "<VAULTED_TOKEN>" },
+  "origin_payment_id": "<MANDATE_PAYMENT_ID>"
+}
+```
+
+2. **NPCI bildirim süresini bekleyin** (borçlandırmadan en az 24 saat önce).
+
+3. Bildirime referans vererek [Ödeme oluşturma](/tr/reference/payments/create-payment) ile **düzenli borçlandırmayı oluşturun**:
+
+```json
+{
+  "amount": { "currency": "INR", "value": "499.00" },
+  "customer_payer": { "id": "<CUSTOMER_ID>" },
+  "payment_method": {
+    "type": "UPI_AUTOPAY",
+    "vaulted_token": "<VAULTED_TOKEN>",
+    "detail": {
+      "bank_transfer": {
+        "pre_debit_notification_id": "<ID_FROM_STEP_1>"
+      }
+    }
+  }
+}
+```
+
+Yuno, referans verilen bildirimi doğrular (bildirim mevcut olmalı, hesabınıza ait olmalı ve `SENT` durumunda olmalıdır) ve sağlayıcının bildirim referansını borçlandırmayla birlikte iletir. Doğrulama başarısız olursa ödeme `PRE_DEBIT_NOTIFICATION_NOT_FOUND` veya `PRE_DEBIT_NOTIFICATION_NOT_SENT` (HTTP 422) ile reddedilir ve hiçbir tahsilat denenmez.
+
+## Ödeme hatırlatmaları ve yeniden denemeler {#dunning-and-retries}
+
+Bir MIT borçlandırması başarısız olursa Yuno, ödemeyi hemen nihai başarısızlık olarak işaretlemek yerine yeniden dener. Yeniden deneme planı hesap bazında yapılandırılabilir.
+
+| Deneme    | Mesaj                                                                     |
+| ---------- | --------------------------------------------------------------------------- |
+| 1. başarısızlık   | "Ödeme başarısız oldu. Yarın yeniden deneyeceğiz. İşlem yapmanız gerekmez."                   |
+| 2. başarısızlık   | "Ödeme hâlâ beklemede. 2 gün sonra yeniden denenecek (`link to update payment method`)." |
+| 3. başarısızlık   | "Son yeniden deneme `date` tarihinde planlandı. Lütfen hesabınızda yeterli bakiye olduğundan emin olun."      |
+| Son başarısızlık | "Ödeme işlenemedi. Çözmek için `merchant` ile iletişime geçin."            |
+
+## Mevzuata uygunluk {#regulatory-compliance}
+
+Yuno, UPI Autopay için National Payments Corporation of India (NPCI) gereksinimlerine uyar.
+
+* **Önceden bildirim süresi**: PDN’ler borçlandırmadan 36-48 saat önce gönderilmelidir. NPCI en az 24 saate izin verir.
+* **Müşterinin vazgeçmesi**: PDN, SMS veya email ile iletilen bir webhook bağlantısı içerir. Müşteri planlanan borçlandırmadan önce iptal ederse Yuno tahsilatı durdurur.
+* **Çalıştırma aralıkları (IST)**: Borçlandırmalar yalnızca onaylı zaman aralıklarında gerçekleştirilir: 10:00’dan önce, 13:00-17:00 arası veya 21:30’dan sonra.
+* **MIT tutar eşiği**: MIT autopay’e INR 50,000’e kadar izin verilir. Bunun üzerindeki her tutar müşteri tarafından başlatılan bir ödeme (CIT) gerektirir.
+* **Yeniden deneme sınırları**: NPCI, 1 çalıştırma denemesine ve en fazla 3 yeniden denemeye izin verir.
+
+<br />

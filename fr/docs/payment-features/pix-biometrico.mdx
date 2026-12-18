@@ -1,0 +1,111 @@
+---
+title: "Pix Biométrico"
+description: "Encaissez Pix Biométrico (Open Finance, parcours sans redirection) via Getnet avec PIX_BIOMETRIC : champs requis, expiration du lien et différences avec l'enrôlement Adyen"
+keywords: ["PIX_BIOMETRIC", "PIX_BIOMETRICO", "pix biometrico", "Pix Biométrico", "Pix biometric", "biometric Pix", "Getnet", "JSR", "Jornada Sem Redirecionamento", "Open Finance", "pix biométrique", "parcours sans redirection"]
+---
+
+Pix Biométrico est le parcours Pix sans redirection vers l'application de la banque (Jornada Sem Redirecionamento, JSR). L'acheteur ne quitte pas votre page pour l'application de sa banque : il confirme le paiement sur une page Getnet avec la biométrie de son appareil, à l'aide d'un compte bancaire lié via Open Finance. La première fois, l'acheteur lie le compte sur cette même page. Dans l'API Yuno, le type de moyen de paiement est `PIX_BIOMETRIC`.
+
+<Note>
+  Cette page s'applique aux intégrations directes par API. Si vous utilisez le SDK Yuno, `PIX_BIOMETRIC` apparaît dans le checkout dès qu'il est activé sur votre compte, et le SDK gère le parcours.
+</Note>
+
+## Prestataires
+
+`PIX_BIOMETRIC` se comporte différemment selon le prestataire vers lequel votre route l'envoie :
+
+| Prestataire | Flux | Utilisation |
+| :--- | :--- | :--- |
+| Getnet<br />`GETNET` | Paiement | [Créer un paiement](/fr/reference/payments/create-payment) |
+| Adyen<br />`ADYEN` | Enrôlement | [Enrôler des moyens de paiement](/fr/docs/payment-features/enrollment/enroll-payment-methods) |
+
+<Warning>
+  Avec Getnet, `PIX_BIOMETRIC` est un paiement, pas un enrôlement. Une demande d'enrôlement `PIX_BIOMETRIC` sur une route qui mène à Getnet échoue. Définir `vault_on_success` sur le paiement ne stocke rien dans le coffre.
+</Warning>
+
+## Getnet
+
+### Prérequis
+
+* `PIX_BIOMETRIC` activé avec Getnet sur votre compte. L'activation n'est pas en libre-service : demandez à votre contact Yuno de l'activer. Votre vendeur Getnet a aussi besoin de l'approbation de Getnet pour Pix Biométrico.
+* Une [connexion](/fr/docs/using-yuno/dashboard-overview/connections) Getnet et une [route](/fr/docs/using-yuno/dashboard-overview/routing) pour `PIX_BIOMETRIC`.
+* Devise `BRL`. Les autres devises sont rejetées.
+* Ces champs `customer_payer` sur chaque paiement :
+
+| Champ | Description |
+| :--- | :--- |
+| `customer_payer.document.document_type` | `CPF` ou `CNPJ` |
+| `customer_payer.document.document_number` | CPF (11 chiffres) ou CNPJ (14 chiffres) |
+| `customer_payer.first_name` | Prénom du payeur |
+| `customer_payer.last_name` | Nom du payeur |
+
+### Créer le paiement
+
+Envoyez [Créer un paiement](/fr/reference/payments/create-payment) avec `payment_method.type` `PIX_BIOMETRIC` :
+
+```bash Create a Pix Biométrico payment with Getnet
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "description": "Order 4812",
+       "account_id": "<account_id>",
+       "merchant_order_id": "4812",
+       "country": "BR",
+       "amount": {
+         "currency": "BRL",
+         "value": 90
+       },
+       "customer_payer": {
+         "first_name": "João",
+         "last_name": "Silva",
+         "email": "joao.silva@example.com",
+         "document": {
+           "document_type": "CPF",
+           "document_number": "47033278802"
+         }
+       },
+       "workflow": "DIRECT",
+       "payment_method": {
+         "type": "PIX_BIOMETRIC"
+       }
+     }'
+```
+
+La réponse renvoie le lien Getnet dans `payment_method.payment_method_detail.bank_transfer.redirect_url`. Il ouvre la page Getnet où l'acheteur lie le compte et confirme avec la biométrie. Envoyez l'acheteur vers ce lien avant son expiration (voir [Expiration du lien](#link-expiration)).
+
+Chaque paiement `PIX_BIOMETRIC` renvoie son propre lien, et l'acheteur confirme chaque paiement. Vous ne pouvez pas débiter l'acheteur sans sa participation, donc `PIX_BIOMETRIC` ne prend pas en charge les paiements récurrents ni les paiements initiés par le commerçant.
+
+Yuno n'envoie pas votre `callback_url` à Getnet : ne comptez donc pas sur la page Getnet pour renvoyer l'acheteur vers votre site. Gardez votre page de commande ouverte et mettez-la à jour à la réception du statut final.
+
+### Statut du paiement
+
+Getnet confirme le paiement de manière asynchrone. Utilisez les [webhooks](/fr/docs/webhooks) pour recevoir le statut final plutôt que d'interroger l'API.
+
+| Statut de la transaction | `response_code` | Quand |
+| :--- | :--- | :--- |
+| `PENDING` | `PENDING_PROVIDER_CONFIRMATION` | Le lien a été créé et l'acheteur n'a pas encore confirmé |
+| `SUCCEEDED` | `SUCCEEDED` | L'acheteur a confirmé et Getnet a approuvé le paiement |
+| `DECLINED` | `DECLINED_BY_PROVIDER` | Getnet ou la banque a refusé le paiement |
+| `EXPIRED` | `EXPIRED_BY_PROVIDER` | L'acheteur n'a pas confirmé avant l'expiration du lien |
+| `ERROR` | `PROVIDER_INTERNAL_ERROR` | Getnet a renvoyé une erreur |
+
+Consultez [Statuts de transaction et codes de réponse](/fr/reference/payments/status-and-response-codes/transaction) pour la liste complète.
+
+### Expiration du lien {#link-expiration}
+
+Le lien expire 180 secondes après la création du paiement. Si l'acheteur ne termine pas le parcours à temps, le paiement se termine comme expiré.
+
+Pour modifier l'expiration, modifiez la connexion Getnet dans le Dashboard : activez **Custom expiration time for PIX Biométrico** et saisissez une valeur de 1 à 1800 secondes. La valeur s'applique à tous les paiements `PIX_BIOMETRIC` de cette connexion.
+
+### Remboursements et annulations
+
+Les remboursements et annulations de paiements `PIX_BIOMETRIC` via Getnet ne sont pas disponibles dans l'API Yuno.
+
+### Tester en sandbox
+
+Pour tester `PIX_BIOMETRIC` en sandbox, demandez à votre contact Yuno de configurer une connexion Getnet sandbox pour cela.
