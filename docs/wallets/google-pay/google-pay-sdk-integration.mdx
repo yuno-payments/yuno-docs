@@ -1,0 +1,185 @@
+---
+title: "Setup and one-time payments"
+description: "Integrate Google Pay with the Yuno SDK: create the checkout session, let the SDK show the button and the payment sheet, and process a one-time payment."
+---
+
+This guide covers how to integrate Google Pay™ with Yuno using the SDK. With this approach, Yuno's SDK manages the complete Google Pay experience: displaying the Google Pay button, presenting the payment sheet, and handling the payment token. You don't need to integrate directly with the Google Pay API.
+
+<Note>
+  Before implementing, review the [Google Pay requirements](/docs/google-pay#requirements) and ensure Google Pay is available in your operating countries.
+</Note>
+
+## Integration flow
+
+1. Create a checkout session with Yuno.
+2. Initialize Yuno's SDK in your app (Web, Android, or iOS).
+3. The SDK displays the Google Pay button and handles the payment sheet.
+4. The customer authorizes the payment through Google Pay.
+5. Yuno receives the payment token and processes the transaction with your configured provider.
+6. Monitor the payment status via [webhooks](/docs/webhooks).
+
+## Requirements
+
+* A Yuno account with API credentials ([Dashboard](https://dashboard.y.uno/))
+* A payment provider connection configured in the Yuno dashboard that supports Google Pay
+* A routing rule that includes the Google Pay payment method
+* Yuno SDK integrated in your app ([Web](/docs/sdks/resources/references/web), [Android](/docs/sdks/resources/references/android), or [iOS](/docs/sdks/resources/references/ios))
+
+## Integration steps
+
+### Step 1: Create a checkout session
+
+Use the [create checkout session](/reference/checkout-sessions/create-checkout-session) endpoint to start a payment session:
+
+```json
+{
+  "country": "US",
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "payment_description": "Google Pay payment",
+  "amount": {
+    "currency": "USD",
+    "value": 5000
+  }
+}
+```
+
+The response returns a `checkout_session` ID to initialize the SDK.
+
+### Step 2: Initialize the SDK
+
+Initialize Yuno's SDK with the checkout session. The SDK automatically detects available payment methods, including Google Pay, based on your dashboard configuration.
+
+Refer to the SDK documentation for your platform:
+
+* [Web SDK integration](/docs/sdks/full-checkout/web-payments)
+* [Android SDK integration](/docs/sdks/full-checkout/android-payments)
+* [iOS SDK integration](/docs/sdks/full-checkout/ios-payments)
+
+### Step 3: Customer completes payment
+
+The SDK handles the rest. When the customer selects Google Pay:
+
+1. The Google Pay payment sheet appears with the customer's saved cards.
+2. The customer selects a card and authorizes the payment.
+3. The SDK sends the encrypted payment token to Yuno.
+4. Yuno processes the payment through your configured provider.
+
+### Step 4: Handle the response
+
+The SDK returns the payment result. You can also monitor payment status through [webhooks](/docs/webhooks) for asynchronous confirmation.
+
+## Requesting contact information
+
+You can configure which fields the Google Pay payment sheet requests from the customer directly from the [Checkout Builder](/docs/using-yuno/dashboard-overview/checkout-builder#required-fields). The available fields are:
+
+- Email
+- Phone
+- Cardholder name
+- Billing address
+- Shipping address
+
+When any of these fields are enabled as required in the Checkout Builder, the Google Pay payment sheet prompts the customer to provide that information before completing the payment.
+
+<Note>
+  This used to be configured at the connection level. It's now unified under Required Fields in the Checkout Builder, the same way it works for Apple Pay.
+</Note>
+
+<Note>
+  Cardholder name is disabled by default for Google Pay, unlike cards, where it's enabled by default. Enable it from the Checkout Builder if your integration needs it.
+</Note>
+
+| Platform | Minimum version |
+|----------|-----------------|
+| Web      | 1.8.0           |
+| Android  | 2.16.0          |
+
+### Details Google Pay cannot supply
+
+Some providers need a field that the Google Pay sheet cannot return, such as a document number (for example, the CPF in Brazil) or a first and last name sent separately. Google Pay returns the name only as one full name inside an address. This table shows where each field comes from when the wallet details form is enabled for your account:
+
+| Field required in the Checkout Builder | Where it comes from |
+|---|---|
+| Cardholder name, email, phone, billing address, shipping address | The Google Pay sheet |
+| First name, last name | A short form before the Google Pay sheet opens |
+| Document | A short form before the Google Pay sheet opens |
+
+When one of these fields is required and you did not send it in the `customer` object of the checkout session, the Web SDK shows the Google Pay button as usual. When the customer taps it, a short form asks only for the missing fields, with the Google Pay button below it. That button opens the Google Pay sheet, and the values are sent with the payment. If you already sent them, the customer pays with one tap, as before. Yuno never replaces a value that you or the wallet sent.
+
+Without the form, the Google Pay sheet still provides the cardholder name, email, phone and addresses, but first name, last name and document are not collected: send them in `customer` when you create the checkout session.
+
+| Platform | Availability |
+|----------|--------------|
+| Web 1.11.61 and later (Full checkout, including hosted payment links) | Enabled per account. Contact your Yuno account manager. |
+| Yuno SDK for Web 2.9.0 and later (the wallet button inside [`paymentMethodList`](/docs/yuno-sdk/features/payment-methods-list)) | On by default. To turn it off, ask your account manager to set `wallet_missing_details_enabled` to `false`. |
+| iOS, Android | Not available |
+
+## Installments {#installments}
+
+Shoppers can pay with Google Pay in installments. Switch on **Allow installments** under **Installments** on the Google Pay page of the [Checkout Builder](/docs/using-yuno/dashboard-overview/checkout-builder-new-payment-method-settings#installments-on-apple-pay-and-google-pay) and create an installment plan for Google Pay in **Installments** › **Create installment**, with **Payment method type** set to **Google Pay**. When the shopper taps the Google Pay button, the Web SDK shows the plans first. The chosen plan travels in the one-time token, so you create the payment as usual. When the plan's total is above the order amount, the shopper sees that Google Pay shows the order amount and their bank adds the interest.
+
+| Platform | Availability |
+|---|---|
+| Yuno SDK for Web 2.11.0 and later | Available |
+| Web 1.11, iOS, Android | Not available |
+
+## Create a payment with the SDK workflow
+
+If you need to call the payment API directly while using the SDK checkout flow, set the `workflow` to `SDK_CHECKOUT` and include the checkout session:
+
+```json
+{
+  "account_id": "your-account-id",
+  "description": "Google Pay via SDK",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": 5000
+  },
+  "checkout": {
+    "session": "checkout-session-id"
+  },
+  "customer_payer": {
+    "id": "customer-uuid",
+    "email": "customer@example.com"
+  },
+  "payment_method": {
+    "type": "GOOGLE_PAY"
+  },
+  "workflow": "SDK_CHECKOUT"
+}
+```
+
+<Warning>
+  For `SDK_CHECKOUT` requests that include a one-time token, `payment_method.type` is optional (Yuno derives the payment method directly from the token). If provided, it can be set to `GOOGLE_PAY`.
+</Warning>
+
+## Enable and test Google Pay
+
+To test Google Pay in sandbox:
+
+1. Integrate [Yuno's SDK](/docs/sdks/full-checkout/android-payments) into your app.
+2. Create a Google test account and sign in to the [Google Pay Business Console](https://pay.google.com/business/console).
+3. In the Google Pay Business Console, navigate to the API section and select **Create a Pass** to enable **Demo mode**.
+
+<Frame><img src="/images/reference/google-pay-sdk-integration/image1.png" /></Frame>
+
+4. Download the [Google Wallet App](https://play.google.com/store/apps/details?id=com.google.android.apps.walletnfcrel\&hl=en\&gl=US) on your test device.
+5. Run through the payment flow to verify the integration works.
+
+## Go live
+
+After testing, request [Google Production Access](https://developers.google.com/pay/api/web/guides/test-and-deploy/request-prod-access) and contact your Technical Account Manager. The Yuno team will verify your configuration before going live.
+
+## Next steps
+
+- [Recurring payments](/docs/wallets/google-pay/sdk-integration/recurring-payments). Customer-initiated and merchant-initiated transactions with the vaulted token.
+- [Express checkout](/docs/wallets/google-pay/sdk-integration/express-checkout). Order breakdown, shipping methods and shipping address updates on the Google Pay sheet (Android and Web).
+
+## Related documentation
+
+* [Google Pay overview](/docs/google-pay)
+* [Google Pay Direct integration](/docs/wallets/google-pay/google-pay-direct-integration)
+* [Google Pay via provider](/docs/wallets/google-pay/integration-via-provider-google-pay)
+* [Google Pay with PIX](/docs/wallets/google-pay/google-pay-with-pix)

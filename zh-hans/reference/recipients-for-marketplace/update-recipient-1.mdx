@@ -1,0 +1,38 @@
+---
+title: "更新收款方"
+openapi: "/openapi/zh-hans/recipients-for-marketplace/update-recipient-1.json PATCH /recipients/{recipient_id}"
+description: "更新现有 marketplace 收款方的详情，通过其 recipient_id 识别。"
+---
+
+更新现有收款方。仅更新指定的字段。
+
+## 银行账户更新 {#bank-account-updates}
+
+对于带有服务提供商收款方 ID 的 Zoop 和 Pagar.me onboarding，显式的 `withdrawal_methods.bank` 更新会等待服务提供商的结果。其他收款方字段保持现有的更新行为。
+
+不带 `onboarding_id` 时，Yuno 会将您发送的银行字段与收款方已保存的银行账户合并，为符合条件的 onboarding 组成一个账户。它不会将您的请求与每个服务提供商各自不同的银行账户合并。如果已保存的账户无法提供缺失的字段，请发送完整的账户。可接受的账户类型为 `CHECKINGS` 和 `SAVINGS`。
+
+带有 `onboarding_id` 时，银行更新仅针对该 onboarding，收款方默认账户和其他 onboarding 保持不变。省略的字段取自该 onboarding 已保存的账户；如果该 onboarding 没有已保存的银行记录，则取自收款方默认账户。如果该 onboarding 没有显示银行账户，请发送完整的账户。
+
+例如，某店铺将其 payout 账户从 A 更改为 B。Zoop 确认了 B，但 Pagar.me 未确认该更改。Yuno 为 Zoop 保留 B，保留 Pagar.me 之前已保存的账户，并将收款方默认账户更新为 B。请求返回描述各项结果的错误。**错误并不意味着所有服务提供商都保持不变。** 成功的服务提供商更改不会回滚。
+
+至少有一个服务提供商确认更新后，收款方默认账户才会更新。如果所有尝试的服务提供商都拒绝或结果未知，则保留旧的默认账户。没有符合条件的服务提供商绑定目标时，可以在本地保存账户。从 Yuno 读取已保存的账户并不能独立确认未知的服务提供商结果。
+
+银行更新不适用于处于 `ERROR`、`BLOCKED`、`CANCELLED`、`INACTIVE`、`TRANSFERRED` 或 `TERMINATED` 状态的 onboarding。针对其中之一（通过 `onboarding_id`、[更新 Onboarding](/zh-hans/reference/recipients-for-marketplace/update-onboarding)或[继续 onboarding](/zh-hans/reference/recipients-for-marketplace/continue-onboarding)）会返回 `400 INVALID_STATE`；不带 `onboarding_id` 的收款方级更新会跳过它们，并保留其之前的账户。
+
+## 银行错误和重试 {#bank-errors-and-retries}
+
+| 响应 | 含义 | 操作 |
+| --- | --- | --- |
+| `400 INVALID_PARAMETERS` | 账户不完整或无效，或服务提供商明确拒绝了该账户。多服务提供商请求仍可能已应用于其他服务提供商。 | 阅读所有结果消息，并修正指出的字段。 |
+| `400 INVALID_STATE` | 目标 onboarding 处于不接受银行更新的状态。不会发送服务提供商请求。 | 不要在此 onboarding 上重试银行更新。 |
+| `400 REQUEST_CANNOT_BE_PROCESSED` | 可能是银行更新准入不可用且未发送服务提供商请求，也可能是至少一个服务提供商已确认银行账户（在消息中列为 `APPLIED`），但之后的非银行更新失败。 | 如果有服务提供商列为 `APPLIED`，请勿重新发送银行账户，只需重新提交剩余的非银行更改。否则，请重试相同的预期请求。 |
+| `400 OPERATION_NOT_SUPPORTED_BY_PROVIDER` | 不带 `onboarding_id` 时，收款方还有一个其服务提供商不支持银行更新的 onboarding。列为 `APPLIED` 的受支持服务提供商已更新。 | 阅读结果消息。如需仅更改某个受支持的服务提供商，请发送 `onboarding_id`。 |
+| `409 PROVIDER_TIMEOUT_AMBIGUOUS` | 至少有一个结果未确认。这可能包括连接器无法与不确定写入区分开的服务提供商拒绝。 | 先阅读结果消息。如果消息表明服务提供商已创建账户但未将其设为结算账户，或结算账户已更改，请在服务提供商处修正，而不是重新发送。否则，请在提交其他银行账户之前检查服务提供商账户，并在大约 3 分钟的冷却期后重新发送相同的预期账户。 |
+| `409 ONBOARDING_OPERATION_IN_PROGRESS` | 另一个操作正在占用该账户，或一个或多个目标无法尝试。 | 按照响应中的指引操作，并重试相同的预期请求。 |
+
+冷却期可以减少操作重叠，但不能保证延迟的服务提供商写入已经完成。请勿使用其他账户自动重试。诊断消息可以标识安全的字段名称，同时省略敏感的服务提供商详情。
+
+在同时包含银行字段和其他收款方字段的请求中，Yuno 会先处理银行字段。尝试服务提供商更新时，只有在至少一个服务提供商确认银行账户后，才会处理其他字段。Yuno 仍可能为其余服务提供商返回错误。如果之后的非银行更新失败，已确认的银行更改不会回滚。
+
+银行结果本身不会改变 onboarding 生命周期状态。服务提供商可能在银行更改后独立发送 onboarding 事件，因此仍可能收到 onboarding webhook。

@@ -1,0 +1,167 @@
+---
+title: "Reativar assinatura"
+openapi: "/openapi/pt-br/subscriptions/reactivate-subscription.json POST /subscriptions/{subscription_id}/reactivate"
+description: "Retorna uma assinatura cancelada ou concluída para ACTIVE, mantendo a mesma assinatura e o mesmo histórico."
+---
+
+Use este endpoint para campanhas de reconquista de clientes. Chamá-lo retorna uma assinatura `CANCELED` ou `COMPLETED`
+para `ACTIVE` (ou para `TRIALING` quando uma fase de teste cobre o ciclo reativado),
+mantendo o mesmo `id` e todo o seu histórico de pagamentos. Nenhuma assinatura sucessora é criada
+e `previous_subscription_id` nunca é definido por esta chamada. Nenhuma cobrança é feita na própria chamada.
+
+<Note>
+**Somente organizações na lista de permissões**
+
+A reativação é liberada por organização, e isso é verificado antes do status da assinatura. Se
+as suas chamadas retornarem `409` `"Subscription reactivation is not enabled for this organization."`,
+entre em contato com o seu representante da Yuno para habilitá-la.
+</Note>
+
+## Quais assinaturas podem ser reativadas {#which-subscriptions-can-be-reactivated}
+
+| `status` atual | Resultado |
+| --- | --- |
+| `CANCELED` | Reativada. |
+| `COMPLETED` | Reativada, se restarem ciclos de cobrança. Consulte [Quando os ciclos de cobrança se esgotam](#when-the-billing-cycles-are-used-up) abaixo. |
+| Qualquer outro status | `409` `INVALID_SUBSCRIPTION_STATUS`, informando o status atual em `current_status`. Uma assinatura `PAUSED` é retomada com [Retomar assinatura](/pt-br/reference/subscriptions/resume-subscription). |
+
+```json 409 — status is not CANCELED or COMPLETED
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "Only a CANCELED or COMPLETED subscription can be reactivated."
+  ],
+  "current_status": "ACTIVE"
+}
+```
+
+Uma assinatura cujo `availability.finish_at` já passou é recusada com `400`
+`INVALID_DATE`, qualquer que seja o seu status:
+
+```json 400 — availability window already closed
+{
+  "code": "INVALID_DATE",
+  "messages": [
+    "The subscription can not be resume due to a conflict with the availability dates. Please update availability dates and try again if you want to keep using the subscription"
+  ]
+}
+```
+
+## Quando os ciclos de cobrança se esgotam {#when-the-billing-cycles-are-used-up}
+
+Uma assinatura `COMPLETED` que usou todos os ciclos de `billing_cycles.total` é recusada com `409`
+`INVALID_SUBSCRIPTION_STATUS`:
+
+```json 409 — no billing cycles left
+{
+  "code": "INVALID_SUBSCRIPTION_STATUS",
+  "messages": [
+    "The subscription exhausted its 1 billing cycles. Send billing_cycles.total greater than 1 in the reactivate body."
+  ],
+  "current_status": "COMPLETED"
+}
+```
+
+Envie `billing_cycles.total` com um valor maior que o atual para aumentar o limite e
+reativar na mesma chamada. Isso não cria uma sucessora: o limite é aumentado **na mesma
+assinatura**, mantendo o seu `id` e o seu histórico intactos:
+
+```json Raise the limit and reactivate
+{
+  "billing_cycles": { "total": 24 }
+}
+```
+
+Enviando `billing_cycles.total`:
+
+| Condição | Resultado |
+| --- | --- |
+| Não é maior que o total atual | `400` `BAD_REQUEST`: `"billing_cycles.total must be greater than the current total (N)."` |
+| A assinatura não tem nenhum limite de ciclos de cobrança | `400` `BAD_REQUEST`: `"billing_cycles.total cannot be set on a subscription without a billing cycle limit."` |
+| Não é um número inteiro positivo | `400` `BAD_REQUEST`: `"billing_cycles.total must be a positive integer."` |
+
+Enviar `billing_cycles.total` para uma assinatura que ainda tem ciclos restantes é aceito da mesma
+forma: o limite é aumentado; isso não se restringe a assinaturas esgotadas. Um
+`billing_cycles.total: null` explícito é tratado da mesma forma que omitir o campo: o total atual permanece
+inalterado.
+
+## Escolher a próxima data de cobrança {#choosing-the-next-billing-date}
+
+`billing_cycle_behavior` é o mesmo eixo usado na retomada e nas mudanças de plano.
+
+<CodeGroup>
+```json KEEP (default, or omitted)
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged while it is still in the future,
+// otherwise rolled forward to its next future occurrence
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the reactivation instant plus the subscription's frequency
+// frequency.monthly_billing_day -> stamped to the day of the reactivation,
+// on a monthly subscription that had none
+```
+</CodeGroup>
+
+Nenhuma cobrança é feita na chamada em nenhum dos casos. Um valor inválido retorna `400` `BAD_REQUEST`:
+`"billing_cycle_behavior must be one of KEEP, RESTART."` A reativação não tem validação própria no gateway:
+o mesmo texto volta inalterado pelo gateway.
+
+<Note>
+**RESTART e o dia de cobrança mensal**
+
+Em uma assinatura mensal que não tinha `frequency.monthly_billing_day` definido, `RESTART` o define como
+o dia da reativação, a mesma regra que Atualizar assinatura e Retomar assinatura aplicam. Uma
+assinatura que já declara um dia de cobrança o mantém.
+</Note>
+
+## O meio de pagamento {#the-payment-method}
+
+O meio de pagamento armazenado no vault é revalidado antes de a assinatura ser reativada. Se ele não
+estiver mais cadastrado, a chamada retorna `400` `PAYMENT_METHOD_STATUS_INVALID` e a assinatura não é
+modificada, pois a verificação do meio de pagamento é executada antes da gravação do status:
+
+```json 400 — payment method no longer enrolled
+{
+  "code": "PAYMENT_METHOD_STATUS_INVALID",
+  "messages": [
+    "The payment method is a state that does not allow payments to be made."
+  ]
+}
+```
+
+## O que a reativação limpa {#what-reactivation-clears}
+
+Reativar uma assinatura limpa:
+
+- `cancellation_time`
+- `cancellation_source`
+- `ending_time`
+- `reason`
+- qualquer cancelamento agendado (`cancel_scheduled`)
+- qualquer pausa que estava agendada para terminar sozinha: uma assinatura reativada nunca contém
+  `pause_until`
+
+O webhook `subscription.reactivate` é disparado uma vez, contendo a assinatura reativada.
+
+## Erros {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quando |
+|---|---|---|
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | A reativação não está habilitada para a organização. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | O status da assinatura não é `CANCELED` nem `COMPLETED`. |
+| `409` | `INVALID_SUBSCRIPTION_STATUS` | A assinatura usou todos os ciclos de cobrança de `billing_cycles.total` e a requisição não aumentou esse valor. |
+| `400` | `INVALID_DATE` | `availability.finish_at` já passou. |
+| `400` | `BAD_REQUEST` | `billing_cycles.total` não é maior que o total atual, é enviado para uma assinatura sem limite de ciclos ou não é um número inteiro positivo. |
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` não é `KEEP` nem `RESTART`. |
+| `400` | `BAD_REQUEST` | Uma chave de nível superior não reconhecida, detectada pelo próprio binding JSON do gateway antes de a chamada chegar ao engine: `"Bad request"` |
+| `400` | `BAD_REQUEST` | Uma chave diferente de `total` dentro de `billing_cycles`, encaminhada sem alteração ao engine e recusada lá: `"Unknown field(s): foo."` |
+| `400` | `PAYMENT_METHOD_STATUS_INVALID` | O meio de pagamento armazenado no vault não está mais cadastrado. |
+| `400` | `OPERATION_IN_PROCESS` | Outra gravação na mesma assinatura ainda está em andamento: `"Operation over the same subscription is already in process. Try again in a few seconds."` |
+
+</div>

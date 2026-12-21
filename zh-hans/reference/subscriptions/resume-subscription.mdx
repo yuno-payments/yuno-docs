@@ -1,0 +1,73 @@
+---
+title: "恢复订阅"
+openapi: "/openapi/zh-hans/subscriptions/resume-subscription.json POST /subscriptions/{subscription_id}/resume"
+description: "重新激活已暂停的订阅，使其恢复到暂停前的计费状态。"
+---
+
+调用此 endpoint 会重新激活订阅。它会将 `status` 为 PAUSED 的订阅恢复到暂停前的计费状态：`ACTIVE`，或者如果订阅仍处于试用阶段，则为 `TRIALING`。
+
+您还可以发送 `reason`，这是一个可选的自由格式字符串，最多 255 个字符，存储在订阅的 `reason` 字段中。它会覆盖之前暂停时记录的任何 `reason`。
+
+<Note>
+**选择计费日期的处理方式**
+
+`billing_cycle_behavior` 是此调用的可选字段。它决定订阅恢复时计费锚点（即 `billing_cycles.next_at` 中的日期）如何处理：
+
+- `KEEP`：保留原计费日期。如果该日期在订阅暂停期间已到期，则会按整数个计费周期向后推移，直到其位于将来。
+- `RESTART`：周期重新锚定到恢复时刻加上订阅的频率。
+
+省略该字段时，将应用暂停时存储的 `billing_cycle_behavior`，该值可能是暂停时显式设置的，也可能是默认记录的 `KEEP`。此调用中显式传入的值始终优先于暂停时存储的值。在您的组织启用此功能之前暂停的订阅没有存储任何值，对这类订阅执行不带请求体的恢复时会沿用原有的默认行为：仍在将来的计费日期保持不变，已经过去的计费日期则从恢复时刻起顺延一个计费周期。
+
+在上述任何情况下，调用期间都不会产生收费。`billing_cycle_behavior` 为 **只写** 字段：它在请求中被接受，但从不会在任何响应中返回。
+</Note>
+
+<Note>
+**可用性**
+
+`billing_cycle_behavior` 仅适用于已启用该功能的组织；请联系 Yuno。对于尚未启用的组织，发送该字段会返回 `400`：`"billing_cycle_behavior is not enabled for this organization."`
+</Note>
+
+### KEEP 与 RESTART 对比 {#keep-and-restart-compared}
+
+对一个计费锚点位于将来的订阅，分别使用两个值进行恢复：
+
+<CodeGroup>
+```json KEEP
+{ "billing_cycle_behavior": "KEEP" }
+
+// billing_cycles.next_at -> unchanged (the anchor already in the future is kept)
+```
+
+```json RESTART
+{ "billing_cycle_behavior": "RESTART" }
+
+// billing_cycles.next_at -> the resume instant plus one month
+// frequency.monthly_billing_day -> stamped to the day of the resume
+```
+</CodeGroup>
+
+例如，在 15 日使用 `RESTART` 恢复月度订阅，会将 `billing_cycles.next_at` 向后推移一个月，并将 `frequency.monthly_billing_day` 设为 `15`，这同时适用于引擎直连链路和商户链路。已声明 `monthly_billing_day` 的订阅会保留该值：`RESTART` 会重新锚定日期，但不会改变计费日所在的日期。
+
+<Note>
+**RESTART 与月度计费日**
+
+对于创建时未显式设置 `frequency.monthly_billing_day` 的月度订阅，`RESTART` 会将该字段设为重新开始当天的日期，之后的每次续订都会读取该值。已声明计费日的订阅会保留该值：日期不会移动到重新开始的那一天，只会重新锚定一天中的时间。`frequency.monthly_billing_day` 会在订阅对象中返回，因此可以从任何订阅响应中读取重新开始后确定的值。
+
+同样的规则也适用于 [更新订阅](/zh-hans/reference/subscriptions/update-subscription) 中的 `RESTART`：两个 endpoint 遵循同一条规则。
+</Note>
+
+`subscription.resume` webhook 只触发一次，对于您自行调用的恢复操作，会携带 `resume_reason: MERCHANT`。
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `billing_cycle_behavior` 不是 `KEEP` 或 `RESTART`：`"billing_cycle_behavior must be one of KEEP, RESTART."` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` 不是 `KEEP` 或 `RESTART`，在 gateway 被拦截：`"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `BAD_REQUEST` | 组织未启用 `billing_cycle_behavior`，但发送了该字段：`"billing_cycle_behavior is not enabled for this organization."` |
+| `400` | `INVALID_STATE` | 订阅不是 `PAUSED` 状态。 |
+| `400` | `INVALID_DATE` | `availability.finish_at` 已经过去。 |
+
+</div>

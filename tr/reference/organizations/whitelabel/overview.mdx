@@ -1,0 +1,155 @@
+---
+title: "White-label sağlayıcılara genel bakış"
+description: "White-label dashboard’unuzun hangi ödeme sağlayıcılarını sunduğunu, bunlar için gösterdiği ifadeleri, bağlantıları ve logoları kontrol eden public API yüzeyi için satıcıya yönelik başvuru"
+---
+
+Yuno Dashboard’u kendi markanız altında yerleştirirseniz, kullanıcılarınız bir bağlantı eklerken **Providers** sekmesini görür. Bu endpoint’ler, o sekmenin neyi gösterdiğini kontrol eder: hangi sağlayıcıları sunduğunuzu ve her biri için görüntülenen adı, bağlantı talimatlarını, dokümantasyon bağlantısını ve logoyu.
+
+Burada sakladığınız şey, **Yuno sağlayıcı kataloğunun üzerindeki bir katmandır** (overlay), kataloğun kendisi değildir. Yuno yaklaşık 260 sağlayıcı yayınlar; overlay’iniz bunlardan hangilerinin dashboard’unuzda sunulduğunu ve Yuno’nun ifadelerinin yerine kendi ifadelerinizin nerede kullanıldığını belirtir. Kataloğu ayrıca okuyun ve bunu onun üzerine ekleyin.
+
+<Note>
+Bu yüzey bir seçiciyi filtreler. **Yetkilendirme değildir**: bir sağlayıcıyı gizlemek, onun Providers sekmesinde görünmesini engeller, ancak başka yollarla ona karşı bağlantı oluşturulmasını engellemez.
+</Note>
+
+## Ortak sözleşme {#common-contract}
+
+### Temel URL’ler {#base-urls}
+
+| Ortam | Dashboard modu | Temel URL |
+| --- | --- | --- |
+| Sandbox | Test Mode | `https://api-sandbox.y.uno` |
+| Canlı ortam | Live Mode | `https://api.y.uno` |
+
+Aşağıdaki her yol `/v1` yoluna görelidir.
+
+### Kimlik doğrulama ve başlıklar {#authentication--headers}
+
+| Başlık | Zorunlu | Notlar |
+| --- | --- | --- |
+| `public-api-key` | evet | Public API anahtarınız. |
+| `private-secret-key` | evet | Private secret anahtarınız. Yalnızca sunucu tarafında kullanılır. |
+| `Content-Type: application/json` | `PATCH` ve `PUT` isteklerinde | |
+
+Her çağrının kapsamı, **API anahtarlarına sahip olan kuruluştur**. Bu yüzeyde hiçbir yerde `account_id` yoktur: overlay kuruluşa aittir, hesaplarından birine ait değildir. Sandbox anahtarları Test Mode overlay’ini okur ve yazar, canlı ortam anahtarları ise Live Mode overlay’ini; ikisi tamamen ayrıdır.
+
+### Hata biçimleri {#error-formats}
+
+Size iki zarf (envelope) ulaşır ve hangisini alacağınız, isteğin nerede başarısız olduğuna bağlıdır.
+
+Public API doğrulama ve kimlik doğrulama hataları:
+
+```json
+{
+  "code": "VALIDATION_ERROR",
+  "messages": ["provider_id is invalid"]
+}
+```
+
+`application/problem+json` olarak iletilen upstream reddedilmeleri:
+
+```json
+{
+  "title": "Invalid provider instructions",
+  "status": 400,
+  "detail": "The instruction override was rejected",
+  "violations": [
+    "name: only Yuno's own providers can be renamed; 'STRIPE' cannot"
+  ]
+}
+```
+
+`violations`, tüm bir belgeyi veya bir logoyu doğrulayan reddedilmelerde bulunur ve her turda tek bir sorun yerine **tüm** sorunları aynı anda listeler: bir sonrakini keşfetmek için yeniden göndermek yerine hepsini birlikte düzeltin.
+
+## Yazmadan önce bilmeniz gerekenler {#what-you-need-to-know-before-writing}
+
+### İzin listesi (allowlist) isteğe bağlı katılım esaslıdır {#the-allowlist-is-opt-in}
+
+Bir sağlayıcı yalnızca bir izin listesi girişi onu adıyla belirttiğinde sunulur. `filtered`, kuruluşunuzun en az bir girişi olup olmadığını söyler:
+
+- `filtered: false`: hiç izin listesi girişiniz yok. Bir white-label kuruluşu için bu, siz bazılarını etkinleştirene kadar Dashboard’da **hiçbir sağlayıcının sunulmadığı** anlamına gelir; bu bir "her şeyi göster" durumu değildir. (Overlay yalnızca white-label kuruluşlarını filtreler: standart bir kuruluş kataloğun tamamını görür.)
+- `filtered: true`: bir izin listeniz var ve her sağlayıcıdaki `allowed`, o sağlayıcının listede olup olmadığını söyler.
+
+Mantığınızı `filtered` değerine göre kurun, `providers` uzunluğuna göre **asla** kurmayın. Tek girişleriniz talimat veya logo geçersiz kılmaları olduğunda liste de boş olmaz ve sunulmadan özel ifade veya özel logo taşıyan bir sağlayıcı, listede `allowed: false` ile görünür.
+
+<Warning>
+`DELETE /v1/whitelabel/providers` ve boş bir `provider_ids` ile `PUT /v1/whitelabel/providers` aynı duruma ulaşır: sıfır izin listesi girişi, `filtered: false`. İsteğe bağlı katılım kuralı gereği bu, bir "her şeyi göster" anahtarı **değildir**. Her ikisini de "her girişi kaldır" olarak değerlendirin ve sunduklarınızı genişletmek için listeyi temizlemek yerine `PUT` ile yeniden oluşturun.
+</Warning>
+
+### Geçersiz kılmalar değiştirir, asla birleştirmez {#overrides-replace-they-never-merge}
+
+Bir talimat geçersiz kılması **bütün bir belgedir**. `PUT`, gönderdiğinizi saklar ve atladığınızı temizler; bu yüzden dışarıda bıraktığınız bir alan, Yuno kataloğundaki değerine geri döner. Güvenli düzenleme şudur: `GET` ile okuyun, tek alanı değiştirin ve belgenin tamamını geri gönderin.
+
+Aynı kural okumada alan alan geçerlidir: **bulunmayan** bir alan "kataloğun değerini koru" anlamına gelir; mevcut ama boş bir alan "onu hiçbir şeyle değiştir" anlamına gelir.
+
+### Kimlik, Yuno’nun kendi sağlayıcılarına aittir {#identity-belongs-to-yunos-own-providers}
+
+Bir sağlayıcının ifadelerini değiştirmek size aittir. **Kimliği** ise size ait değildir:
+
+- `name` ve özel bir logo **yalnızca Yuno’ya ait sağlayıcılar** için kabul edilir: `YUNO_3DS` veya `YUNO_FRAUD_SCREENING` gibi `YUNO` içeren bir katalog kimliği.
+- Diğer her sağlayıcı, kimliği belirten bir `violations` girişiyle birlikte `400` ile reddedilir.
+
+Yine de her sağlayıcıda talimatları, kurulum adımlarını ve `more_info_url` değerini geçersiz kılabilirsiniz.
+
+### Bağlantılar https olmalıdır {#links-must-be-https}
+
+`more_info_url` ve bir talimat adımındaki her `link`, bir https URL’si olmalıdır: dashboard bunları href olarak işler. Başka her şey reddedilir.
+
+### Logolar talimatlardan ayrıdır ve `logo_url` geçicidir {#logos-are-separate-from-instructions-and-logourl-is-ephemeral}
+
+Talimatlar ve logolar bağımsız kaynaklardır: birini silmek diğerine dokunmaz ve hiçbiri sağlayıcıyı izin listenize eklemez.
+
+<Warning>
+`logo_url`, **her okumada önceden imzalanır (presigned) ve kısa ömürlüdür**. Asla saklanmaz ve iki kez aynı olmaz. Hemen görüntüleyin ve yenisi için sağlayıcıyı yeniden okuyun: onu asla kalıcı olarak saklamayın, önbelleğe almayın veya başka bir sisteme yapıştırmayın.
+</Warning>
+
+Logo yüklemeleri multipart ile değil, JSON içinde base64 olarak iletilir. Görsel PNG veya JPEG olmalıdır (dosyanın kendi baytlarına göre belirlenir, bu yüzden `.png` olarak yeniden adlandırılmış bir SVG reddedilir), kare olmalı, en az 200x200 piksel olmalı ve çözüldüğünde en fazla 64 KB olmalıdır. 256 KB’ı aşan istek gövdeleri `413` ile reddedilir.
+
+### Yazma işlemleri API’ye atfedilir {#writes-are-attributed-to-the-api}
+
+Bu endpoint’ler üzerinden yapılan bir yazma işleminde `created_by` ve `updated_by`, tamamı sıfırlardan oluşan `00000000-0000-0000-0000-000000000000` değerini gösterir: Dashboard’da bir kişi tarafından değil, "API üzerinden yazıldı" anlamına gelir. Dashboard’da bir kullanıcı tarafından yapılan yazma işlemleri o kullanıcının kimliğini taşır.
+
+### Dashboard ve API aynı veridir {#the-dashboard-and-the-api-are-the-same-data}
+
+Burada yapılan değişiklikler Dashboard’un white-label **Providers** sekmesinde anında görünür ve orada yapılan değişiklikler bu endpoint’ler tarafından döndürülür. Senkronizasyon adımı ve ikinci bir doğruluk kaynağı yoktur.
+
+## Tipik bir akış {#a-typical-script}
+
+<Steps>
+  <Step title="Mevcut durumu okuyun">
+    [White-label sağlayıcı katmanını listeleyin](/tr/reference/organizations/whitelabel/list-providers) endpoint’ini çağırın. Bir izin listeniz olup olmadığını öğrenmek için `filtered` değerini kontrol edin ve sağlayıcı başına `allowed` değerini okuyun. Tam bir seçici oluşturmak için sonucu Yuno sağlayıcı kataloğuyla birleştirin.
+  </Step>
+
+  <Step title="Sunduklarınızı belirleyin">
+    Geri kalanını yeniden belirtmeden birkaç sağlayıcıyı açıp kapatmak için [Birden fazla sağlayıcının görünürlüğünü güncelleyin](/tr/reference/organizations/whitelabel/update-providers-visibility), ekranınız tam kümeyi kaydettiğinde ise [Sağlayıcı izin listesini değiştirin](/tr/reference/organizations/whitelabel/replace-provider-allowlist) kullanın. Bir sağlayıcıyı kapatmak talimat geçersiz kılmasını korur, böylece ifadeleriniz geçişten etkilenmez.
+  </Step>
+
+  <Step title="İfadelerinizi her seferinde bir sağlayıcı için yazın">
+    Özelleştirdiğiniz her sağlayıcı için mevcut belgeyi [Sağlayıcının talimat geçersiz kılmasını alın](/tr/reference/organizations/whitelabel/retrieve-provider-instructions) ile okuyun, düzenleyin ve tamamını [Sağlayıcının talimat geçersiz kılmasını değiştirin](/tr/reference/organizations/whitelabel/replace-provider-instructions) ile geri gönderin. Atlanan alanların kataloğa geri döndüğünü unutmayın.
+  </Step>
+
+  <Step title="İzin verilen yerlere logo ekleyin">
+    Yalnızca Yuno’ya ait sağlayıcılar için [Sağlayıcı logosu yükleyin](/tr/reference/organizations/whitelabel/upload-provider-logo) ile kare bir PNG veya JPEG yükleyin.
+  </Step>
+
+  <Step title="Test Mode’u Live Mode’a kopyalayın">
+    İki mod ayrı overlay’ler tutar. Overlay’in tamamını **sandbox** anahtarlarınızla okuyun, ardından aynı yazma işlemlerini **canlı ortam** anahtarlarınızla `https://api.y.uno` adresine karşı yeniden uygulayın. `PUT` belgenin tamamını değiştirdiği ve izin listesi `PUT` işlemi kümenin tamamını değiştirdiği için, bir okumayı yeniden uygulamak Live Mode’u Test Mode ile eşleştirmeye yeter: fark almanız gerekmez.
+  </Step>
+</Steps>
+
+## Endpoint’ler {#endpoints}
+
+| Endpoint | Metot ve yol |
+| --- | --- |
+| [White-label sağlayıcı katmanını listeleyin](/tr/reference/organizations/whitelabel/list-providers) | `GET /v1/whitelabel/providers` |
+| [Sağlayıcı katmanını alın](/tr/reference/organizations/whitelabel/retrieve-provider) | `GET /v1/whitelabel/providers/{provider_id}` |
+| [Sağlayıcının görünürlüğünü güncelleyin](/tr/reference/organizations/whitelabel/update-provider-visibility) | `PATCH /v1/whitelabel/providers/{provider_id}` |
+| [Birden fazla sağlayıcının görünürlüğünü güncelleyin](/tr/reference/organizations/whitelabel/update-providers-visibility) | `PATCH /v1/whitelabel/providers` |
+| [Sağlayıcı izin listesini değiştirin](/tr/reference/organizations/whitelabel/replace-provider-allowlist) | `PUT /v1/whitelabel/providers` |
+| [Sağlayıcı izin listesini temizleyin](/tr/reference/organizations/whitelabel/clear-provider-allowlist) | `DELETE /v1/whitelabel/providers` |
+| [Sağlayıcının talimat geçersiz kılmasını alın](/tr/reference/organizations/whitelabel/retrieve-provider-instructions) | `GET /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Sağlayıcının talimat geçersiz kılmasını değiştirin](/tr/reference/organizations/whitelabel/replace-provider-instructions) | `PUT /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Sağlayıcının talimat geçersiz kılmasını silin](/tr/reference/organizations/whitelabel/delete-provider-instructions) | `DELETE /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Sağlayıcı logosu yükleyin](/tr/reference/organizations/whitelabel/upload-provider-logo) | `PUT /v1/whitelabel/providers/{provider_id}/logo` |
+| [Sağlayıcı logosunu silin](/tr/reference/organizations/whitelabel/delete-provider-logo) | `DELETE /v1/whitelabel/providers/{provider_id}/logo` |
+
+Bir white-label dağıtımının arkasındaki kuruluşları, hesapları ve kullanıcıları kurmak [B2B kuruluş yönetimi](/tr/docs/using-yuno/b2b-organization-management) sayfasında anlatılır.

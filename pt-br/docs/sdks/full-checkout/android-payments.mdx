@@ -1,0 +1,500 @@
+---
+title: Pagamentos Android
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Integre fluxos de pagamento do full-checkout no Android, da criação da sessão de checkout ao tratamento do status do pagamento"
+---
+import LegacySdkNotice from '/snippets/pt-br/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+O Android SDK facilita a integração de fluxos de pagamento no seu app Android.
+
+## Recursos adicionais {#additional-resources}
+
+* Acesse as [Notas de versão](/pt-br/changelog/android) ou o [repositório do Yuno Android SDK](https://github.com/yuno-payments/yuno-sdk-android) para verificar a versão mais recente do SDK disponível.
+
+## Requisitos {#requirements}
+
+* **Versão mínima do SDK**: `minSdkVersion` 23 ou superior (Android 6.0). Obrigatória desde o Yuno Android SDK 2.24.0
+* **Java**: Java 8 habilitado
+* **AndroidX**: use o AndroidX em vez das bibliotecas de suporte mais antigas
+* **Android Gradle Plugin**: 4.0.0 ou superior
+* **ProGuard**: 6.2.2 ou superior
+* **Kotlin Gradle Plugin**: 1.4.0 ou superior
+* **Suporte a tamanho de página ELF**: compatível com os requisitos de alinhamento de página ELF de 16 KB do Google (pronto para Android 15 / ARMv9)
+
+### Configuração do ProGuard / R8 {#proguard--r8-configuration}
+
+Se o seu projeto tiver `minifyEnabled = true`, adicione estas regras ao seu arquivo `proguard-rules.pro` para garantir que o SDK funcione corretamente, especialmente com o **modo completo do R8 no AGP 8.x+**.
+
+<Accordion title="Regras oficiais da Yuno para ProGuard / R8">
+  ```proguard
+  # Preserve generic type signatures and annotations
+  -keepattributes Signature
+  -keepattributes *Annotation*
+
+  # Yuno SDK
+  -keep class com.yuno.** { *; }
+  -dontwarn com.yuno.**
+
+  # Gson — R8 full mode compatibility
+  -keep class com.google.gson.** { *; }
+  -keep,allowobfuscation,allowshrinking,allowoptimization class * extends com.google.gson.reflect.TypeToken
+  -dontwarn com.google.gson.**
+
+  # Retrofit — R8 full mode compatibility
+  -keep,allowobfuscation,allowshrinking interface retrofit2.Call
+  -keep,allowobfuscation,allowshrinking class retrofit2.Response
+  -keep,allowobfuscation,allowshrinking class kotlin.coroutines.Continuation
+  -dontwarn retrofit2.**
+
+  # OkHttp + Okio — Suppress warnings
+  -dontwarn okhttp3.**
+  -dontwarn okio.**
+  ```
+
+  ### Por que essas regras são necessárias?
+
+  O AGP 8.x+ habilita por padrão o **modo completo do R8**, que remove de forma agressiva as assinaturas de tipos genéricos. Sem `-keepattributes Signature`, o `TypeToken<T>` do Gson pode falhar em tempo de execução com `java.lang.Class cannot be cast to java.lang.reflect.ParameterizedType`.
+</Accordion>
+
+## Inclua a biblioteca no seu projeto {#include-the-library-in-your-project}
+
+O primeiro passo é incluir a biblioteca no seu projeto. Adicione o Yuno Android SDK ao seu projeto pelo Gradle. Adicione a fonte do repositório e a dependência:
+
+```kotlin
+maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+```
+
+```kotlin
+dependencies {
+    implementation 'com.yuno.payments:android-sdk:2.27.0'
+}
+```
+
+Depois de concluir a Etapa 1, continue com a integração do full-checkout.
+
+## Parâmetros {#parameters}
+
+Para a lista completa de parâmetros e os detalhes do YunoConfig, consulte a [Referência comum do Android SDK](/pt-br/docs/sdks/resources/references/android).
+
+| Parâmetro                 | Descrição                                                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `checkoutSession`         | ID da sessão de checkout do seu backend (API Criar sessão de checkout). Obrigatório.                               |
+| `countryCode`             | Código ISO do país (por exemplo, `US`). Obrigatório.                                                                      |
+| `callbackPaymentState`    | Callback `(state, subState, message)`: estado do pagamento (por exemplo, SUCCEEDED, FAIL, PROCESSING, REJECT), seu subestado e, nos resultados de erro, um [`StatusMessage?`](/pt-br/docs/sdks/resources/references/android#statusmessage-error-details). O terceiro parâmetro foi adicionado no SDK `2.22.0`. |
+| `merchantSessionId`       | Identificador opcional da sessão do lojista.                                                                        |
+| `onInstallmentSelected`   | Callback opcional disparado quando o comprador seleciona uma opção de parcelamento no formulário de cartão. Consulte [Callback de seleção de parcelas](#installment-selection-callback-oninstallmentselected). Disponível a partir do SDK `2.20.0`. |
+| `YunoConfig` (initialize) | Opcional: saveCardEnabled, keepLoader, language, styles. Consulte a Referência comum. |
+
+## full-checkout {#full-checkout}
+
+Implemente o Full (Android): UI personalizável, gerenciamento de meios de pagamento, prevenção de fraude e fluxos de checkout. Mais completo que o Headless, que se concentra no processamento básico de pagamentos. Consulte [Requisitos](#requirements) acima.
+
+### Etapa 1: Inclua a biblioteca no seu projeto {#step-1-include-the-library-in-your-project}
+
+Siga as etapas em [Inclua a biblioteca no seu projeto](#include-the-library-in-your-project) acima.
+
+### Etapa 2: Inicialize o SDK com a chave pública {#step-2-initialize-sdk-with-the-public-key}
+
+Obtenha as suas chaves de API públicas no [Dashboard da Yuno](https://dashboard.y.uno/).
+
+Se você ainda não implementou uma aplicação personalizada, crie uma. No método `onCreate()` da classe da sua aplicação, chame a função de inicialização (`Yuno.initialize`):
+
+```kotlin
+class CustomApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    Yuno.initialize(
+      this,
+      "<your-public-api-key>",
+      config = YunoConfig(
+        keepLoader = true,
+      ),
+    )
+  }
+}
+```
+
+Consulte a [página de credenciais](/pt-br/reference/getting-started/authentication) para mais informações. Use a data class `YunoConfig` para personalizar o comportamento do SDK. Inclua essa configuração ao chamar `Yuno.initialize()`. As opções disponíveis são:
+
+```kotlin
+data class YunoConfig(
+    val saveCardEnabled: Boolean = false,
+    val keepLoader: Boolean = false,
+    val language: YunoLanguage? = null,
+    val styles: YunoStyles? = null
+)
+```
+
+<Warning>
+**cardFlow removido do YunoConfig**
+
+A partir da versão **2.11.0**, `cardFlow` não faz mais parte do `YunoConfig`. A configuração do fluxo de cartão agora é feita exclusivamente pelo **CheckoutBuilder**. Se você está migrando de uma versão anterior, remova `cardFlow` do seu `YunoConfig` e configure-o no CheckoutBuilder.
+</Warning>
+
+### Opções do YunoConfig {#yunoconfig-options}
+
+Opções de personalização:
+
+| Opção de personalização | Descrição                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| :---------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `saveCardEnabled`       | Habilita a caixa de seleção Save card nos fluxos de cartão. Consulte a seção Save card para mais informações.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `keepLoader`            | Quando `true`, o loader do SDK permanece desde a geração do OTT até `continuePayment()` ser chamado. Para mais detalhes, consulte [Parâmetro keepLoader](/pt-br/docs/sdks/resources/references/android#keeploader-parameter). |
+| `language`              | Define o idioma usado nos formulários de pagamento. Você pode defini-lo como uma das opções de idioma disponíveis: <ul><li>ar (árabe)</li><li>es (espanhol)</li><li>en (inglês)</li><li>pt (português)</li><li>fil (filipino)</li><li>id (indonésio)</li><li>ms (malaio)</li><li>th (tailandês)</li><li>zh-TW (chinês (tradicional, Taiwan))</li><li>zh-CN (chinês (simplificado, China))</li><li>vi (vietnamita)</li><li>fr (francês)</li><li>pl (polonês)</li><li>it (italiano)</li><li>de (alemão)</li><li>ru (russo)</li><li>tr (turco)</li><li>nl (holandês)</li><li>sv (sueco)</li><li>ko (coreano)</li><li>ja (japonês)</li><li>hi (hindi)</li><li>bn (bengali)</li><li>ml (malaiala)</li><li>ur (urdu)</li></ul> |
+| `styles`                | Habilita a personalização da UI em todo o SDK. Use-o para definir estilos visuais globais, como a família de fontes e a aparência dos botões (cor, padding, raio, tipografia), por meio de um objeto `YunoStyles`. Para mais informações, consulte a seção de estilos.                                                                                                                                                                                 |
+
+Atualize o seu manifest para usar a sua aplicação:
+
+```xml
+<application android:name=".CustomApplication"></application>
+```
+
+### Etapa 3: Crie a sessão de checkout {#step-3-create-the-checkout-session}
+
+Cada pagamento exige uma nova `checkout_session`. Use o endpoint [Criar sessão de checkout](/pt-br/reference/checkout-sessions/create-checkout-session) para criar uma; use essa sessão para iniciar o pagamento.
+
+Se o seu fluxo de pagamento envia os usuários a um navegador externo (por exemplo, para autenticação 3DS ou redirecionamentos bancários), defina o `callback_url` ao criar a sua sessão de checkout. Consulte [Trate o retorno do navegador externo (callback_url)](#step-3-create-the-checkout-session) para mais detalhes.
+
+### Etapa 4: Inicie o processo de checkout {#step-4-start-the-checkout-process}
+
+Chame o método `startCheckout` dentro da função `onCreate()` da activity que inicializa o SDK para iniciar um novo processo de pagamento com o Full (Android):
+
+```kotlin
+startCheckout(
+  checkoutSession: "checkout_session",
+  countryCode: "country_code_iso",
+  callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null,
+  merchantSessionId: String? = null,
+  onInstallmentSelected: ((InstallmentSelected?) -> Unit)? = null
+)
+```
+
+Consulte [Parâmetros](#parameters). Estes são os estados possíveis retornados por `callbackPaymentState`:
+
+```kotlin
+const val PAYMENT_STATE_SUCCEEDED = "SUCCEEDED"
+const val PAYMENT_STATE_FAIL = "FAIL"
+const val PAYMENT_STATE_PROCESSING = "PROCESSING"
+const val PAYMENT_STATE_REJECT = "REJECT"
+const val PAYMENT_STATE_INTERNAL_ERROR = "INTERNAL_ERROR"
+const val PAYMENT_STATE_STATE_CANCELED_BY_USER = "CANCELED_BY_USER"
+```
+
+Estados possíveis:
+
+| **Estado**          | **Descrição**                                                                                                                 | **Ação adicional necessária**                                                                                |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `SUCCEEDED`        | A transação ou o processo de pagamento foi concluído com sucesso, sem erros.                                               | Não.                                                                                                           |
+| `FAIL`             | A transação falhou por erros como problemas de validação de dados, falhas de conexão com o servidor ou problemas técnicos ou de rede. | Sim. Investigue a causa da falha (validação, rede, servidor) e tome medidas corretivas.             |
+| `PROCESSING`       | A transação está em andamento, aguardando aprovação ou verificação.                                                    | Não.                                                                                                           |
+| `REJECT`           | A transação foi rejeitada por motivos como saldo insuficiente ou suspeita de atividade fraudulenta.                           | Sim. Informe o usuário sobre a rejeição, indique o motivo, se possível e sugira ações.                   |
+| `INTERNAL_ERROR`   | Ocorreu um erro interno inesperado no sistema que processa o pagamento.                                           | Sim. Exige intervenção técnica para revisar o sistema, corrigir os problemas internos e tentar novamente ou informar o usuário. |
+| `CANCELED_BY_USER` | O usuário cancelou a transação voluntariamente ou abandonou o processo de pagamento.                                                 | Não.                                                                                                           |
+
+O callback recebe três valores: o estado, seu subestado (o detalhe do provedor, quando houver) e um `StatusMessage?` que é `null` em `SUCCEEDED`, `PROCESSING` e `CANCELED_BY_USER`, está sempre presente em `INTERNAL_ERROR` e está presente em `REJECT` / `FAIL` quando o backend retornou um `response_code`:
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message ->
+    when (state) {
+      "SUCCEEDED" -> showSuccess()
+      "REJECT", "FAIL" -> showDeclined(reason = message?.reason, code = message?.code)
+      "INTERNAL_ERROR" -> reportSdkError(message)   // never null here
+      else -> { }
+    }
+  },
+)
+```
+
+Consulte [StatusMessage (detalhes do erro)](/pt-br/docs/sdks/resources/references/android#statusmessage-error-details) para ver os campos e quando cada um é preenchido.
+
+#### Callback de seleção de parcelas (`onInstallmentSelected`) {#installment-selection-callback-oninstallmentselected}
+
+Disponível a partir do SDK `2.20.0`. Registre o callback opcional `onInstallmentSelected` para manter o total do seu carrinho sincronizado com o plano de parcelas que o comprador escolhe no formulário de cartão:
+
+```kotlin
+startCheckout(
+  checkoutSession = "checkout_session",
+  countryCode = "country_code_iso",
+  callbackPaymentState = { state, subState, message -> /* ... */ },
+  onInstallmentSelected = { selection ->
+    if (selection != null) {
+      // Update your cart total, e.g. with selection.amount?.totalValue
+    } else {
+      // Installments are no longer available — restore your base total
+    }
+  },
+)
+```
+
+O callback recebe um payload `InstallmentSelected?`:
+
+| Campo                   | Tipo                  | Descrição                                                                                                   |
+| ----------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `installment`           | `Int`                 | Número de parcelas selecionadas (por exemplo, `3`).                                                                    |
+| `label`                 | `String`              | O rótulo exato da parcela renderizado no formulário, localizado (por exemplo, `3x de R$875.00 - Total R$2,625.00`).        |
+| `amount`                | `InstallmentAmount?`  | `currency`, `value` e `totalValue` como strings brutas, exatamente como informados pelo plano de parcelas.            |
+| `additionalData`        | `Map<String, Any?>?`  | Reservado para uso futuro. Atualmente é sempre `null`.                                                              |
+| `isMerchantInstallment` | `Boolean?`            | Reservado para o recurso de parcelas do lojista. Atualmente é sempre `null` no Android.                            |
+
+Semântica de disparo:
+
+* Dispara uma vez quando uma parcela padrão é pré-selecionada ao renderizar o plano, para que o seu total esteja correto desde a primeira renderização.
+* Dispara a cada seleção que o comprador faz.
+* Dispara com o padrão recalculado depois que o plano muda (por exemplo, uma mudança de BIN).
+* Dispara uma vez com `null` quando as parcelas deixam de estar disponíveis depois de uma seleção já informada (por exemplo, o comprador troca para um cartão sem parcelas): restaure o seu total base.
+* Não dispara quando o formulário de cartão é renderizado sem parcelas, e não registrar nenhum callback mantém o comportamento do SDK inalterado.
+* O callback é executado na thread principal. As exceções lançadas dentro dele são capturadas pelo SDK e nunca interrompem o fluxo de pagamento.
+
+#### Validação do status do pagamento {#payment-status-validation}
+
+Esta seção explica como o SDK trata o status do pagamento quando os usuários cancelam ou saem dos fluxos de pagamento, e como o status do SDK se relaciona com o status do pagamento no backend nesses cenários.
+
+##### Meios de pagamento síncronos (Google Pay) {#sync-payment-methods-google-pay}
+
+Para meios de pagamento síncronos, como o Google Pay, quando o usuário cancela ou fecha a UI da carteira antes de receber a resposta do provedor de serviços de pagamento (PSP):
+
+* **Status do SDK**: retorna `CANCELED_BY_USER`
+* **Status do pagamento no backend**: permanece `PENDING` até o timeout do PSP ou o cancelamento pelo lojista
+* **Importante**: o SDK não retorna `REJECT` nem `PROCESSING` nesse cenário
+
+Isso garante que o pagamento no backend permaneça em um estado pendente e possa ser tratado corretamente pelo sistema do lojista.
+
+##### Meios de pagamento assíncronos (PIX e meios baseados em QR) {#async-payment-methods-pix-and-qr-based-methods}
+
+Para meios de pagamento assíncronos, quando o usuário fecha a janela de pagamento antes de concluir o pagamento:
+
+* **Status do SDK**: retorna `CANCELED_BY_USER`\*.
+* **Status do pagamento no backend**: permanece `PENDING` e o código de pagamento continua válido até expirar.
+* **Reutilização da sessão de checkout**: reabrir a mesma sessão de checkout pode exibir o mesmo código de pagamento válido.
+* **Sem cancelamento automático**: o pagamento não é cancelado automaticamente no backend quando o usuário fecha a janela.
+* **Confirmação do status**: `CANCELED_BY_USER` significa que o comprador saiu da tela, e não que o pagamento falhou. Confirme o estado final por webhook ou por `GET /v1/payments/{payment_id}` antes de exibir um cancelamento.
+
+<Note>
+\* Meios de pagamento que exibem um código de pagamento ou voucher (QR code do PIX, boleto, OXXO e similares) e o Pix Parcelado retornam `PROCESSING` com o substatus `CLOSED_BY_USER` em vez de `CANCELED_BY_USER` quando o usuário fecha a tela. O pagamento permanece `PENDING` no backend e ainda pode ser concluído.
+</Note>
+
+##### Pagamentos assíncronos expirados {#expired-async-payments}
+
+Se um QR code do PIX expirar naturalmente:
+
+* **Status no backend**: atualizado para `EXPIRED`
+* **Status do SDK**: os callbacks do SDK e os endpoints de polling retornam `EXPIRED` de forma consistente
+
+Isso garante que os lojistas recebam informações de status precisas quando um meio de pagamento expirou.
+
+### Etapa 5: Adicione a view do SDK ao checkout {#step-5-add-the-sdk-view-to-the-checkout}
+
+Use o `PaymentMethodListViewComponent` para exibir os meios de pagamento disponíveis ao implementar o Full (Android) com Jetpack Compose. Esse componente oferece callbacks para notificar o seu app quando habilitar ou desabilitar o botão de pagamento e quando um meio de pagamento cadastrado é removido com sucesso.
+
+#### Assinatura do componente {#component-signature}
+
+```kotlin
+@Composable
+fun PaymentMethodListViewComponent(
+    activity: Activity,
+    modifier: Modifier? = null,
+    onPaymentSelected: (Boolean, PaymentSelected?) -> Unit,
+    onUnEnrollSuccess: (Boolean) -> Unit = {},
+    onSizeChanged: ((Dp, Dp) -> Unit)? = null
+)
+```
+
+#### Opções do componente {#component-options}
+
+* `activity: Activity`: a `Activity` atual em que o componente está hospedado. Obrigatório para os fluxos de pagamento.
+* `modifier: Modifier?` (opcional): layout e aparência (por exemplo, padding, espaçamento). O padrão é `null`.
+* `onPaymentSelected: (Boolean, PaymentSelected?) -> Unit`: invocado quando um meio de pagamento é selecionado ou desmarcado (`true` = meio selecionado, habilite o botão de pagamento; `false` = nenhum selecionado). O segundo argumento descreve o meio selecionado.
+* `onUnEnrollSuccess: (Boolean) -> Unit` (opcional): invocado quando um meio de pagamento armazenado é removido com sucesso.
+* `onSizeChanged: ((Dp, Dp) -> Unit)?` (opcional): invocado quando a largura e a altura do componente mudam. O padrão é `null`.
+
+#### Exemplo {#example}
+
+```kotlin
+val coroutineScope = rememberCoroutineScope()
+val snackbarHostState = remember { SnackbarHostState() }
+var paymentMethodIsSelected by remember { mutableStateOf(false) }
+
+Column(
+    modifier = Modifier
+        .weight(1f)
+        .verticalScroll(rememberScrollState())
+) {
+    PaymentMethodListViewComponent(
+        activity = activity,
+        onPaymentSelected = { isSelected, _ ->
+            paymentMethodIsSelected = isSelected
+        },
+        onUnEnrollSuccess = { success ->
+            if (success) {
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar(
+                        message = "Your payment method has been removed",
+                    )
+                }
+            }
+        },
+    )
+}
+```
+
+<Danger>
+**Importante**
+
+Sempre envolva o componente em uma `Column` com `.verticalScroll(rememberScrollState())`. Sem isso, a lista de meios de pagamento pode não ser renderizada ou rolar corretamente quando houver vários meios disponíveis.
+</Danger>
+
+### Etapa 6: Inicie o processo de pagamento {#step-6-initiate-the-payment-process}
+
+Chame o método `startPayment()` para iniciar um processo de pagamento:
+
+```kotlin
+startPayment(
+    showPaymentStatus: Boolean,
+    callbackOTT: (String?) -> Unit = this::onTokenUpdated,
+    callBackTokenWithInformation: (OneTimeTokenModel?) -> Unit = this::onTokenComplete
+)
+
+```
+
+#### Opções {#options}
+
+Configure o pagamento com as seguintes opções:
+
+| Parâmetro                      | Descrição                                                                                                                                                            |
+| :----------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `showPaymentStatus`            | Um booleano que especifica se o status do pagamento deve ser exibido na interface da Yuno.                                                                     |
+| `callbackOTT`                  | Uma função obrigatória que retorna o token de uso único (OTT) atualizado necessário para concluir o processo de pagamento. Esse token é obrigatório para concluir o pagamento.              |
+| `callBackTokenWithInformation` | Uma função que fornece informações detalhadas sobre o token de uso único, encapsuladas em um objeto `OneTimeTokenModel`, permitindo um tratamento completo dos detalhes do token. |
+
+#### OneTimeTokenModel {#onetimetokenmodel}
+
+O callback `callBackTokenWithInformation` fornece informações detalhadas sobre o token de uso único por meio do objeto `OneTimeTokenModel`:
+
+```kotlin
+@Parcelize
+data class OneTimeTokenModel(
+    val token: String? = null,
+    val vaultedToken: String? = null,
+    val vaultOnSuccess: Boolean? = null,
+    val type: String? = null,
+    val cardData: CardInformationModel? = null,
+    val customer: CustomerPayerInformationModel? = null,
+) : Parcelable
+```
+
+**Modelo de informações do cartão**
+
+```kotlin
+@Parcelize
+data class CardInformationModel(
+    val holderName: String? = null,
+    val iin: String? = null,
+    val lfd: String? = null,
+    val numberLength: Int? = null,
+    val securityCodeLength: Int? = null,
+    val brand: String? = null,
+    val type: String? = null,
+    val category: String? = null,
+    val issuerName: String? = null,
+    val issuerCode: String? = null,
+    val countryCode: String? = null,
+) : Parcelable
+```
+
+**Modelo de informações do pagador (cliente)**
+
+```kotlin
+@Parcelize
+data class CustomerPayerInformationModel(
+    val name: String? = null,
+    val lastName: String? = null,
+    val email: String? = null,
+    val document: Document? = null,
+    val phone: Phone? = null,
+    val address: Address? = null,
+    val deviceFingerPrint: String? = null,
+    val thirdPartySessionId: String? = null,
+) : Parcelable
+```
+
+**Modelos de apoio**
+
+```kotlin
+@Parcelize
+data class Document(
+    val documentNumber: String? = null,
+    val documentType: String? = null,
+) : Parcelable
+
+@Parcelize
+data class Phone(
+    val number: String,
+    val countryCode: String,
+) : Parcelable
+
+@Parcelize
+data class Address(
+    val addressLine1: String? = null,
+    val addressLine2: String? = null,
+    val country: String? = null,
+    val city: String? = null,
+    val state: String? = null,
+    val zipCode: String? = null,
+    val neighborhood: String? = null,
+) : Parcelable
+```
+
+
+### Etapa 7: Obtenha o token de uso único (OTT) {#step-7-get-the-one-time-token-ott}
+
+Depois que o cliente preencher os dados solicitados nos formulários de pagamento da Yuno, você vai obter o token de uso único, um parâmetro obrigatório para criar um pagamento usando a API da Yuno.
+
+O token de uso único será compartilhado pela Yuno por meio da função `callbackOTT` que você forneceu na Etapa 6 ao iniciar o pagamento. O token de uso único estará disponível no `onActivityResult`.
+
+Um loader pode ser exibido enquanto o token de uso único é gerado. Use o padrão da Yuno ou implemente o seu com a configuração necessária.
+
+### Etapa 8: Crie o pagamento {#step-8-create-the-payment}
+
+Depois de receber o token de uso único da [Etapa 7](#step-7-get-the-one-time-token-ott), crie o pagamento usando o [endpoint Criar pagamento](/pt-br/reference/payments/create-payment). Use a `checkout_session` da [Etapa 3](#step-3-create-the-checkout-session) e o token de uso único para criar o pagamento.
+
+A resposta do endpoint Criar pagamento inclui o parâmetro `sdk_action_required`, que define se ações adicionais são necessárias para concluir o pagamento, de acordo com o tipo de pagamento.
+
+<Warning>
+**Integração do método Continue Payment**
+
+A Yuno **exige** que você integre o método `continuePayment` do SDK depois que o pagamento é criado, porque certos meios de pagamento assíncronos exigem ações adicionais do cliente para serem concluídos. A API informa esse cenário pelo campo `sdk_action_required` da resposta, que será retornado como true. A função `yuno.continuePayment()` exibe telas adicionais aos clientes, em que eles podem realizar as ações necessárias para concluir o pagamento, sem que você precise tratar cada cenário.
+</Warning>
+
+### Etapa 9: Continue o pagamento {#step-9-continue-payment}
+
+A Yuno exige a integração do método `continuePayment` do SDK depois que o pagamento é criado, porque certos meios de pagamento assíncronos exigem ações adicionais do cliente para serem concluídos. A resposta do [endpoint Criar pagamento](/pt-br/reference/payments/create-payment), da Etapa 8, inclui um campo `sdk_action_required`. Se ele retornar `TRUE`, você precisa chamar a função `continuePayment()` para exibir telas adicionais que permitem ao cliente concluir o pagamento. Caso contrário, esta etapa não é necessária. Chame o método `continuePayment`:
+
+```kotlin
+continuePayment(
+    showPaymentStatus: Boolean = true,
+    checkoutSession: String? = null,
+    countryCode: String? = null,
+    callbackPaymentState: ((String?, String?, StatusMessage?) -> Unit)? = null
+)
+```
+
+Para exibir as suas próprias telas de status do pagamento, envie `FALSE` no parâmetro `showPaymentStatus`. Depois, obtenha o estado do pagamento pelo callback.
+
+### Mandatos de débito direto e autorização {#direct-debit-mandates-and-authorization}
+
+Para meios de pagamento de débito direto (como ACH, SEPA Direct Debit, Bacs e PAD) ou meios de pagamento armazenados, o SDK apresenta automaticamente o texto de autorização e de mandato fornecido pela Yuno abaixo dos campos de entrada da conta.
+
+* **Apresentação do mandato**: exibe o texto de autorização de débito configurado no backend, no idioma do cliente.
+* **Caixa de aceite obrigatória**: para os esquemas de pagamento que exigem o consentimento explícito do cliente antes de cobrar ou armazenar a conta bancária, o SDK renderiza uma caixa de seleção obrigatória. O comprador deve aceitar o mandato antes que o formulário possa ser enviado. O consentimento é empacotado e retornado com o token de uso único.
+* **Configuração**: gerenciada diretamente pelo painel [Authorization text](/pt-br/docs/using-yuno/dashboard-overview/checkout-builder#authorization-text) do Checkout Builder, sem exigir mudanças de código no lado do cliente.
+
+## Referência comum {#common-reference}
+
+Para detalhes completos de parâmetros e personalização, consulte a [Referência comum do Android SDK](/pt-br/docs/sdks/resources/references/android).

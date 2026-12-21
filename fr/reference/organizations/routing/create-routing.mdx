@@ -1,0 +1,327 @@
+---
+title: "Créer un routage"
+description: "Crée un routage pour une paire (account_id, payment_method). Toujours actif en cas de succès."
+openapi: "/openapi/fr/organizations/routing/create-routing.json POST /routing"
+---
+
+Crée un routage pour une paire `(account_id, payment_method)`. Chaque routage référence des **connexions** par leur `connection_id`. Assurez-vous que vos connexions sont créées et `ACTIVE` pour le `payment_method` demandé *avant* d'appeler le routage. Les sorties qui référencent un groupe de refus, de Merchant Advice Code ou de réussites par `group_id` exigent que ce groupe existe aussi sur le compte : voir [Groupes de résultats](/fr/reference/organizations/routing/routing-resource-shape#outcome-groups).
+
+### Corps {#body}
+
+<ParamField body="account_id" type="string (UUID)" required>
+  L'ID du compte commerçant auquel s'applique cette règle de routage.
+</ParamField>
+
+<ParamField body="payment_method" type="enum" required>
+  Par ex. `CARD`, `PIX`, `WALLET`. Immuable pour un routage : pour router un autre moyen de paiement, créez un nouveau routage.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Libellé libre.
+</ParamField>
+
+<ParamField body="default_route" type="object" required>
+  La route utilisée quand aucun `condition_sets[]` ne correspond.
+  <Expandable title="propriétés">
+    <ParamField body="start_split" type="object[]">
+      Facultatif. Répartit l'entrée de la route entre plusieurs étapes selon un pourcentage, par exemple `[{ "index": 1, "percentage": 45 }, { "index": 2, "percentage": 55 }]`. Les pourcentages sont des entiers dont la somme doit être `100`. Omettez-le pour démarrer chaque paiement à l'étape 1. Voir [Répartitions en pourcentage](/fr/reference/organizations/routing/routing-resource-shape#percentage-splits).
+    </ParamField>
+    <ParamField body="steps" type="object[]" required>
+      Chaque étape est soit une tentative auprès d'un prestataire, soit une [étape d'action](/fr/reference/organizations/routing/routing-resource-shape#action-steps). Les valeurs de `index` sont contiguës et commencent à 1.
+      <Expandable title="élément">
+        <ParamField body="index" type="integer" required>
+            Numéro d'ordre de l'étape.
+        </ParamField>
+        <ParamField body="provider_id" type="string">
+            Obligatoire sur les étapes de prestataire (un prestataire de paiement, de fraude, de 3DS ou d'authentification) et `SMART_ROUTING` sur une étape de routage intelligent ; à omettre sur une étape d'action. Doit correspondre au prestataire de la connexion.
+        </ParamField>
+        <ParamField body="connection_id" type="UUID">
+            Obligatoire sur les étapes de prestataire ; à omettre sur les étapes d'action et de routage intelligent. Doit être `ACTIVE` et prendre en charge le `payment_method`.
+        </ParamField>
+        <ParamField body="fraud" type="object">
+            Configuration d'une étape de prestataire de fraude : `rules`, `blocklists`, `allowlists`, `reviewlists`, `preset` (codes copiés depuis le dashboard, conservés tels quels) et `report_only`. Uniquement sur les prestataires `FRAUD`. Voir [Types d'étapes de prestataire](/fr/reference/organizations/routing/routing-resource-shape#provider-step-kinds).
+        </ParamField>
+        <ParamField body="network_token_on" type="boolean">
+            Uniquement sur les étapes de prestataire de paiement d'un routage `CARD`. `true` paie avec le jeton réseau de la carte quand il est disponible. L'organisation doit être inscrite aux jetons réseau et le prestataire doit les prendre en charge (`network_token_enable` dans la réponse), sinon `400 NETWORK_TOKEN_NOT_ONBOARDED` ou `400 NETWORK_TOKEN_NOT_SUPPORTED`. Voir [Paramètres des étapes de prestataire](/fr/reference/organizations/routing/routing-resource-shape#provider-step-settings).
+        </ParamField>
+        <ParamField body="three_d_secure_exemptions" type="string[]">
+            Uniquement sur les étapes de prestataire 3DS. Les [exemptions SCA](/fr/docs/payment-features/sca-exemptions#allowed-values) que cette étape peut appliquer, par ex. `["LOW_VALUE", "TRANSACTION_RISK_ANALYSIS"]`. Voir [Paramètres des étapes de prestataire](/fr/reference/organizations/routing/routing-resource-shape#provider-step-settings).
+        </ParamField>
+        <ParamField body="smart_routing" type="object">
+            Fait de l'étape une étape de routage intelligent : `type` (`COSTS` ou `LATENCY`), `providers` (de deux à quatre prestataires de paiement `{ provider_id, connection_id, network_token_on }`), `no_retry_decline_types`, `no_retry_decline_group_ids` (identifiants de groupes de refus, groupes de codes ISO compris) et `no_retry_failure_causes`. Routages de cartes uniquement, un par route. Voir [Étapes de routage intelligent](/fr/reference/organizations/routing/routing-resource-shape#smart-routing-steps).
+        </ParamField>
+        <ParamField body="action" type="enum">
+            Fait de l'étape une étape d'action : `CANCEL` rejette le paiement, `CAPTURE` capture l'autorisation, `HOLD_FOR_REVIEW` la laisse en attente d'une revue manuelle, `REVERT` l'annule après un contrôle de fraude exécuté après le paiement. `CAPTURE` et `HOLD_FOR_REVIEW` ne sont atteints que depuis des sorties `APPROVED` ou `SUCCEEDED_GROUP` d'une étape de paiement ou de routage intelligent, `REVERT` uniquement depuis les sorties d'une étape de fraude exécutée après le paiement, et `CANCEL` jamais depuis une approbation. Une étape d'action n'a ni `provider_id`, ni `connection_id`, ni `output`. Voir [Étapes d'action](/fr/reference/organizations/routing/routing-resource-shape#action-steps).
+        </ParamField>
+        <ParamField body="action_delay" type="string">
+            Uniquement avec `action = CAPTURE`. Durée ISO-8601 entre l'approbation et la capture, d'au moins `PT1M` et d'au plus `P7D` (par ex. `PT5M`, `PT3H`, `P2D`). Omettez-la pour capturer dès que l'approbation est traitée.
+        </ParamField>
+        <ParamField body="output" type="object[]">
+          Définit comment gérer chaque résultat possible de cette étape. Non autorisé sur une étape d'action.
+          <Expandable title="élément">
+            <ParamField body="status" type="string" required>
+              Le statut de résultat qui déclenche cette règle : `APPROVED`, `DECLINED`, `DECLINE_GROUP`, `MAC_CODE_GROUP`, `ISO_CODE_GROUP` (paiements par carte uniquement, voir [Groupes de codes ISO](/fr/reference/organizations/routing/routing-resource-shape#iso-code-groups)), `SUCCEEDED_GROUP`, `PENDING` (étapes de fraude, de 3DS et d'authentification uniquement), `INTERNAL_ERROR`, ou `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED` et `LIABILITY_NOT_REPORTED` (étapes de prestataire 3DS uniquement ; ils affinent `APPROVED` selon le transfert de responsabilité de l'authentification et se replient sur `APPROVED` quand celui qui correspond ne figure pas sur l'étape, voir [Sorties de transfert de responsabilité](/fr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)).
+            </ParamField>
+            <ParamField body="group_id" type="integer">
+              ID d'un groupe du compte, issu de [List Decline Groups](/fr/reference/organizations/routing/list-decline-groups) ou de [List Succeeded Groups](/fr/reference/organizations/routing/list-succeeded-groups). Obligatoire quand `status` vaut `MAC_CODE_GROUP` ou `SUCCEEDED_GROUP` ; facultatif sur `DECLINE_GROUP` et `ISO_CODE_GROUP` ; non autorisé dans les autres cas. `MAC_CODE_GROUP` prend un groupe de Merchant Advice Code ; `DECLINE_GROUP` prend un groupe de refus ou un groupe de Merchant Advice Code ; `ISO_CODE_GROUP` prend uniquement un groupe de codes ISO (voir [Groupes de résultats](/fr/reference/organizations/routing/routing-resource-shape#outcome-groups)).
+            </ParamField>
+            <ParamField body="decline_types" type="string[]">
+              Sous-statuts de refus (par ex. `INSUFFICIENT_FUNDS`, `DECLINED_BY_BANK`), ou codes de réponse ISO 8583 (par ex. `51`, `9G`) sur `ISO_CODE_GROUP`, chacun de 1 à 30 caractères après suppression des espaces aux extrémités et comparé sans tenir compte de la casse. Sur `DECLINE_GROUP` et `ISO_CODE_GROUP`, obligatoire sauf si `group_id` est envoyé ; avec `group_id`, il doit être égal aux membres du groupe. Non autorisé sur `SUCCEEDED_GROUP`.
+            </ParamField>
+            <ParamField body="retry" type="boolean">
+              `true` tente une nouvelle fois le même prestataire quand ce résultat se produit, avant de suivre `next`. Uniquement sur `DECLINED`, `INTERNAL_ERROR`, `DECLINE_GROUP` et `ISO_CODE_GROUP` ; `MAC_CODE_GROUP` continue de rejeter `retry: true`. Vaut `false` par défaut. Voir [Nouvelle tentative](/fr/reference/organizations/routing/routing-resource-shape#retry) pour les entrées `DECLINE_GROUP` sur un groupe de Merchant Advice Code.
+            </ParamField>
+            <ParamField body="next" type="integer">
+              Le `index` de la prochaine étape à exécuter. Omettez-le si aucun repli n'est nécessaire. Facultatif à côté de `next_split` ; si les deux sont envoyés, il doit être la première entrée de `next_split`.
+            </ParamField>
+            <ParamField body="next_split" type="object[]">
+              Répartit le repli entre plusieurs étapes selon un pourcentage, par exemple `[{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }]`. Au moins deux entrées, des pourcentages entiers dont la somme vaut `100`. `next` n'est pas obligatoire avec lui.
+            </ParamField>
+          </Expandable>
+        </ParamField>
+      </Expandable>
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="condition_sets" type="object[]">
+  Facultatif. Ordonnés par `sort_number` : le premier ensemble qui correspond l'emporte.
+  <Expandable title="élément">
+    <ParamField body="sort_number" type="integer" required>
+        Priorité de l'ensemble de conditions.
+    </ParamField>
+    <ParamField body="name" type="string" required>
+        Libellé de l'ensemble.
+    </ParamField>
+    <ParamField body="conditions" type="object[]" required>
+        Liste de [Conditions](/fr/reference/organizations/routing/routing-conditions) qui doivent correspondre. Outre `condition_type`, `conditional`, `values`, `key` et `currency`, une condition `TIME_PERIOD` porte ses champs de calendrier, une condition `VOLUME_PAYMENTS_LIMIT` ses champs `limit_by`, `payments_count` et de période, et une condition `ORDER_ITEMS_AMOUNT` son `item_values`.
+    </ParamField>
+    <ParamField body="route" type="object" required>
+        Les étapes à exécuter si cet ensemble correspond. Même forme que `default_route`, y compris `start_split`, `output[].next_split` et les étapes d'action ; une route composée d'une seule étape `CANCEL` rejette les paiements correspondants.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Réponse {#response}
+
+<ResponseField name="id" type="string">
+  Identifiant unique du routage.
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  Identifiant unique du compte.
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  Le moyen de paiement auquel ce routage s'applique (par ex. `CARD`).
+</ResponseField>
+<ResponseField name="name" type="string">
+  Libellé du routage.
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  La logique de routage par défaut, sous la forme décrite dans [Retrieve a Routing](/fr/reference/organizations/routing/retrieve-routing).
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  Logique conditionnelle facultative.
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  Horodatage ISO 8601.
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  Horodatage ISO 8601.
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X POST 'https://api.y.uno/v1/routing' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Idempotency-Key: <UUID>' \
+  -d '{
+    "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+    "payment_method": "CARD",
+    "name": "Card routing — Stripe primary, Adyen fallback",
+    "default_route": {
+      "steps": [
+        {
+          "index": 1,
+          "provider_id": "STRIPE",
+          "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+          "output": [
+            { "status": "DECLINE_GROUP",  "group_id": 1044, "next": 2, "retry": true },
+            { "status": "MAC_CODE_GROUP", "group_id": 4542 },
+            { "status": "DECLINED",       "next": 2 },
+            { "status": "INTERNAL_ERROR", "next": 2 }
+          ]
+        },
+        {
+          "index": 2,
+          "provider_id": "ADYEN",
+          "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f"
+        }
+      ]
+    },
+    "condition_sets": [
+      {
+        "sort_number": 1,
+        "name": "Reject foreign-issued cards",
+        "conditions": [
+          { "condition_type": "CARD_ISSUER_COUNTRY", "conditional": "NOT_ONE_OF", "values": ["BR"] }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "action": "CANCEL" }
+          ]
+        }
+      },
+      {
+        "sort_number": 2,
+        "name": "Brazil — BRL 300 to 600 via Adyen, capture after 5 minutes",
+        "description": "BR card transactions between BRL 300 and 600 go to Adyen directly",
+        "conditions": [
+          { "condition_type": "COUNTRY", "conditional": "EQUAL",   "values": ["BR"] },
+          { "condition_type": "AMOUNT",  "conditional": "BETWEEN", "values": ["300.00", "600.00"], "currency": "BRL" }
+        ],
+        "route": {
+          "steps": [
+            { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+              "output": [
+                { "status": "APPROVED",        "next": 2 },
+                { "status": "SUCCEEDED_GROUP", "group_id": 430 }
+              ] },
+            { "index": 2, "action": "CAPTURE", "action_delay": "PT5M" }
+          ]
+        }
+      },
+      {
+        "sort_number": 3,
+        "name": "Mexico — 45/45/10 between Adyen, Stripe and dLocal",
+        "conditions": [
+          { "condition_type": "COUNTRY", "conditional": "EQUAL", "values": ["MX"] }
+        ],
+        "route": {
+          "start_split": [
+            { "index": 1, "percentage": 45 },
+            { "index": 2, "percentage": 45 },
+            { "index": 3, "percentage": 10 }
+          ],
+          "steps": [
+            {
+              "index": 1,
+              "provider_id": "ADYEN",
+              "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+              "output": [
+                { "status": "DECLINED", "next_split": [ { "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 } ] }
+              ]
+            },
+            { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e" },
+            { "index": 3, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-2b3c-4d5e-8f6a-7b8c9d0e1f2a" }
+          ]
+        }
+      }
+    ]
+  }'
+```
+
+```json 201 Created
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing — Stripe primary, Adyen fallback",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "DECLINE_GROUP",  "group_id": 1044, "group_name": "Soft declines",
+            "decline_types": ["DECLINED_BY_BANK", "RESTRICTED_BY_BANK"], "next": 2, "retry": true },
+          { "status": "MAC_CODE_GROUP", "group_id": 4542, "group_name": "Do not retry",
+            "decline_types": ["NO_RETRY_POLICY", "NO_RETRY_SECURITY"], "retry": false },
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "Reject foreign-issued cards",
+      "conditions": [
+        { "condition_type": "CARD_ISSUER_COUNTRY", "conditional": "NOT_ONE_OF", "values": ["BR"] }
+      ],
+      "route": { "steps": [ { "index": 1, "action": "CANCEL", "output": [] } ] }
+    },
+    {
+      "sort_number": 2,
+      "name": "Brazil — BRL 300 to 600 via Adyen, capture after 5 minutes",
+      "conditions": [
+        { "condition_type": "COUNTRY", "conditional": "EQUAL",   "values": ["BR"] },
+        { "condition_type": "AMOUNT",  "conditional": "BETWEEN", "values": ["300.00", "600.00"], "currency": "BRL" }
+      ],
+      "route": {
+        "steps": [
+          { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+            "output": [
+              { "status": "APPROVED",        "next": 2, "retry": false },
+              { "status": "SUCCEEDED_GROUP", "group_id": 430, "group_name": "Pending review", "retry": false }
+            ] },
+          { "index": 2, "action": "CAPTURE", "action_delay": "PT5M", "output": [] }
+        ]
+      }
+    },
+    { "sort_number": 3, "name": "Mexico — 45/45/10 between Adyen, Stripe and dLocal", "conditions": ["..."], "route": { "steps": ["..."] } }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-12T14:30:00Z"
+}
+```
+
+```json 400 — Invalid Route Configuration
+{
+  "code": "INVALID_ROUTE_CONFIGURATION",
+  "messages": ["step index=2 with action=CAPTURE must be reached only from an APPROVED output of a provider step"]
+}
+```
+
+```json 400 — Unknown group
+{
+  "code": "INVALID_ROUTE_CONFIGURATION",
+  "messages": ["output.group_id=99 not found for account"]
+}
+```
+
+```json 400 — Group of the wrong kind
+{
+  "code": "INVALID_ROUTE_CONFIGURATION",
+  "messages": ["output.group_id=1044 is a DECLINE_GROUP group and cannot be used with status MAC_CODE_GROUP"]
+}
+```
+
+```json 409 — Already Exists
+{
+  "code": "ROUTING_ALREADY_EXISTS",
+  "messages": ["A routing for payment_method 'CARD' already exists for this account."]
+}
+```
+</CodeGroup>
+
+### Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` |
+| --- | --- |
+| `400` | `INVALID_PARAMETERS`<br />Un champ est manquant ou a une valeur invalide : une étape sans `provider_id` ni `action`, un `status` ou un `action` hors de leurs enums, un `action_delay` sur une étape qui n'est pas `CAPTURE`, un `group_id` mal formé. `messages` nomme le champ fautif. |
+| `400` | `INVALID_FORMAT`<br />Un champ a un type ou un format incorrect : `time_period_start_time` / `time_period_end_time` qui ne sont pas au format `HH:mm:ss`, une date de `values` d'une condition `TIME_PERIOD` qui n'est pas ISO-8601, `time_period_repeat_amount` ou `sort_number` qui ne sont pas des entiers, `retry` qui n'est pas un booléen. `messages` nomme le champ. |
+| `400` | `INVALID_ROUTE_CONFIGURATION`<br />Violation d'une règle de route : index d'étapes non contigus, un `next` ou une branche de répartition vers une étape inexistante, une répartition dont la somme n'est pas 100 ou qui rend une étape inaccessible, une étape `CAPTURE` ou `HOLD_FOR_REVIEW` non atteinte uniquement depuis `APPROVED`, un `action_delay` de moins de 1 minute ou de plus de 7 jours, `retry` sur un statut qui ne le prend pas en charge ou sur un groupe de Merchant Advice Code que le routage enregistré ne retente pas déjà (voir [Nouvelle tentative](/fr/reference/organizations/routing/routing-resource-shape#retry)), un `group_id` inconnu, d'un autre compte ou du mauvais type, des `decline_types` qui ne correspondent pas au groupe, `LIABILITY_SHIFTED`, `LIABILITY_NOT_SHIFTED` ou `LIABILITY_NOT_REPORTED` sur une étape qui n'est pas une étape de prestataire 3DS, ou avec `group_id`, `decline_types` ou `retry: true` (voir [Sorties de transfert de responsabilité](/fr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)), une condition qui enfreint une règle de son `condition_type`, ou un `connection_id` introuvable pour le compte et le prestataire. `messages` explique quelle règle. |
+| `400` | `INVALID_VOLUME_LIMIT_CURRENCY`, `INVALID_VOLUME_LIMIT_PERIOD`, `UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`<br />Une condition `VOLUME_PAYMENTS_LIMIT` avec une devise, une période ou un fuseau horaire invalide. Voir [Limites de volume et de nombre](/fr/reference/organizations/routing/routing-conditions#volume-and-count-limits-volume_payments_limit). |
+| `400` | `INVALID_PROVIDER_ID`<br />`provider_id` a un format invalide. |
+| `409` | `ROUTING_ALREADY_EXISTS`<br />Un routage existe déjà pour ce `(account, payment_method)`. Utilisez `PATCH` pour le mettre à jour. |
+| `401` | `NOT_AUTHENTICATED`<br />En-tête `public-api-key` ou `private-secret-key` manquant. |
+| `401` | `INVALID_CREDENTIALS`<br />Mauvaise paire de clés, ou une **Customized API key** du Dashboard a été utilisée. Utilisez plutôt une clé de compte ou une clé d'organisation. |
+
+</div>

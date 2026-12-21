@@ -1,0 +1,783 @@
+---
+title: "Mercado Pago Fast Payments"
+description: "Permettez aux acheteurs de payer avec les cartes et le solde de leur compte Mercado Pago, directement depuis le checkout du SDK Web Yuno, sans quitter votre page."
+---
+
+Mercado Pago Fast Payments présente à l'acheteur les moyens de paiement qu'il a déjà enregistrés dans son compte Mercado Pago (cartes et solde du compte) dans votre checkout Yuno. L'acheteur en choisit un, confirme avec Mercado Pago et paie sans ressaisir les informations de sa carte ni quitter votre page.
+
+Yuno affiche l'expérience dans la liste des moyens de paiement du SDK Yuno 2.0 ainsi que dans le **Full checkout** et le **Lite checkout** du SDK Web v1.11. Vous créez la session de paiement et le paiement comme aujourd'hui ; le SDK gère la partie Mercado Pago.
+
+<Note>
+Mercado Pago Fast Payments est pris en charge dans le **SDK Yuno 2.0.0** (recommandé, avec le mode headless disponible à partir de la version **2.7.1**) et dans le **SDK Web v1.11.21** ou une version ultérieure (`https://sdk-web.y.uno/v1.11/main.js`).
+
+Les anciens SDK restent pris en charge en parallèle pendant la transition et leur abandon est prévu en **2027**. La voie recommandée par Yuno est de migrer vers le nouveau SDK Yuno plutôt que de rester sur un ancien SDK. Consultez le [guide de migration](/fr/docs/yuno-sdk/migration/overview). Contactez votre Account Manager pour planifier la migration.
+</Note>
+
+## Disponibilité {#availability}
+
+Fast Payments est disponible sur :
+
+* **La liste des moyens de paiement du SDK Yuno 2.0** (`getPaymentMethodsViews`), avec la session de paiement créée avec `workflow: 'SDK_SEAMLESS'`
+* **Le `start()` headless du SDK Yuno** sur le web, à partir de la version 2.7.1, lorsque votre page exécute le SDK Mercado Pago et construit elle-même l'expérience de l'acheteur. Consultez [Intégration headless](#headless-integration).
+* **Le Full checkout du SDK Web v1.11** (`mountCheckout`)
+* **Le Lite checkout du SDK Web v1.11** (`mountCheckoutLite`) avec `paymentMethodType: 'MERCADO_PAGO_SUPERTOKEN'`, qui prend en charge les modes de rendu `element` et `modal` (Mercado Pago recommande `element`).
+
+Il n'est pas disponible dans le checkout Seamless du SDK Web v1, dans la liste condensée des moyens de paiement, dans le checkout Moon Active, ni dans les SDK mobiles natifs.
+
+### Compatibilité et prise en charge des plateformes {#compatibility-and-platform-support}
+
+Fast Payments fonctionne dans des contextes web et nécessite l'authentification de l'acheteur auprès de Mercado Pago.
+
+| Plateforme / Environnement | Niveau de prise en charge | Remarques |
+| --- | --- | --- |
+| **Web sur ordinateur** | Pris en charge | Navigateurs modernes à jour (Chrome, Safari, Firefox, Edge). |
+| **Web mobile** | Pris en charge | Safari sur iOS, Chrome sur Android et navigateurs mobiles. |
+| **WebView** | Pas encore validé | Fast Payments n'a pas été validé dans une WebView. Ne présumez pas qu'il y est pris en charge. |
+| **Application mobile native** | Non pris en charge | Les SDK natifs iOS et Android ne prennent pas encore en charge Fast Payments. |
+
+<Note>
+La visibilité dans les environnements pris en charge dépend de l'**éligibilité de l'acheteur**. Si un acheteur n'a pas de compte Mercado Pago valide, ou si Mercado Pago ne peut pas authentifier la session, Fast Payments n'est pas proposé. Ce que l'acheteur voit alors dépend de votre intégration, décrite dans [Comment cela fonctionne pour l'acheteur](#how-it-works-for-the-shopper).
+</Note>
+
+## Limitations fonctionnelles {#functional-limitations}
+
+Avant de planifier votre intégration, passez en revue les cas dans lesquels Fast Payments ne doit pas être utilisé :
+
+* **Récurrence et transactions initiées par le commerçant (MIT) :** Fast Payments nécessite une authentification interactive de l'acheteur. Il ne peut pas être utilisé pour la facturation d'abonnements récurrents, l'enregistrement de cartes tokenisées pour de futurs débits hors session, ni pour les flux MIT.
+* **Coupons et promotions Mercado Pago :** les réductions Mercado Pago dans l'application ou les codes promo du commerçant gérés dans Mercado Pago ne peuvent pas être appliqués via Fast Payments.
+* **Capture partielle ou montants différents :** autoriser un montant puis capturer plus tard un montant différent ou partiel n'est pas pris en charge. Le montant capturé doit être égal au montant autorisé lors du checkout.
+* **Champs de sous-acquéreur :** les paramètres personnalisés de sous-acquéreur ou les indicateurs de traitement d'intermédiaire ne sont pas transmis à Mercado Pago.
+* **Paiements fractionnés :** les paiements fractionnés 1:1 ne sont pas pris en charge. Les scénarios de paiement fractionné 1:N sont actuellement en cours de validation et ne sont pas encore disponibles pour tous.
+
+## Onboarding et prérequis {#onboarding-and-prerequisites}
+
+L'activation de Mercado Pago Fast Payments nécessite une configuration coordonnée entre le commerçant, Yuno et Mercado Pago :
+
+1. **Activer Fast Payments** (Mercado Pago et commerçant, dans Mercado Pago Developers). Demandez l'activation de Fast Payments sur votre application Mercado Pago auprès de votre account manager Mercado Pago.
+2. **Autoriser la connexion** (commerçant, dans le Dashboard Yuno). Dans **Settings > Connections**, lancez **Connect with Mercado Pago** pour générer les jetons d'accès du vendeur.
+3. **Configurer les clés publiques** (commerçant, dans le Dashboard Yuno). Ajoutez la clé publique de chaque site Mercado Pago sur lequel vous vendez, étiquetée avec son pays. Ajoutez une clé étiquetée `GLOBAL` comme solution de repli.
+4. **Configurer le webhook** (commerçant, dans Mercado Pago Developers). Définissez l'URL de notification sur `https://prod.y.uno/mercadopago-webhook/v1/orders/events` et abonnez-vous à l'événement **Order (Mercado Pago)**.
+5. **Activer les règles de routage** (Yuno et commerçant, dans le Dashboard Yuno). Activez le moyen de paiement `MERCADO_PAGO_SUPERTOKEN` dans votre workflow de routage de checkout.
+
+<Frame caption="Configuration de la connexion Mercado Pago Fast Payments dans le Dashboard Yuno">
+  <img src="/images/reference/mercado-pago-fast-payments/mercado-pago-fast-payments-dashboard-connection.png" alt="Configuration de la connexion Mercado Pago dans le Dashboard Yuno" />
+</Frame>
+
+## Comment cela fonctionne pour l'acheteur {#how-it-works-for-the-shopper}
+
+### Full checkout {#full-checkout}
+
+Dans le Full checkout, Mercado Pago apparaît toujours comme **une seule section** en haut de la liste des moyens de paiement, avec le logo Mercado Pago en en-tête. Ce n'est jamais une ligne sélectionnable en soi : l'acheteur sélectionne l'un des moyens de paiement à l'intérieur de la section. La section s'adapte à ce que Yuno sait de l'acheteur :
+
+| Situation | Ce que voit l'acheteur |
+| --- | --- |
+| La session de paiement n'a pas d'e-mail d'acheteur | Un champ demandant l'e-mail de son compte Mercado Pago : *« Saisissez l'e-mail de votre compte Mercado Pago pour voir vos moyens de paiement enregistrés. »* |
+| L'e-mail est connu et Mercado Pago charge ses moyens de paiement | Un espace réservé pendant le chargement de la liste |
+| Mercado Pago a répondu | Ses cartes enregistrées et le solde de son compte sous forme de lignes, chacune avec sa marque et ses derniers chiffres. Mercado Pago peut demander le code de sécurité de la carte avant de payer avec une carte enregistrée, dans un champ affiché par Mercado Pago |
+| Mercado Pago n'a pas pu être joint, n'a renvoyé aucun moyen de paiement, ou l'acheteur n'est pas éligible | La section Mercado Pago n'est pas affichée. L'acheteur voit vos autres moyens de paiement. Si Mercado Pago est le seul moyen de paiement que vous avez activé, une seule ligne Mercado Pago est affichée à la place afin que la liste ne reste jamais vide, et la sélectionner affiche le message d'indisponibilité |
+
+<Frame caption="Mercado Pago Fast Payments affichant les moyens de paiement enregistrés de l'acheteur">
+  <img src="/images/reference/mercado-pago-fast-payments/mercado-pago-fast-payments-saved-methods.png" alt="Section Mercado Pago affichant les moyens de paiement enregistrés" />
+</Frame>
+
+Dans tous les cas, la section conserve un avis de confidentialité (*« Découvrez comment nous protégeons votre vie privée. »*) qui renvoie vers la page de confidentialité de Mercado Pago pour le pays de l'acheteur (par exemple `https://www.mercadopago.com.ar/privacidad` pour l'Argentine). Vos autres moyens de paiement suivent, sous un titre **Autres moyens de paiement**.
+
+<Note>
+La section est masquée à partir du SDK Web **1.11.21**. Sur les versions **1.11.6** à **1.11.20**, une seule ligne Mercado Pago reste dans la liste à la place, et un acheteur qui sélectionne cette ligne voit le message *« Mercado Pago n'est pas disponible pour le moment. Veuillez choisir un autre moyen de paiement. »* Passez à la version 1.11.21 ou ultérieure pour éviter ce message à l'acheteur.
+</Note>
+
+<Tip>
+Envoyez l'e-mail de l'acheteur dans `customer_payer.email` lorsque vous [créez la session de paiement](/fr/reference/checkout-sessions/create-checkout-session). La section charge alors immédiatement les moyens de paiement enregistrés au lieu de demander l'e-mail à l'acheteur.
+</Tip>
+
+### Lite checkout {#lite-checkout}
+
+Dans le Lite checkout, le SDK affiche le composant Mercado Pago dans le conteneur configuré pour `paymentMethodType: 'MERCADO_PAGO_SUPERTOKEN'`. Les acheteurs sélectionnent leurs moyens de paiement Mercado Pago enregistrés et s'authentifient directement dans ce composant monté (ou cette modale).
+
+Comme dans le Full checkout, le composant affiche l'avis de confidentialité qui renvoie vers la politique de confidentialité de Mercado Pago pour le pays de l'acheteur.
+
+Comme votre propre page gère la liste des moyens de paiement dans le Lite checkout, Yuno ne peut pas en retirer l'entrée Mercado Pago. Lorsque Mercado Pago ne peut pas être utilisé, ou que l'acheteur n'est pas éligible, le composant monté affiche le message *« Mercado Pago n'est pas disponible pour le moment. Veuillez choisir un autre moyen de paiement. »*
+
+## Responsabilités de l'interface et image de marque {#ui-responsibilities-and-branding}
+
+Lors de l'intégration de Fast Payments, en particulier dans des configurations personnalisées ou headless, il est essentiel de savoir quelle couche gère chaque élément :
+
+* **Responsabilités de l'interface du commerçant :**
+  * Afficher le sélecteur de moyen de paiement et ses éléments de liste (cartes, solde du compte et autres moyens de paiement du commerçant).
+  * Afficher les choix de paiements échelonnés en utilisant exactement les données fournies par Mercado Pago (montants, libellés des taux d'intérêt).
+  * Gérer l'état des boutons : désactiver ou verrouiller les boutons de soumission pendant l'initialisation du portefeuille, l'authentification ou la création du jeton, afin d'éviter les doubles clics.
+  * Déclencher l'indicateur de chargement de Yuno via `showLoading` pendant l'exécution du paiement et gérer les erreurs avec soin.
+* **Responsabilités du SDK Mercado Pago :**
+  * Héberger et afficher l'iframe de saisie du CVV / code de sécurité (`wallet.mountSecurityCode()`) lorsqu'il est requis pour les cartes de crédit/débit enregistrées.
+  * Afficher les modales d'authentification biométrique ou multifacteur (défis OTP / FIDO).
+  * Fournir l'URL officielle et localisée de la politique de confidentialité (`wallet.privacyPolicyUrl`).
+* **Exigences de marque et de ressources :**
+  * **Logo :** utilisez le logo officiel de Mercado Pago (`https://icons.prod.y.uno/mercadopago_logosimbolo.png`) à côté du titre de la section ou de l'entrée du moyen de paiement.
+  * **Emplacement :** affichez Mercado Pago de façon visible en haut des options de paiement pour maximiser la conversion des acheteurs connectés.
+  * **Politique de confidentialité :** chaque fois que vous affichez des moyens de paiement Mercado Pago, affichez un lien vers l'avis de confidentialité de Mercado Pago avec `wallet.privacyPolicyUrl` (par exemple, *« Découvrez comment nous protégeons votre vie privée »*).
+
+## Intégration {#integration}
+
+### Correspondance des workflows {#workflow-mapping}
+
+Définissez `workflow` sur la session de paiement (`POST /v1/checkout/sessions`) selon le SDK que vous intégrez :
+
+| SDK et expérience | Valeur de `workflow` | Fast Payments | Remarques |
+| --- | --- | --- | --- |
+| **SDK Yuno 2.0** (liste des moyens de paiement) | `SDK_SEAMLESS` | Oui | Requis par le SDK Yuno 2.0 : il permet au SDK de créer le paiement. Sans lui, la transaction se termine en `INTERNAL_ERROR`. |
+| **`start()` headless du SDK Yuno** | `SDK_SEAMLESS` | Oui | Votre page exécute le SDK Mercado Pago. Créez une session de paiement par paiement. Compatible avec le SDK **v2.7.1+**. |
+| **Full checkout du SDK Web v1.11** | `SDK_CHECKOUT` | Oui | La section Mercado Pago s'affiche en haut de la liste des moyens de paiement. |
+| **Lite checkout du SDK Web v1.11** (`element` ou `modal`) | `SDK_CHECKOUT` | Oui | Mercado Pago recommande `element`. |
+| **Checkout Seamless du SDK Web v1.11** | `SDK_SEAMLESS` | Non | Fast Payments n'est pas disponible dans le checkout Seamless v1. |
+
+### Exemples d'intégration {#integration-examples}
+
+<Tabs>
+<Tab title="SDK Yuno 2.0 (recommandé)">
+
+Chargez le SDK depuis le CDN (version **2.7.1+**) et initialisez-le une seule fois.
+
+```html
+<script src="https://sdk-web.y.uno/v2/main.js"></script>
+```
+
+La section Mercado Pago s'affiche en haut de la liste des moyens de paiement du SDK :
+
+```javascript
+const sdkPayments = await SdkPayments.initialize('YOUR_PUBLIC_API_KEY');
+
+// Checkout session created by your backend with workflow: 'SDK_SEAMLESS'
+const transaction = sdkPayments.transaction({
+  checkoutSession: 'CHECKOUT_SESSION_ID',
+  countryCode: 'AR',
+  elementSelector: '#payment-form',
+  onStatus: (result) => {
+    console.log('Final status:', result.status);
+  },
+});
+
+let selectedPaymentMethod = null;
+
+const views = transaction.getPaymentMethodsViews({
+  types: ['paymentMethodList'],
+  onPaymentSelected: (paymentMethod) => {
+    selectedPaymentMethod = paymentMethod;
+  },
+});
+
+await views.paymentMethodList?.mount({ elementSelector: '#payment-list' });
+
+// When the shopper confirms, from your Pay button
+payButton.addEventListener('click', async () => {
+  if (selectedPaymentMethod) {
+    await transaction.start({ paymentMethod: selectedPaymentMethod });
+  }
+});
+```
+
+</Tab>
+<Tab title="SDK Web v1.11 (ancien)">
+
+```javascript
+// Web SDK v1.11.21+
+const yuno = await Yuno.initialize('YOUR_PUBLIC_API_KEY');
+
+await yuno.startCheckout({
+  checkoutSession: 'CHECKOUT_SESSION_ID',
+  elementSelector: '#root',
+  countryCode: 'AR',
+  // Mercado Pago recommends element render mode
+  renderMode: {
+    type: 'element', // or 'modal'
+    elementSelector: {
+      apmForm: '#apm-form',
+      actionForm: '#action-form',
+    },
+  },
+  // ...your callbacks
+});
+
+await yuno.mountCheckoutLite({
+  paymentMethodType: 'MERCADO_PAGO_SUPERTOKEN',
+});
+
+await yuno.startPayment();
+```
+
+</Tab>
+</Tabs>
+
+### Lite checkout avec plusieurs moyens de paiement {#lite-checkout-with-several-payment-methods}
+
+Dans le Lite checkout, votre page gère la liste des moyens de paiement et le SDK affiche un moyen de paiement à la fois. Pour proposer Fast Payments à côté des cartes et d'autres moyens de paiement, montez le moyen de paiement sélectionné par l'acheteur et conservez un seul bouton Pay sur votre page. Quatre règles guident l'intégration :
+
+* **Un seul moyen de paiement monté à la fois.** `mountCheckoutLite` affiche le formulaire du moyen de paiement choisi dans `renderMode.elementSelector.apmForm` (mode element) ou dans une modale. L'appeler à nouveau avec un autre `paymentMethodType` remplace le formulaire précédent, de sorte que les données saisies et l'état de validation ne passent jamais d'un moyen de paiement au suivant.
+* **Votre bouton Pay.** Avec `showPayButton: false`, les formulaires de carte et des autres moyens de paiement n'affichent pas leur propre bouton. `onChange` vous indique quand le formulaire monté est complet, et `yuno.submitOneTimeTokenForm()` le soumet.
+* **Mercado Pago confirme dans son propre composant.** Le composant Fast Payments conserve ses boutons *Continue* et *Pay*, et `showPayButton` et `submitOneTimeTokenForm()` ne s'y appliquent pas. En mode element, masquez votre bouton Pay lorsque Mercado Pago est sélectionné.
+* **Un moyen de paiement qui ne demande rien déclenche le paiement dès son montage.** Lorsqu'un moyen de paiement n'affiche aucun formulaire, le SDK crée le jeton à usage unique et appelle `createPayment` dès que le moyen de paiement est monté. Montez ces moyens de paiement lorsque l'acheteur appuie sur Pay, et non lorsqu'il les sélectionne.
+
+<Tabs>
+<Tab title="Mode de rendu element">
+
+```html
+<fieldset id="payment-methods">
+  <label><input type="radio" name="payment-method" value="MERCADO_PAGO_SUPERTOKEN" /> Mercado Pago</label>
+  <label><input type="radio" name="payment-method" value="CARD" /> Card</label>
+  <label><input type="radio" name="payment-method" value="PIX" /> Pix</label>
+</fieldset>
+
+<div id="yuno-root"></div>
+<div id="payment-form"></div>   <!-- the selected method's form renders here -->
+<div id="action-form"></div>    <!-- 3DS and other actions render here -->
+<button id="pay-button" type="button" disabled>Pay</button>
+```
+
+```javascript
+// Web SDK v1.11.21+
+const yuno = await Yuno.initialize('YOUR_PUBLIC_API_KEY');
+
+const payButton = document.querySelector('#pay-button');
+let selectedType = null;
+let formIsValid = false;
+
+await yuno.startCheckout({
+  checkoutSession: 'CHECKOUT_SESSION_ID',
+  elementSelector: '#yuno-root',
+  countryCode: 'BR',
+  renderMode: {
+    type: 'element',
+    elementSelector: {
+      apmForm: '#payment-form',
+      actionForm: '#action-form',
+    },
+  },
+  // Card and other-method forms render no Pay button; yours submits them
+  showPayButton: false,
+  onChange: ({ form }) => {
+    formIsValid = form.isValid;
+    refreshPayButton();
+  },
+  async createPayment(oneTimeToken, tokenWithInformation) {
+    // Create the payment from your backend with the one-time token
+    await createPaymentOnYourServer({ oneTimeToken, checkoutSession: 'CHECKOUT_SESSION_ID' });
+    await yuno.continuePayment();
+  },
+  paymentResult(status) {
+    console.log('Payment result:', status);
+  },
+  error(message, data) {
+    console.error('Error:', message, data);
+  },
+});
+
+// Methods that render a form: mount on selection, submit from your Pay button.
+// A method that asks nothing (Pix on this connection) creates the token as soon
+// as it mounts, so it is mounted from the Pay button instead.
+const MOUNT_ON_SELECTION = ['MERCADO_PAGO_SUPERTOKEN', 'CARD'];
+
+async function selectMethod(type) {
+  selectedType = type;
+  formIsValid = false;
+  if (MOUNT_ON_SELECTION.includes(type)) {
+    // Mounting another type replaces the previous form and its validation state
+    await yuno.mountCheckoutLite({ paymentMethodType: type });
+    await yuno.startPayment();
+  } else {
+    // Remove the previous method's form; Pix mounts when the shopper presses Pay
+    await yuno.unmountSdk();
+  }
+  refreshPayButton();
+}
+
+function refreshPayButton() {
+  // Mercado Pago confirms inside its own component
+  payButton.hidden = selectedType === 'MERCADO_PAGO_SUPERTOKEN';
+  // Disable only while a mounted form is incomplete
+  payButton.disabled = MOUNT_ON_SELECTION.includes(selectedType) && !formIsValid;
+}
+
+document.querySelectorAll('input[name="payment-method"]').forEach((radio) => {
+  radio.addEventListener('change', () => selectMethod(radio.value));
+});
+
+payButton.addEventListener('click', async () => {
+  if (MOUNT_ON_SELECTION.includes(selectedType)) {
+    await yuno.submitOneTimeTokenForm();
+    return;
+  }
+  await yuno.mountCheckoutLite({ paymentMethodType: selectedType });
+  await yuno.startPayment();
+});
+```
+
+Le composant Mercado Pago s'affiche dans `#payment-form` dès son montage : les moyens de paiement enregistrés lorsque l'acheteur est éligible, ou le message d'indisponibilité décrit dans [Lite checkout](#lite-checkout) lorsque Mercado Pago ne peut pas être utilisé. Dans ce cas, l'acheteur sélectionne un autre moyen de paiement dans votre liste et le montage suivant remplace le message.
+
+</Tab>
+<Tab title="Mode de rendu modal">
+
+En mode de rendu modal (le mode par défaut), le SDK ouvre la modale du moyen de paiement dès son montage, et la modale contient le bouton Pay propre au SDK. Montez le moyen de paiement au clic sur Pay plutôt qu'à la sélection, laissez `showPayButton` à sa valeur par défaut, et la fermeture de la modale démonte le moyen de paiement :
+
+```javascript
+// Web SDK v1.11.21+
+const yuno = await Yuno.initialize('YOUR_PUBLIC_API_KEY');
+
+let selectedType = null;
+
+await yuno.startCheckout({
+  checkoutSession: 'CHECKOUT_SESSION_ID',
+  elementSelector: '#yuno-root',
+  countryCode: 'BR',
+  // renderMode defaults to { type: 'modal' }
+  async createPayment(oneTimeToken, tokenWithInformation) {
+    await createPaymentOnYourServer({ oneTimeToken, checkoutSession: 'CHECKOUT_SESSION_ID' });
+    await yuno.continuePayment();
+  },
+  paymentResult(status) {
+    console.log('Payment result:', status);
+  },
+  error(message, data) {
+    console.error('Error:', message, data);
+  },
+});
+
+document.querySelectorAll('input[name="payment-method"]').forEach((radio) => {
+  radio.addEventListener('change', () => {
+    selectedType = radio.value;
+  });
+});
+
+document.querySelector('#pay-button').addEventListener('click', async () => {
+  await yuno.mountCheckoutLite({ paymentMethodType: selectedType });
+  await yuno.startPayment();
+});
+```
+
+Mercado Pago s'ouvre dans une modale avec les moyens de paiement enregistrés de l'acheteur, ou avec le message d'indisponibilité ; l'acheteur la ferme et choisit un autre moyen de paiement dans votre liste.
+
+</Tab>
+</Tabs>
+
+### Intégration headless {#headless-integration}
+
+Dans une intégration headless, votre page exécute le SDK Mercado Pago, affiche les moyens de paiement enregistrés de l'acheteur dans votre propre interface et obtient l'autorisation de l'acheteur. Vous transmettez ensuite à Yuno le jeton autorisé et le moyen de paiement choisi par l'acheteur avec `transaction.start()`. Le SDK Yuno n'affiche rien et construit le même jeton à usage unique que la liste des moyens de paiement.
+
+Fast Payments headless est disponible dans le SDK Yuno pour le web à partir de la version **2.7.1+**. L'intégration headless du SDK Web v1 n'envoie pas les champs Mercado Pago.
+
+#### 1. Cycle de vie de l'intégration et sélection unique {#1-integration-lifecycle-and-unique-selection}
+
+Pour offrir une expérience headless fiable, respectez ces principes essentiels :
+
+* **Une session de paiement par paiement :** créez la session depuis votre backend avec `workflow: 'SDK_SEAMLESS'`, et créez-en une nouvelle pour chaque paiement. Une fois qu'un paiement est créé sur une session, Yuno rejette tout autre paiement sur celle-ci.
+* **E-mail inconnu :** avec un e-mail que Mercado Pago ne connaît pas, `mp.wallet()` renvoie `available: false` et aucun moyen de paiement. Proposez plutôt vos autres moyens de paiement.
+* **Clé de sélection unique :** l'`id` renvoyé par Mercado Pago identifie la marque du moyen de paiement (par exemple `visa`, `master`, `account_money`). Plusieurs cartes enregistrées peuvent partager le même `id`. Utilisez toujours `token` comme clé de sélection unique dans le checkout. Une seule option du checkout doit pouvoir être sélectionnée à la fois.
+* **Cycle de vie et `wallet.destroy()` :** une instance de portefeuille est liée à l'`amount` et à l'`email` avec lesquels elle a été initialisée. Si l'acheteur change son e-mail ou si le montant du checkout est mis à jour (par exemple en appliquant des frais de livraison ou des remises), appelez `wallet.destroy()` avant d'appeler à nouveau `mp.wallet()` pour éviter les fuites de mémoire et les jetons de session périmés.
+* **Structure des moyens de paiement :** chaque élément de `wallet.paymentMethods` contient :
+  * `token` : jeton unique de la carte ou du solde.
+  * `id` : identifiant de la marque (`visa`, `master`, `account_money`).
+  * `type` : catégorie (`credit_card`, `debit_card`, `account_money`).
+  * `name` : nom affiché (par exemple `"Mastercard"`).
+  * `thumbnail` : URL de la ressource pour l'icône de la marque de la carte ou du moyen de paiement.
+  * `lastFourDigits` : 4 derniers chiffres de la carte (vide pour `account_money`).
+  * `securityCode` : objet avec `{ required: boolean, length: number }`. Lorsque `required: true`, montez le champ CVV avec `wallet.mountSecurityCode()`.
+  * `installments` : tableau des options de paiements échelonnés disponibles.
+
+#### 2. Affichage des paiements échelonnés {#2-installments-rendering}
+
+Chaque entrée de `method.installments` fournit :
+* `installments` : nombre de paiements échelonnés (par exemple `1`, `3`, `6`).
+* `installmentAmount` : montant par échéance (par exemple `50.00`).
+* `totalAmount` : montant total du financement (par exemple `150.00`).
+* `installmentRate` : taux d'intérêt du financement (par exemple `0` pour sans intérêt).
+* `labels` : étiquettes descriptives (par exemple `["recommended_installment"]`).
+
+<Tip>
+Affichez le détail des paiements échelonnés directement à partir de `installmentAmount`, `totalAmount` et `installmentRate`. Ne recalculez pas le financement ni les intérêts dans votre frontend ; les chiffres de Mercado Pago font foi.
+</Tip>
+
+```javascript
+// Example: formatting an installment option
+function renderInstallmentOption(installment) {
+  const interestText = installment.installmentRate === 0 ? 'without interest' : 'with interest';
+  return `${installment.installments}x $${installment.installmentAmount.toFixed(2)} (${interestText} - Total: $${installment.totalAmount.toFixed(2)})`;
+}
+```
+
+#### 3. Gestion des erreurs, annulation et flux de nouvelle tentative {#3-error-handling-cancellation-and-retry-flows}
+
+Authentifiez l'acheteur et soumettez le paiement dans un bloc `try/catch/finally` structuré. Distinguez les différents scénarios d'échec pour présenter l'expérience adaptée :
+
+* **Annulation (`USER_CANCELLED`, `OTP_CANCELLED`, `FIDO_CANCELLED`) :** l'acheteur a fermé le défi ou l'invite biométrique. Gardez le moyen de paiement sélectionné actif, réactivez le bouton Pay et laissez l'acheteur réessayer sans perdre sa sélection.
+* **Inéligibilité / session périmée (`INVALID_PAYMENT_METHOD_TOKEN`, `account_payment_methods_empty`) :** détruisez le portefeuille avec `wallet.destroy()`, réinitialisez-le, ou repassez aux moyens de paiement du checkout standard.
+* **Défaillances techniques (`PAYMENT_REQUEST_ERROR`, `AUTHORIZATION_FAILED`) :** déverrouillez l'interface et invitez l'acheteur à réessayer ou à choisir un autre moyen de paiement.
+
+```javascript
+let isSubmitting = false;
+
+async function handlePay() {
+  if (isSubmitting) return;
+
+  const payButton = document.querySelector('#pay-button');
+  payButton.disabled = true;
+  isSubmitting = true;
+
+  try {
+    // 1. Submit to Mercado Pago
+    const result = await wallet.submit({ token: selectedMethod.token });
+    const thirdPartyToken = result?.payment_method?.token ?? selectedMethod.token;
+
+    // 2. Start Yuno transaction
+    await transaction.start({
+      paymentMethod: {
+        type: 'MERCADO_PAGO_SUPERTOKEN',
+        data: {
+          wallet: {
+            thirdPartyToken,
+            providerMethodId: selectedMethod.id,
+            providerMethodType: selectedMethod.type,
+          },
+          ...(selectedMethod.type !== 'account_money' && selectedInstallment && {
+            installment: { value: selectedInstallment.installments },
+          }),
+        },
+      },
+    });
+  } catch (error) {
+    console.error('Mercado Pago authorization error:', error);
+    const errorCode = error?.errorCode;
+
+    if (['USER_CANCELLED', 'OTP_CANCELLED', 'FIDO_CANCELLED'].includes(errorCode)) {
+      // Shopper cancelled challenge; allow them to retry
+      console.log('Shopper cancelled authorization prompt.');
+    } else if (['INVALID_PAYMENT_METHOD_TOKEN', 'account_payment_methods_empty'].includes(errorCode)) {
+      // Stale wallet or method invalidated; reload wallet
+      await reloadWallet();
+    } else {
+      // General error; inform shopper
+      alert('Unable to complete payment with Mercado Pago. Please try again or select another method.');
+    }
+  } finally {
+    // Unlock button unless payment completed
+    isSubmitting = false;
+    payButton.disabled = false;
+  }
+}
+```
+
+L'objet `data` que vous transmettez à `transaction.start()` accepte ces champs :
+
+| Champ | Valeur |
+| --- | --- |
+| `wallet.thirdPartyToken` | Le jeton renvoyé par `wallet.submit()`. Requis. |
+| `wallet.providerMethodId` | L'`id` du moyen de paiement choisi, par exemple `visa`, `master` ou `account_money`. Requis. |
+| `wallet.providerMethodType` | Le `type` du moyen de paiement choisi : `credit_card`, `debit_card` ou `account_money`. Requis. |
+| `installment.value` | Le nombre de paiements échelonnés choisi par l'acheteur parmi les `installments` du moyen de paiement. Facultatif. Sans lui, le SDK envoie 1. Le SDK n'envoie aucun paiement échelonné pour `account_money`. |
+
+Lorsqu'un des trois champs `wallet` est manquant, le SDK ne crée aucun jeton et `onStatus` reçoit `INTERNAL_ERROR` avec `message.code` `WALLET_DATA_MISSING`. `message.reason` nomme les champs manquants.
+
+Les deux modes de création de paiement fonctionnent. Sans `createPayment`, le SDK crée le paiement. Avec `createPayment`, vous le créez depuis votre backend avec le jeton à usage unique, comme pour tout autre moyen de paiement.
+
+#### 4. Exemple headless complet et exécutable {#4-complete-runnable-headless-example}
+
+L'exemple suivant montre :
+* Le chargement du **SDK Yuno v2.7.1+** compatible et du SDK Mercado Pago.
+* L'initialisation et la destruction du portefeuille (`wallet.destroy()`).
+* L'affichage des moyens de paiement Mercado Pago enregistrés (avec `thumbnail`, `name`, derniers chiffres et `installments` complets) à côté d'une option de carte de crédit standard du commerçant.
+* Le basculement entre des moyens de paiement avec et sans CVV (`wallet.mountSecurityCode()`).
+* L'affichage du lien vers la politique de confidentialité avec `wallet.privacyPolicyUrl`.
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Yuno Headless - Mercado Pago Fast Payments</title>
+  <!-- 1. Compatible SDK scripts -->
+  <script src="https://sdk-web.y.uno/v2/main.js"></script>
+  <script src="https://sdk.mercadopago.com/js/v2"></script>
+  <style>
+    .payment-option { border: 1px solid #ddd; padding: 12px; margin-bottom: 8px; border-radius: 6px; }
+    .payment-option.selected { border-color: #009ee3; background-color: #f6fbfe; }
+    .method-header { display: flex; align-items: center; gap: 8px; font-weight: bold; }
+    .method-icon { height: 24px; }
+    .cvv-container { margin-top: 10px; padding: 8px; background: #fff; border: 1px dashed #ccc; }
+    .privacy-notice { font-size: 12px; color: #666; margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <h2>Select a Payment Method</h2>
+
+  <!-- Payment Methods List -->
+  <div id="payment-methods-container"></div>
+
+  <!-- Privacy notice -->
+  <div id="privacy-container" class="privacy-notice" hidden>
+    <a id="privacy-link" href="#" target="_blank" rel="noopener noreferrer">Learn how Mercado Pago protects your privacy</a>
+  </div>
+
+  <br />
+  <button id="pay-button" disabled>Pay</button>
+
+  <script>
+    let mp = null;
+    let wallet = null;
+    let sdkPayments = null;
+    let transaction = null;
+
+    let selectedPayment = null; // { type: 'MERCADO_PAGO' | 'CARD', methodData, token }
+    let selectedInstallment = null;
+
+    async function initCheckout() {
+      // 1. Initialize Yuno SDK Payments
+      sdkPayments = await SdkPayments.initialize('YOUR_YUNO_PUBLIC_API_KEY');
+      transaction = sdkPayments.transaction({
+        checkoutSession: 'CHECKOUT_SESSION_ID',
+        countryCode: 'AR',
+        onStatus: (result) => {
+          console.log('Transaction status:', result.status);
+          if (result.status === 'SUCCEEDED') {
+            window.location.href = '/success';
+          }
+        },
+      });
+
+      // 2. Initialize Mercado Pago SDK
+      mp = new MercadoPago('YOUR_MERCADO_PAGO_PUBLIC_KEY', { locale: 'es-AR' });
+
+      await loadWallet({
+        amount: '150.00',
+        email: 'shopper@example.com'
+      });
+    }
+
+    async function loadWallet({ amount, email }) {
+      // Clean up existing wallet if email or amount changes
+      if (wallet) {
+        wallet.destroy();
+        wallet = null;
+      }
+
+      try {
+        wallet = await mp.wallet({
+          amount,
+          payer: { email }
+        });
+
+        renderPaymentOptions();
+      } catch (err) {
+        console.error('Wallet initialization failed:', err);
+        renderPaymentOptions(); // Render standard methods only
+      }
+    }
+
+    function renderPaymentOptions() {
+      const container = document.querySelector('#payment-methods-container');
+      container.innerHTML = '';
+
+      // A. Render Mercado Pago Saved Methods (if available)
+      if (wallet && wallet.available && wallet.paymentMethods.length > 0) {
+        wallet.paymentMethods.forEach((method) => {
+          const div = document.createElement('div');
+          div.className = 'payment-option';
+          div.dataset.token = method.token; // Use token as unique selection key
+
+          const lastDigits = method.lastFourDigits ? ` •••• ${method.lastFourDigits}` : '';
+          div.innerHTML = `
+            <div class="method-header">
+              <input type="radio" name="checkout-method" value="${method.token}" id="mp-${method.token}">
+              <img class="method-icon" src="${method.thumbnail}" alt="${method.name}">
+              <label for="mp-${method.token}">${method.name}${lastDigits}</label>
+            </div>
+            <div class="method-details" id="details-${method.token}" style="display:none; margin-top:8px;"></div>
+          `;
+
+          div.querySelector('input').addEventListener('change', () => selectMercadoPagoMethod(method));
+          container.appendChild(div);
+        });
+
+        // Display privacy policy
+        if (wallet.privacyPolicyUrl) {
+          const privacyContainer = document.querySelector('#privacy-container');
+          const privacyLink = document.querySelector('#privacy-link');
+          privacyLink.href = wallet.privacyPolicyUrl;
+          privacyContainer.hidden = false;
+        }
+      }
+
+      // B. Render Standard Merchant Card Option
+      const cardDiv = document.createElement('div');
+      cardDiv.className = 'payment-option';
+      cardDiv.innerHTML = `
+        <div class="method-header">
+          <input type="radio" name="checkout-method" value="standard-card" id="standard-card">
+          <label for="standard-card">Credit or Debit Card (Standard)</label>
+        </div>
+      `;
+      cardDiv.querySelector('input').addEventListener('change', selectStandardCard);
+      container.appendChild(cardDiv);
+    }
+
+    function selectMercadoPagoMethod(method) {
+      selectedPayment = { type: 'MERCADO_PAGO', method };
+      document.querySelector('#pay-button').disabled = false;
+
+      // Clear previous CVV containers and details
+      document.querySelectorAll('.method-details').forEach(el => {
+        el.style.display = 'none';
+        el.innerHTML = '';
+      });
+
+      const detailsContainer = document.querySelector(`#details-${method.token}`);
+      detailsContainer.style.display = 'block';
+
+      // 1. Render installments if credit card
+      if (method.type === 'credit_card' && method.installments && method.installments.length > 0) {
+        const select = document.createElement('select');
+        method.installments.forEach((inst) => {
+          const opt = document.createElement('option');
+          opt.value = inst.installments;
+          const interest = inst.installmentRate === 0 ? 'without interest' : 'with interest';
+          opt.textContent = `${inst.installments}x $${inst.installmentAmount.toFixed(2)} (${interest})`;
+          select.appendChild(opt);
+        });
+        selectedInstallment = method.installments[0];
+        select.addEventListener('change', (e) => {
+          selectedInstallment = method.installments.find(i => i.installments == e.target.value);
+        });
+        detailsContainer.appendChild(select);
+      } else {
+        selectedInstallment = null;
+      }
+
+      // 2. Mount CVV container if required
+      if (method.securityCode && method.securityCode.required) {
+        const cvvBox = document.createElement('div');
+        cvvBox.id = `security-code-${method.token}`;
+        cvvBox.className = 'cvv-container';
+        detailsContainer.appendChild(cvvBox);
+
+        // Mount Mercado Pago security code iframe
+        wallet.mountSecurityCode(cvvBox.id, { token: method.token });
+      }
+    }
+
+    function selectStandardCard() {
+      selectedPayment = { type: 'CARD' };
+      selectedInstallment = null;
+      document.querySelector('#pay-button').disabled = false;
+
+      // Close all MP detail containers
+      document.querySelectorAll('.method-details').forEach(el => {
+        el.style.display = 'none';
+        el.innerHTML = '';
+      });
+    }
+
+    // Handle Pay button click
+    document.querySelector('#pay-button').addEventListener('click', async () => {
+      const payButton = document.querySelector('#pay-button');
+      payButton.disabled = true;
+
+      try {
+        if (selectedPayment.type === 'MERCADO_PAGO') {
+          const method = selectedPayment.method;
+
+          // Authenticate / submit with Mercado Pago
+          const result = await wallet.submit({ token: method.token });
+          const thirdPartyToken = result?.payment_method?.token ?? method.token;
+
+          // Start Yuno transaction
+          await transaction.start({
+            paymentMethod: {
+              type: 'MERCADO_PAGO_SUPERTOKEN',
+              data: {
+                wallet: {
+                  thirdPartyToken,
+                  providerMethodId: method.id,
+                  providerMethodType: method.type,
+                },
+                ...(method.type !== 'account_money' && selectedInstallment && {
+                  installment: { value: selectedInstallment.installments },
+                }),
+              },
+            },
+          });
+        } else {
+          // Standard card flow
+          console.log('Proceeding with standard card payment');
+        }
+      } catch (err) {
+        console.error('Payment error:', err);
+        const errorCode = err?.errorCode;
+        if (['USER_CANCELLED', 'OTP_CANCELLED', 'FIDO_CANCELLED'].includes(errorCode)) {
+          console.log('User cancelled verification prompt.');
+        } else {
+          alert('Payment authentication failed. Please try again.');
+        }
+      } finally {
+        payButton.disabled = false;
+      }
+    });
+
+    initCheckout();
+  </script>
+</body>
+</html>
+```
+
+### Jeton à usage unique et création du paiement {#one-time-token-and-payment-creation}
+
+Lorsque l'acheteur confirme, dans la liste des moyens de paiement ou via un `start()` headless, le jeton à usage unique du SDK contient pour vous les détails Mercado Pago :
+
+```json
+{
+  "payment_method": {
+    "type": "MERCADO_PAGO_SUPERTOKEN",
+    "wallet": {
+      "third_party_token": "<token issued by Mercado Pago for this payment>",
+      "provider_method_id": "master",
+      "provider_method_type": "credit_card"
+    },
+    "installment": { "value": 1, "id": null }
+  }
+}
+```
+
+* `third_party_token` est le jeton que Mercado Pago émet pour le moyen de paiement choisi par l'acheteur. Yuno l'utilise pour débiter le paiement ; vous ne voyez jamais les données de la carte.
+* `provider_method_id` et `provider_method_type` identifient le moyen de paiement dans le compte Mercado Pago de l'acheteur (une marque de carte comme `master`, ou `account_money` pour le solde du compte).
+* `installment` est envoyé pour les cartes, avec le nombre de paiements échelonnés choisi par l'acheteur parmi les options de Mercado Pago. Il est omis pour `account_money`.
+
+Créez le paiement avec le jeton à usage unique exactement comme pour tout autre moyen de paiement ([étape 7 du guide du Full checkout](/fr/docs/sdks/full-checkout/web-payments#step-7-create-the-payment)). Le paiement est traité via votre connexion Mercado Pago.
+
+## Idempotence, nouvelles tentatives et diagnostics {#idempotency-retries-and-diagnostics}
+
+* **Idempotence et délais d'attente du serveur :** incluez toujours un en-tête `X-Idempotency-Key` lors de la création de paiements via `POST /v1/payments`. Si un délai d'attente réseau survient pendant cette requête, votre serveur doit d'abord renvoyer la requête avec exactement le même `X-Idempotency-Key` ou rapprocher le statut du paiement via `GET /v1/payments/{payment_id}`.
+* **Récupération de l'état du checkout (`continuePayment`) :** appelez `yuno.continuePayment()` côté client uniquement après la création du paiement, lorsque la réponse du paiement indique qu'une action est nécessaire (comme `sdk_action_required`) ou lorsqu'une carte renvoie `DECLINED` ou `ERROR` et que l'acheteur doit sélectionner un autre moyen de paiement ou réessayer. N'utilisez pas `continuePayment()` en remplacement des nouvelles tentatives après délai d'attente côté serveur ni du rapprochement des statuts.
+* **Diagnostics pour le support :** lorsque vous remontez des problèmes de paiement ou d'intégration au support de Yuno ou de Mercado Pago, relevez et fournissez toujours ces identifiants :
+  * `checkout_session` : l'identifiant unique de la session créée via `POST /v1/checkout/sessions`.
+  * `payment_id` : l'identifiant de transaction renvoyé par Yuno dans la réponse du paiement.
+  * `trace_id` / `request_id` : l'en-tête de suivi de la réponse HTTP (`X-Trace-Id`) des requêtes API.
+
+## Pays {#countries}
+
+Fast Payments est disponible en Argentine, au Brésil, au Mexique et au Chili. Il suit votre connexion Mercado Pago : le SDK utilise la clé publique étiquetée avec le pays du checkout, se rabat sur une clé étiquetée `GLOBAL` et, si aucune n'est présente, utilise la première clé publique de la connexion.
+
+## Tests et mise en production {#testing-and-production-release}
+
+### Liste de contrôle des tests {#testing-checklist}
+
+Avant la mise en production, validez votre intégration dans les environnements sandbox de Mercado Pago :
+
+1. **Création d'utilisateurs de test :** créez des comptes acheteur et vendeur de test dans le portail Mercado Pago Developers pour le site du pays cible.
+2. **Configuration des moyens de paiement :** assurez-vous que l'utilisateur acheteur de test a des moyens de paiement enregistrés dans son compte Mercado Pago (carte de crédit et solde du compte).
+3. **E-mail de session :** dans `POST /v1/checkout/sessions`, transmettez l'e-mail enregistré de l'acheteur de test dans `customer_payer.email`.
+4. **Flux d'authentification :** vérifiez que les cartes enregistrées se chargent dans la section du checkout. Testez les invites de code de sécurité et les étapes de défi simulées.
+5. **Règles de routage :** assurez-vous que les règles de routage dirigent les transactions `MERCADO_PAGO_SUPERTOKEN` vers la connexion de test Mercado Pago.
+
+### Liste de contrôle de la mise en production {#production-release-checklist}
+
+Lors du passage du sandbox à la production :
+
+1. **Autorisation OAuth de production :** dans le Dashboard Yuno, cliquez sur **Connect with Mercado Pago** dans votre compte de production pour générer des jetons de vendeur actifs.
+2. **Clés publiques de production :** assurez-vous que des clés publiques de production sont attribuées à chaque site de pays actif.
+3. **Vérification du webhook :** vérifiez que l'URL de notification de production est configurée et reçoit des événements dans Mercado Pago Developers.
+4. **Validation du checkout :** vérifiez l'expérience pour les acheteurs non éligibles et ceux sans moyen de paiement enregistré, comme décrit dans [Comment cela fonctionne pour l'acheteur](#how-it-works-for-the-shopper).

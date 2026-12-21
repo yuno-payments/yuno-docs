@@ -1,0 +1,145 @@
+---
+title: "Render 注册"
+description: "将 Android Render 注册（Activity.startEnrollmentRender）迁移到统一 Transaction API。"
+---
+
+Render 注册让您将 SDK 的注册表单嵌入到您自己的布局中。您会获得一个 `YunoEnrollmentFragmentController` 和一个 `YunoEnrollmentRenderListener.showView(fragment, needSubmit)` callback。`needSubmit` 标志告诉您该表单是否需要提交按钮。
+
+在统一 API 中，同样的模式通过覆盖 [`showView`](/zh-hans/docs/yuno-sdk/controllers/show-view) 来实现：SDK 会传递 fragment，同时附带一个 `TransactionProcess`，您可在其上调用 `onSubmit()`。与 Lite 注册一样，您需要传入携带支付方式类型的 `PaymentMethodSelected`：`start(paymentSelected)` 从不接受 null。
+
+## 开始之前 {#before-you-start}
+
+- 将 `com.yuno.sdk.*` 导入替换为对应的 `com.yuno.payments.sdk.api.*` 导入（“代码对照”一节已列出）。您的公共 API 密钥和您的 backend 创建的客户会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 无需创建支付：注册期间不会调用 `createPayment`，因此覆盖它不会产生任何效果。
+
+## 代码对照 {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Render enrollment
+import androidx.fragment.app.Fragment
+import com.yuno.sdk.enrollment.render.startEnrollmentRender
+import com.yuno.sdk.enrollment.render.YunoEnrollmentFragmentController
+import com.yuno.sdk.enrollment.render.YunoEnrollmentRenderListener
+
+class EnrollmentActivity : ComponentActivity(), YunoEnrollmentRenderListener {
+
+    private var controller: YunoEnrollmentFragmentController? = null
+    private var needSubmit: Boolean = false
+
+    fun enroll() {
+        controller = startEnrollmentRender(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            submitButton = false,
+            coroutineScope = lifecycleScope,
+            controller = this,
+        )
+    }
+
+    override fun showView(fragment: Fragment, needSubmit: Boolean) {
+        this.needSubmit = needSubmit
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, fragment)
+            .commit()
+    }
+
+    override fun loadingListener(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun returnStatus(resultCode: Int, paymentStatus: String) {
+        // resultCode + paymentStatus
+    }
+
+    fun onEnrollButton() {
+        controller?.submitForm()
+    }
+}
+```
+
+```kotlin After. showView override
+import androidx.fragment.app.Fragment
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.TransactionProcess
+import com.yuno.payments.sdk.api.models.TransactionViewStep
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class EnrollmentActivity : ComponentActivity(), TransactionController {
+
+    private var process: TransactionProcess? = null
+
+    fun enroll() {
+        val config = TransactionConfig(
+            customerSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = PaymentMethodSelected(type = "CARD"))
+    }
+
+    override fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep) {
+        this.process = process
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, view)
+            .commit()
+    }
+
+    override fun showLoading(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun onStatus(status: TransactionStatus) { /* ... */ }
+
+    fun onEnrollButton() {
+        process?.onSubmit()
+    }
+}
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**重命名**：作用相同，名称变化。**移动**：值相同，归属对象变化。**移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是重命名之外您唯一需要做的事。
+
+### 初始化和配置 {#initialization-and-config}
+
+| Render | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | 重命名 | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | 重命名 | |
+| `startEnrollmentRender` 的 `customerSession`、`countryCode` 参数 | `TransactionConfig` 上的相同字段 | 移动 | 该调用的参数变为配置字段。 |
+| `startEnrollmentRender` 的 `submitButton` 参数 | *（已移除）* | 移除 | 将其删除：您需要渲染自己的提交按钮（参见“视图”下的 `needSubmit` 行）。 |
+| `startEnrollmentRender` 的 `coroutineScope` 参数 | *（已移除）* | 移除 | 将其删除：SDK 会管理自己的作用域。 |
+| *（无）* | `PaymentMethodSelected` | 新增 | 使用要注册的 `type` 构建它并传给 `start`：`start(paymentSelected)` 从不接受 null。 |
+
+### 控制器 {#controller}
+
+| Render | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `YunoEnrollmentRenderListener` | `TransactionController` | 重命名 | 实现同一个类，并将其作为 `TransactionConfig.controller` 传入（以前是 `startEnrollmentRender` 的 `controller` 参数）。SDK 不会保留它：请在整个交易期间保持其存活。 |
+| `returnStatus(resultCode, paymentStatus)` | `onStatus(status: TransactionStatus)` | 重命名 | 仍是唯一的结果 callback，每笔交易触发一次。`resultCode` 已移除：请根据 `status.status` 进行分支处理。`status` 和 `substatus` 来自 backend；SDK 自身只发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。参见 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+| `YunoEnrollmentRenderListener.showView(fragment, needSubmit)` | `showView(view, process, step)` | 重命名 | 作用相同：SDK 仍会在准备就绪时将 fragment 传递给您的处理程序，现在还会附带您用于提交的 `TransactionProcess` 以及该视图所属的 `step`（参见“视图”）。参见 [`showView`](/zh-hans/docs/yuno-sdk/controllers/show-view)。 |
+| `loadingListener(isLoading)` | `showLoading(isLoading)` | 重命名 | 可选。仅在被覆盖时触发：此时 SDK 会隐藏自己的加载指示器，并将状态报告给您。参见 [`showLoading`](/zh-hans/docs/yuno-sdk/controllers/show-loading)。 |
+
+### 视图 {#views}
+
+| Render | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `YunoEnrollmentFragmentController.submitForm()` | `process.onSubmit()` | 重命名 | 作用相同。在您自己的按钮中，对在 `showView` 中收到的 `TransactionProcess` 调用它。 |
+| `showView` 的 `needSubmit` 参数 | *（已移除）* | 移除 | 统一 API 中没有对应项：您需要渲染自己的提交按钮。如果需要为不要求提交的表单隐藏该按钮，请根据您自己的状态来控制（例如，检查传递给 `showView` 的 `step`）。 |
+
+### 入口点 {#entry-points}
+
+| Render | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `startEnrollmentRender(…, controller)` 返回 `YunoEnrollmentFragmentController` | `Transaction(config).start(activity, paymentSelected)` + 覆盖 `showView` | 重命名 | 构建配置和 `PaymentMethodSelected`，然后调用 `start`：单一入口点。不返回任何内容：fragment 会在准备就绪时通过 `showView` 送达。 |
+
+## 相关内容 {#related}
+
+- [注册功能](/zh-hans/docs/yuno-sdk/features/enrollment)。统一 API 的注册分步指南。
+- [Lite 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/lite)。由 SDK 驱动，无需嵌入视图。
+- [Headless 注册](/zh-hans/docs/yuno-sdk/migration/android/enrollment/headless)。在您自己的 UI 中收集数据。
+- [`showView`](/zh-hans/docs/yuno-sdk/controllers/show-view)。您在此处覆盖的控制器。

@@ -1,0 +1,134 @@
+---
+title: "检索路由"
+description: "返回路由当前生效的配置，通过其 routing_id 识别。"
+openapi: "/openapi/zh-hans/organizations/routing/retrieve-routing.json GET /routing/{routing_id}"
+---
+
+返回路由当前生效的配置，结构与[创建路由](/zh-hans/reference/organizations/routing/create-routing)和[更新路由](/zh-hans/reference/organizations/routing/update-routing)接受的结构相同，因此您可以通过 `PATCH` 将结果原样发回。与请求体相比，响应还包含：
+
+- 每个输出上的 `retry`（未设置时为 `false`）。
+- `DECLINE_GROUP`、`MAC_CODE_GROUP` 和 `ISO_CODE_GROUP` 输出上的 `group_id`、`group_name` 和 `decline_types`（在 `ISO_CODE_GROUP` 上，`decline_types` 存放该组的 ISO 8583 响应代码；请参阅 [ISO 代码组](/zh-hans/reference/organizations/routing/routing-resource-shape#iso-code-groups)）；`SUCCEEDED_GROUP` 输出上的 `group_id` 和 `group_name`。
+- 操作步骤上的 `action` 和 `action_delay`，以及其上的 `output: []`。
+- 每个服务提供商步骤上的 `provider_type` 和 `timeout`，支付步骤上的 `network_token_enable` 和 `network_token_on`，3DS 步骤上的 `three_d_secure_exemptions`，欺诈步骤上的 `fraud`，以及 Smart Routing 步骤上的 `smart_routing`。
+- 带有任意路由状态的 `output[].status`，包括仅属于 3DS 服务提供商步骤的 `LIABILITY_SHIFTED`、`LIABILITY_NOT_SHIFTED` 和 `LIABILITY_NOT_REPORTED`（请参阅[责任转移输出](/zh-hans/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)），每个状态都带有其 `next`。
+- `TIME_PERIOD` 和 `VOLUME_PAYMENTS_LIMIT` 条件的时间安排和限额字段。
+- 入口被拆分时的 `start_split`，以及备用路径被拆分时的 `output[].next_split`；否则两者都会省略。
+- 没有值的字段以 `null` 返回（`next`、`decline_types`、`key`、`currency`）；为简洁起见，下面的示例省略了这些字段。
+
+API 无法表达的路由部分不会出现在响应中，并在更新时保持不变。请参阅 [API 不显示的内容](/zh-hans/reference/organizations/routing/routing-resource-shape#what-the-api-does-not-show)。
+
+### 路径参数 {#path-parameters}
+
+<ParamField path="routing_id" type="string" required>
+  [创建路由](/zh-hans/reference/organizations/routing/create-routing)返回的 id。必须属于您的 API 密钥所作用的账户。
+</ParamField>
+
+### 响应 {#response}
+
+<ResponseField name="id" type="string">
+  路由的唯一标识符。
+</ResponseField>
+<ResponseField name="account_id" type="string">
+  账户的唯一标识符。
+</ResponseField>
+<ResponseField name="payment_method" type="enum">
+  此路由适用的支付方式（例如 `CARD`）。
+</ResponseField>
+<ResponseField name="name" type="string">
+  路由的标签。
+</ResponseField>
+<ResponseField name="default_route" type="object">
+  默认路由逻辑。有关 `steps[]` 和 `output[]` 的每个字段，请参阅[路由资源结构](/zh-hans/reference/organizations/routing/routing-resource-shape)。
+</ResponseField>
+<ResponseField name="condition_sets" type="object[]">
+  可选的条件逻辑。
+</ResponseField>
+<ResponseField name="created_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+<ResponseField name="updated_at" type="string">
+  ISO 8601 时间戳。
+</ResponseField>
+<ResponseField name="warnings" type="string[]">
+  可选的非阻塞编排警告列表（例如 `MONITOR_REDISTRIBUTION_DEFERRED`）。
+</ResponseField>
+
+<CodeGroup>
+```bash cURL
+curl -X GET 'https://api.y.uno/v1/routing/8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f' \
+  -H 'public-api-key: <YOUR_PUBLIC_KEY>' \
+  -H 'private-secret-key: <YOUR_SECRET_KEY>'
+```
+
+```json 200 OK
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing — Stripe primary, Adyen fallback",
+  "default_route": {
+    "steps": [
+      {
+        "index": 1,
+        "provider_id": "STRIPE",
+        "connection_id": "f1a3c4d5-7b8e-4a2c-9d1e-3f4a5b6c7d8e",
+        "output": [
+          { "status": "APPROVED",       "next": 3, "retry": false },
+          { "status": "DECLINE_GROUP",  "group_id": 1044, "group_name": "Soft declines",
+            "decline_types": ["DECLINED_BY_BANK", "RESTRICTED_BY_BANK"], "next": 2, "retry": true },
+          { "status": "MAC_CODE_GROUP", "group_id": 4542, "group_name": "Do not retry",
+            "decline_types": ["NO_RETRY_POLICY", "NO_RETRY_SECURITY"], "retry": false },
+          { "status": "DECLINED",       "next": 2, "retry": false },
+          { "status": "INTERNAL_ERROR", "next": 2, "retry": false }
+        ]
+      },
+      {
+        "index": 2,
+        "provider_id": "ADYEN",
+        "connection_id": "b2c4d5e6-1a2b-3c4d-5e6f-7a8b9c0d1e2f",
+        "output": [
+          { "status": "APPROVED",        "next": 3, "retry": false },
+          { "status": "SUCCEEDED_GROUP", "group_id": 430, "group_name": "Pending review", "next": 4, "retry": false }
+        ]
+      },
+      { "index": 3, "action": "CAPTURE", "action_delay": "PT5M", "output": [] },
+      { "index": 4, "action": "HOLD_FOR_REVIEW", "output": [] }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "Business hours via Adyen",
+      "conditions": [
+        { "condition_type": "TIME_PERIOD", "conditional": "EQUAL", "values": ["2026-10-01T00:00:00-03:00"],
+          "time_period_repeat_amount": 1, "time_period_repeat_frequency": "WEEKLY",
+          "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+          "time_period_start_time": "09:00:00", "time_period_end_time": "18:00:00", "timezone": "-03:00" }
+      ],
+      "route": { "steps": [ { "index": 1, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-...", "output": [{ "status": "APPROVED", "next": null, "decline_types": null, "retry": false }, { "status": "INTERNAL_ERROR", "next": null, "decline_types": null, "retry": false }] } ] }
+    }
+  ],
+  "created_at": "2026-05-12T14:30:00Z",
+  "updated_at": "2026-05-12T14:30:00Z"
+}
+```
+
+```json 404 Not Found
+{
+  "code": "ROUTING_NOT_FOUND",
+  "messages": ["Routing '...' was not found"]
+}
+```
+</CodeGroup>
+
+### 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发时机 |
+|---|---|---|
+| `404` | `ROUTING_NOT_FOUND` | 未知的 `routing_id`，或该 id 属于其他账户。 |
+| `401` | `NOT_AUTHENTICATED` | 缺少 `public-api-key` 或 `private-secret-key` 标头。 |
+| `401` | `INVALID_CREDENTIALS` | 密钥对错误，或使用了 Dashboard **Customized API key**。请改用账户密钥或组织密钥。 |
+
+</div>

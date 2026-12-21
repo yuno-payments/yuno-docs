@@ -1,0 +1,183 @@
+---
+title: "Yinelenen ödemeler"
+description: "Yuno SDK ile Apple Pay aboneliklerini kurun: token’ı saklayan müşteri tarafından başlatılan bir işlem, ardından satıcı tarafından başlatılan tahsilatlar."
+---
+
+Yinelenen ödemeler hem müşteri tarafından başlatılan (CIT) hem de satıcı tarafından başlatılan (MIT) işlemleri kullanır. Genel akış şöyledir:
+
+1. `recurring_payment` nesnesiyle bir ödeme oturumu oluşturun.
+2. Müşterinin ödeme yöntemini yetkilendirmek ve saklamak için bir CIT gerçekleştirin.
+3. Ardından sonraki MIT tahsilatları için döndürülen `vaulted_token` değerini kullanın.
+
+## Yinelenen ödemeler için ödeme oturumu oluşturma {#create-checkout-session-for-recurring-payments}
+
+İşlemi oluşturmadan önce, ödeme oturumu isteğinizde `recurring_payment` nesnesi doldurulmuş şekilde ödeme oturumunu oluşturmanız gerekir:
+
+**Ücretsiz deneme:** Ücretsiz deneme süresi sunarken kök `amount.value` değerini `0` olarak ayarlayın ve aşağıdaki örnekte gösterildiği gibi `trial_billing` nesnesini ekleyin. Asıl yinelenen tahsilat `regular_billing` içinde tanımlanır; bu, müşteriye deneme sona erdiğinde faturalandırılacağı tutarı bildirir.
+
+```json
+{
+  "account_id": "123444",
+  "merchant_order_id": "12333",
+  "country": "US",
+  "callback_url": "https://your-callback-url.com",
+  "customer_id": "12333",
+  "amount": {
+    "currency": "EUR",
+    "value": 0
+  },
+  "checkout_session": {
+    "payment_description": "Basic Plan — 3-day free trial",
+    "workflow": "SDK_CHECKOUT"
+  },
+  "recurring_payment": {
+    "description": "Basic Plan",
+    "management_url": "https://yourURL.com/subscriptions",
+    "billing_agreement": "After your 3-day free trial ends, you will be charged EUR 11.99/month until you cancel. Cancel anytime via account settings or by contacting support@test.com.",
+    "regular_billing": {
+      "label": "Monthly Plan",
+      "amount": 11.99,
+      "interval_unit": "month",
+      "interval_count": 1
+    },
+    "trial_billing": {
+      "label": "3-Day Free Trial",
+      "amount": 0,
+      "interval_unit": "day",
+      "interval_count": 3
+    },
+    "availability": {
+      "start_at": "2026-09-13T20:00:00Z",
+      "finish_at": "2026-09-30T16:10:00Z"
+    }
+  }
+}
+```
+
+## Müşteri tarafından başlatılan işlem (CIT) {#customer-initiated-transaction-cit}
+
+CIT, müşterinin yinelenen ödemeleri yetkilendirdiği ilk işlemdir; örneğin aylık bir hizmete abone olduğunda. Bu işlem müşteri etkileşimi gerektirir ve gelecekteki MIT işlemleri için bir token üretir.
+
+Aşağıdaki örnek tam bir CIT isteğini göstermektedir:
+
+```json
+{
+  "account_id": "62fa3145-1408-4044-a599-caa0c2159782",
+  "amount": {
+    "currency": "USD",
+    "value": 2000
+  },
+  "checkout": {
+    "session": "0793c7a5-79c6-40d6-aa5f-13e4e9bdf169"
+  },
+  "payment_method": {
+    "vault_on_success": true,
+    "type": "APPLE_PAY",
+    "token": "684f1f66-5322-4c84-a0b63d",
+    "detail": {
+      "wallet": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "FIRST"
+        }
+      }
+    }
+  },
+  "customer_payer": {
+    "id": "070a34cb-4649-4a4e-b231-065a53060379",
+    "nationality": "CO",
+    "browser_info": {
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Safari/605.1.15",
+      "accept_header": "application/json",
+      "accept_content": "*/*",
+      "accept_browser": "*/*",
+      "color_depth": "5",
+      "screen_height": "8",
+      "screen_width": "8",
+      "javascript_enabled": true,
+      "java_enabled": false,
+      "browser_time_difference": "300",
+      "language": "en",
+      "platform": "WEB"
+    }
+  },
+  "merchant_order_id": "merchant-order-123",
+  "country": "US",
+  "description": "Apple Pay recurring setup",
+  "workflow": "SDK_CHECKOUT"
+}
+```
+
+Bir CIT için temel parametreler şunlardır:
+
+- **`vault_on_success: true`**: Bu parametre, bunun bir yinelenen ödeme kurulumu olduğunu belirtir ve gelecekteki MIT işlemleri için token’ı üretir
+- **`customer_payer.id`**: `vault_on_success` ile birlikte zorunludur. Mevcut bir müşteriye referans vermelidir (önce [Müşteri oluşturma](/tr/reference/customers/create-customer) ile oluşturun). Bu olmadan ödeme yine başarılı olur ancak hiçbir şey saklanmaz: yanıt boş bir `vaulted_token` taşır ve hata döndürmez
+- **`detail.wallet.stored_credentials.usage: "FIRST"`**: Bunun yinelenen bir serideki ilk işlem olduğunu belirtir
+- **`verify`**: `true` olduğunda, normal bir ödeme tahsilatı yerine cüzdan üzerinden bir kart doğrulama akışını (örneğin sıfır dolarlık bir yetkilendirme) etkinleştirir.
+
+<Note>
+  `amount` değerinin `0` olduğu ücretsiz deneme akışları için `verify: true` ayarlayın. Standart ücretli CIT’lerde bu alanı atlayın.
+</Note>
+
+<Warning>
+  CIT’te `stored_credentials` nesnesini `detail.card` altına koymayın. Bir cüzdan ödemesi için doğrulanmaz ve iki adımlı Apple Pay akışı bunu kaydedilen ödeme yöntemine aktarmaz; bu da kaydı saklanan kimlik bilgisi işaretleri olmadan ve `network_transaction_id` olmadan bırakır.
+</Warning>
+
+<Note>
+  `vaulted_token` yalnızca CIT ödeme yanıtında döndürülür. Cüzdanla saklanan ödeme araçları [Kayıtlı ödeme yöntemlerini getirme](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) sonucuna bilerek dahil edilmez; bu nedenle token’ı yeniden bulmak için müşterinin ödeme yöntemleri listesine güvenmeyin: CIT başarılı olduğunda token’ı (ihtiyaç duyduğunuz görüntüleme meta verileriyle birlikte) saklayın. Saklanan bir token yine de [Kayıtlı ödeme yöntemini kimliğe göre getirme](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-method-by-id-api) ile tek tek çözümlenebilir. Bkz. [Saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay).
+</Note>
+
+## Satıcı tarafından başlatılan işlem (MIT) {#merchant-initiated-transaction-mit}
+
+MIT işlemleri, sonraki faturalandırma döngüleri için CIT sırasında üretilen token kullanılarak otomatik olarak işlenir.
+
+Aşağıdaki örnek tam bir MIT isteğini göstermektedir:
+
+```json
+{
+  "account_id": "account-id",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "payment_method": {
+    "vaulted_token": "98c16e23-ebdd-4d0f-85bd-e0ba7d2fedf6",
+    "detail": {
+      "card": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "USED"
+        }
+      }
+    },
+    "type": "CARD"
+  },
+  "customer_payer": {
+    "id": "customer-id"
+  },
+  "merchant_order_id": "recurring-order-456",
+  "country": "US",
+  "description": "Apple Pay recurring payment",
+  "workflow": "DIRECT"
+}
+```
+
+Bir MIT için temel parametreler şunlardır:
+
+- **`vaulted_token`**: CIT yanıtında döndürülen token; müşteriyi yeniden yetkilendirme gerektirmeden sonraki faturalandırma döngülerinde tahsil etmek için kullanılır
+- **`type: "CARD"`**: Saklanan ödeme aracı bir kart kaydıdır. `"APPLE_PAY"` değeri de bir `vaulted_token` ile birlikte kabul edilir
+- **`detail.card.stored_credentials.usage: "USED"`**: Bunun yinelenen bir serideki sonraki bir işlem olduğunu belirtir
+- **`workflow: "DIRECT"`**: Sunucudan sunucuya bir tahsilat; ödeme oturumuna ve `payment_token` değerine gerek yoktur
+
+Uç durumları ele almak ve müşteri bildirimleri sağlamak için ödeme durumunu [webhook’lar](/tr/docs/webhooks) üzerinden izleyin.
+
+## Abonelik yönetimi URL’si {#subscription-management-url}
+
+SDK ile yinelenen ödemelerde, müşterilerin aboneliklerini yönetebileceği ve iptal edebileceği bir abonelik yönetimi URL’si sağlamanız gerekir. Bunu müşteri iletişimlerinize ekleyin.
+
+## İlgili dokümantasyon {#related-documentation}
+
+- [Kurulum ve tek seferlik ödemeler](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+- [Saklanan kimlik bilgileri](/tr/docs/payment-features/stored-credentials)
+- [Abonelik yönetimi](/tr/docs/payment-features/subscriptions)
+- [Webhook’lar](/tr/docs/webhooks)

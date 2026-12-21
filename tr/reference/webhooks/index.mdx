@@ -1,0 +1,74 @@
+---
+title: "Webhook’lara genel bakış"
+description: "Bir webhook’un olaylara nasıl abone olduğunu ve Yuno’nun bu olayları iletirken endpoint’inizde kimliğini nasıl doğruladığını açıklar"
+keywords: ["webhook", "bildirimler", "olaylar", "hmac", "oauth2"]
+---
+
+Bir webhook, Yuno’ya olay bildirimlerinin nereye gönderileceğini (`url`), hangi olayların gönderileceğini (tetikleyiciler) ve bunları iletirken Yuno’nun endpoint’inizde kimliğini nasıl doğrulayacağını bildirir. Aynı yapılandırma [Yuno Dashboard’unda](/tr/docs/webhooks/configure-webhooks) da mevcuttur.
+
+`account_id` her istekte zorunludur: `POST` ve `PATCH` için gövdede, `GET` ve `DELETE` için sorgu parametresi olarak gönderilir. Yalnızca kendi kuruluşunuzdaki hesapların webhook’larını yönetebilirsiniz.
+
+## Secret’lar {#secrets}
+
+Secret’lar yalnızca yazılabilir. `api_key`, `secret`, `hmac_client_secret` ve `oauth2_client_secret` yapılandırıldıktan sonra `***` olarak, aksi halde `null` olarak döndürülür.
+
+Bir secret’ı olduğu gibi korumak için güncellemeden çıkarın. Maskelenmiş değeri geri göndermek, secret’ın kendisi olarak `***` değerini kaydeder; boş bir dize göndermek ise secret’ı kaldırır.
+
+## Tetikleyiciler {#triggers}
+
+Bir webhook, her biri bir alana ait beş tetikleyici alanı aracılığıyla olaylara abone olur ve en az bir tetikleyiciye ihtiyaç duyar. `payment_triggers: ["AUTHORIZE"]` içeren bir webhook, bir ödeme yetkilendirildiğinde bilgilendirilir. Her tetikleyiciyi kendi etki alanına ait alana yerleştirin, çünkü webhook’u o olay ailesine abone eden şey bu alandır. Her alanın kabul ettiği tüm değerler ve eşlendikleri olaylar için [Olaylar ve tetikleyiciler](/tr/docs/webhooks/events) sayfasına, her birinin taşıdığı payload için ise [Payload’lar ve örnekler](/tr/docs/webhooks/object-and-examples) sayfasına bakın.
+
+| Alan | Abone olduğu olaylar |
+| :---- | :------------- |
+| `enrollment_triggers` | Ödeme yöntemi kaydı ve kaydın silinmesi |
+| `payment_triggers` | Ödeme yaşam döngüsü olayları (yetkilendirme, tahsilat, iade ve daha fazlası) |
+| `subscription_triggers` | Abonelik yaşam döngüsü olayları |
+| `onboarding_triggers` | Onboarding yaşam döngüsü olayları |
+| `report_triggers` | Rapor yaşam döngüsü olayları |
+
+`renewal_days`, Yuno’nun `CLOSE_TO_RENEWAL` bildirimini yenilemeden kaç gün önce göndereceğini belirler ve yalnızca `subscription_triggers` `CLOSE_TO_RENEWAL` içerdiğinde geçerlidir.
+
+## Teslimat kimlik doğrulaması {#delivery-authentication}
+
+Yuno’nun bir olay gönderirken endpoint’inizde kimliğini nasıl doğruladığı budur; böylece alıcınız gerçek bir bildirimi sahte bir bildirimden ayırt edebilir. Tüm yöntemler isteğe bağlıdır ve birleştirebilirsiniz.
+
+### API anahtarı ve secret {#api-key-and-secret}
+
+`api_key` ve `secret` değerlerini yapılandırın. Yuno bunları her teslimatta başlık olarak gönderir ve endpoint’iniz bunların yapılandırdığınız değerlerle eşleştiğini kontrol eder.
+
+```http
+x-api-key: <api_key>
+x-secret:  <secret>
+```
+
+### HMAC imzası {#hmac-signature}
+
+`hmac_client_secret` değerini yapılandırın. Yuno payload’u bununla imzalar ve imzayı başlık olarak gönderir; böylece bildirimin gerçek olduğunu ve değiştirilmediğini doğrulayabilirsiniz.
+
+Bir webhook’un kimlik doğrulaması (`hmac_client_secret` dahil) belirli bir ödeme sağlayıcısı bağlantısına değil, webhook nesnesinin kendisine bağlıdır. Hesabınız ödemeleri birden fazla PSP bağlantısı üzerinden yönlendiriyorsa, tek bir webhook yine de hepsi için olayları aynı şekilde iletir ve imzalar; bağlantı başına ayrı bir secret yoktur. Birden fazla webhook yapılandırmayı yalnızca olayları farklı endpoint’lere bölmeniz gerekiyorsa yapın, sağlayıcıya göre ayırmak için yapmayın.
+
+```http
+x-hmac-signature: Base64(
+  HMAC-SHA256(key = hmac_client_secret, msg = <raw request body>)
+)
+```
+
+Bu imzanın nasıl hesaplanıp kontrol edileceği için [Webhook imzalarını doğrulama (HMAC)](/tr/docs/webhooks/verify-webhook-signatures-hmac) sayfasına bakın.
+
+### OAuth2 {#oauth2}
+
+Token endpoint’inizi ve client kimlik bilgilerinizi yapılandırın. Teslimattan önce Yuno, endpoint’inizden bir token ister ve bunu `Authorization: Bearer <token>` olarak gönderir.
+
+Token endpoint’iniz HTTPS kullanmalıdır. Yuno, bir hesabın teslimatları arasında bir token’ı süresi dolmaya yaklaşana kadar yeniden kullanır; dolayısıyla kısa ömürlü bir token, hemen her teslimatta bir token isteği anlamına gelir.
+
+| Alan | Açıklama |
+| :---- | :---- |
+| `oauth2_authentication_url` | HTTPS üzerinden token endpoint’iniz. |
+| `oauth2_client_id` | Yuno’nun kimlik doğrulamada kullandığı client tanımlayıcısı. |
+| `oauth2_client_secret` | Yuno’nun kimlik doğrulamada kullandığı client secret. |
+| `oauth2_grant_type` | Yuno’nun token’ı isterken kullandığı grant türü, genellikle `client_credentials`. |
+| `oauth2_scope` | Yuno’nun token’ı isterken kullandığı scope. [Webhook’u güncelleyin](/tr/reference/webhooks/update-webhook) ile ayarlayın. |
+| `oauth2_authorization_name` | Yuno’nun token’ı gönderdiği başlık. Varsayılan değer `Authorization`. |
+| `oauth2_include_client_id` | Client tanımlayıcısını token isteğinde de başlık olarak gönderin. |
+
+`oauth2_authentication_url`, `oauth2_client_id`, `oauth2_client_secret` ve `oauth2_grant_type` bir küme olarak yapılandırıldığı için bunları birlikte gönderin.

@@ -1,0 +1,457 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Yuno Transaction Reporting API",
+    "version": "1.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "security": [],
+  "paths": {
+    "/reporting/transactions": {
+      "post": {
+        "summary": "报告 Yuno 之外的交易",
+        "description": "报告直接在提供商处（Yuno 之外）处理的交易。每个被接受的事件都会作为普通的 Yuno 支付持久化，并带有 `origin: REPORTED`：在 Dashboard、列表和分析中可见，但 Yuno 绝不会对其进行路由、重试或扣款。",
+        "operationId": "report-transactions",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "PUBLIC-API-KEY",
+            "schema": {
+              "type": "string"
+            },
+            "description": "您的公钥 API 密钥。"
+          },
+          {
+            "in": "header",
+            "name": "PRIVATE-SECRET-KEY",
+            "schema": {
+              "type": "string"
+            },
+            "description": "您的私有密钥。切勿在客户端暴露。"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "account_id",
+                  "events"
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "所报告的支付所属的 Yuno 账户的 UUID。"
+                  },
+                  "events": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "description": "一个事件，或最多 500 个事件的批次。事件按条目逐个处理：某个无效事件绝不会导致整个批次被拒绝。",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "report_id",
+                        "merchant_order_id",
+                        "country",
+                        "payment_method_type",
+                        "result",
+                        "amount",
+                        "provider_id"
+                      ],
+                      "properties": {
+                        "report_id": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "description": "您为此事件设置的唯一标识符，即去重键。`report_id` 已被接收的事件会被计为重复，不会被重复接收，因此重试是安全的。",
+                          "examples": [
+                            "merchant-rpt-000123"
+                          ]
+                        },
+                        "merchant_order_id": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "description": "您的订单参考编号，即您在 Dashboard 中查找该支付的依据。",
+                          "examples": [
+                            "order_45678"
+                          ]
+                        },
+                        "country": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 2,
+                          "description": "交易所在国家的大写 ISO 3166-1 alpha-2 国家代码（例如 `US`）；小写或未知的代码会被拒绝。",
+                          "examples": [
+                            "US"
+                          ]
+                        },
+                        "payment_method_type": {
+                          "type": "string",
+                          "description": "在提供商处使用的支付方式类型，必须是 Yuno 的支付方式类型之一（例如 `CARD`、`PIX`）；未知的类型会被拒绝。",
+                          "examples": [
+                            "CARD"
+                          ]
+                        },
+                        "result": {
+                          "type": "string",
+                          "enum": [
+                            "SUCCEEDED",
+                            "DECLINED",
+                            "ERROR"
+                          ],
+                          "description": "提供商给出的结果。与事件类型一起映射为支付状态：`PURCHASE`+`SUCCEEDED` → 支付 `SUCCEEDED`；`AUTHORIZE`+`SUCCEEDED` → `PENDING`/`AUTHORIZED`（已批准的授权并不是已收到的资金）；`DECLINED` → `DECLINED`；`ERROR` → `ERROR`。"
+                        },
+                        "amount": {
+                          "type": "object",
+                          "required": [
+                            "value",
+                            "currency"
+                          ],
+                          "description": "交易金额。十进制数值：99 美元的支付为 `99.00`，而不是 `9900`。",
+                          "properties": {
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "十进制金额，大于或等于零。金额为 `0` 常见于 `VERIFY` 事件（零美元验证）。",
+                              "examples": [
+                                99.0
+                              ]
+                            },
+                            "currency": {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 3,
+                              "description": "大写 ISO 4217 币种代码（例如 `USD`）；小写或未知的代码会被拒绝。",
+                              "examples": [
+                                "USD"
+                              ]
+                            }
+                          }
+                        },
+                        "provider_id": {
+                          "type": "string",
+                          "description": "处理该交易所用的提供商，必须是 Yuno 目录中的提供商 id 之一（例如 `ADYEN`）；未知的提供商会被拒绝。会显示在支付上，使您能够在 Dashboard 和分析中按提供商进行细分。",
+                          "examples": [
+                            "ADYEN"
+                          ]
+                        },
+                        "latency_ms": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "可选。您观测到的提供商响应时间，单位为毫秒（授权调用的往返时间）。用于按提供商进行延迟分析，以及路由推荐的 LATENCY 和 BALANCED 目标：不带此字段的事件没有可用于排序的延迟数据。",
+                          "examples": [
+                            180
+                          ]
+                        },
+                        "token_type_used": {
+                          "type": "string",
+                          "enum": [
+                            "FPAN",
+                            "DPAN",
+                            "PROVIDER_TOKEN"
+                          ],
+                          "description": "可选。您为此交易发送给提供商的凭证：`FPAN`：真实卡号（funding PAN）；`DPAN`：该卡的网络令牌；`PROVIDER_TOKEN`：该提供商为已存储的卡签发的令牌（例如提供商自有 vault 中的已保存卡或已存储支付方式令牌）。用于按令牌类型分析批准率。",
+                          "examples": [
+                            "DPAN"
+                          ]
+                        },
+                        "initiation": {
+                          "type": "string",
+                          "enum": [
+                            "CIT",
+                            "MIT"
+                          ],
+                          "description": "可选。交易在提供商处的发起方式：`CIT`：持卡人发起（客户在结账现场）；`MIT`：商户发起（例如订阅续订）。其他任何值都会以 `INVALID_EVENT` 拒绝该事件，消息为“The field 'initiation' must be CIT or MIT.”用于在路由推荐中按发起方式拆分批准率统计。省略则事件保持与之前完全一致。",
+                          "examples": [
+                            "MIT"
+                          ]
+                        },
+                        "recommendation_id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "可选。此支付对应的由 `POST /v1/routing/recommendations` 返回的 `recommendation_id`，使 Yuno 能够将所报告的结果归因于该推荐。必须与返回值完全一致：小写的 UUID v4。不会与现有推荐进行校验。其他任何值都会以 `INVALID_EVENT` 拒绝该事件，消息为“The field 'recommendation_id' must be a UUID.”省略（或发送 `null`）则事件保持与之前完全一致。",
+                          "examples": [
+                            "3f9c2a7e-1b7d-4c2a-9a1e-6e1f0c2b9d11"
+                          ]
+                        },
+                        "payment_method_details": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "可选。在提供商处使用的支付方式详情，以支付方式类型为键，目前仅支持 `card`，并且仅适用于 `payment_method_type` 为 `CARD` 的事件。在其他类型的事件上带有 `card.bin`，或容器中带有任何其他键，都会导致该事件被拒绝。空容器（`{}` 或 `{\"card\": {}}`）视为不存在。",
+                          "properties": {
+                            "card": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "bin": {
+                                  "type": "string",
+                                  "pattern": "^([0-9]{6}|[0-9]{8})$",
+                                  "description": "卡的 BIN：卡号的前 6 位或 8 位，必须恰好如此；任何其他长度或非数字字符都会以 `INVALID_EVENT` 拒绝该事件。不属于持卡人数据。作为 `payment_method.detail.card.card_data.iin` 存储在所报告支付的交易上，并用于构建路由推荐的 BIN 级统计。省略则事件保持与之前完全一致。",
+                                  "examples": [
+                                    "45717360"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "event_type": {
+                          "type": "string",
+                          "enum": [
+                            "PURCHASE",
+                            "AUTHORIZE",
+                            "VERIFY"
+                          ],
+                          "default": "PURCHASE",
+                          "description": "可选。您在提供商处执行的操作：`PURCHASE`：直接扣款（授权和捕获一步完成；省略时的默认值）；`AUTHORIZE`：稍后捕获的授权（支付状态为 `PENDING`，子状态为 `AUTHORIZED`）；`VERIFY`：卡验证/零美元授权（支付状态为 `SUCCEEDED`，子状态为 `VERIFIED`）。"
+                        },
+                        "occurred_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "可选。交易在提供商处发生的时间（RFC 3339，UTC）。默认为 Yuno 收到该事件的时间。",
+                          "examples": [
+                            "2026-08-14T10:41:07Z"
+                          ]
+                        },
+                        "raw_provider_response": {
+                          "type": "object",
+                          "description": "可选。提供商的响应载荷（payload），原样保留（JSON，最大 64 KB）。存储时会进行防御性的卡数据脱敏；任何 API 都不会返回它。归档后，Yuno 之后无需再向您索取新信息，即可补充该支付的数据。"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "minimal": {
+                  "summary": "Minimal event (required fields only)",
+                  "value": {
+                    "account_id": "3f2a1b6c-8d4e-4f5a-9b0c-1d2e3f4a5b6c",
+                    "events": [
+                      {
+                        "report_id": "merchant-rpt-000123",
+                        "merchant_order_id": "order_45678",
+                        "country": "US",
+                        "payment_method_type": "CARD",
+                        "result": "SUCCEEDED",
+                        "amount": {
+                          "currency": "USD",
+                          "value": 99.0
+                        },
+                        "provider_id": "ADYEN"
+                      }
+                    ]
+                  }
+                },
+                "full": {
+                  "summary": "Full event (all v1 fields)",
+                  "value": {
+                    "account_id": "3f2a1b6c-8d4e-4f5a-9b0c-1d2e3f4a5b6c",
+                    "events": [
+                      {
+                        "report_id": "merchant-rpt-000125",
+                        "merchant_order_id": "order_45679",
+                        "country": "US",
+                        "payment_method_type": "CARD",
+                        "result": "SUCCEEDED",
+                        "amount": {
+                          "currency": "USD",
+                          "value": 99.0
+                        },
+                        "provider_id": "ADYEN",
+                        "latency_ms": 180,
+                        "token_type_used": "DPAN",
+                        "initiation": "MIT",
+                        "recommendation_id": "3f9c2a7e-1b7d-4c2a-9a1e-6e1f0c2b9d11",
+                        "payment_method_details": {
+                          "card": {
+                            "bin": "45717360"
+                          }
+                        },
+                        "event_type": "PURCHASE",
+                        "occurred_at": "2026-08-14T10:41:07Z",
+                        "raw_provider_response": {
+                          "pspReference": "8815992887",
+                          "resultCode": "Authorised"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "批次已接受，并按事件逐个处理。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "type": "integer",
+                      "description": "已作为支付接收的事件。"
+                    },
+                    "duplicates": {
+                      "type": "integer",
+                      "description": "因 `report_id` 已被接收而跳过的事件。"
+                    },
+                    "rejected": {
+                      "type": "array",
+                      "description": "未通过校验的事件，每个事件附有原因。批次中的其余事件不受影响。",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "report_id": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": "string",
+                            "examples": [
+                              "INVALID_EVENT"
+                            ]
+                          },
+                          "messages": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "mixed": {
+                    "value": {
+                      "accepted": 2,
+                      "duplicates": 1,
+                      "rejected": [
+                        {
+                          "report_id": "merchant-rpt-000124",
+                          "code": "INVALID_EVENT",
+                          "messages": [
+                            "The field 'event_type' must be one of: PURCHASE, AUTHORIZE, VERIFY."
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求级别的校验失败：请求体格式错误、缺少必填字段，或批次超过 500 个事件。不存在或不属于您的组织的 `account_id` 会返回 `INVALID_ACCOUNT_ID`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "invalid_request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "The field 'events' must contain between 1 and 500 events."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未授权：`NOT_AUTHENTICATED` / `INVALID_CREDENTIALS`（缺少 `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` 标头，或其无效）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "not_authenticated": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Missing or invalid PUBLIC-API-KEY / PRIVATE-SECRET-KEY headers."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "禁止访问：`PRODUCT_NOT_ENABLED`（您的组织未启用该产品）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "product_not_enabled": {
+                    "value": {
+                      "code": "PRODUCT_NOT_ENABLED",
+                      "messages": [
+                        "The Transaction Reporting API is enabled per organization. Contact your Key Account Manager (KAM) to activate it."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

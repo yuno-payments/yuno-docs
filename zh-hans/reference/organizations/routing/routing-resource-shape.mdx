@@ -1,0 +1,466 @@
+---
+title: "路由资源结构"
+description: "在公共 API 中，每个路由都是一个原子资源：一次 HTTP 调用即可创建或替换完整配置。"
+---
+
+路由针对某个账户上的一个 `payment_method`，告诉 Yuno 要使用哪些连接（支付服务提供商、欺诈筛查、3DS 和认证步骤，或按每笔支付选择服务提供商的 Smart Routing 步骤），并让您按买家属性（国家、币种、金额、卡品牌、自定义 metadata、时间安排、金额限制等）进行分支，对每种结果（批准、拒绝、拒绝组、Merchant Advice Code、待处理、错误）作出响应，并以一个操作（取消、捕获、暂扣待审核、撤销）结束路由。
+
+### 资源结构 {#resource-shape}
+
+```json
+{
+  "id": "8f2c1d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "account_id": "acc-uuid",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ]
+  },
+  "condition_sets": [
+    {
+      "sort_number": 1,
+      "name": "US & Canada — high value",
+      "description": "Route US/CA credit card transactions over $500",
+      "conditions": [
+        { "condition_type": "COUNTRY", "conditional": "ONE_OF",       "values": ["US", "CA"] },
+        { "condition_type": "AMOUNT",  "conditional": "GREATER_THAN", "values": ["500"], "currency": "USD" }
+      ],
+      "route": {
+        "steps": [
+          { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+            "output": [
+              { "status": "APPROVED",      "next": 3 },
+              { "status": "DECLINE_GROUP", "group_id": 1044, "next": 2, "retry": true },
+              { "status": "DECLINED",      "next": 2 }
+            ] },
+          { "index": 2, "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…",
+            "output": [
+              { "status": "APPROVED", "next": 3 }
+            ] },
+          { "index": 3, "action": "CAPTURE", "action_delay": "PT5M" }
+        ]
+      }
+    },
+    {
+      "sort_number": 2,
+      "name": "Brazil — split between three providers",
+      "conditions": [
+        { "condition_type": "COUNTRY", "conditional": "EQUAL", "values": ["BR"] }
+      ],
+      "route": {
+        "start_split": [
+          { "index": 1, "percentage": 45 },
+          { "index": 2, "percentage": 45 },
+          { "index": 3, "percentage": 10 }
+        ],
+        "steps": [
+          { "index": 1, "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…",
+            "output": [{ "status": "DECLINED",
+                         "next_split": [{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }] }] },
+          { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" },
+          { "index": 3, "provider_id": "DLOCAL", "connection_id": "c3d5e6f7-…" }
+        ]
+      }
+    }
+  ],
+  "created_at": "2026-05-12T12:00:00Z",
+  "updated_at": "2026-05-12T12:00:00Z"
+}
+```
+
+**顶层字段**
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | UUID | 由服务器分配。在 URL 路径中以 `routing_id` 引用同一个值。 |
+| `account_id` | string | 路由所属的账户。在 `POST` 和 `PATCH` 请求体中**必填**；在 `PATCH` 中必须是该路由自己的账户。 |
+| `payment_method` | enum | 例如 `CARD`、`PIX`、`WALLET`。每个路由创建后不可更改：要路由其他支付方式，请创建新的路由。 |
+| `name` | string | 自由格式的标签。 |
+| `default_route` | object | 没有任何 `condition_sets[]` 匹配时使用的路由。**必填。** |
+| `condition_sets[]` | object[] | 可选。按 `sort_number` 排序：第一个匹配的条件集生效。每个条件集有一个 `route`。 |
+| `created_at`, `updated_at` | ISO-8601 时间戳 | 由服务器管理。 |
+
+</div>
+
+**`route` 对象**
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `steps[]` | object[] | 是 | 服务提供商尝试和操作步骤，见下文。 |
+| `start_split[]` | object[] | 否 | 按百分比将路由入口拆分到多个步骤。省略时，每笔支付都从 `index: 1` 开始。请参阅[百分比拆分](#percentage-splits)。 |
+
+</div>
+
+**`route.steps[]`**
+
+每个步骤是一个**服务提供商步骤**（`provider_id` + `connection_id`：支付、欺诈、3DS 或认证服务提供商，请参阅[服务提供商步骤类型](#provider-step-kinds)）、一个 **Smart Routing 步骤**（`provider_id: "SMART_ROUTING"` + `smart_routing`，请参阅 [Smart Routing 步骤](#smart-routing-steps)）或一个**操作步骤**（`action`）。`index` 值从 1 开始连续编号，所有类型的步骤都计入。
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `index` | int | 是 | 步骤在路由中的序号。禁止循环：`output[].next` 必须指向更大的索引。 |
+| `provider_id` | string | 服务提供商步骤和 Smart Routing 步骤 | 必须与所引用连接的 `provider_id` 一致；Smart Routing 步骤上为 `SMART_ROUTING`。操作步骤上省略。 |
+| `connection_id` | UUID | 服务提供商步骤 | 必须处于 `ACTIVE` 状态，属于同一账户，并支持该路由的 `payment_method`。操作步骤和 Smart Routing 步骤上省略。 |
+| `provider_type` | enum | 仅响应 | 服务提供商解析出的类型：`PAYMENT`、`FRAUD`、`THREE_D_SECURE`、`AUTHENTICATION`。写入时忽略。 |
+| `fraud` | object | 否 | 欺诈服务提供商步骤的配置：`rules`、`blocklists`、`allowlists`、`reviewlists`、`preset`（取自 Dashboard 的不透明代码）和 `report_only`。仅用于 `FRAUD` 服务提供商。请参阅[服务提供商步骤类型](#provider-step-kinds)。 |
+| `network_token_on` | boolean | 否 | 仅用于 `CARD` 路由的支付服务提供商步骤。为 `true` 时，如果卡片有可用的网络令牌，则使用该网络令牌支付。组织必须已开通网络令牌，且服务提供商必须支持网络令牌，否则返回 `400`。请参阅[服务提供商步骤设置](#provider-step-settings)。 |
+| `three_d_secure_exemptions` | string[] | 否 | 仅用于 3DS 服务提供商步骤。此步骤可以应用的 [SCA 豁免](/zh-hans/docs/payment-features/sca-exemptions#allowed-values)。请参阅[服务提供商步骤设置](#provider-step-settings)。 |
+| `timeout` | int | 仅响应 | 服务提供商步骤。服务提供商的超时时间（秒），来自 Yuno 的服务提供商目录。写入时忽略。 |
+| `network_token_enable` | boolean | 仅响应 | 支付服务提供商步骤。此步骤上的 `network_token_on` 能否为 `true`：即组织已开通网络令牌且服务提供商支持网络令牌。写入时忽略。 |
+| `smart_routing` | object | Smart Routing 步骤 | `type`、`providers[]`、`no_retry_decline_types[]`、`no_retry_decline_group_ids[]` 和 `no_retry_failure_causes[]`。请参阅 [Smart Routing 步骤](#smart-routing-steps)。 |
+| `action` | enum | 操作步骤 | `CANCEL`、`CAPTURE`、`HOLD_FOR_REVIEW` 或 `REVERT`。请参阅[操作步骤](#action-steps)。服务提供商步骤上省略。 |
+| `action_delay` | string | 否 | ISO-8601 时长，仅在 `action = CAPTURE` 时使用。Yuno 在批准后多久执行捕获。请参阅[操作步骤](#action-steps)。 |
+| `output[]` | object[] | 否 | 服务提供商步骤针对每种结果的处理程序。**对于没有后续链接或无需按拒绝类型定制的终止步骤，请省略**：路由只会运行该步骤，并以服务提供商返回的结果结束。操作步骤上不允许使用；响应中在操作步骤上将其返回为空数组。 |
+
+</div>
+
+**`output[]` 条目**
+
+<div className="dense-table">
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `status` | enum | 是 | 此条目响应的结果。请参阅下方枚举。 |
+| `decline_types[]` | string[] | 请参阅[结果组](#outcome-groups) | 此条目响应的拒绝子状态，或在 `ISO_CODE_GROUP` 上为 ISO 8583 响应代码。在 `DECLINE_GROUP` 和 `ISO_CODE_GROUP` 上，除非发送了 `group_id`，否则必填。响应会在 `DECLINE_GROUP`、`MAC_CODE_GROUP` 和 `ISO_CODE_GROUP` 条目上返回它。 |
+| `group_id` | int | 请参阅[结果组](#outcome-groups) | 账户中某个拒绝组、Merchant Advice Code 组、ISO 代码组或成功组的 ID。在 `MAC_CODE_GROUP` 和 `SUCCEEDED_GROUP` 上必填；在 `DECLINE_GROUP` 和 `ISO_CODE_GROUP` 上可选。其他状态上不允许使用。 |
+| `group_name` | string | 仅响应 | `group_id` 对应组的名称，与 Dashboard 中显示的一致。写入时忽略。 |
+| `retry` | boolean | 否 | 为 `true` 时，先对同一服务提供商再运行一次，然后再应用此条目的目标。仅用于 `DECLINED`、`INTERNAL_ERROR`、`DECLINE_GROUP` 和 `ISO_CODE_GROUP`。响应始终返回它。请参阅[重试](#retry)。 |
+| `next` | int \| null | 否 | 要跳转到的步骤的索引，或为 `null` 以终止。设置了 `next_split` 时，Yuno 将 `next` 返回为其第一个条目，并且只接受该值。 |
+| `next_split[]` | object[] | 否 | 按百分比将跳转拆分到多个步骤，而不是使用单个 `next`。请参阅[百分比拆分](#percentage-splits)。 |
+
+</div>
+
+**`status` 枚举**
+
+<div className="code-nowrap-table dense-table">
+
+| 值 | 触发条件 | 配套字段 |
+|---|---|---|
+| `APPROVED` | 服务提供商返回成功。默认隐式包含；仅在批准后路由时显式列出，例如[`CAPTURE` 或 `HOLD_FOR_REVIEW` 步骤](#action-steps)。 | — |
+| `DECLINED` | 任何拒绝（兜底）。放在数组的最后。 | — |
+| `DECLINE_GROUP` | 拒绝的规范化子状态或规范化 [Merchant Advice Code](/zh-hans/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) 在该组中。 | `group_id` 和/或 `decline_types[]` |
+| `MAC_CODE_GROUP` | 拒绝的规范化 [Merchant Advice Code](/zh-hans/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac) 在该组中。不比较子状态。 | `group_id` |
+| `ISO_CODE_GROUP` | 卡片拒绝的发卡机构 ISO 8583 响应代码在该组中。既不比较子状态，也不比较 Merchant Advice Code。仅限卡片支付。请参阅 [ISO 代码组](#iso-code-groups)。 | `group_id` 和/或 `decline_types[]` |
+| `SUCCEEDED_GROUP` | 成功结果的子状态在该组中：目前即 `PENDING_IN_REVIEW`，表示服务提供商暂扣以待人工审核的授权。 | `group_id` |
+| `PENDING` | 欺诈、3DS 或认证服务提供商使支付保持待处理状态（有待处理的审核、有待完成的验证挑战）。仅用于这些步骤。请参阅[服务提供商步骤类型](#provider-step-kinds)。 | — |
+| `INTERNAL_ERROR` | 服务提供商在到达发卡机构之前返回错误（5xx、连接失败、超时）。 | — |
+| `LIABILITY_SHIFTED` | 3DS 服务提供商步骤成功，且认证报告 `liability_shift: true`。细化 `APPROVED`。仅用于 3DS 服务提供商步骤。请参阅[责任转移输出](#liability-shift-outputs)。 | — |
+| `LIABILITY_NOT_SHIFTED` | 3DS 服务提供商步骤成功，且认证报告 `liability_shift: false`。细化 `APPROVED`。仅用于 3DS 服务提供商步骤。请参阅[责任转移输出](#liability-shift-outputs)。 | — |
+| `LIABILITY_NOT_REPORTED` | 3DS 服务提供商步骤成功，且认证未报告 `liability_shift` 值。细化 `APPROVED`。仅用于 3DS 服务提供商步骤。请参阅[责任转移输出](#liability-shift-outputs)。 | — |
+
+</div>
+
+<Warning>
+`TIMEOUT` 和 `ERROR_RATE` 曾出现在本页面的早期版本中。它们不是 `status` 枚举的成员：发送其中任一值都会导致整个路由被拒绝并返回 `400`，`messages` 会列出允许的值。服务提供商超时由 `INTERNAL_ERROR` 处理。
+</Warning>
+
+### 服务提供商步骤类型 {#provider-step-kinds}
+
+服务提供商步骤的类型由其 `provider_id` 推导得出，并以 `provider_type` 返回。它决定该步骤可能产生哪些结果以及其后可以接什么，与 Dashboard 的处理方式相同。
+
+<div className="dense-table">
+
+| `provider_type` | 服务提供商 | 结果 | 说明 |
+|---|---|---|---|
+| `PAYMENT` | 收单机构和 PSP（`STRIPE`、`ADYEN`、`DLOCAL` 等） | `APPROVED`、`DECLINED`、`DECLINE_GROUP`、`MAC_CODE_GROUP`、`ISO_CODE_GROUP`、`SUCCEEDED_GROUP`、`INTERNAL_ERROR` | 支付尝试。批准后可以继续到 `CAPTURE` / `HOLD_FOR_REVIEW` 步骤，或继续到在支付之后运行的欺诈步骤。 |
+| `FRAUD` | 欺诈筛查（`CYBERSOURCE`、`SIGNIFYD`、`FORTER`、`CLEAR_SALE`、`RISKIFIED`、`YUNO_FRAUD_SCREENING` 等） | `APPROVED`、`DECLINED`、`PENDING`、`INTERNAL_ERROR` | **在支付之前**（路由从该步骤进入，或该步骤位于另一个欺诈、3DS 或认证步骤之后）：`PENDING` 可以继续到另一个步骤。**在支付之后**（从支付步骤或 Smart Routing 步骤的输出到达）：`PENDING` 为终止结果，该步骤可以继续到 `REVERT` 操作。 |
+| `THREE_D_SECURE` | 3DS 服务器（`NETCETERA_3DS`、`CHECKOUT_3DS`、`CYBERSOURCE_3DS` 等） | `APPROVED`、`DECLINED`、`PENDING`、`INTERNAL_ERROR`、`LIABILITY_SHIFTED`、`LIABILITY_NOT_SHIFTED`、`LIABILITY_NOT_REPORTED` | `PENDING` 表示验证挑战正在等待结果，可以继续到另一个步骤。三个责任转移状态细化 `APPROVED`，请参阅[责任转移输出](#liability-shift-outputs)。 |
+| `AUTHENTICATION` | `NETWORK_TOKEN_AUTHENTICATION` | `APPROVED`、`DECLINED`、`PENDING`、`INTERNAL_ERROR` | 规则与 3DS 相同。 |
+
+</div>
+
+`PAYMENT` 步骤或 Smart Routing 步骤上的 `PENDING` 会被拒绝，并返回 `400 INVALID_ROUTE_CONFIGURATION`（`output PENDING is only supported on fraud, 3DS and authentication provider steps`）；在支付之后运行的欺诈步骤上，继续到另一个步骤的 `PENDING` 也会被拒绝。
+
+### 责任转移输出 {#liability-shift-outputs}
+
+3DS 服务提供商步骤成功时，可以根据认证的[责任转移](/zh-hans/docs/security-and-compliance/3d-secure)进行分支。这三个状态细化 `APPROVED`：
+
+<div className="code-nowrap-table dense-table">
+
+| `status` | 认证的 `liability_shift` |
+|---|---|
+| `LIABILITY_SHIFTED` | `true` |
+| `LIABILITY_NOT_SHIFTED` | `false` |
+| `LIABILITY_NOT_REPORTED` | 无值 |
+
+</div>
+
+规则：
+
+- 它们仅允许用于 3DS 服务提供商步骤（`provider_type: THREE_D_SECURE`）。在支付、欺诈、认证或 Smart Routing 步骤上，请求会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`，`messages` 会指出步骤和状态。
+- 它们上不允许使用 `group_id`、`decline_types[]` 和 `retry: true`：每一项都会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`。`retry: false` 可以接受。
+- 三者的任意子集都有效。当步骤上没有与结果匹配的输出时，路由会像现在一样执行 `APPROVED`。缺失的值永远不会被视为未转移：如果有 `LIABILITY_NOT_SHIFTED` 而没有 `LIABILITY_NOT_REPORTED`，未报告值的认证会执行 `APPROVED`。
+- 没有 `next` 的输出会结束路由，并且不会调用任何支付服务提供商。
+- 当 3DS 步骤被跳过时（SCA 豁免、定期支付），不会运行认证，因此责任转移输出不适用：路由会像现在一样执行 `APPROVED`。`LIABILITY_NOT_REPORTED` 仅适用于已运行但未报告值的认证。
+- 已拒绝、失败或待处理的 3DS 步骤会继续执行 `DECLINED`、其组、`INTERNAL_ERROR` 或 `PENDING`，与责任转移值无关。
+
+示例：仅在责任转移到发卡机构时授权，否则结束路由。
+
+```json
+{
+  "account_id": "acc-uuid",
+  "payment_method": "CARD",
+  "name": "Card routing - liability shift only",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "NETCETERA_3DS", "connection_id": "a9b8c7d6-…",
+        "output": [
+          { "status": "APPROVED",               "next": 2 },
+          { "status": "LIABILITY_SHIFTED",      "next": 2 },
+          { "status": "LIABILITY_NOT_SHIFTED",  "next": null },
+          { "status": "LIABILITY_NOT_REPORTED", "next": null }
+        ] },
+      { "index": 2, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ]
+  }
+}
+```
+
+如果此步骤中省略了 `LIABILITY_NOT_REPORTED`，未报告值的认证将执行 `APPROVED` 并继续到 `STRIPE`。
+
+**欺诈配置。** `FRAUD` 步骤在 `fraud` 对象中携带与 Dashboard 所编辑内容相同的配置：
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `rules`, `blocklists`, `allowlists`, `reviewlists`, `preset` | string | 该步骤应用的规则、列表和预设的代码，与 Dashboard 存储的完全一致（包含多个时为逗号分隔的代码）。Yuno 按原样保存，从不根据欺诈服务提供商进行校验；在提供列表 endpoint 之前，请从 Dashboard 中该步骤的配置复制这些代码。 |
+| `report_only` | boolean | 该步骤对支付进行评分，但不根据结果采取行动。仅用于不是路由入口、且只从支付步骤的 `DECLINED`、`DECLINE_GROUP` 或 `MAC_CODE_GROUP` 输出到达的欺诈步骤；其他情况均返回 `400 INVALID_ROUTE_CONFIGURATION`。 |
+
+</div>
+
+响应会在每个 `FRAUD` 步骤上返回 `fraud`（没有值的字段会被省略，`report_only` 始终返回）。在[更新路由](/zh-hans/reference/organizations/routing/update-routing)中，发送时**不带** `fraud` 的欺诈步骤会保留其已存储的配置；**带有**该对象的步骤会替换全部六个字段。在非欺诈服务提供商的步骤上使用 `fraud` 会被拒绝。
+
+**服务提供商步骤设置。** Dashboard 中服务提供商步骤的另外两项设置也可通过 API 使用，各自用于其适用的服务提供商类型：
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 适用于 | 说明 |
+|---|---|---|
+| `network_token_on` | `CARD` 路由的 `PAYMENT` 步骤 | 为 `true` 时，如果卡片有可用的网络令牌，则使用该网络令牌而不是卡号支付。组织必须已开通网络令牌，且服务提供商必须支持网络令牌，这正是响应中 `network_token_enable` 所报告的内容；否则请求会被拒绝，并返回 `400 NETWORK_TOKEN_NOT_ONBOARDED` 或 `400 NETWORK_TOKEN_NOT_SUPPORTED`。在任何其他类型的步骤上发送，或在非 `CARD` 路由上设为 `true`，都会返回 `400 INVALID_ROUTE_CONFIGURATION`。这些检查仅在值与步骤上已存储的值不同时运行，因此根据其自身 `GET` 响应更新的路由，永远不会因请求未更改的 `network_token_on` 而被拒绝。 |
+| `three_d_secure_exemptions` | `THREE_D_SECURE` 步骤 | 该步骤愿意应用的 SCA 豁免，以 [SCA 豁免](/zh-hans/docs/payment-features/sca-exemptions#allowed-values)中的值组成的数组表示：`LOW_VALUE`、`TRANSACTION_RISK_ANALYSIS`、`SECURE_CORPORATE`、`TRUSTED_BENEFICIARY`、`RECURRING_PAYMENT`、`STRONG_CUSTOMER_AUTHENTICATION`、`OUT_OF_SCOPE`。在支付时，Yuno 只应用此列表中经欺诈筛查或支付流程确认的豁免，并在确认的豁免包含 `OUT_OF_SCOPE` 或 `RECURRING_PAYMENT` 时跳过 3DS 步骤。未知的值，或在非 3DS 服务提供商的步骤上使用该字段，都会返回 `400 INVALID_ROUTE_CONFIGURATION`。 |
+
+</div>
+
+响应会在每个服务提供商步骤上返回 `timeout`，在每个 `PAYMENT` 步骤上返回 `network_token_enable` 和 `network_token_on`，在每个 `THREE_D_SECURE` 步骤上返回 `three_d_secure_exemptions`（没有时为空数组）。`timeout` 和 `network_token_enable` 仅供参考：Yuno 在保存路由时根据服务提供商目录和组织的网络令牌 onboarding 情况解析它们，写入时忽略。
+
+省略某项设置与清除它不同。在[更新路由](/zh-hans/reference/organizations/routing/update-routing)中，发送时**不带** `network_token_on` 或 `three_d_secure_exemptions` 的服务提供商步骤，会保留具有相同 `provider_id` 和 `connection_id` 的步骤上已存储的值；要清除它们，请发送 `network_token_on: false` 或 `three_d_secure_exemptions: []`。新步骤或连接已更改的步骤以 `false` 和 `[]` 开始。
+
+**评估规则**
+
+1. 路由从 `index: 1` 进入，除非设置了 `start_split`：此时 Yuno 会按百分比为每笔支付抽取一个入口步骤。如果入口步骤是 `CANCEL` 步骤，支付会被驳回，路由结束。
+2. 调用服务提供商。
+3. Yuno 从上到下遍历 `output[]`；第一个 `status`（以及 `DECLINE_GROUP`、`MAC_CODE_GROUP`、`ISO_CODE_GROUP` 和 `SUCCEEDED_GROUP` 上的组判断条件）与结果匹配的条目生效。带有 `retry: true` 的条目会先对同一服务提供商再运行一次；由第二次尝试的结果决定。
+4. 如果匹配的条目有 `next`，则跳转到该步骤。如果有 `next_split`，Yuno 会按百分比为每笔支付抽取其中一个步骤并跳转过去。如果两者都未设置，或没有条目匹配，路由会以服务提供商的实际结果终止。
+5. 跳转到操作步骤会执行该操作（`CANCEL`、`CAPTURE`、`HOLD_FOR_REVIEW`）并结束路由。
+
+### 结果组 {#outcome-groups}
+
+组是您在账户上保存的一组命名结果，使多个路由无需重复即可对同一列表作出响应。Dashboard 在路由设置下显示这些组；API 通过[列出拒绝组](/zh-hans/reference/organizations/routing/list-decline-groups)和[列出成功组](/zh-hans/reference/organizations/routing/list-succeeded-groups)读取它们，并通过 `group_id` 引用它们。
+
+<div className="code-nowrap-table dense-table">
+
+| `status` | 组类型 | 成员 | 引用方式 |
+|---|---|---|---|
+| `DECLINE_GROUP` | 拒绝组 | 拒绝子状态，例如 `DECLINED_BY_BANK` 或 `INSUFFICIENT_FUNDS`。完整列表请参阅[已拒绝状态](/zh-hans/reference/payments/status-and-response-codes/transaction#declined-status)。 | 现有组的 `group_id`，或仅使用 `decline_types[]` 让 Yuno 创建一个组。 |
+| `MAC_CODE_GROUP` | Merchant Advice Code 组 | 规范化的 MAC 值，例如 `NO_RETRY_POLICY` 或 `RETRY_AFTER_24_H`。完整列表请参阅 [Merchant Advice Codes](/zh-hans/reference/payments/status-and-response-codes/transaction#merchant-advice-codes-mac)。 | 现有组的 `group_id`。 |
+| `ISO_CODE_GROUP` | ISO 代码组 | 发卡机构的 ISO 8583 响应代码，例如 `51`、`05` 或 `9G`。仅限卡片支付。请参阅 [ISO 代码组](#iso-code-groups)。 | 现有组的 `group_id`，或仅使用 `decline_types[]` 让 Yuno 创建一个组。 |
+| `SUCCEEDED_GROUP` | 成功组 | 成功子状态。目前唯一的成员是 `PENDING_IN_REVIEW`。 | 现有组的 `group_id`。 |
+
+</div>
+
+规则：
+
+- `group_id` 必须是该路由所属账户的组。`MAC_CODE_GROUP` 接受 Merchant Advice Code 组；`DECLINE_GROUP` 接受拒绝组或 Merchant Advice Code 组；`ISO_CODE_GROUP` 只接受 ISO 代码组，且 ISO 代码组只能在 `ISO_CODE_GROUP` 下使用。未知的 ID、属于其他账户的 ID、以 `MAC_CODE_GROUP` 发送的拒绝组，或在不接受其类型的状态下发送的组，都会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`；`messages` 会指出该 `group_id` 及其实际类型。
+- Merchant Advice Code 组在不同状态下的行为不同，状态会按您发送的方式保留。作为 `MAC_CODE_GROUP` 时，只有当拒绝的 Merchant Advice Code 在该组中时，条目才匹配。作为 `DECLINE_GROUP` 时，它还会匹配子状态为该组某个值的拒绝，包括不带 Merchant Advice Code 的拒绝。Dashboard 将 Merchant Advice Code 组保存为 `DECLINE_GROUP`，检索到的路由也以这种方式返回它们，因此请原样发回以保持其路由方式。更改状态会改变该条目捕获的拒绝。
+- 带有 `decline_types[]` 而没有 `group_id` 的 `DECLINE_GROUP` 仍按以前的方式工作：每次保存时，Yuno 都会用这些子状态创建一个名为 `auto_…` 的拒绝组。如果组已存在，请优先使用 `group_id`，以免账户中累积自动创建的组。
+- 同时带有 `group_id` 和 `decline_types[]` 的 `DECLINE_GROUP`，仅当列表作为集合与该组的成员相同（顺序无关）时才会被接受。正因如此，您可以原样发回检索到的路由，因为响应会同时返回两者。不同的列表会被拒绝：请改为在 Dashboard 中编辑该组。
+- `MAC_CODE_GROUP` 和 `SUCCEEDED_GROUP` 需要 `group_id`；`SUCCEEDED_GROUP` 不接受 `decline_types[]`。请先在 Dashboard 中创建这些组。
+- 同一个 `group_id` 不能在一个步骤的 `output[]` 中出现两次。
+- 响应会在每个组条目上返回 `group_id` 和 `group_name`，并在 `DECLINE_GROUP`、`MAC_CODE_GROUP` 和 `ISO_CODE_GROUP` 条目上返回 `decline_types[]`，使用与列表 endpoint 相同的词汇。
+
+### ISO 代码组 {#iso-code-groups}
+
+ISO 代码组包含来自 ISO 8583 标准（字段 39）的发卡机构响应代码，例如 `51`（资金不足）或 `05`（不予承兑）。`ISO_CODE_GROUP` 输出让路由能够对发卡机构返回的代码作出响应，无论连接将其映射为哪个 Yuno 子状态，因此同一个发卡机构拒绝在每个收单机构上的行为都相同。
+
+`ISO_CODE_GROUP` 仅适用于卡片支付。只有当支付步骤为 `DECLINED` 且连接返回了发卡机构的 ISO 代码时才会评估。没有 ISO 代码或代码不在该组中的拒绝会跳过该条目，并沿 `output[]` 继续向下，因此该步骤的 `DECLINED` 条目会像以前一样生效。
+
+- **匹配内容。** 仅匹配拒绝的 ISO 8583 响应代码。不比较子状态和 Merchant Advice Code，拒绝组（以 `DECLINE_GROUP` 引用）和 Merchant Advice Code 组（以 `MAC_CODE_GROUP` 引用）永远不会按 ISO 代码匹配。
+- **代码格式。** 代码是去除首尾空格后 1 到 30 个字符的自由字符串，对字符没有限制：`51`、`100`、`9G` 和 `R1` 都有效。首尾空格会被去除。空代码、仅包含空格的代码或超过 30 个字符的代码会被拒绝并返回 `400`。
+- **大小写。** 比较代码时不区分大小写：包含 `9G` 的组会匹配 `9g` 的拒绝。
+- **如何在步骤的 Declined 输出上选择。** 在支付步骤的 `output[]` 中添加一个 `ISO_CODE_GROUP` 条目，放在该步骤兜底的 `DECLINED` 条目之前。使用 `group_id` 引用已保存的组，或在 `decline_types[]` 中发送代码且不带 `group_id`，让 Yuno 用这些代码创建一个 `auto_…` ISO 代码组，方式与 `DECLINE_GROUP` 相同。
+- **重试。** `ISO_CODE_GROUP` 条目上允许使用 `retry: true`，与 `DECLINE_GROUP` 相同：在应用条目的 `next` 之前，同一服务提供商会再运行一次。`MAC_CODE_GROUP` 保持其现有规则。请参阅[重试](#retry)。
+- **优先级。** 当一个步骤有多个组条目时，拒绝组（以 `DECLINE_GROUP` 引用）、Merchant Advice Code 组（以 `MAC_CODE_GROUP` 引用）和 ISO 代码组（以 `ISO_CODE_GROUP` 引用）按 `output[]` 中的顺序比较，第一个匹配的条目生效，无论其类型。将 `ISO_CODE_GROUP` 条目放在 `DECLINE_GROUP` 或 `MAC_CODE_GROUP` 条目之上，可让 ISO 代码优先决定；放在其下，则让子状态或 Merchant Advice Code 优先决定。
+- **已保存的组。** 已保存的 ISO 代码组在 Dashboard 中创建，而不是通过公共 API 创建；路由请求唯一会创建的 ISO 代码组，是为不带 `group_id` 发送的 `decline_types[]` 创建的 `auto_…` 组。使用[列出拒绝组](/zh-hans/reference/organizations/routing/list-decline-groups)列出它们，其 `type: "ISO_CODE_GROUP"`。
+- ISO 匹配后，该步骤的 `sub_status` 仍报告连接的拒绝子状态；ISO 代码不会存储为子状态。
+
+在[创建路由](/zh-hans/reference/organizations/routing/create-routing)或[更新路由](/zh-hans/reference/organizations/routing/update-routing)中，在 `decline_types[]` 中携带代码的输出：
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "decline_types": ["51", "9G"], "retry": true, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+通过 `group_id` 引用已保存 ISO 代码组的同一输出：
+
+```json
+{
+  "account_id": "7825fc5e-e50a-4248-9ae8-5d3786afb0be",
+  "payment_method": "CARD",
+  "name": "Card routing",
+  "default_route": {
+    "steps": [
+      { "index": 1, "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…",
+        "output": [
+          { "status": "ISO_CODE_GROUP", "group_id": 5120, "next": 2 },
+          { "status": "DECLINED",       "next": 3 }
+        ] },
+      { "index": 2, "provider_id": "ADYEN", "connection_id": "b2c4d5e6-…" },
+      { "index": 3, "action": "CANCEL" }
+    ]
+  }
+}
+```
+
+检索到的路由会返回带有组名称和代码的条目，并且可以原样发回：
+
+```json
+{ "status": "ISO_CODE_GROUP", "group_id": 5120, "group_name": "Insufficient funds (ISO)",
+  "decline_types": ["51", "9G"], "retry": false, "next": 2 }
+```
+
+### 重试 {#retry}
+
+`DECLINED`、`INTERNAL_ERROR`、`DECLINE_GROUP` 或 `ISO_CODE_GROUP` 条目上的 `retry: true` 告诉 Yuno，在发生该结果时**对同一服务提供商再尝试一次**，然后再执行条目的 `next` / `next_split`。第二次尝试照常使用该步骤的其他输出：如果获得批准，则执行 `APPROVED` 路径；如果再次失败，则执行该条目原来的目标。每笔支付的每个条目最多重试一次。
+
+- `APPROVED`、`MAC_CODE_GROUP` 或 `SUCCEEDED_GROUP` 上的 `retry: true` 会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`；`MAC_CODE_GROUP` 保持此规则，而 `ISO_CODE_GROUP` 与 `DECLINE_GROUP` 一样接受 `retry: true`；`retry: false` 在任何位置都可接受，正因如此，您可以原样发回检索到的路由。
+- 在引用 Merchant Advice Code 组的 `DECLINE_GROUP` 条目上，仅当已存储的路由已在同一步骤上重试该组时，才接受 `retry: true`，因此检索到的路由可以往返传递，但更新不能开始对 Merchant Advice Code 进行重试。否则会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`。当请求省略 `retry` 而重试会从已存储的条目中保留时，此规则同样适用：请发送 `retry: false`。
+- 响应始终在每个条目上返回 `retry`（未设置时为 `false`），因此您可以看到哪些分支会重试。
+- 在[更新路由](/zh-hans/reference/organizations/routing/update-routing)中，发送时**不带** `retry` 的条目会保留该位置已存储的值；要关闭重试，请显式发送 `retry: false`。
+
+### 操作步骤 {#action-steps}
+
+操作步骤以一个操作结束路由，而不是调用服务提供商。它有 `index` 和 `action`，没有 `provider_id`、`connection_id` 或 `output`，并计入连续的 `index` 序列。
+
+```json
+{ "index": 3, "action": "CAPTURE", "action_delay": "PT5M" }
+```
+
+<div className="code-nowrap-table dense-table">
+
+| `action` | 支付时发生什么 | 可以放置的位置 |
+|---|---|---|
+| `CANCEL` | 支付被驳回，不调用任何（后续）服务提供商。支付以 `REJECTED` 结束，带有一笔 `YUNO_ROUTING` 交易和响应代码 `YUNO_ROUTING_REJECTED`。 | 作为路由的唯一步骤（驳回落到该路由的每笔支付），或作为 `DECLINED`、`INTERNAL_ERROR`、`DECLINE_GROUP`、`MAC_CODE_GROUP` 或 `PENDING` 条目的目标。永远不能放在支付步骤的 `APPROVED` 或 `SUCCEEDED_GROUP` 输出之后：服务提供商已经批准，如果在 Yuno 中驳回支付，两者会不同步。 |
+| `CAPTURE` | 在 `action_delay` 之后捕获授权。适用于以授权方式创建的支付（`capture: false`）；已经捕获的支付保持不变。 | 只能作为支付步骤或 Smart Routing 步骤的 `APPROVED` 或 `SUCCEEDED_GROUP` 条目的目标。不能作为路由入口，也不能从任何其他状态或类型的步骤到达。 |
+| `HOLD_FOR_REVIEW` | 使授权在 Dashboard 中保持待人工审核状态；Yuno 不会自动捕获它。适用于服务提供商暂扣以待审核的授权（`PENDING_IN_REVIEW`，即 `SUCCEEDED_GROUP`）。 | 放置位置与 `CAPTURE` 相同。 |
+| `REVERT` | 在支付之后运行的欺诈筛查（Dashboard 中的授权后欺诈步骤）结束后撤销授权。 | 只能作为在支付之后运行的欺诈步骤的 `APPROVED`、`DECLINED` 或 `INTERNAL_ERROR` 条目的目标。 |
+
+</div>
+
+`action_delay` 规则：
+
+- 仅在 `action = CAPTURE` 时使用；在任何其他步骤上都会被拒绝。
+- ISO-8601 时长（`PT5M`、`PT3H`、`P2D`、`P1W`），最少 **1 分钟**（`PT1M`），最多 **7 天**（`P7D`）。
+- 省略时，批准处理完成后立即捕获（约一分钟）。
+
+违反这些放置规则的步骤会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`；`messages` 会指出步骤和规则（`step index=N with action=CAPTURE must be reached only from an APPROVED or SUCCEEDED_GROUP output of a payment step`、`... action=REVERT must be reached only from an output of a fraud step that runs after the payment`、`... action=CANCEL must not be reached from an APPROVED or SUCCEEDED_GROUP output of a payment step`）。放在路由入口或 `start_split` 中的 `CAPTURE`、`HOLD_FOR_REVIEW` 或 `REVERT` 步骤也会被拒绝。
+
+在[更新路由](/zh-hans/reference/organizations/routing/update-routing)中，当请求省略已存储的 `CAPTURE` 或 `HOLD_FOR_REVIEW` 步骤，且其所挂接的输出在发送时不带 `next` 时，该步骤会被保留；发送时不带 `action_delay` 的 `CAPTURE` 步骤会保留已存储的延迟，这与 `retry` 的“已存储值优先”规则相同。要更改捕获，请发送带有新 `action_delay` 的步骤；要删除它，请将该输出指向另一个步骤。在请求中省略该步骤并不会删除它。
+
+### Smart Routing 步骤 {#smart-routing-steps}
+
+Smart Routing 步骤让 Yuno 按成本或延迟，在一组连接中为每笔支付选择服务提供商，而不是固定使用一个。它是 Dashboard 中 Smart Routing 框的 API 形式。与 `CAPTURE` 和 `HOLD_FOR_REVIEW` 不同，该步骤属于请求本身：不携带该步骤的更新会删除它，因此请先检索路由，并在更改其他内容时将该步骤一并发回。请参阅[更新路由](/zh-hans/reference/organizations/routing/update-routing)。
+
+```json
+{
+  "index": 2,
+  "provider_id": "SMART_ROUTING",
+  "smart_routing": {
+    "type": "LATENCY",
+    "providers": [
+      { "provider_id": "ADYEN",  "connection_id": "b2c4d5e6-…", "network_token_on": true },
+      { "provider_id": "STRIPE", "connection_id": "f1a3c4d5-…" }
+    ],
+    "no_retry_decline_types": ["DO_NOT_HONOR"]
+  },
+  "output": [{ "status": "APPROVED", "next": 3 }]
+}
+```
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | enum | 是 | `COSTS`（成本最低的连接优先）或 `LATENCY`（速度最快的优先）。`COSTS` 要求所列的每个连接都处于活跃状态并已配置成本，包括“All other payments”成本。 |
+| `providers[]` | object[] | 是 | 2 到 4 个支付服务提供商，每个为 `{ provider_id, connection_id, network_token_on }`，且连接互不相同。此处不允许使用欺诈、3DS 和认证服务提供商。`network_token_on` 要求组织已开通网络令牌，且服务提供商支持网络令牌。 |
+| `no_retry_decline_types[]` | string[] | 否 | 拒绝子状态，出现这些子状态后 Yuno 不会尝试该组中的下一个服务提供商。在 Dashboard 中选择的拒绝组会展开为其子状态返回，更新时会按发送的列表存储。 |
+| `no_retry_decline_group_ids[]` | int[] | 否 | 账户中拒绝组的 ID，来自[列出拒绝组](/zh-hans/reference/organizations/routing/list-decline-groups)，Yuno 不会在该组的下一个服务提供商上重试这些组中的拒绝。接受 ISO 代码组：ISO 8583 响应代码在这些组之一中的拒绝，不会在下一个 Smart Routing 服务提供商上重试。更新时，省略该字段会保留已存储的组，`[]` 会清除它们。 |
+| `no_retry_failure_causes[]` | string[] | 否 | 失败原因（例如 `PROVIDER_TIMEOUT`），出现这些原因后 Yuno 不会尝试该组中的下一个服务提供商。 |
+
+</div>
+
+规则（与 Dashboard 应用的规则相同）：
+
+- 仅适用于 `payment_method = "CARD"` 的路由，每个路由最多一个 Smart Routing 步骤。
+- 该步骤没有 `connection_id` 和 `action`，其 `output[]` 最多只有一个 `APPROVED` 条目。该条目可以继续到在支付之后运行的欺诈步骤（该欺诈步骤不得继续路由），或继续到 `CAPTURE` / `HOLD_FOR_REVIEW` 步骤；拒绝和错误在该步骤内部处理。
+- 它必须能从步骤 1 到达。只有欺诈、3DS 或认证步骤可以通向它，每个这样的步骤都通过其 `APPROVED` 或 `DECLINED` 输出，并将其所有 `next` 都指向同一个步骤。
+- 违反规则返回 `400 INVALID_ROUTE_CONFIGURATION`；缺少成本配置或不支持网络令牌则返回 `400`，并带有 `NETWORK_TOKEN_NOT_ONBOARDED` / `NETWORK_TOKEN_NOT_SUPPORTED`。
+
+响应以相同的结构返回该步骤。更新时，请求会替换该步骤；省略时不会保留。
+
+### 百分比拆分 {#percentage-splits}
+
+`start_split` 和 `output[].next_split` 都是由 `{ "index", "percentage" }` 条目组成的列表：
+
+<div className="code-nowrap-table dense-table">
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `index` | int | 要发送流量的 `steps[].index`。必须存在于同一路由中，并且对于 `next_split`，必须大于拥有该输出的步骤（路由只能向前移动）。 |
+| `percentage` | int | `0` 到 `100` 之间的整数。一个拆分中各条目的总和必须恰好为 `100`。 |
+
+</div>
+
+拆分的解析方式：拆分在步骤运行之前**对每笔支付评估一次**。对于 `[{ "index": 2, "percentage": 70 }, { "index": 3, "percentage": 30 }]` 的 `next_split`，到达该输出的支付中约 70% 继续到步骤 2，30% 继续到步骤 3；每笔支付只会走其中一个分支。在大量支付中，流量会收敛到所配置的百分比。
+
+规则：
+
+- `start_split` 至少需要一个条目。带有 `percentage: 100` 的单个条目是将所有流量发送到一个步骤的显式方式；省略 `start_split` 表示 100% 流向 `index: 1`。
+- `next_split` 至少需要两个条目。单个目标请使用 `next`。与 `next_split` 一起使用时 `next` 是可选的；如果两者都发送，`next` 必须是 `next_split` 的第一个条目。响应始终会在 `next_split` 旁边包含 `next` = 第一个条目，因此只读取 `next` 的客户端仍有备用路径。
+- 每个步骤都必须能通过 `start_split`、`next` 或 `next_split` 从入口到达。
+- 允许 `percentage` 为 `0`，因此您可以在配置中保留一个不接收流量的步骤。
+- 百分比为整数。小数会被拒绝。
+- 违反其中某条规则的拆分会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`；`messages` 会指出该拆分和规则。格式错误（小数百分比、缺少 `percentage`、只有一个条目的 `next_split`）会在此之前被拒绝，并返回 `400 INVALID_PARAMETERS` / `BAD_REQUEST`。
+
+<Note>
+更新路由会替换完整配置，包括拆分。发送时不带 `start_split` 的条件集会恢复为从步骤 1 单一入口，发送时不带 `next_split` 的输出只保留其声明的 `next`，因此省略拆分即可将其删除。检索路由始终返回当前的 `start_split` 和 `next_split`，因此“读取、修改、写入”流程会保留它们，除非您有意删除。
+</Note>
+
+### API 不显示的内容 {#what-the-api-does-not-show}
+
+Dashboard 可以配置的少数内容在此没有对应的表示：`REFUND`、`DECLINE` 和 `END` 操作（在 Dashboard 中也不是步骤操作）、监控器，以及放在[放置规则](#action-steps)不允许位置的操作步骤。
+
+- [检索路由](/zh-hans/reference/organizations/routing/retrieve-routing)的响应中会省略这些步骤和分支。
+- [更新路由](/zh-hans/reference/organizations/routing/update-routing)**不会**删除它们：响应无法显示的内容会完全按存储的样子保留，并挂接回其原来所挂接的步骤，因此检索 → 更新的往返会保持路由原样。在 Dashboard 中创建的不带金额的币种条件会读回为 `CURRENCY`（当其为针对单一币种的 `EQUAL` 时，读回为仅限币种的 `AMOUNT`），并且可以通过 API 更新；请参阅[路由条件](/zh-hans/reference/organizations/routing/routing-conditions#special-cases)。有一个例外：将非 `EQUAL` 币种运算符与金额范围组合在一起的 Dashboard 条件没有 API 形式；它会读回为原始的 `CURRENCY_AND_AMOUNT` 行，将其发回的更新会被拒绝并返回 `400 INVALID_ROUTE_CONFIGURATION`。请在 Dashboard 中编辑该条件。请求中省略的[服务提供商步骤设置](#provider-step-settings)会跟随具有相同 `provider_id` 和 `connection_id` 的服务提供商步骤；如果您替换该连接，这些设置也会随之移除。合并无法安全重新挂接的已存储布局（路由从隐藏步骤进入、某个输出在隐藏步骤和可见步骤之间拆分流量，或隐藏步骤继续到可见的服务提供商）会被拒绝，返回 `400 INVALID_ROUTE_CONFIGURATION`，并附带以“Edit this routing in the dashboard”结尾的消息。
+- 要更改其中任何部分，请使用 Dashboard。

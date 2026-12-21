@@ -1,0 +1,122 @@
+---
+title: "onShippingAddressChanged"
+sidebarTitle: "Adresse de livraison (onShippingAddressChanged)"
+description: "Invoqué lorsque l'acheteur sélectionne ou modifie l'adresse de livraison dans la feuille de paiement d'un wallet."
+---
+
+`onShippingAddressChanged` est invoqué chaque fois que l'acheteur sélectionne ou modifie l'adresse de livraison dans la feuille de paiement du wallet, y compris l'adresse par défaut du wallet à l'ouverture de la feuille. Le SDK transmet l'adresse masquée et applique en direct sur la feuille ce que vous renvoyez : de nouveaux totaux, des options de livraison, ou une erreur qui bloque le paiement jusqu'à ce que l'acheteur choisisse une autre adresse. Sa surcharge est facultative. Sans elle, le flux du wallet se comporte exactement comme sans callbacks.
+
+## Wallets pris en charge {#supported-wallets}
+
+| Plateforme | Wallet | `paymentMethodType` |
+|---|---|---|
+| Web | Apple Pay, Google Pay | `APPLE_PAY`, `GOOGLE_PAY` |
+| iOS | Apple Pay | `APPLE_PAY` |
+| Android | Google Pay | `GOOGLE_PAY` |
+| React Native | Apple Pay sur iOS, Google Pay sur Android | `APPLE_PAY`, `GOOGLE_PAY` |
+
+Flux de paiement uniquement. Le callback n'est pas déclenché pour les cartes ni pour tout autre moyen de paiement.
+
+## Ce que vous recevez {#what-you-receive}
+
+| Champ | Type | Description |
+|---|---|---|
+| `paymentMethodType` | String | Le wallet qui a déclenché le callback, comme indiqué dans [Wallets pris en charge](#supported-wallets). |
+| `shippingInfo.shippingAddress.city` | String? | Ville de l'adresse sélectionnée. |
+| `shippingInfo.shippingAddress.state` | String? | État ou région. |
+| `shippingInfo.shippingAddress.postalCode` | String? | Code postal. |
+| `shippingInfo.shippingAddress.countryCode` | String? | Code pays. |
+
+Les wallets masquent l'adresse jusqu'à l'autorisation du paiement, donc n'importe lequel des champs d'adresse peut être absent.
+
+## Ce que vous renvoyez {#what-you-return}
+
+Un `ShippingUpdate`, ou `null` (`nil` sur iOS) pour conserver ce que la feuille affiche déjà. Chaque champ de la mise à jour est facultatif : omettez-en un pour conserver sa valeur actuelle.
+
+| Champ | Type | Description |
+|---|---|---|
+| `errors` | [ShippingError]? | Raisons pour lesquelles la sélection ne peut pas être satisfaite, chacune avec un `code` et un `message`. Si vous en renvoyez une, la feuille reste ouverte et le paiement est bloqué jusqu'à ce que l'acheteur choisisse une autre adresse. |
+| `summaryItems` | [SummaryItem]? | Le détail de la feuille : `id`, `label` et `amount` par ligne. La dernière ligne est affichée comme total général et son libellé comme ligne du bénéficiaire. Les libellés arrivent tels quels sur la feuille. |
+| `shippingMethods` | [ShippingMethod]? | Les options de livraison : `id`, `label`, `detail` facultatif, `amount`, `deliveryEstimate` facultatif et les `summaryItems` qui s'appliquent lorsque l'option est sélectionnée. Les envoyer présélectionne la première. Le SDK répond aux changements d'option à partir du détail propre à chaque option, sans vous rappeler : une option sans détail ne peut donc pas recalculer le prix de la feuille. |
+
+Les montants sont des valeurs `ShippingAmount` (`SummaryAmount` sur Android et React Native) : `value` dans l'unité principale de `currency` (`12.34` pour 12,34 USD). `currency` doit correspondre à la devise de la session de paiement ; une différence invalide toute la mise à jour. `deliveryEstimate` est une paire `from` et `to` de dates `YYYY-MM-DD`, affichée à côté de l'option sur iOS 15 et versions ultérieures.
+
+## Délai {#timing}
+
+Sur iOS, le SDK ne fixe aucune échéance propre : la seule limite de temps est celle du wallet, et la feuille reste ouverte pendant que vous répondez. Si vous ne répondez jamais, l'échéance propre au wallet s'applique, la feuille est fermée et la transaction est annulée.
+
+## Signature {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+Web le branche dans `externalButtons` de la configuration de la transaction. Le SDK l'appelle depuis chaque bouton Apple Pay et Google Pay qu'il affiche, y compris ceux que vous montez avec [`getPaymentMethodsViews()`](/fr/docs/yuno-sdk/features/payment-methods-list). Renvoyez la mise à jour, ou `null` pour conserver ce que la feuille affiche. Un gestionnaire qui lève une exception conserve aussi les valeurs actuelles.
+
+```typescript
+const transaction = sdkPayments.transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  onStatus: (result) => console.log(result.status),
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      const quote = await backend.quoteShipping(shippingInfo.shippingAddress)
+      return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods }
+    },
+  },
+})
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+Faites en sorte que l'objet que vous passez comme `controller` se conforme à `ShippingAddressHandling`, un protocole qui hérite de `TransactionController`. Le SDK vérifie si le controller l'adopte ; un controller qui ne l'adopte pas ne reçoit aucun callback de livraison.
+
+```swift
+final class Checkout: ShippingAddressHandling {
+
+    func onStatus(status: TransactionStatus) { /* ... */ }
+
+    func onShippingAddressChanged(
+        _ paymentMethodType: String,
+        shippingInfo: ShippingInfo
+    ) async -> ShippingUpdate? {
+        let quote = await backend.quoteShipping(to: shippingInfo.shippingAddress)
+        return ShippingUpdate(
+            summaryItems: quote.summaryItems,
+            shippingMethods: quote.shippingMethods
+        )
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+Android le branche comme un champ du constructeur de paiement de [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config), de type `(suspend (String, ShippingInfo) -> ShippingUpdate?)?` et `null` par défaut. Le constructeur d'inscription ne le prend pas.
+
+```kotlin
+onShippingAddressChanged = { paymentMethodType, shippingInfo ->
+    backend.quoteShipping(shippingInfo.shippingAddress)
+}
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+Implémentez-le dans le controller. Renvoyez la mise à jour, ou `null` pour conserver ce que la feuille affiche. Une Promise rejetée conserve aussi les valeurs actuelles.
+
+```tsx
+onShippingAddressChanged: async (paymentMethodType, shippingInfo) => {
+  const quote = await backend.quoteShipping(shippingInfo.shippingAddress);
+  return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods };
+},
+```
+
+  </Tab>
+</Tabs>
+
+## Voir aussi {#related}
+
+- [Écouter les événements](/fr/docs/yuno-sdk/controllers/listen-to-events). Les autres controllers informatifs.
+- [`onStatus`](/fr/docs/yuno-sdk/controllers/on-status). Le résultat final de la transaction.
+- [Vue d'ensemble des controllers](/fr/docs/yuno-sdk/controllers/overview). Comment les controllers sont branchés selon la plateforme.

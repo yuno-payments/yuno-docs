@@ -1,0 +1,328 @@
+---
+title: "按用量计费"
+description: "为您的产品执行的任何操作计量，在包含额度和按单位超额价格的计划中为其定价，并让 Yuno 在每个订阅续订时对用量计费"
+hidden: true
+---
+
+<Note>
+**按组织启用**
+
+必须先为您的组织启用按用量计费，这些 endpoint 才会接受请求。请联系您的 Yuno 客户经理启用该功能。来自未启用该功能的组织的请求将返回 `403 PRODUCT_NOT_ENABLED`。
+</Note>
+
+订阅按固定周期收取固定价格。按用量计费在此基础上增加了可变部分：您告诉 Yuno *计量什么*（**计量器**）、计划*包含多少*以及额外单位的费用（**计量价格**），然后报告*每位订阅者消耗了多少*（**用量事件**）。Yuno 按订阅和计费周期汇总用量，并将超出包含额度的部分与订阅的常规续订扣款一起计费。
+
+典型用途：一款 AI 产品每月包含 10,000 个 token，其余部分按每个 token 计费；一个 API 包含 1,000 次请求，每次额外调用单独计费；一款存储产品按持有的每 GB 计费。
+
+## 各部分如何配合 {#how-the-pieces-fit}
+
+1. **计量器**：一个已命名、可计数的操作：`ai_tokens`、`api_request`、`storage_gb`。它定义了您的系统发送的 `event_name` 以及聚合方式（`SUM`、`COUNT` 或 `LAST`）。计量器本身没有价格，最多只有一个以 USD 计价、可供计划继承的 `default_price`。请参阅[计量器对象](/reference/meters/the-meter-object)。
+2. **计量价格**：附加到[计划](/zh-hans/docs/payment-features/subscriptions/plans)上的计量器：每个周期包含多少单位（`credits`），以及超出部分每个单位的费用（`price_per_credit`，可按国家设置）。一个计划除固定价格外，可以带有任意数量的计量价格。请参阅[计量价格对象](/reference/meters/the-metered-price-object)。
+3. **订阅**：照常基于该计划创建。它继承每一个计量价格；[创建订阅](/zh-hans/reference/subscriptions/create-subscription)中没有任何变化。
+4. **用量事件**：每个工作单位一次调用，携带 `event_name`、`subscription_id`、`value` 以及您自己用于幂等性的 `event_id`。请参阅[报告用量事件](/reference/meters/report-usage-event)。
+5. **续订**：在计费周期结束时，Yuno 计算可计费数量（`max(0, usage − credits)`），并将 `billable × price_per_credit` 加到订阅的续订扣款中。
+
+<Note>
+**计量器是通用的**
+
+这里没有任何内容是 AI 专用的。计量器同样可以计量配送次数、分钟数、消息数、席位数或 GB 数，而不仅限于 token；用量以计量器的 `unit_label` / `plural_unit_label` 显示。
+</Note>
+
+## 快速入门 {#quick-start}
+
+本示例构建一个“Max”计划，价格为 \$200/月，包含 10,000 个 AI token，超出部分按每个 token \$0.002 计费。请求使用标准的 `public-api-key` / `private-secret-key` 标头。与 Yuno API 的其他部分一样，每个请求都接受 `X-Idempotency-Key`，但用量事件有自己专用的去重键：请参阅[幂等性和时间戳](#idempotency-and-timestamps)。
+
+<Steps>
+  <Step title="创建计量器">
+    选择您的系统将发送的 `event_name`（小写，允许使用 `_` 和 `.`）以及聚合方式。`default_price` 为可选项，且必须为 USD；它让您不必在每个 USD 计划中重复设置单价。
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 5f1c2c1e-1a2b-4c3d-9e8f-0a1b2c3d4e5f' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "AI tokens",
+        "description": "LLM tokens consumed by model responses, reported once per response",
+        "event_name": "ai_tokens",
+        "aggregation": "SUM",
+        "unit_label": "token",
+        "plural_unit_label": "tokens",
+        "default_price": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+
+    响应为 `201`，包含计量器，状态始终为 `ACTIVE`。请保存其 `id`，将计量器附加到计划时需要用到它。
+  </Step>
+
+  <Step title="将其附加到计划">
+    您可以在创建计划时直接包含计量器，也可以将其附加到已有的计划。两种方式使用相同的计量价格请求体：`meter_id`、`credits`（每个周期包含的单位数）、`pricing_strategy`，以及 `price_per_credit`（继承时除外）。
+
+    <CodeGroup>
+    ```bash New plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 8d5c9a3e-4b7f-4a2c-b1d0-2e3f4a5b6c7d' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "Max",
+        "base_amount": { "currency": "USD", "value": 200.0 },
+        "frequency": { "type": "MONTH", "value": 1 },
+        "meters": [
+          {
+            "meter_id": "55555555-5555-5555-5555-555555555555",
+            "credits": 10000,
+            "pricing_strategy": "PER_UNIT"
+          }
+        ]
+      }'
+    ```
+
+    ```bash Existing plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans/00000000-0000-4000-8000-000000000001/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 9e6d0b4f-5c8a-4b3d-a2e1-3f4a5b6c7d8e' \
+      -d '{
+        "meter_id": "55555555-5555-5555-5555-555555555555",
+        "credits": 10000,
+        "pricing_strategy": "PER_UNIT",
+        "price_per_credit": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+    </CodeGroup>
+
+    在“New plan”示例中省略了 `price_per_credit`：该计划以 USD 计价，且计量器有 `default_price`，因此适用 \$0.002，返回的计量价格中为 `price_per_credit: null`。计划响应和[检索计划](/zh-hans/reference/plans/retrieve-plan)现在会在 `meters[]` 下包含该计量价格（没有计量器的计划为空数组）。
+
+    <Note>
+    将计量器附加到正在使用的计划不会改变该计划的固定价格，也不会改变任何现有订阅者的基础金额，只会为超出 `credits` 的用量增加一个可变项目。向 `PATCH /subscriptions/plans/{plan_id}` 发送 `{ "meters": [ ... ] }` 可一次对多个计量器执行相同操作，且以原子方式执行（只要有一个条目错误，就不会附加任何计量器），并忽略所有其他计划字段。
+    </Note>
+  </Step>
+
+  <Step title="为客户订阅该计划">
+    这里没有新内容：使用 `plan_id` 调用[创建订阅](/zh-hans/reference/subscriptions/create-subscription)。订阅会继承计划的计量价格。请保存订阅 `id`，每个用量事件都会引用它。
+  </Step>
+
+  <Step title="在用量发生时报告">
+    每个工作单位发送一个事件。`event_id` 是您的幂等性键；`SUM` 和 `LAST` 计量器必须提供 `value`，`COUNT` 计量器的默认值为 1。订阅必须处于 `ACTIVE`、`TRIALING` 或 `PAST_DUE` 状态。
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters/events \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 3c7e8f10-2b4d-4e6a-9c1f-5a7b9d2e4f60' \
+      -d '{
+        "event_id": "11111111-1111-1111-1111-111111111111",
+        "event_name": "ai_tokens",
+        "subscription_id": "33333333-3333-3333-3333-333333333333",
+        "value": 1500,
+        "occurred_at": "2026-08-18T09:00:04Z",
+        "metadata": [{ "key": "model", "value": "llm-large" }]
+      }'
+    ```
+
+    `201` 表示事件已通过验证并已存储：
+
+    ```json
+    {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "event_id": "11111111-1111-1111-1111-111111111111",
+      "event_name": "ai_tokens",
+      "meter_id": "55555555-5555-5555-5555-555555555555",
+      "subscription_id": "33333333-3333-3333-3333-333333333333",
+      "value": 1500,
+      "received_at": "2026-08-18T09:00:04.000000Z"
+    }
+    ```
+
+    重试相同的请求（相同的 `event_id`）会返回相同的响应，且绝不会重复计入这 1,500 个 token；即使重试携带不同的 `value`，也会保留原始值。
+  </Step>
+</Steps>
+
+## 选择聚合方式 {#choosing-an-aggregation}
+
+聚合方式在您创建计量器时确定，并决定一个周期的数量的含义：
+
+<Tabs>
+  <Tab title="SUM：消耗量">
+    将每个事件的 `value` 相加。报告每个工作单位消耗的数量。
+
+    ```json
+    { "event_id": "resp_8f3k2", "event_name": "ai_tokens", "subscription_id": "3333…", "value": 1280 }
+    ```
+
+    3 个事件分别为 1,280 / 640 / 2,100 个 token → 周期数量为 4,020 个 token。适用于 token、转录分钟数、已发送消息、已完成配送。
+  </Tab>
+  <Tab title="COUNT：按调用">
+    计算事件数量；`value` 会被忽略（每个事件计为 1，因此您可以省略它）。
+
+    ```json
+    { "event_id": "req_01J5Y3Q9K8ZC5G6E4Y2W7X8N9M", "event_name": "api_request", "subscription_id": "3333…" }
+    ```
+
+    1,432 个事件 → 周期数量为 1,432 次请求。适用于 API 调用、作业、导出。
+  </Tab>
+  <Tab title="LAST：计量值">
+    按 `occurred_at` 保留周期内最新的 `value`。报告当前水平，而不是变化量。
+
+    ```json
+    { "event_id": "storage-2026-08-18T09:00-sub-3333", "event_name": "storage_gb", "subscription_id": "3333…", "value": 128.4, "occurred_at": "2026-08-18T09:00:00Z" }
+    ```
+
+    报告值 96.0 → 110.2 → 128.4 GB → 周期数量为 128.4 GB。适用于持有的存储、使用中的席位、活跃设备。
+  </Tab>
+</Tabs>
+
+## 在计划中为计量器定价 {#pricing-a-meter-on-a-plan}
+
+计量价格有 3 个定价参数：
+
+- **`credits`**：计划在每个计费周期包含的单位数。可以将其理解为“额度”：前 `credits` 个单位由计划的固定价格涵盖。`0` 表示每个单位都计费。`credits` 以计量器的单位（token、请求、GB）计量，并在每个周期重置；它**不是**预付余额或钱包。
+- **`price_per_credit`**：超出 `credits` 的每个单位的价格，以计划的基础币种计价。在 USD 计划中，如果计量器有 `default_price`，您可以省略它；此时适用计量器的默认价格，返回的计量价格中为 `price_per_credit: null`。在非 USD 计划中，或计量器没有默认价格时，该字段为必填。币种必须始终与计划的 `base_amount` 币种一致。
+- **`country_prices`**：可选，按订阅者国家设置的单位价格（每个国家一个条目），结构与计划自身的 `country_prices` 相同。国家未列出的订阅者支付 `price_per_credit`。订阅者的国家来自订阅，用量事件不携带 `country` 或 `account_id`，因此 `country_prices` 会按订阅者自动解析。
+
+`pricing_strategy` 选择超额用量的计价方式，每种策略在附加时都带有自己的配置字段：
+
+<Tabs>
+  <Tab title="PER_UNIT：固定单价">
+    可计费单位 × `price_per_credit`（或订阅者的 `country_prices` 条目）。这是 token、请求、分钟数的默认选择。
+
+    ```json
+    { "pricing_strategy": "PER_UNIT", "credits": 10000, "price_per_credit": { "currency": "USD", "value": 0.002 } }
+    ```
+  </Tab>
+  <Tab title="PACKAGE：套装">
+    可计费单位会**向上**取整到最接近的完整 `package_size`，并按每个套装 `package_price` 计费；不完整的套装按完整套装计费。`package_size` 接受小数，包括科学计数法（`1e3` → `1000`）；存储的值四舍五入到 4 位小数。
+
+    ```json
+    {
+      "pricing_strategy": "PACKAGE",
+      "credits": 10000,
+      "package_size": 1000,
+      "package_price": { "currency": "USD", "value": 1.50 },
+      "package_country_prices": [{ "country": "BR", "amount": { "currency": "BRL", "value": 7.50 } }]
+    }
+    ```
+
+    示例：包含 10,000 + 每套装 1,000 个单位、价格 \$1.50 → 一位用量为 13,200 个 token 的订阅者有 3,200 个可计费单位 → `ceil(3200 / 1000) = 4` 个套装 → 用量费用 \$6.00。
+  </Tab>
+  <Tab title="TIERED：累进">
+    可计费单位被拆分到递增的区间（`tiers[]`）中，每个区间按自己的 `rate` 定价；用量按其所在区间的费率以边际方式计费（第一个区间的单位按第一个区间的费率，下一个区间的单位按下一个费率，依此类推），而不是按单一的混合费率计费。除最后一个档位外，每个档位都需要一个 `up_to` 上限（**不包含上一个档位的上限，包含自身的上限**，严格递增）；最后一个档位的 `up_to` 必须为 `null`（无上限）。同一计量价格中的所有档位必须以相同币种定价（对于 `country_rates`，则为相同的国家集合）。
+
+    ```json
+    {
+      "pricing_strategy": "TIERED",
+      "credits": 0,
+      "tiers": [
+        { "up_to": 1000, "rate": { "currency": "USD", "value": 0.01 } },
+        { "up_to": 5000, "rate": { "currency": "USD", "value": 0.008 } },
+        { "up_to": null, "rate": { "currency": "USD", "value": 0.005 } }
+      ]
+    }
+    ```
+
+    示例：6,000 个可计费单位 → 1,000 个按 \$0.01 + 4,000 个按 \$0.008 + 1,000 个按 \$0.005 = \$47.00。
+  </Tab>
+</Tabs>
+
+对于非 `PER_UNIT` 策略，计量器必须以计划支持的每种币种定价：如果计划的 `country_prices` 中有计量价格未涵盖的币种，则会被拒绝（`PLAN_METER_MISSING_CURRENCY`），并且每个已定价的币种都必须与计划实际使用的币种一致（`PLAN_METER_BASE_CURRENCY_MISMATCH`）。所有计算出的用量金额（任何策略）均四舍五入到 4 位小数。
+
+<Warning>
+**定价配置只在附加时设置一次。** 对于正在使用的 `PER_UNIT` 计量价格，可以通过[更新计划计量器](/reference/meters/update-plan-meter)更新 `credits`、`price_per_credit` 和 `country_prices`，新值从下一个计费周期起适用于计价的用量。`package_size`、`package_price`、`package_country_prices` 和 `tiers` 在附加后无法更改：切换计量价格的 `pricing_strategy` 时，系统会验证请求是否携带目标策略所需的配置，并清除上一种策略中不再适用的字段；不带配置或带有错误策略配置的切换会被拒绝。没有解除附加的 endpoint，因此要更正 `PACKAGE`/`TIERED` 配置，您无法重新附加同一个计量器：请使用新的 `event_name` 创建新的计量器，以更正后的配置附加它，将您的集成指向新的 `event_name`，并归档旧的计量器。计划的固定价格与以前一样保持[不可变](/zh-hans/docs/payment-features/subscriptions/plans)。
+</Warning>
+
+## 续订时会发生什么 {#what-happens-at-renewal}
+
+<Note>
+用量在订阅的续订扣款中与计划的固定价格一起计费，没有单独的用量发票。
+</Note>
+
+对于每个订阅及其计划上的每个计量价格，在计费周期结束时：
+
+1. **数量**：`occurred_at` 落在该周期内的事件按计量器的 `aggregation`（SUM / COUNT / LAST）进行聚合。
+2. **可计费单位**：`max(0, quantity − credits)`。未使用的额度不会结转。
+3. **金额**：`billable × price_per_credit`（或订阅者的 `country_prices` 条目）。
+4. **扣款**：该金额与计划的固定价格一起加到订阅的续订扣款中。与现在一样，一次扣款，一笔支付。用量低于其额度的订阅只支付固定价格。
+
+示例，基于 Max 计划（包含 10,000 个 token，每个额外 token \$0.002）：一位订阅者在 8 月消耗了 13,500 个 token → 3,500 个可计费 → 用量费用 \$7.00，因此续订扣款为 \$207.00。另一位订阅者消耗了 8,000 个 → \$200.00。
+
+## 幂等性和时间戳 {#idempotency-and-timestamps}
+
+- **`event_id` 为必填项，是您的幂等性键。** 请确保每个事件的该值唯一（UUID，或产生该事件的请求/响应/作业的 id），并在每次重试时重复使用。Yuno 以该 id 存储第一个事件，并对每次重放返回相同的响应，包括原始的 `value`（重试中不同的 `value` 会被丢弃）。无论您重试多少次，用量都不会被重复计算。不带 `event_id` 的请求会被拒绝并返回 `400`。
+- **尽量接近实时报告**，但您可以回溯日期。`occurred_at` 默认为接收时间（以 `received_at` 返回），最早可以是过去 **35 天**；更早的事件会被拒绝并返回 `400`。决定事件归入哪个计费周期的是 `occurred_at`（而不是接收时间）。
+- **`X-Idempotency-Key`** 与 Yuno API 的其他部分一样被接受（相同的键 + 相同的请求体 → 相同的响应），但在这里它是可选的，也不是对用量去重的机制：`event_id` 才是保护计费的机制，也是必填的那一个。
+- **每个请求一个事件。** 如果您产生许多小事件，请在您这一侧进行汇总（例如，按响应而不是按 token 汇总 token）；`SUM` 计量器正是为此设计的。
+- **订阅必须处于有效状态。** `ACTIVE`、`TRIALING` 和 `PAST_DUE` 订阅接受用量（处于支付重试中的订阅会继续计量）；针对 `PAUSED`、`CANCELED` 或 `COMPLETED` 订阅的事件会被拒绝并返回 `400 SUBSCRIPTION_NOT_ACTIVE`，且不会计入任何数量。
+
+## 错误处理 {#error-handling}
+
+验证是同步的：被拒绝的事件会立即返回 `400`（查找失败也返回 `400`，绝不返回 `404`），且绝不会被计入，因此请将非 `201` 响应视为“未记录”，并在修正请求后使用相同的 `event_id` 重试。您最常遇到的代码：
+
+| 情况 | 响应 |
+| --- | --- |
+| `event_name` 与您账户中的 `ACTIVE` 计量器不匹配 | `400 METER_NOT_FOUND` |
+| `subscription_id` 未知 | `400 SUBSCRIPTION_NOT_FOUND` |
+| 订阅处于 `PAUSED`、`CANCELED`、`COMPLETED` 或其他非有效状态 | `400 SUBSCRIPTION_NOT_ACTIVE`：“The subscription is not active” |
+| 您的组织未启用按用量计费 | `403 PRODUCT_NOT_ENABLED` |
+| `SUM`/`LAST` 计量器缺少 `value` | `400 INVALID_PARAMETERS`：“The value is required for a SUM meter”/“…for a LAST meter” |
+| `occurred_at` 早于 35 天 | `400 INVALID_PARAMETERS` |
+| 第二个计量器使用相同的 `event_name`（即使第一个已归档） | `409 METER_EVENT_NAME_CONFLICT` |
+| 同一计量器被两次附加到同一计划 | `409 PLAN_METER_ALREADY_ASSIGNED` |
+| 附加已归档（`INACTIVE`）的计量器 | `400 METER_NOT_FOUND` |
+| `price_per_credit` 币种错误 / 在非 USD 计划中缺失 | `400 INVALID_PARAMETERS` |
+| 为错误的 `pricing_strategy` 发送了 `package_size`/`package_price`/`package_country_prices`/`tiers`（或目前在更新计划计量器中发送） | `400 PLAN_METER_PRICING_CONFIG_UNSUPPORTED`：“Package and tier pricing configuration is not supported for this meter's pricing strategy.” |
+| `tiers[]` 上限不是严格递增、最后一个档位的 `up_to` 不是 `null`，或较早档位缺少 `up_to` | `400 INVALID_PARAMETERS` |
+| 在非 `PER_UNIT` 计量价格中，计划支持的某个币种没有匹配的 `country_prices`/`package_country_prices`/`country_rates` 条目 | `400 PLAN_METER_MISSING_CURRENCY` |
+| `package_price`/档位 `rate` 的币种与计划的基础币种不一致 | `400 PLAN_METER_BASE_CURRENCY_MISMATCH` |
+
+包含每条消息的完整列表请参阅[计量器错误代码](/reference/meters/meter-error-codes)。
+
+## 常见问题 {#faq}
+
+<AccordionGroup>
+  <Accordion title="要为现有计划添加用量定价，我需要新计划吗？">
+    不需要。使用[将计量器附加到计划](/reference/meters/attach-meter-to-plan)（或仅用于附加的 `PATCH /subscriptions/plans/{plan_id}` 并带上 `meters[]`）将计量器附加到正在使用的计划。固定价格和现有订阅者的基础金额保持不变；超出 `credits` 的用量从他们的下一次续订开始计费。
+  </Accordion>
+  <Accordion title="一个计划可以有多个计量器吗？">
+    可以，数量不限，例如 token（`SUM`）加 API 请求（`COUNT`）加存储（`LAST`），每个都有自己的 `credits` 和单价。每个计量器只能附加到同一计划一次。
+  </Accordion>
+  <Accordion title="额度是在订阅之间还是在计量器之间共享？">
+    都不是。`credits` 按订阅、按计量器、按计费周期适用。同一计划上的两位订阅者各自获得完整的额度；未使用的额度不会结转。
+  </Accordion>
+  <Accordion title="如果我为一个所属计划不含该计量器的订阅报告用量，会发生什么？">
+    事件只会针对计量器和订阅进行验证，因此会被接受并存储；但只有针对订阅计划上的计量价格的用量才会被计价和计费。如果用量没有出现在续订中，请检查计划的 `meters[]`。
+  </Accordion>
+  <Accordion title="我可以更改计量器的 event_name 或聚合方式吗？">
+    不可以。两者都不可变，因为您的系统和过去的事件依赖于它们；包含它们的 PATCH 会被静默忽略。请创建一个新的计量器（使用新的 `event_name`，名称即使在归档后也会保持保留状态），并使用[更新计量器](/reference/meters/update-meter)（`status: INACTIVE`）归档旧的计量器。已归档的计量器会以 `400 METER_NOT_FOUND` 拒绝新事件，无法附加到计划，其现有的计量价格也会被冻结；您可以随时使用 `status: ACTIVE` 重新激活计量器。
+  </Accordion>
+  <Accordion title="我可以从计划中移除计量价格吗？">
+    没有解除附加的 endpoint。请归档计量器以停止接收事件，或提高 `credits`，使超额用量不被计费。
+  </Accordion>
+  <Accordion title="我可以用 USD 以外的币种为计量器定价吗？">
+    可以，按计划设置。计量器的 `default_price` 仅支持 USD，但 BRL 计划上的计量价格以 BRL 设置 `price_per_credit`（必填，非 USD 计划不会继承任何价格），而 `country_prices` 让您可以按国家以各国币种设置单价。
+  </Accordion>
+  <Accordion title="如果我为已暂停或已取消的订阅报告用量，会发生什么？">
+    事件会被拒绝并返回 `400 SUBSCRIPTION_NOT_ACTIVE`，且不会计入任何数量；只有 `ACTIVE`、`TRIALING` 和 `PAST_DUE` 订阅接受用量。请先恢复订阅（[恢复订阅](/zh-hans/reference/subscriptions/resume-subscription)），然后再报告用量；您可以将 `occurred_at` 回溯最多 35 天。
+  </Accordion>
+  <Accordion title="没有订阅也可以计量用量吗？">
+    不可以。每个事件都需要一个 `subscription_id`；用量在该订阅的续订中计费。
+  </Accordion>
+</AccordionGroup>
+
+## 读取用量 {#reading-usage-back}
+
+调用[检索订阅用量](/reference/subscriptions/retrieve-subscription-usage)，在续订为其计价之前读取订阅在当前计费周期内累计的用量：每个计量器一个条目，包含可计费数量、单价和由此得出的金额，以及周期总计。计划没有计量器的订阅会返回空的 `items` 数组和零总计。用量报告是异步的，因此在报告事件后立即读取的结果可能仍会滞后。
+
+## 参考 {#reference}
+
+- [计量器对象](/reference/meters/the-meter-object) · [创建](/reference/meters/create-meter) · [列出](/reference/meters/list-meters) · [检索](/reference/meters/retrieve-meter) · [更新](/reference/meters/update-meter)
+- [报告用量事件](/reference/meters/report-usage-event)
+- [计量价格对象](/reference/meters/the-metered-price-object) · [将计量器附加到计划](/reference/meters/attach-meter-to-plan) · [列出计划计量器](/reference/meters/list-plan-meters) · [更新计划计量器](/reference/meters/update-plan-meter)
+- [计量器错误代码](/reference/meters/meter-error-codes)
+- [计划](/zh-hans/docs/payment-features/subscriptions/plans) · [计划对象](/zh-hans/reference/plans/the-plan-object)

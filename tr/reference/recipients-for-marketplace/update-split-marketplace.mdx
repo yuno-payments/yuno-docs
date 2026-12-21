@@ -1,0 +1,48 @@
+---
+title: "Ödenmiş bir işlemin bölünmüş ödemesini güncelleyin"
+openapi: "/openapi/tr/recipients-for-marketplace/update-split-marketplace.json PUT /payments/{payment_id}/transactions/{transaction_id}/split-marketplace"
+description: "Ödenmiş bir işlemin split_marketplace değerini, sağlayıcı onu takas etmeden önce değiştirin"
+---
+
+Bir siparişi ödemeden sonra yeniden dağıtan marketplace’ler (başka bir satıcı teslim eder, bir ürün değiştirilir), iade edip yeniden tahsil etmek yerine ödenmiş bir işlemin bölünmesini değiştirebilir. Güncelleme **tüm** bölünmeyi değiştirir: gönderdiğiniz kalemler bölünme olur, göndermediğiniz kalemler kaldırılır. Ödeme ve işlem durumlarını korur ve yeni bir işlem oluşturulmaz.
+
+## Bir güncelleme ne zaman kabul edilir {#when-an-update-is-accepted}
+
+- İşlem, `SUCCEEDED` durumunda bir `PURCHASE` olmalıdır.
+- Sağlayıcı buna hâlâ izin vermelidir: takastan önce ve sağlayıcının işlem başına bölünme değişikliği limitine ulaşılmamışsa (her güncelleme bu hakkı kalem başına bir kez kullanır). Her iki koşul da sağlayıcıya aittir; biri başarısız olduğunda `SPLIT_UPDATE_WINDOW_CLOSED` veya `SPLIT_UPDATE_LIMIT_REACHED` ile `409` alırsınız ve bölünme değişmez. Yuno daha önce yapılan değişiklikleri sayar ve limiti aşacak bir güncellemeyi sağlayıcıya ulaşmadan reddeder.
+- Ödemede iade (kısmi, tam veya yeniden denenmeyi bekleyen bir iade), ters ibraz ve transfer geri alma bulunmamalıdır. Aksi halde `SPLIT_UPDATE_NOT_ALLOWED` ile `409` alırsınız.
+- İşlemin sağlayıcısı bunu desteklemelidir. Bölünme güncellemesi yalnızca sağlayıcının desteklediği sağlayıcı ve ödeme yöntemi çiftleri için kullanılabilir ve Yuno her çifti ortam başına etkinleştirir; kendinizinkini etkinleştirmek için Yuno ile iletişime geçin. Etkinleştirilmemiş bir çift için istek, sağlayıcıya hiçbir şey gönderilmeden önce “The split of this transaction cannot be updated: the provider and payment method of the transaction do not support it” mesajıyla `409` `SPLIT_UPDATE_NOT_ALLOWED` döndürür.
+
+Her kalem alıcısını (`recipient_id` veya `provider_recipient_id`, hiçbir zaman ikisi birden değil) ve tutarını belirtmelidir. Tutarların toplamı, ödemenin para biriminde işlem tutarını aşmamalıdır.
+
+## Idempotency {#idempotency}
+
+`X-Idempotency-Key` zorunludur. **Bir zaman aşımı bir başarısızlık değildir**: yanıtı almamış olsanız bile güncelleme sağlayıcıda uygulanmış olabilir. İsteği **aynı anahtar ve aynı gövdeyle** tekrarlayın; sağlayıcıda ikinci bir değişiklik olmadan ilk denemenin sonucunu alırsınız: aynı durum ve ödemenin o andaki hali (sonraki bir güncellemeden sonra gösterilen bölünme güncel olandır). Aynı anahtarın farklı bir gövdeyle kullanılması `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT` ile reddedilir. İlk deneme hâlâ çalışırken (örneğin kendi zaman aşımınızdan hemen sonra) isteği tekrarlarsanız yanıt `400` `OPERATION_IN_PROCESS` olur ve hiçbir şey değişmez: birkaç saniye bekleyin ve aynı anahtarla tekrar deneyin. Yeni anahtarı yalnızca yeni bir değişiklik için kullanın.
+
+## Bölünmeyi nereden okuyacaksınız {#where-to-read-the-split}
+
+Yanıt, [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id) ile aynı yapıda ödemenin kendisidir. Bölünmeyi `transactions.split_marketplace` üzerinden okuyun; ödeme düzeyindeki `split_marketplace` dizisi onu taşımaz. Aynısı sonraki her `GET /payments/{payment_id}` için de geçerlidir.
+
+## Sağlayıcı onaylamadığında {#when-the-provider-does-not-confirm}
+
+Sağlayıcı sonucu onaylamazsa (sağlayıcıda bir zaman aşımı veya kuralları değiştirirken bir hata), yanıt `PROVIDER_ERROR` ile `502` olur ve güncelleme Yuno tarafından **inceleme altında** kalır. O işlem için yeni bir güncelleme göndermeyin: inceleme tamamlanana kadar `409` `SPLIT_UPDATE_NOT_ALLOWED` ile reddedilir. Aynı anahtarla yeniden deneme aynı `502` yanıtını döndürür. O ödemenin iadeleri de inceleme tamamlanana kadar reddedilir (sonraki bölüm).
+
+## Güncelleme açıkken iadeler {#refunds-while-an-update-is-open}
+
+Bir ödemenin güncellemesi sürerken veya inceleme altındayken, o ödemenin iadeleri (iptal veya iade dahil) `400` `OPERATION_IN_PROCESS` ile reddedilir; ödeme üzerinde çalışan diğer her işlemle aynı yanıt. İnceleme altındaysa mesaj bunu belirtir. Reddedilen iade için hiçbir şey kaydedilmez: güncelleme bittiğinde **aynı idempotency anahtarıyla** tekrarlayın. Toplu olarak istenen iadeler otomatik olarak yeniden denenmez; bunları tekrar isteyin.
+
+## Yanıt kodları {#response-codes}
+
+| HTTP | `code` | Anlam |
+|---|---|---|
+| 200 | Yok | Bölünme değiştirildi. Yanıt ödemedir. |
+| 400 | `INVALID_PARAMETERS` | Bir alan eksik veya geçersiz: idempotency anahtarı yok, boş bir bölünme, alıcısı veya tutarı olmayan bir kalem, bir kalemde her iki alıcı ID’si, işlem tutarını aşan tutarlar, başka bir para birimi, 3 karakterden kısa veya 255 karakterden uzun bir açıklama. |
+| 400 | `PAYMENT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` | Ödeme veya o ödemenin işlemi hesabınız için bulunamadı. |
+| 400 | `OPERATION_IN_PROCESS` | Ödeme üzerinde başka bir işlem zaten çalışıyor. Aynı anahtarla birkaç saniye sonra tekrar deneyin. |
+| 404 | `RECIPIENT_NOT_FOUND` | Bir `recipient_id` bilinmiyor veya alıcı, işlemin sağlayıcısıyla onboard edilmemiş. |
+| 409 | `SPLIT_UPDATE_NOT_ALLOWED` | İşlem başarılı bir satın alma değil, sağlayıcı etkin değil, ödemede bir iade (yeniden denenmeyi bekleyen dahil), ters ibraz veya transfer geri alma var ya da önceki bir güncelleme inceleme altında. |
+| 409 | `SPLIT_UPDATE_WINDOW_CLOSED` | Sağlayıcı artık bu işlem için değişiklikleri kabul etmiyor. Bölünme değiştirilmedi. |
+| 409 | `SPLIT_UPDATE_LIMIT_REACHED` | Sağlayıcının bu işlem için bölünme değişikliği limitine ulaşıldı. Bölünme değiştirilmedi. |
+| 409 | `SPLIT_UPDATE_IN_PROGRESS` | Bu işlemin başka bir güncellemesi sürüyor. Birkaç saniye sonra tekrar deneyin. |
+| 409 | `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT` | Bu idempotency anahtarı daha önce farklı bir gövdeyle kullanılmış. |
+| 502 | `PROVIDER_ERROR` | Sağlayıcı sonucu onaylamadı; güncelleme inceleme altında. |

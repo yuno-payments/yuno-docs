@@ -1,0 +1,161 @@
+---
+title: "Mode Seamless"
+description: "Migrez les intégrations Web Seamless (yuno.startSeamlessCheckout + yuno.mountSeamlessCheckout / mountSeamlessExternalButtons) vers l'API Transaction unifiée."
+---
+
+Le mode Seamless était la **variante gérée par le SDK** : le SDK créait le paiement en interne, le commerçant choisissait seulement quand et où afficher le formulaire et déclenchait le démarrage via `yuno.startPayment()`. Contrairement au mode non Seamless, Seamless n'exposait **pas** `yunoCreatePayment` : la création du paiement était toujours gérée par le SDK.
+
+Dans l'API unifiée, le même flux est une `Transaction` normale **sans** `createPayment` branché (la présence de `createPayment` bascule en mode manuel ; son absence maintient le mode géré). Votre bouton Payer appelle `transaction.start({ paymentMethod })` avec le moyen de paiement que l'utilisateur a choisi dans la liste.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions de paiement que votre backend crée ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Dans Seamless, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Aucun équivalent : Seamless ne permettait jamais de le créer | Surcharger `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Toujours | Pas de surcharge | `SDK_SEAMLESS` |
+
+<Warning>
+Une session avec le workflow par défaut et sans surcharge de `createPayment` se termine par `INTERNAL_ERROR` : le backend rejette la création du paiement par le SDK. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment).
+</Warning>
+
+## Comparaison côte à côte {#side-by-side}
+
+### Seamless Full {#seamless-full}
+
+<CodeGroup>
+
+```typescript Before. Seamless Full
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startSeamlessCheckout({
+    checkoutSession: 'session-from-backend',
+    elementSelector: '#root',
+    countryCode: 'CO',
+    language: 'en',
+    yunoPaymentResult: (status) => console.log('done:', status),
+})
+
+await yuno.mountSeamlessCheckout()
+
+// Merchant's pay button triggers. SDK does everything else
+document.getElementById('pay').addEventListener('click', () => {
+    yuno.startPayment()
+})
+```
+
+```typescript After. Unified Transaction (managed)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#payment-form', // form container for the selected method (form flows only)
+    // managed mode: no createPayment wired
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+let selectedPaymentMethod: PaymentMethodSelected | null = null
+
+const views = transaction.getPaymentMethodsViews({
+    types: ['paymentMethodList'],
+    onPaymentSelected: (paymentMethod) => {
+        selectedPaymentMethod = paymentMethod
+    },
+})
+
+views.paymentMethodList?.mount({ elementSelector: '#root' })
+
+// Your Pay button. With forms unfolded in the list, start() submits the form the shopper filled.
+// With folded forms, start() mounts the form into #payment-form and the shopper pays from it.
+document.getElementById('pay').addEventListener('click', () => {
+    if (selectedPaymentMethod) transaction.start({ paymentMethod: selectedPaymentMethod })
+})
+```
+
+</CodeGroup>
+
+### Seamless External Buttons {#seamless-external-buttons}
+
+<CodeGroup>
+
+```typescript Before. Seamless External Buttons
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.startSeamlessCheckout({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    yunoPaymentResult: (status) => console.log('done:', status),
+})
+
+yuno.mountSeamlessExternalButtons([
+    { elementSelector: '#apple-pay', paymentMethodType: 'APPLE_PAY' },
+    { elementSelector: '#google-pay', paymentMethodType: 'GOOGLE_PAY' },
+    { elementSelector: '#paypal', paymentMethodType: 'PAYPAL' },
+])
+```
+
+```typescript After. Unified Transaction (managed, wallet buttons)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    checkoutSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => console.log('done:', result.status),
+})
+
+// Tapping a wallet button pays. No start() call needed
+const views = transaction.getPaymentMethodsViews({
+    types: ['applePay', 'googlePay', 'paypal'],
+})
+
+views.applePay?.mount({ elementSelector: '#apple-pay' })
+views.googlePay?.mount({ elementSelector: '#google-pay' })
+views.paypal?.mount({ elementSelector: '#paypal' })
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne API. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| `checkoutSession`, `countryCode`, `language` dans la configuration de `startSeamlessCheckout` | Les mêmes champs dans la configuration de la transaction | Déplacé | Mêmes valeurs, une seule fabrique. |
+| `elementSelector` dans la configuration de `startSeamlessCheckout` | `elementSelector` dans la configuration de la transaction | Déplacé | Obligatoire lorsque `start({ paymentMethod })` affiche un formulaire. Le formulaire s'affiche dans cet élément, et le SDK lève une erreur s'il est absent. Les flux headless l'ignorent. Les vues de liste et de portefeuilles conservent leur propre `elementSelector` dans `.mount()` (voir Vues). |
+
+### Callbacks {#callbacks}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yunoPaymentResult(status, subStatus?)` | `onStatus(result)` | Renommé | Toujours l'unique callback de résultat, désormais un champ de la configuration de la transaction. Il reçoit un seul objet `TransactionStatus` (`status`, `substatus`, `message`). Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| *(aucun)* | `onPaymentSelected(paymentMethod)` dans `getPaymentMethodsViews` | Nouveau | Facultatif. Avec la liste, stockez le moyen de paiement qu'elle fournit et transmettez-le à `transaction.start({ paymentMethod })` depuis votre bouton Payer (voir Points d'entrée). Les boutons de portefeuilles n'en ont pas besoin. Un appui sur le bouton vaut confirmation : le SDK démarre lui-même le paiement et le signale via `onStatus`. |
+| *(aucun : la création du paiement était toujours gérée)* | `createPayment` | Nouveau | Ne le branchez pas. Sa présence bascule en mode manuel (comportement non Seamless) ; son absence maintient le SDK en mode géré, le même modèle que Seamless. |
+
+### Vues {#views}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.mountSeamlessCheckout()` | `getPaymentMethodsViews({ types: ['paymentMethodList'], onPaymentSelected })`, puis `views.paymentMethodList?.mount({ elementSelector })` | Renommé | Obtenez un handle de vue, puis appelez `.mount(...)` avec le sélecteur. Voir [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). |
+| `yuno.mountSeamlessExternalButtons([{ elementSelector, paymentMethodType }])` | `getPaymentMethodsViews({ types: ['applePay', 'googlePay', 'paypal', 'paypalBraintree', 'revolutPay', 'samsungPay'] })`, puis `views.applePay?.mount({ elementSelector, ...config })`, etc. | Renommé | Un `.mount()` par bouton de portefeuille. Associez chaque `paymentMethodType` de la v1 à sa clé de vue : `APPLE_PAY` à `applePay`, `GOOGLE_PAY` à `googlePay`, `PAYPAL` à `paypal`, `PAYPAL_BRAINTREE` à `paypalBraintree`, `REVOLUT_PAY` à `revolutPay`, `SAMSUNG_PAY` à `samsungPay`. Le style propre à chaque vue (couleur du bouton, type, etc.) se définit dans chaque appel `.mount()`. |
+| `yuno.unmountSeamlessExternalButton(type)` / `yuno.unmountSeamlessExternalButtons()` | *(supprimé)* | Supprimé | Le démontage par bouton est supprimé. `transaction.unmount()` retire le formulaire monté par la transaction et signale `USER_CANCEL` via `onStatus` si aucun résultat n'a encore été fourni. Les boutons de portefeuilles restent sur la page jusqu'à ce que vous supprimiez leurs conteneurs. |
+
+### Points d'entrée {#entry-points}
+
+| Seamless | Unifié | Changement | À faire |
+|---|---|---|---|
+| `yuno.startSeamlessCheckout(config)` | `sdkPayments.transaction(config)` | Renommé | La fabrique `Seamless` n'existe plus : utilisez la fabrique habituelle, sans `createPayment` (voir Callbacks). |
+| `yuno.startPayment()` (déclencheur côté commerçant) | `transaction.start({ paymentMethod })` avec la liste, `transaction.submit()` avec un formulaire monté par `start()` | Renommé | Avec la liste, votre bouton Payer appelle `start({ paymentMethod })` avec le moyen de paiement choisi par l'utilisateur. Il envoie le formulaire que la liste a ouvert directement dans la ligne. Avec un moyen de paiement présélectionné, `start({ paymentMethod })` monte le formulaire dans l'`elementSelector` de la configuration et votre bouton Payer appelle `submit()` (définissez `showPayButton: false`). Les boutons de portefeuilles paient d'un simple appui et n'ont besoin ni de l'un ni de l'autre. |
+
+## Voir aussi {#related}
+
+- [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). Référence de `getPaymentMethodsViews`.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [Mode Lite](/fr/docs/yuno-sdk/migration/web/lite). Pour les intégrations non Seamless utilisant `yunoCreatePayment` (mode manuel).

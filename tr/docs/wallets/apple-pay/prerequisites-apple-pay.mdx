@@ -1,0 +1,317 @@
+---
+title: "Ön koşullar (Apple Pay)"
+description: "Apple Pay sertifikası kurulumunu, alan adı kaydını ve Yuno dashboard bağlantı yapılandırmasını adım adım anlatır."
+---
+
+Apple Pay’i Yuno ile hazırlamak ve yapılandırmak için bu kılavuzu kullanın.
+
+- [**Apple Developer ön koşulları**](#apple-pay-certificate-options): Sertifika yolunuza bağlı olarak bir merchant ID oluşturmanız ve sertifika/anahtar üretmeniz (Own) veya satıcı alan adlarınızı kaydetmeniz (Yuno) gerekebilir.
+- [**Yuno Dashboard kurulumu**](#finish-in-the-dashboard): Apple Pay bağlantısını ekleyin, yönlendirmeyi kurun ve Checkout Builder’da Apple Pay’i etkinleştirin.
+
+İşlemi bitirdiğinizde tek seferlik ve yinelenen ödemeler için [entegrasyon yolunuzu seçmeye](#next-steps) (SDK veya Direct) hazır olursunuz.
+
+## Apple Pay sertifika seçenekleri {#apple-pay-certificate-options}
+
+Yuno Dashboard’da Apple Pay sertifikaları için üç seçenek bulacaksınız:
+
+- **Yuno**: Bu seçenek, Apple Developer hesabı veya mobil uygulaması olmayan (yani yalnızca web kullanan) satıcılar içindir. Bu durumlarda Yuno’nun sertifikalarını kullanmak için satıcı alan adlarınızı kaydetmeniz gerekir. [→ Yuno sertifikaları: satıcı alan adlarınızı kaydedin](#yuno-certificates-register-your-merchant-domains)
+- **Own (manual)**: Bu seçenek, Apple Developer hesabı olan ve kendi özel anahtarlarını yönetmeyi tercih eden satıcılar içindir. Sertifikaları Keychain Access ve OpenSSL kullanarak manuel olarak üretir ve dönüştürürsünüz (2 ila 9. adımlar), ardından PEM değerlerini Yuno Dashboard’a yapıştırırsınız. [→ Kendi sertifikalarınız (manuel)](#own-certificates-manual)
+- **Own — Yuno generates the CSRs**: Bu seçenek, Apple Developer hesabı olan ancak özel anahtar üretmek veya OpenSSL komutları çalıştırmak istemeyen satıcılar içindir. Yuno, Sertifika İmzalama İstekleri’ni sizin için üretir; siz bunları Apple’a yükler ve imzalanmış sertifikaları geri iletirsiniz. [→ Yuno tarafından üretilen CSR’lerle kendi sertifikalarınız](#own-certificates-with-yuno-generated-csrs)
+
+## Kendi sertifikalarınız (manuel) {#own-certificates-manual}
+
+Bu yol, Apple Developer hesabı olan ve sertifikalarını Keychain Access ile OpenSSL kullanarak manuel olarak üretip yönetmek isteyen satıcılar içindir.
+
+### 1. adım: Bir merchant identifier kaydetme {#step-1-register-a-merchant-identifier}
+
+<Note>
+  E-ticaret platformunuz olarak VTEX kullanıyorsanız Apple Pay Merchant ID’nizi yapılandırmanız gerekir. Ayrıntılı talimatlar için [resmi VTEX dokümantasyonuna](https://developers.vtex.com/docs/guides/setting-up-merchant-id-in-apple-pay) bakın.
+</Note>
+
+Apple Developer dashboard’unda:
+
+1. [Apple Developer](https://idmsa.apple.com/IDMSWebAuth/signin?appIdKey=891bd3417a7776362562d2197f89480a8547b108fd934911bcbea0110d07f757&path=%2Faccount%2F&rv=1) hesabınızda oturum açın, **Certificates, Identifiers & Profiles** bölümüne gidin, ardından **Register a new identifier** seçeneğini belirleyin.
+2. **Merchant IDs** seçeneğini seçin.
+3. Bir **Description** (örneğin `Apple Pay Integration`) ve `merchant.com.y.uno.YourBusinessName` biçiminde bir **Identifier** girin.
+
+### 2. adım: Ödeme işleme sertifikası oluşturma {#step-2-generate-a-payment-processing-certificate}
+
+1. Sertifika dosyalarını depolamak için yeni bir dizin oluşturun (örneğin `Downloads/ApplePayFiles`).
+2. Mac’inizde **Keychain Access** uygulamasını açın.
+3. **Keychain Access \> Certificate Assistant \> Request a Certificate From a Certificate Authority** yolunu izleyin.
+
+<Frame>
+  ![Certificate Assistant açık ve Request a Certificate From a Certificate Authority vurgulanmış Keychain Access menüsü](/images/reference/prerequisites-apple-pay/image1.png)
+</Frame>
+
+4. Formu doldurun:
+   - **Email Address**: email adresiniz
+   - **Common Name**: sertifika için bir ad (örneğin `John Doe ProcessingCertificate`)
+   - **CA Email Address**: boş bırakın
+   - **Saved to disk** seçeneğini seçin
+   - **Let me specify key pair information** seçeneğini işaretleyin
+5. **Continue** seçeneğine tıklayın, ardından dosyayı çalışma dizininize `CertificateSigningRequestPaymentProcessingCertificate.certSigningRequest` adıyla kaydedin.
+6. Anahtar çifti ayarları istendiğinde şunları kullanın:
+   - **Key Type**: Elliptic Curve (EC)
+   - **Key Size**: 256-bit
+   - **Algorithm**: ECDSA
+
+### 3. adım: Ödeme işleme sertifikasını alma ve dönüştürme {#step-3-retrieve-and-convert-the-payment-processing-certificate}
+
+1. [Apple Developer Merchant ID listesine](https://developer.apple.com/account/resources/identifiers/list/merchant) gidin.
+2. Merchant ID’nizi seçin ve **Apple Pay Payment Processing Certificate** altında **Create Certificate** seçeneğine tıklayın.
+3. İstendiğinde “Will payments... be processed exclusively in China mainland?” sorusuna **No** yanıtını verin.
+4. `CertificateSigningRequestPaymentProcessingCertificate.certSigningRequest` dosyasını yükleyin.
+5. İmzalanmış sertifikayı `apple_pay.cer` olarak indirin ve dizininize kaydedin.
+6. Sertifikayı PEM biçimine dönüştürün:
+
+```bash
+openssl x509 -inform DER -in apple_pay.cer -out apple_pay.pem
+```
+
+### 4. adım: Özel anahtarı dışa aktarma {#step-4-export-the-private-key}
+
+1. **Keychain Access** içinde oluşturduğunuz anahtarı bulun (örneğin `John Doe ProcessingCertificate`).
+2. Sağ tıklayın ve **Export** seçeneğini belirleyin.
+3. Anahtarı bir `.p12` dosyası olarak dışa aktarın (örneğin `JohnDoeProcessingCertificate.p12`) ve çalışma dizininize kaydedin.
+4. Güçlü bir parola belirleyin (bir sonraki adımda kullanacaksınız).
+5. `.p12` dosyasını PEM biçimli bir özel anahtara dönüştürün:
+
+```bash
+openssl pkcs12 -in JohnDoeProcessingCertificate.p12 -nocerts -nodes | sed -ne '/-BEGIN PRIVATE KEY-/,/-END PRIVATE KEY-/p' > ProcessingCertificatePrivateKey.pem
+```
+
+Özel anahtar `ProcessingCertificatePrivateKey.pem` dosyasında saklanacaktır.
+
+### 5. adım: Sertifikayı ve anahtarı Yuno’ya yükleme {#step-5-upload-the-certificate-and-key-to-yuno}
+
+1. [Yuno Dashboard](https://dashboard.y.uno/auth/login) **\> Connections \> Apple Pay \> Connect** yolunu izleyin
+2. `ProcessingCertificatePrivateKey.pem` dosyasının içeriğini **Payment processing key** alanına girin.
+3. `apple_pay.pem` dosyasının içeriğini **Payment processing certificate** alanına girin.
+
+<Frame>
+  ![Yuno Connections içinde ödeme işleme anahtarı ve sertifikası ile merchant identity alanlarını içeren Add Apple Pay iletişim kutusu](/images/reference/prerequisites-apple-pay/image2.png)
+</Frame>
+
+### 6. adım: Merchant identity sertifikası oluşturma {#step-6-generate-a-merchant-identity-certificate}
+
+1. **Keychain Access** uygulamasını açın, **Certificate Assistant \> Request a Certificate From a Certificate Authority** yoluna gidin ve şunları girin:
+
+- **Email Address**: email adresiniz
+- **Common Name**: örneğin `John Doe MerchantIdentityCertificate`
+- **CA Email Address** alanını boş bırakın
+- **Saved to disk** seçeneğini seçin
+
+2. `CertificateSigningRequestMerchantIdentityCertificate.certSigningRequest` adıyla kaydedin.
+
+### 7. adım: Merchant identity sertifikasını alma ve dönüştürme {#step-7-retrieve-and-convert-the-merchant-identity-certificate}
+
+1. [Apple Developer Merchant ID listesine](https://developer.apple.com/account/resources/identifiers/list/merchant) gidin.
+2. Merchant ID’nizi seçin ve **Apple Pay Merchant Identity Certificate** altında **Create Certificate** seçeneğine tıklayın.
+3. `CertificateSigningRequestMerchantIdentityCertificate.certSigningRequest` dosyasını yükleyin.
+4. İmzalanmış sertifikayı `merchant_id.cer` olarak indirin ve kaydedin.
+5. PEM biçimine dönüştürün:
+
+```bash
+openssl x509 -inform DER -in merchant_id.cer -out merchant_id.pem
+```
+
+### 8. adım: Merchant identity özel anahtarını dışa aktarma {#step-8-export-the-merchant-identity-private-key}
+
+1. **Keychain Access** içinde 6. adımda oluşturulan sertifikayı bulun, örneğin `John Doe MerchantIdentityCertificate`.
+2. Sağ tıklayın ve `JohnDoeMerchantIdentityCertificate.p12` olarak dışa aktarın.
+3. Güçlü bir parola belirleyin.
+4. Özel anahtarı PEM biçimine dönüştürün:
+
+```bash
+openssl pkcs12 -in JohnDoeMerchantIdentityCertificate.p12 -nocerts -nodes | sed -ne '/-BEGIN PRIVATE KEY-/,/-END PRIVATE KEY-/p' > MerchantIdentityCertificatePrivateKey.pem
+```
+
+Özel anahtar `MerchantIdentityCertificatePrivateKey.pem` olarak kullanılabilir olacaktır.
+
+### 9. adım: Merchant identity sertifikasını ve anahtarını yükleme {#step-9-upload-the-merchant-identity-certificate-and-key}
+
+1. [Yuno Dashboard](https://dashboard.y.uno/auth/login) içindeki Apple Pay bağlantınıza dönün ve **Certificates & domains** adımına gidin.
+2. `MerchantIdentityCertificatePrivateKey.pem` dosyasının içeriğini kopyalayın ve **Merchant Identity key** alanına yapıştırın.
+3. `merchant_id.pem` dosyasının içeriğini **Merchant Identity certificate** alanına yapıştırın.
+
+<Frame>
+  ![Yuno Connections içinde merchant identity anahtarı ve merchant identity sertifikası alanlarını içeren Add Apple Pay iletişim kutusu](/images/reference/prerequisites-apple-pay/image3.png)
+</Frame>
+
+## Yuno tarafından üretilen CSR’lerle kendi sertifikalarınız {#own-certificates-with-yuno-generated-csrs}
+
+Bu seçenek, Apple Developer hesabı olan ancak özel anahtar üretmek, OpenSSL komutları çalıştırmak veya PEM değerlerini Dashboard’a yapıştırmak istemeyen satıcılar içindir. Yuno, her iki Sertifika İmzalama İsteği’ni (Payment Processing ve Merchant Identity) sizin için üretir. Bunları Apple’a yüklersiniz, Apple’ın döndürdüğü imzalı .cer dosyalarını indirirsiniz ve bu .cer dosyalarını Apple Pay bağlantı formundan Yuno’ya geri yüklersiniz.
+
+**Nerede bulunur:** Yuno Dashboard’da Apple Pay bağlantınızı açın ve **Certificates & domains** adımına gidin. Bağlantıyı oluştururken bu adım kimlik bilgilerinden hemen sonra gelir; mevcut bir bağlantıda ise bağlantıyı açıp aynı adıma gidin.
+
+### 1. adım: Apple Merchant ID’nizi girme {#step-1-enter-your-apple-merchant-id}
+
+**Your Apple Merchant ID** alanına, Apple Developer Portal’da kaydettiğiniz Merchant ID’yi girin (örneğin `merchant.com.example.app`).
+
+<Note>
+  Apple Merchant ID’nizi Apple Developer Portal → Certificates, Identifiers & Profiles → Merchant IDs yolunda bulabilirsiniz.
+</Note>
+
+### 2. adım: Payment Processing CSR’ini oluşturma {#step-2-generate-the-payment-processing-csr}
+
+Apple Pay iki ayrı sertifika gerektirir. Payment Processing Certificate, Apple’ın mağazanızın aldığı ödeme token’ını şifrelemek için kullandığı bir ECC P-256 sertifikasıdır.
+
+<Note>
+  Apple, Merchant ID başına yalnızca bir etkin Payment Processing sertifikasına izin verir.
+</Note>
+
+**Generate Payment Processing CSR** seçeneğine tıklayın. Yuno imzalama isteğini oluşturur. Yerel olarak kaydetmek için **Download .csr file** seçeneğine tıklayın.
+
+### 3. adım: Merchant Identity CSR’ini oluşturma {#step-3-generate-the-merchant-identity-csr}
+
+Merchant Identity Certificate, Web’de bir Apple Pay oturumu başlatırken sunucunuzu mTLS ile Apple’a karşı doğrulamak için kullanılan bir RSA 2048 sertifikasıdır.
+
+<Note>
+  Merchant ID başına birden fazla etkin Merchant Identity sertifikasına izin verilir.
+</Note>
+
+**Generate Merchant Identity CSR** seçeneğine tıklayın. İkinci .csr dosyasını yerel olarak kaydetmek için **Download .csr file** seçeneğine tıklayın.
+
+### 4. adım: Her .csr dosyasını Apple’a yükleme {#step-4-upload-each-csr-to-apple}
+
+Bu adımları iki kez tekrarlayın: bir kez Payment Processing CSR’i için, bir kez de Merchant Identity CSR’i için.
+
+1. [developer.apple.com](https://developer.apple.com) → **Certificates, Identifiers & Profiles** adresine gidin.
+2. Merchant ID’nizi seçin.
+3. **Apple Pay Payment Processing Certificate** (ilk geçiş) veya **Apple Pay Merchant Identity Certificate** (ikinci geçiş) altında **Create Certificate** seçeneğine tıklayın.
+4. İstendiğinde “Will payments… be processed exclusively in China mainland?” sorusuna **No** yanıtını verin.
+5. İstendiğinde .csr dosyasını yükleyin.
+6. Apple’ın verdiği .cer dosyasını indirin.
+
+Sonuçta iki .cer dosyanız olur: biri Payment Processing, diğeri Merchant Identity için.
+
+### 5. adım: Apple Pay bağlantısını kurma {#step-5-set-up-the-apple-pay-connection}
+
+1. **Use certificates** altında **Own — Yuno generates the CSRs** seçeneğini seçin.
+2. Açılır listeden, ürettiğiniz CSR’lerle önceden doldurulmuş **Merchant Identifier** değerinizi seçin.
+3. **Display Name** ve **Domain Name** alanlarını doldurun.
+4. **Payment Processing Certificate** → **Apple-issued .cer file** altında **Choose file** seçeneğine tıklayın ve Apple’ın Payment Processing için verdiği .cer dosyasını seçin.
+5. **Merchant Identity Certificate** → **Apple-issued .cer file** altında **Choose file** seçeneğine tıklayın ve Apple’ın Merchant Identity için verdiği .cer dosyasını seçin.
+
+<Frame>
+  ![Own certificates seçeneği, alan adı ve Apple tarafından verilen .cer dosyaları için yükleme alanlarını içeren Apple Pay bağlantı formu](/images/reference/prerequisites-apple-pay/image7.png)
+</Frame>
+
+## Yuno sertifikaları: satıcı alan adlarınızı kaydetme {#yuno-certificates-register-your-merchant-domains}
+
+Apple Pay düğmesi web sitenizde görünmeden önce, onu görüntüleyen her alan adının kaydedilmesi gerekir. İki seçeneğiniz vardır:
+
+### Dashboard (önerilir) {#dashboard-recommended}
+
+Alan adlarınızı doğrudan Yuno Dashboard’da kaydedin: Yuno her alan adını sizin adınıza Apple’a kaydeder.
+
+Alan adları, kaydettiğiniz Apple Pay bağlantısına aittir; bu nedenle onları yönlendirmenizin Apple Pay ödemelerini gönderdiği bağlantıda kaydedin.
+
+1. Dashboard’da o Apple Pay bağlantısını açın ve **Certificates & domains** adımına gidin.
+2. **Association file** seçeneğini açın, **Download file** seçeneğine tıklayın ve içeriğini kaydedeceğiniz her alan adında barındırın (aşağıdaki uyarıya bakın).
+3. **Add domain** seçeneğine tıklayın.
+4. Apple Pay düğmesinin görüneceği alan adlarını **her satıra bir tane** olacak şekilde girin (bağlantı başına en fazla 10). Her alt alan adı ayrı kaydedilir: `example.com`, `www.example.com` ve `checkout.example.com` üç alan adıdır.
+
+<Warning>
+  Bir alan adı eklemeden önce doğrulama dosyasını o alan adında düz metin olarak barındırmanız gerekir (indirilebilir bir dosya olarak bırakmayın); şu barındırma yolunu kullanın:
+
+  `/.well-known/apple-developer-merchantid-domain-association`
+
+  Dosyayı kalıcı olarak barındırın. Apple dosyayı zaman zaman yeniden kontrol eder ve dosyasına artık erişilemeyen bir alan adında Apple Pay çalışmayı durdurabilir. Bir alan adı yalnızca böyle bir dosya barındırabilir; dolayısıyla Yuno’nun sertifikasıyla kaydedilmiş bir alan adı, kendi Apple merchant ID’niz altında da doğrulanamaz.
+</Warning>
+
+5. **Add** seçeneğine tıklayın. Yuno Apple’a kaydı tamamlarken her alan adı tabloda **Verifying** durumuyla görünür.
+6. Kayıt başarılı olduğunda durum **Active** olarak değişir: alan adı Apple Pay’i göstermeye hazırdır. **Failed** görünürse dosyaya o alan adında erişilebildiğini kontrol edin ve satırdaki **Retry** seçeneğini kullanın.
+
+<Note>
+  Yeni bir bağlantı oluştururken, adımı geçmeden önce en az bir alan adının **Active** durumuna ulaşması gerekir; çünkü bir alan adı kaydedilip doğrulanana kadar Apple Pay bir ödemeyi işleyemez. Mevcut bir bağlantıyı düzenlemek hiçbir zaman engellenmez; bu nedenle alan adları sonradan başarısız olan bir bağlantı yine de düzeltilebilir.
+
+  Kendi sertifikanızla bu adımda alan adı listesi yoktur: alan adlarınızı kendi merchant ID’niz altında doğrudan Apple’a kaydedersiniz.
+</Note>
+
+### API {#api}
+
+Alan adı kaydınızı yönetmek için aşağıdaki endpoint’leri kullanın. Register domain, alan adı başına bir `id` döndürür: durumunu kontrol etmek veya silmek için bunu `domain_id` olarak iletin.
+
+- [Alan adı kaydetme](/tr/reference/domains/register-domain): `POST /v1/payment-methods/domains`
+- [Alan adını getirme](/tr/reference/domains/get-domain): `GET /v1/payment-methods/{payment_method}/domains/{domain_id}`
+- [Alan adını silme](/tr/reference/domains/delete-domain): `DELETE /v1/payment-methods/{payment_method}/domains/{domain_id}`
+
+API, Dashboard’un gösterdiği durumların aynısını bildirir: `CREATED` durumu **Verifying**, `REGISTERED` durumu **Active**, `ERROR` durumu **Failed** anlamına gelir ve `INACTIVE` silinmiş bir alan adıdır. Alan adı olayları webhook ile gönderilmez: durumu Register domain yanıtından okuyun ve `CREATED` durumundan çıkana kadar Get domain çağrısı yapın.
+
+<Warning>
+  Apple, merchant identifier başına 99 alan adına izin verir. Yuno, Apple Pay bağlantısı başına bir identifier kaydeder; dolayısıyla bir bağlantı, alan adlarını Dashboard’da veya API üzerinden eklemenizden bağımsız olarak en fazla 99 alan adı barındırır. Artık kullanmadığınız bir alan adını silmek yerini boşaltır. Bir bağlantıda 99’dan fazla alan adı bekliyorsanız (örneğin satıcı başına bir alan adı), ölçeklendirmeden önce Yuno ile iletişime geçin.
+</Warning>
+
+## Dashboard’da tamamlama {#finish-in-the-dashboard}
+
+Üç sertifika yolunun tümü, Yuno, Own ve Own (Yuno tarafından üretilen CSR’ler), Yuno Dashboard’da kurulumu tamamlamak için burada birleşir.
+
+### 1. adım: Apple Pay’i bağlama {#step-1-connect-apple-pay}
+
+1. [Yuno Dashboard](https://dashboard.y.uno/connections) hesabınızda oturum açın.
+2. **Connections** bölümüne gidin, sağlayıcı kataloğunda **Apple Pay** seçeneğini bulun ve **Connect** seçeneğine tıklayın.
+3. Bağlantı için bir **Name** girin, **Payment method** olarak **Apple Pay** seçeneğini seçin ve **Use certificates** açılır listesinde kurulumunuzla eşleşen seçeneği belirleyin:
+   - **Yuno**: Yuno sertifikaları sizin adınıza otomatik olarak yönetir. Ek sertifika yapılandırması gerekmez.
+   - **Own — paste PEM values** (manual): önceki adımlarda ürettiğiniz PEM değerlerini yapıştırın.
+   - **Own — Yuno generates the CSRs**: bu seçeneği seçin, ardından imzalama isteklerini oluşturun ve Apple’ın verdiği `.cer` dosyalarını **Certificates & domains** adımında, [Yuno tarafından üretilen CSR’lerle kendi sertifikalarınız](#own-certificates-with-yuno-generated-csrs) bölümünde açıklandığı şekilde yükleyin.
+4. **Next** seçeneğine tıklayın. **Certificates & domains** adımı, seçtiğiniz sertifika türünün ihtiyaç duyduğu bilgileri ister: Yuno’nun sertifikasıyla alan adlarınızı, her iki kendi sertifika seçeneğiyle de sertifika kurulumunuzu.
+5. Yeniden **Next** seçeneğine tıklayın, ardından takip eden iki ekranı tamamlayın: kurulum maliyetleri (isteğe bağlı) ve hesaplar.
+6. **Save** seçeneğine tıklayın. Apple Pay bağlantılarınıza eklenecektir.
+
+<Note>
+  Bağlantı oluşturulduktan sonra sertifika türü değiştirilemez; çünkü bir türe eklenenler diğerine aktarılmaz. Geçiş yapmak için yeni bir bağlantı oluşturun ve yönlendirmenizi ona yöneltin.
+</Note>
+
+<Frame>
+  ![Daraltılabilir kimlik bilgisi adımları ve Name alanı içeren Yuno Connections içindeki Add Apple Pay iletişim kutusu](/images/reference/prerequisites-apple-pay/image4.png)
+</Frame>
+
+### 2. adım: Yönlendirmeyi yapılandırma {#step-2-configure-routing}
+
+Ödemelerin Apple Pay üzerinden nasıl işleneceğini kontrol etmek için yeni bir yönlendirme kurun.
+
+<Note>
+  Bu adım hakkında ek bilgi için [Yönlendirme](/tr/docs/using-yuno/dashboard-overview/routing) sayfasını ziyaret edin.
+</Note>
+
+1. [Yuno Dashboard](https://dashboard.y.uno/) içinde **Routing** bölümüne gidin.
+2. **Apple Pay** bağlantısını bulun. Apple Pay için henüz bir yönlendirme oluşturmadıysanız, **Not published** sekmesinde olacaktır.
+3. **Apple Pay** modülünüzde **Setup** seçeneğine (yönlendirme yayımlanmışsa **View**) basarak ve ardından **Create new route** seçeneğine tıklayarak yeni bir yönlendirme kurun. Bağlantıya bir ad verin ve **Save** seçeneğine tıklayın.
+4. Ödemelerin Apple Pay üzerinden nasıl yönlendirileceğini belirtmek için koşullar ekleyin.
+5. Tanımlanan koşulları karşılayan ödemelerin Apple Pay üzerinden işlenmesini sağlamak için bu yönlendirmeye ödeme işlemcisi olarak Apple Pay’i ekleyin.
+6. Tüm yapılandırmalar tanımlandıktan sonra yönlendirmeyi **Publish** edin.
+
+Aşağıda tüm ödemeleri Apple Pay üzerinden işleyen basit bir yönlendirme gösterilmektedir.
+
+<Frame>
+  ![Succeeded, Declined ve Error sonuçlarıyla bir Apple Pay bağlantısına yönlendirilen All other payments içeren yönlendirme düzenleyicisi](/images/reference/prerequisites-apple-pay/image5.png)
+</Frame>
+
+### 3. adım: Checkout Builder’da Apple Pay’i etkinleştirme {#step-3-enable-apple-pay-in-checkout-builder}
+
+<Note>
+  Bu adım hakkında ek bilgi için [Checkout Builder](/tr/docs/using-yuno/dashboard-overview/checkout-builder) sayfasını ziyaret edin.
+</Note>
+
+Apple Pay’i son kullanıcılarınıza sunmak için Checkout Builder’da etkinleştirmeniz gerekir:
+
+1. [Yuno Dashboard](https://dashboard.y.uno/) içinde **Checkout Builder** bölümüne gidin.
+2. Kullanılabilir **Payment methods** öğelerini bulun ve **Apple Pay** seçeneğini etkinleştirin. Ek seçenekler için bir ödeme yönteminin yanındaki **Edit** seçeneğine tıklayın.
+3. Apple Pay’i, tanımlanan yönlendirme ölçütlerini karşılayan tüm işlemler için bir ödeme seçeneği olarak sunmak üzere **Review & publish** seçeneğine tıklayın.
+
+<Frame>
+  ![Ödeme yöntemleri listesinde Apple Pay etkin olan ve sağda bir checkout önizlemesi bulunan Checkout Builder](/images/reference/prerequisites-apple-pay/image6.png)
+</Frame>
+
+<Note>
+  Yinelenen ödemeleri uygulamayı planlıyorsanız, Apple Pay bağlantınızda müşterilerin aboneliklerini yönetebileceği (iptal etme, değiştirme vb.) ek bir URL yapılandırmanız gerekir. Bu URL, satıcı platformunuz tarafından oluşturulmalı ve barındırılmalıdır.
+</Note>
+
+## Sonraki adımlar {#next-steps}
+
+Dashboard kurulumunu tamamladıktan sonra SDK veya Direct yoluyla entegrasyon için yolunuzu seçin:
+
+- **SDK entegrasyonu**: [tek seferlik](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration#one-time-payments-with-sdk) ve [yinelenen](/tr/docs/wallets/apple-pay/sdk-integration/recurring-payments)
+- **Doğrudan entegrasyon**: [tek seferlik](/tr/docs/wallets/apple-pay/apple-pay-direct-integration#one-time-payments)  ve [yinelenen](/tr/docs/wallets/apple-pay/apple-pay-direct-integration#recurring-payments-with-direct-api)

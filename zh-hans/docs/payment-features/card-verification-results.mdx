@@ -1,0 +1,123 @@
+---
+title: "卡验证结果（AVS 和 CVV）"
+description: "了解 Yuno 如何在每笔银行卡支付中呈现发卡机构返回的地址（AVS）、邮政编码、持卡人姓名和 CVV/CVC 检查结果。"
+---
+
+当一笔银行卡支付获得授权时，发卡机构可以返回卡组织针对客户所提供卡数据执行的多项验证检查的结果，其中最重要的是 **AVS**（地址验证服务）和 **CVV / CVC** 匹配结果。Yuno 会在每笔银行卡交易中将这些结果回传给您，以便您在自己的风控、对账或重试逻辑中使用。
+
+本指南涵盖：
+
+- 每个验证结果的含义
+- 在 API 响应和 webhooks 中的位置
+- 如何解读这些代码
+- 如何在您的决策流程中使用它们
+
+---
+
+## 检查内容 {#what-gets-checked}
+
+| 检查项 | 验证内容 | 字段 |
+|---|---|---|
+| 街道地址（AVS） | 客户输入的账单地址第一行与发卡机构存档的信息一致。 | `address_line_1_check` |
+| 邮政编码（AVS） | 账单邮政编码与发卡机构的记录一致。 | `zip_code_check` |
+| 持卡人姓名 | 请求中的持卡人姓名与发卡机构的记录一致。覆盖范围因卡组织和国家/地区而有很大差异。 | `card_holder_name_check` |
+| 卡安全码（CVV / CVC / CVV2） | 卡上的 3 位或 4 位安全码一致。 | `card_security_code_check` |
+
+这 4 项检查均由发卡机构执行：Yuno 不会自行计算，而是原样转发收单机构或卡组织返回的结果。
+
+---
+
+## 在响应中的位置 {#where-to-find-them-in-the-response}
+
+该数据块位于支付方式的 **卡详情** 中，并在每笔执行了验证的交易中重复出现：
+
+```text
+payment.payment_method.payment_method_detail.card.verification_services
+payment.transactions.payment_method.detail.card.verification_services
+payment.transactions_history[].payment_method.detail.card.verification_services
+```
+
+它出现在以下接口的响应中：
+
+- `POST /v1/payments`：创建支付
+- `GET /v1/payments/{id}`：检索支付
+- `POST /v1/payments/{id}/capture`、`/refund`、`/cancel` 等。
+
+它也包含在 **支付 webhook 事件**（`payment.created`、`payment.updated` 等）中，位于相同的 `payment_method.detail.card` 路径下。
+
+### 响应示例（节选） {#example-response-excerpt}
+
+```json
+{
+  "id": "p_01HZK3TJX5W8R7Q2V4N6Y8M1B3",
+  "status": "SUCCEEDED",
+  "payment_method": {
+    "type": "CARD",
+    "payment_method_detail": {
+      "card": {
+        "authorization_code": "123456",
+        "card_data": {
+          "brand": "VISA",
+          "iin": "411111",
+          "lfd": "1111"
+        },
+        "verification_services": {
+          "address_line_1_check":     "PASS",
+          "zip_code_check":           "PASS",
+          "card_holder_name_check":   "UNAVAILABLE",
+          "card_security_code_check": "PASS"
+        }
+      }
+    }
+  }
+}
+```
+
+如果未执行任何检查，响应中将完全省略 `verification_services` 对象。
+
+---
+
+## 结果值 {#result-values}
+
+Yuno 会将发卡机构或收单机构返回的每项检查结果统一归为 4 个标准值之一。这 4 个字段使用相同的枚举：
+
+| 值 | 含义 |
+|---|---|
+| `PASS` | 已执行检查，且该值与发卡机构的记录一致。 |
+| `FAIL` | 已执行检查，但该值 **不** 一致。 |
+| `UNAVAILABLE` | 检查无法完成：发卡机构未经认证、未响应，或在该地区不支持此项检查。 |
+| `UNCHECKED` | 未对此交易执行检查（例如商户未发送 CVV，或服务提供商不执行 AVS）。 |
+
+---
+
+## 如何使用这些结果 {#how-to-use-these-results}
+
+AVS 和 CVV 结果 **不是** 授权决定：即使检查失败，交易也可能被批准。它们是参考信号，您可以将其纳入自己的风控策略。
+
+许多商户使用的简单决策矩阵：
+
+| AVS（address_line_1_check / zip_code_check） | CVV（card_security_code_check） | 建议操作 |
+|---|---|---|
+| `PASS` | `PASS` | 接受。 |
+| `PASS` | `FAIL` | 软拒绝或升级验证：账单数据看起来正确，但安全码错误。 |
+| `FAIL` | `PASS` | 审核：即使 CVV 正确，账单数据不匹配也是强烈的欺诈信号。 |
+| `FAIL` | `FAIL` | 拒绝。 |
+| `UNAVAILABLE` / `UNCHECKED` | 任意 | 视为未知：改用其他风控信号（3DS 结果、欺诈筛查评分）。 |
+
+由于验证覆盖范围因发卡机构和地区而异，您在此基础上构建的任何决策逻辑都应：
+
+1. **默认遵循授权决定。** 除非您的风控策略另有规定，否则 `SUCCEEDED` 交易应正常发货。
+2. **组合多种信号。** 将 CVV / AVS 与 `fraud_screening`、`three_d_secure` 结果以及 `provider_data.iso8583_response_code` 结合使用。
+3. **容忍 `UNAVAILABLE` 和 `UNCHECKED`。** 拉丁美洲和 EMEA 地区的许多卡根本不执行 AVS。
+
+---
+
+## 在请求中发送验证数据 {#sending-verification-data-on-the-request}
+
+您也可以在创建支付请求中将 `verification_services` **传入** Yuno，例如在转发来自记录系统的上游授权结果时。以下路径下接受相同的 4 个字段：
+
+```text
+payment_method.payment_method_detail.card.verification_services
+```
+
+在请求中提供这些值时，Yuno 会在支持的情况下将其转发给下游服务提供商。

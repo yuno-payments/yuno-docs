@@ -1,0 +1,132 @@
+---
+title: Marque blanche
+description: Hébergez et servez le SDK Web de Yuno depuis votre propre origine sans exposer la marque Yuno.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+La prise en charge de la marque blanche permet à un partenaire de servir le SDK Web de Yuno depuis sa propre origine sans que la chaîne `Yuno` apparaisse dans la page du commerçant : ni dans le DOM, ni dans les variables globales, ni dans les événements émis, ni dans le trafic réseau sortant.
+
+<Tip>
+  Disponible depuis le SDK Web 1.9.1. La variable globale héritée `window.Yuno` et l'événement `yuno-sdk-ready` restent disponibles comme alias de rétrocompatibilité, de sorte que les intégrations existantes continuent de fonctionner sans changement.
+</Tip>
+
+## Ce que le SDK expose {#what-the-sdk-exposes}
+
+| Élément | Principal (marque blanche) | Alias hérité (toujours fonctionnel) |
+| :--- | :--- | :--- |
+| Objet global | `window.SdkPayments` | `window.Yuno` |
+| Événement de disponibilité | `'sdk-payments-ready'` | `'yuno-sdk-ready'` |
+| Préfixe de classe CSS | `sdk-payments-*` | — |
+| `id` DOM, `data-testid`, id du lien de police | `sdk-payments-*` | — |
+| Famille de polices | `Sdk-Payments-Inter` | `Yuno-Inter` (conservée comme solution de repli) |
+
+La nouvelle variable globale et l'ancienne référencent le même objet, et les deux événements sont émis au chargement du bundle, ce qui vous permet de les mélanger pendant une migration sans casser aucune des deux formes.
+
+## Remplacements d'URL à l'exécution {#runtime-url-overrides}
+
+Les partenaires qui hébergent le SDK sur leur propre origine orientent le SDK vers des endpoints personnalisés lors de l'appel à `initialize()`, au lieu de s'appuyer sur les valeurs par défaut définies à la compilation.
+
+```javascript
+SdkPayments.initialize(publicApiKey, applicationSession, {
+  // Overrides the API base URL the SDK calls (REST + WebSocket).
+  // Also forwarded into the card-form and secure-fields iframes so
+  // their internal calls land on the partner origin too.
+  apiUrl: 'https://payments.example.com',
+
+  // Overrides the host that serves SDK static assets — 3DS pages,
+  // card-form bundle, fonts, and (in recent SDK builds) the icons,
+  // brand logos, and country flags that the SDK otherwise loads straight
+  // from icons.prod.y.uno / sdk.prod.y.uno.
+  assetUrl: 'https://payments.example.com',
+})
+```
+
+Ce que chaque remplacement affecte de bout en bout :
+
+| Option | Affecte |
+| :--- | :--- |
+| `apiUrl` | Les appels REST du SDK, les mises à niveau WebSocket, le relais de surveillance/Datadog, le médiateur des secure-fields, la base d'API de l'iframe du formulaire de carte. |
+| `assetUrl` | Les pages de défi / redirection / id de session 3DS, l'URL de la micro-application du formulaire de carte, le CSS des polices, le `__webpack_public_path__` d'exécution pour les chunks fractionnés, ainsi que les ressources d'icônes / logos de marque / drapeaux de pays codées en dur sur `icons.prod.y.uno` / `sdk.prod.y.uno` (hôte remplacé, chemin conservé ; versions récentes du SDK). |
+
+<Note>
+  Pour un déploiement en marque blanche typique, transmettez la même valeur aux deux options. Le SDK utilise la valeur telle quelle : il n'ajoute plus de segment `/v<x.y>` lorsque `assetUrl` se termine déjà par un tel segment, et il n'ajoute pas de préfixe régional aux valeurs remplacées.
+
+  Le remplacement d'hôte du CDN statique (icônes, logos de marque, drapeaux) utilise `assetUrl` lorsqu'il est défini, sinon `apiUrl` ; en transmettant la même valeur aux deux, chaque requête passe donc par une seule origine. Seules les URL de ressources `*.y.uno` sont réécrites ; les icônes fournies par le commerçant sur des CDN externes ne sont pas modifiées.
+</Note>
+
+## Callbacks neutres pour le commerçant {#neutral-merchant-callbacks}
+
+Les noms de callbacks disposent désormais d'alias neutres pour la marque blanche. Les anciens noms `yuno*` sont toujours acceptés et transmis en interne, mais ils sont obsolètes et seront supprimés dans une future version majeure.
+
+| Callback hérité | Nouveau nom neutre |
+| :--- | :--- |
+| `yunoCreatePayment` | `createPayment` |
+| `yunoPaymentMethodSelected` | `paymentMethodSelected` |
+| `yunoPaymentResult` | `paymentResult` |
+| `yunoError` | `error` |
+
+## Exemple d'intégration {#integration-example}
+
+```html
+<!-- Loaded from the partner origin, not sdk-web.y.uno -->
+<script src="https://payments.example.com/v1.9/main.js"></script>
+<script>
+  async function startYuno() {
+    const sdk = SdkPayments.initialize(PUBLIC_API_KEY, APPLICATION_SESSION, {
+      apiUrl: 'https://payments.example.com',
+      assetUrl: 'https://payments.example.com',
+    })
+
+    await sdk.startCheckout({
+      checkoutSession: CHECKOUT_SESSION,
+      createPayment:  (ott, info) => { /* ... */ },
+      paymentResult:  (status)    => { /* ... */ },
+      error:          (msg, data) => { /* ... */ },
+    })
+
+    sdk.mountCheckout()
+  }
+
+  if (window.SdkPayments) startYuno()
+  else window.addEventListener('sdk-payments-ready', startYuno)
+</script>
+```
+
+## Vérifier une configuration en marque blanche {#verifying-a-white-label-setup}
+
+Une fois le SDK chargé depuis une origine autre que Yuno, aucun des éléments suivants ne doit apparaître dans la page du commerçant :
+
+- Des éléments avec `class="yuno-*"` ou `id="yuno-*"`.
+- Une famille de polices résolue `Yuno-Inter`.
+- Des requêtes réseau vers des hôtes `*.y.uno`, y compris les CDN statiques `icons.prod.y.uno` et `sdk.prod.y.uno` pour les icônes, les logos de marque et les drapeaux. Ils ne sont remplacés par votre origine que sur les versions récentes du SDK ; les versions plus anciennes les récupèrent toujours directement depuis le CDN.
+- À partir du SDK 1.10.9, une erreur `404` pour `/sdk-static-bundles-ms/…` sur votre origine (la feuille de style des polices). Votre proxy doit transmettre `/sdk-static-bundles-ms/*` à `prod.y.uno`. Consultez [Routes qu'un proxy partenaire doit transmettre](/fr/docs/sdks/customization/web/white-label-proxy-server#routes-a-partner-proxy-must-forward).
+
+Et les éléments suivants doivent être présents :
+
+- `window.SdkPayments` correspond à la fabrique d'instances du SDK.
+- `'sdk-payments-ready'` est émis une seule fois au chargement du bundle.
+- Les nœuds du DOM utilisent `class="sdk-payments-*"` / `id="sdk-payments-*"`.
+
+## Banc d'essai local {#local-test-harness}
+
+Un serveur proxy jetable se trouve dans le dépôt [`yuno-payments/yuno-sdk-web`](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server), sous `white-label-proxy-server/`. Il écoute sur `http://localhost:9090`, sert une page d'accueil depuis une origine autre que Yuno et relaie de manière transparente le trafic des ressources, de l'API et des WebSocket du SDK vers l'amont. Faites pointer le `<script src>` d'une page de test partenaire vers `http://localhost:9090/v1.7/main.js` pour tester de bout en bout les chemins de code en marque blanche.
+
+<Note>
+  La version `v1.7` ci-dessus et la version `v1.9` de l'[exemple d'intégration](#integration-example) sont toutes deux volontaires, et non une erreur de frappe : `v1.9` montre une vraie version de production du SDK, tandis que `v1.7` est simplement la version de repli codée en dur dans le banc d'essai local (consultez [Normalisation des versions](/fr/docs/sdks/customization/web/white-label-proxy-server#version-normalization)).
+</Note>
+
+```shell
+cd yuno-sdk-web/white-label-proxy-server
+cp .env.example .env   # tweak SDK_UPSTREAM / BACKEND_URL if needed
+npm install
+npm start              # http://localhost:9090
+```
+
+Le même banc d'essai sert aussi de façade au **checkout hébergé du lien de paiement** (normalement `checkout.<env>.y.uno`), de sorte que cette surface peut également être mise en marque blanche sur une origine ou un sous-chemin du commerçant. Pour le flux côté commerçant (réécriture de l'URL de redirection et ajout de `apiUrl` / `assetUrl`), consultez [Marque blanche du lien de paiement](/fr/docs/sdks/customization/web/payment-link-white-label).
+
+Consultez [Serveur proxy en marque blanche](/fr/docs/sdks/customization/web/white-label-proxy-server) pour l'architecture complète, le flux de [marque blanche du checkout hébergé](/fr/docs/sdks/customization/web/white-label-proxy-server#hosted-checkout-white-label-payment-link), le comportement d'épinglage de version `SDK_MAIN_JS`, la matrice des variables d'environnement (amonts prod / staging / dev) et la table de routage.

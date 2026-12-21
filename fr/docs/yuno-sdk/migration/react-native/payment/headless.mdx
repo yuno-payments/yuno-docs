@@ -1,0 +1,126 @@
+---
+title: "Mode Headless"
+description: "Migrez les intégrations React Native Headless (YunoSdk.generateToken + continueCardPayment) vers l'API Transaction unifiée."
+---
+
+Le mode Headless vous laissait collecter les données de paiement dans votre propre interface : `YunoSdk.generateToken` les tokenisait, votre backend créait le paiement, et `YunoSdk.continueCardPayment` exécutait l'action en attente, comme un challenge 3DS, puis renvoyait l'état final. Dans l'API unifiée, vous passez les données collectées sous `transactionData` dans le `PaymentMethodSelected`. Le SDK n'affiche pas son formulaire, tokenise, vous remet le jeton dans `createPayment`, exécute le 3DS et signale le résultat via `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Mettez à niveau `@yuno-payments/yuno-sdk-react-native` vers la version 2.0.0 et exécutez `pod install`. Votre clé d'API publique et les sessions de paiement que crée votre backend ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Sur Android, `minSdkVersion` vaut désormais 23. Si votre `android/build.gradle` applique le plugin du compilateur Compose au module Yuno (un contournement de la 1.x), supprimez ce bloc : avec la 2.0.0, la compilation échoue avec « The Compose Compiler requires the Compose Runtime to be on the class path ».
+- Décidez qui crée le paiement. Le `workflow` de la session de paiement doit correspondre à cette décision :
+
+| Qui crée le paiement | Avec Headless, vous aviez | Dans l'API unifiée | `workflow` de la session |
+|---|---|---|---|
+| Votre backend | Toujours : `generateToken`, puis votre propre appel backend | Implémenter `createPayment` | Par défaut (`SDK_CHECKOUT`) |
+| Le SDK | Aucun équivalent : Headless ne créait jamais le paiement | Ne pas implémenter `createPayment` | `SDK_SEAMLESS` |
+
+## Comparaison côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Headless mode
+import { YunoSdk, CardType } from '@yuno-payments/yuno-sdk-react-native';
+
+const { token } = await YunoSdk.generateToken(
+  {
+    checkoutSession,
+    paymentMethod: {
+      type: 'CARD',
+      vaultedToken: null,
+      card: {
+        save: false,
+        detail: {
+          number: cardNumber,
+          securityCode: cvv,
+          expirationMonth: 12,
+          expirationYear: 28,
+          holderName: holder,
+          type: CardType.CREDIT,
+        },
+      },
+    },
+  },
+  checkoutSession,
+  'CO'
+);
+
+await myBackend.createPayment(token);
+
+// When the payment response has checkout.sdk_action_required = true (3DS, for example)
+const result = await YunoSdk.continueCardPayment(checkoutSession, 'CO');
+console.log('Final state:', result.paymentState);
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const transaction = new Transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  controller: {
+    createPayment: async (token) => {
+      await myBackend.createPayment(token);
+    },
+    onStatus: (status) => {
+      console.log('Final status:', status.status);
+    },
+  },
+});
+
+await transaction.start({
+  type: 'CARD',
+  transactionData: {
+    card: {
+      number: cardNumber,
+      securityCode: cvv,
+      expirationMonth: 12,
+      expirationYear: 28,
+      holderName: holder,
+      type: 'CREDIT',
+    },
+  },
+});
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Regroupé dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : sans équivalent hérité. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Headless | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | Renommé | Il ne prend plus que la clé. `countryCode` et `language` passent dans `TransactionConfig`. |
+| `TokenCollectedData.checkoutSession` et l'argument `checkoutSession` de `generateToken` | `TransactionConfig.checkoutSession` | Déplacé | Définissez-le une seule fois dans la configuration, avec le `countryCode` que vous passiez à `generateToken`. |
+| `paymentMethod.type` | `PaymentMethodSelected.type` | Déplacé | Passe dans l'objet parent. Voir [`PaymentMethodSelected`](/fr/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected). |
+| `paymentMethod.vaultedToken` | `PaymentMethodSelected.vaultedToken` | Déplacé | Passe dans l'objet parent. |
+| `paymentMethod.card.detail` | `transactionData.card` | Déplacé | Mêmes champs, placés sous `transactionData` et à plat : sans enveloppe `detail`. `CardType.CREDIT` et `CardType.DEBIT` deviennent les chaînes `'CREDIT'` et `'DEBIT'`. Voir [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). |
+| `paymentMethod.card.installment` | `transactionData.installment` | Déplacé | Même `{ id, value }`. |
+| `paymentMethod.card.save` | `transactionData.vaultOnSuccess` | Renommé | Enregistre la carte lorsque le paiement réussit. |
+| `paymentMethod.customer` | `transactionData.customer` | Déplacé | Placé sous `transactionData`, avec `document: { documentType, documentNumber }`. Chaque SDK natif utilise les champs client qu'il prend en charge et, en développement, le wrapper avertit des champs qu'il ignore. |
+
+### Contrôleur {#controller}
+
+| Headless | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| *(appels libres, pas de contrôleur)* | `TransactionConfig.controller` | Nouveau | Un simple objet avec `createPayment` et `onStatus` (rien d'autre n'est nécessaire), passé dans la configuration. |
+| Votre propre appel backend après `generateToken` | `createPayment(token)` | Déplacé | Le SDK l'invoque avec `token`, l'objet jeton à usage unique complet. Créez le paiement sur votre backend et résolvez la Promise renvoyée : c'est ainsi que vous signalez « paiement créé, poursuivez ». Si elle est rejetée, le flux s'arrête : sur Android, `onStatus` reçoit `INTERNAL_ERROR` avec `message.code` `MERCHANT_CREATE_PAYMENT_FAILED`, sur iOS le flux se ferme sans statut. Voir [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). |
+| Le `CardPaymentResult` de `continueCardPayment` (`paymentState`, `paymentSubState`) | `onStatus(status)` | Déplacé | Le SDK pilote désormais tout le cycle de vie et signale ici le statut final, une fois par transaction. `status` et `substatus` viennent du backend ; le SDK n'émet lui-même que `INTERNAL_ERROR` et `USER_CANCEL`. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Headless | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `YunoSdk.generateToken(data, checkoutSession, countryCode)` renvoyant `{ token }` | `new Transaction(config).start(paymentSelected)` | Renommé | Vous ne tokenisez plus vous-même. Construisez le `PaymentMethodSelected` avec vos données sous `transactionData` et démarrez la transaction : le jeton vous parvient dans `createPayment`. |
+| `YunoSdk.continueCardPayment(checkoutSession, countryCode, showPaymentStatus)` | *(supprimé)* | Supprimé | Supprimez l'appel : le SDK exécute le 3DS dans le cadre de la transaction, en plein écran, et signale le résultat à `onStatus`. Pour conserver l'écran de résultat du SDK, définissez `showStatusScreen: true` dans la configuration. |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | Renommé | Voir [Gérer les deeplinks](/fr/docs/yuno-sdk/features/handle-deeplinks). |
+
+## Voir aussi {#related}
+
+- [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Structure des données déjà collectées.
+- [`createPayment`](/fr/docs/yuno-sdk/controllers/create-payment). L'aller-retour du jeton.
+- [Liste des moyens de paiement](/fr/docs/yuno-sdk/features/payment-methods-list). Combinez la liste du SDK pour la sélection du moyen de paiement avec votre propre collecte de données.

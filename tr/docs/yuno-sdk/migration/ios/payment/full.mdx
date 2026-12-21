@@ -1,0 +1,211 @@
+---
+title: "Full modu"
+description: "iOS Full entegrasyonlarını (Yuno.getPaymentMethodViewAsync + Yuno.startPayment) birleşik Transaction API’sine taşıyın."
+---
+
+Full modu, SDK’nın ödeme yöntemleri listesini düzeninizin içinde oluşturuyor, kullanıcı bir yöntem seçtiğinde geri çağrıları tetikliyor, ardından formu oluşturma ve ödemeyi işleme işini SDK’ya devrediyordu. Birleşik API’de aynı akış, tek bir `Transaction` ve gömülü liste için `getPaymentMethodsViews(...)` kullanır; controller’lar ikiye ayrılır: işlem yaşam döngüsü için `SdkPayments.TransactionController`, listeye özgü olaylar için `SdkPayments.PaymentListController`.
+
+## Başlamadan önce {#before-you-start}
+
+- `import YunoSDK` satırını `import SdkPayments` ile değiştirin. Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Full modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | `yunoCreatePayment` uygulanmıştı | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | Karşılığı yok: yalnızca Seamless, ödemeyi SDK’nın oluşturmasına izin veriyordu | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```swift Before. Full mode
+import SwiftUI
+import YunoSDK
+
+// 1. Initialize once at app startup
+Yuno.initialize(
+    apiKey: "your-public-api-key",
+    config: YunoConfig(appearance: customAppearance, saveCardEnabled: true)
+)
+
+// 2. Implement the Full delegate (combines payment + list events)
+final class CheckoutModel: YunoPaymentFullDelegate, ObservableObject {
+    var checkoutSession: String = "session-from-backend"
+    var countryCode: String = "CO"
+    var language: String? = "en"
+    var viewController: UIViewController?
+
+    @Published var selectedPaymentMethod: PaymentMethodSelected?
+
+    // Payment events
+    func yunoPaymentResult(_ result: Yuno.Result) {
+        switch result.status {
+        case .succeeded:      print("Success")
+        case .reject:         print("Rejected")
+        case .fail:           print("Failed")
+        case .processing:     print("Processing")
+        case .internalError:  print("Internal error")
+        case .userCancelled:  print("User cancelled")
+        @unknown default:     break
+        }
+    }
+
+    // Payment-list events
+    func yunoDidSelect(paymentMethod: PaymentMethodSelected) {
+        selectedPaymentMethod = paymentMethod
+    }
+    func yunoDidUnenrollSuccessfully(_ success: Bool) { /* refresh UI */ }
+    func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat) { /* relayout */ }
+}
+
+// 3. Embed the SDK's list and trigger payment
+struct CheckoutView: View {
+    @StateObject var model = CheckoutModel()
+    @State var list: AnyView?
+
+    var body: some View {
+        VStack {
+            list
+            Button("Pay") {
+                Yuno.startPayment(showPaymentStatus: true)
+            }
+            .disabled(model.selectedPaymentMethod == nil)
+        }
+        .task {
+            list = AnyView(await Yuno.getPaymentMethodViewAsync(delegate: model))
+        }
+    }
+}
+```
+
+```swift After. Unified Transaction
+import SwiftUI
+import SdkPayments
+
+// 1. Initialize once at app startup
+SdkPayments.initialize(apiKey: "your-public-api-key")
+
+// 2. Implement BOTH controllers on the same model (or split them)
+final class CheckoutModel:
+    SdkPayments.TransactionController,
+    SdkPayments.PaymentListController,
+    ObservableObject {
+
+    @Published var selectedPaymentMethod: SdkPayments.PaymentMethodSelected?
+
+    // Transaction events
+    func onStatus(status: SdkPayments.TransactionStatus) {
+        switch status.status {
+        case "INTERNAL_ERROR":  print("Internal error")
+        case "USER_CANCEL":     print("User cancelled")
+        // Handle other backend statuses (e.g. SUCCEEDED, DECLINED, PENDING) as needed.
+        default:                break
+        }
+    }
+
+    // Payment-list events
+    func onPaymentSelected(paymentSelected: SdkPayments.PaymentMethodSelected) {
+        selectedPaymentMethod = paymentSelected
+    }
+    func onUnenroll(success: Bool) { /* refresh UI */ }
+    func onHeightChange(newHeight: CGFloat) { /* relayout */ }
+}
+
+// 3. Build a Transaction, embed the list, trigger payment
+struct CheckoutView: View {
+    @StateObject var model = CheckoutModel()
+    @State var transaction: SdkPayments.Transaction?
+    @State var list: AnyView?
+
+    var body: some View {
+        VStack {
+            list
+            Button("Pay") {
+                if let selected = model.selectedPaymentMethod {
+                    transaction?.start(paymentSelected: selected)
+                }
+            }
+            .disabled(model.selectedPaymentMethod == nil)
+        }
+        .task {
+            let config = SdkPayments.TransactionConfig(
+                checkoutSession: "session-from-backend",
+                countryCode: "CO",
+                language: "en",
+                appearance: customAppearance,
+                controller: model,
+                showStatusScreen: true,
+                saveCardEnabled: true
+            )
+            let tx = SdkPayments.Transaction(config: config)
+            transaction = tx
+            let views = tx.getPaymentMethodsViews(
+                types: [.PAYMENT_METHOD_LIST],
+                controller: model
+            )
+            list = views[.PAYMENT_METHOD_LIST]
+        }
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import YunoSDK` | `import SdkPayments` | Yeniden adlandırıldı | |
+| `Yuno.initialize(apiKey:config:)` | `SdkPayments.initialize(apiKey:)` | Yeniden adlandırıldı | `YunoConfig` kalktı: alanları `SdkPayments.TransactionConfig` içine taşınır (sonraki satırlar). `callback:` parametresi de kalktı; beklemeniz gerekiyorsa `async` aşırı yüklemesini kullanın. |
+| `YunoConfig.appearance` | `SdkPayments.TransactionConfig.appearance` | Taşındı | Başlangıçta bir kez değil, işlem başına iletin. |
+| `Yuno.Appearance` | `SdkPayments.Appearance` | Yeniden adlandırıldı | Aynı başlatıcı; `Yuno.` önekini kaldırın. |
+| `YunoConfig.saveCardEnabled` | `SdkPayments.TransactionConfig.saveCardEnabled` | Taşındı | Varsayılanı `false`. `true` olduğunda kart formu, kartı kaydetme onay kutusunu (yalnızca ödemelerde) işaretsiz olarak gösterir. |
+| `YunoConfig.keepLoader` | *(kaldırıldı)* | Kaldırıldı | SDK yükleyicisini korur. Yalnızca kendi yükleyicinizi istiyorsanız `showLoading` geçersiz kılın (bkz. Controller). |
+| `YunoPaymentFullDelegate.checkoutSession`, `.countryCode`, `.language`, `.viewController` | `SdkPayments.TransactionConfig` üzerindeki aynı alanlar | Taşındı | Delegate özellikleri yapılandırma alanları olur. `viewController` yalnızca iOS’a özgü kalır ve SwiftUI’da isteğe bağlıdır. |
+| `startPayment` çağrısının `showPaymentStatus:` argümanı | `SdkPayments.TransactionConfig.showStatusScreen` | Taşındı | Aşağıdaki nota bakın. |
+
+<Note>
+**SDK sonuç ekranı artık varsayılan olarak kapalıdır.** Onu korumak için `showStatusScreen: true` ayarlayın.
+</Note>
+
+### Controller {#controller}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoPaymentFullDelegate` | `SdkPayments.TransactionController` + `SdkPayments.PaymentListController` | Yeniden adlandırıldı | Tek delegate iki controller olur: Full, işlem olaylarını (`yunoPaymentResult`) ve liste olaylarını (`yunoDidSelect` ve diğerleri) karıştırıyordu, birleşik API bunları ayırır. Yukarıdaki örnekte olduğu gibi aynı sınıfı her ikisine de uyumlu hale getirebilirsiniz. Bunu `TransactionConfig.controller` olarak ve `getPaymentMethodsViews` çağrısının `controller` değeri olarak iletin. Eskiden olduğu gibi SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `yunoPaymentResult(_:)` | `onStatus(status:)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez, SDK sonuç ekranını gösterdiğinde de. `status` ve `substatus` backend’den gelir; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `Yuno.Result.message` | `SdkPayments.TransactionStatus.message` | Yeniden adlandırıldı | Aynı rol. `source` artık bir enum’dur (`.sdk` / `.backend`) ve `code` isteğe bağlı değildir. |
+| `yunoCreatePayment(with:)` / `(with:information:)` | `createPayment(token:)` | Yeniden adlandırıldı | İsteğe bağlı. Tek bir işleyici her iki varyantın yerini alır; `token`, sözlük olarak tam tek kullanımlık token’dır. Ödemeyi oluşturup dönün: dönmek, eskiden `continuePayment()` olan şeydir. İşleyici hata fırlatırsa akış durur ve `onStatus` çağrılmaz, bu nedenle hatayı kendiniz gösterin. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın. |
+| `YunoLoaderDelegate.onLoading(isLoading:)` | `showLoading(isLoading:)` | Yeniden adlandırıldı | İsteğe bağlı. Full bunu hiç çağırmıyordu. Şimdi geçersiz kılarsanız SDK kendi yükleyicisini gizler ve durumu size bildirir. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+| `onInstallmentSelected(_:)` ve `YunoInstallmentSelected` | `onInstallmentSelected(_:)` ve `SdkPayments.InstallmentSelected` | Yeniden adlandırıldı | İsteğe bağlı. Aynı tetikleyici ve alanlar; yalnızca payload türü değişir. Müşteri SDK’nın kart formunda bir taksit seçtiğinde veya değiştirdiğinde, SDK’nın varsayılan otomatik seçimi dahil tetiklenir; seçim artık geçerli olmadığında `nil` ile tetiklenir. [`onInstallmentSelected`](/tr/docs/yuno-sdk/controllers/on-installment-selected) sayfasına bakın. |
+| `YunoShippingDelegate.onShippingAddressChanged(_:shippingInfo:)` | `SdkPayments.ShippingAddressHandling` üzerinden `onShippingAddressChanged(_:shippingInfo:)` | Taşındı | İsteğe bağlı. Controller’ı protokole uyumlu hale getirin; türler `Yuno` önekini bırakır ve completion tabanlı varyant kalktı. Aynı async imza ve rol: Apple Pay sayfasında gerçek zamanlı teslimat güncellemeleri. Protokol `TransactionController` protokolünden miras alır, bu nedenle SDK onu yapılandırmada ilettiğiniz `controller` üzerinden alır. [`onShippingAddressChanged`](/tr/docs/yuno-sdk/controllers/on-shipping-address-changed) sayfasına bakın. |
+| `yunoDidSelect(paymentMethod:)` | `onPaymentSelected(paymentSelected:)` | Yeniden adlandırıldı | Zorunlu. Size verdiği `SdkPayments.PaymentMethodSelected` değerini saklayın: `start` buna ihtiyaç duyar (bkz. Giriş noktaları). |
+| `yunoDidUnenrollSuccessfully(_:)` | `onUnenroll(success:)` | Yeniden adlandırıldı | İsteğe bağlı. Aynı `Bool` payload. |
+| `yunoUpdatePaymentMethodsViewHeight(_:)` | `onHeightChange(newHeight:)` | Yeniden adlandırıldı | İsteğe bağlı. |
+
+### Giriş noktaları {#entry-points}
+
+| Full | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `Yuno.getPaymentMethodViewAsync(delegate:)` | `transaction.getPaymentMethodsViews(types:controller:)` | Yeniden adlandırıldı | Tek bir `some View` döndürüyordu; yeni çağrı `[SdkPayments.PaymentMethodType: AnyView]` döndürür. Full karşılığı için `[.PAYMENT_METHOD_LIST]` iletin ve `views[.PAYMENT_METHOD_LIST]` değerini okuyun; istemediğiniz türler için subscript `nil` döndürür. Cüzdan butonunu almak için aynı çağrıda `.APPLE_PAY()` de isteyebilirsiniz. |
+| `UIView` döndüren `Yuno.getPaymentMethodViewAsync(delegate:)` | `transaction.getPaymentMethodsViewsUIKit(types:controller:)` | Yeniden adlandırıldı | SwiftUI çağrısıyla aynı sözlük yapısı, değerler `UIView`. |
+| `Yuno.startPayment(showPaymentStatus:)` | `transaction.start(paymentSelected:)` | Yeniden adlandırıldı | SDK artık seçimi hatırlamaz: `onPaymentSelected` içinden sakladığınız `SdkPayments.PaymentMethodSelected` değerini iletin. `showPaymentStatus` yapılandırmaya taşındı (bkz. Başlatma ve yapılandırma). |
+| `Yuno.continuePayment()` | *(kaldırıldı)* | Kaldırıldı | Çağrıyı silin: `createPayment` işlevinden dönmek akışı sürdürür (SDK durumu sorgular, gerekirse 3DS çalıştırır ve `onStatus` çağırır). SDK’nın ödeme oluşturulduktan hemen sonra durmasına ihtiyaç duyuyorsanız yalnızca [`autoContinuePayment`](/tr/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment) değerini `false` yapın. |
+| `Yuno.receiveDeeplink(_:)` | `SdkPayments.handleDeeplink(_:)` | Yeniden adlandırıldı | Aynı rol: uygulamanızın harici bir yeniden yönlendirmeden sonra aldığı URL’yi iletin. [Deeplink’leri işleme](/tr/docs/yuno-sdk/features/handle-deeplinks) sayfasına bakın. |
+| `Yuno.hideLoader()` | *(kaldırıldı)* | Kaldırıldı | Çağrıyı silin: SDK kendi yükleyicisini kapatır. `showLoading` geçersiz kılındığında bunun yerine `isLoading: false` alırsınız. |
+
+## İlgili {#related}
+
+- [Başlarken](/tr/docs/yuno-sdk/get-started). Birleşik API’nin tam anlatımı.
+- [Ödeme yöntemleri listesi](/tr/docs/yuno-sdk/features/payment-methods-list). Yeni `getPaymentMethodsViews` API’si.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan referansı.
+- [Geçiş / Lite](/tr/docs/yuno-sdk/migration/ios/payment/lite). Daha basit durum (önceden seçilmiş tek yöntem).

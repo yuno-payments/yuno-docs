@@ -1,0 +1,122 @@
+---
+title: "createPayment"
+sidebarTitle: "Backend’inizden ödeme (createPayment)"
+description: "Ödemeyi kendi backend’inizde oluşturmak için geçersiz kılın."
+---
+
+`createPayment`, ödemeyi SDK’ya bırakmak yerine kendi backend’inizde oluşturmak istediğinizde geçersiz kıldığınız controller’dır. SDK, tek kullanımlık token’ı işleyicinize iletir ve ödemenin oluşturulduğunu bildirmenizi bekler.
+
+## Davranış {#behavior}
+
+Bu controller’ı geçersiz kılmazsanız SDK, tokenizasyondan sonra ödemeyi otomatik olarak oluşturur, gerekirse 3DS’i yönetir ve nihai durumu `onStatus` değerine iletir.
+
+Geçersiz kıldığınızda SDK, token’ı işleyicinize iletir ve devam etmeden önce döndürülen Promise/Task’ın çözülmesini bekler. Web’de SDK, işleyiciniz için zaman aşımı belirlemez. Ağ hatası dahil her yolda Promise’i sonlandırın, aksi halde işlem devam ediyor görünür. Backend’iniz [Create Payment API](https://docs.y.uno/tr/reference/payments/create-payment) (`POST /v1/payments`) çağrısıyla ödemeyi oluşturduğunda Promise/Task’ı çözün; ardından SDK ödeme durumunu sorgular, gerekirse 3DS’i yönetir ve `onStatus` çağırır.
+
+Web’de tek kullanımlık token olarak `token.token`, ödeme oturumu olarak `token.checkout_session` gönderin. Yeniden denenebilir bir kart reddinden sonra SDK formu yeni bir ödeme oturumuna taşır, bu nedenle işlem yapılandırmanızdaki oturum eski olabilir. [`autoContinuePayment: false`](/tr/docs/yuno-sdk/reference/objects-you-pass#autocontinuepayment) ayarlarsanız SDK, işleyiciniz çözüldükten sonra durur. Durum sorgusu ve 3DS çalıştırmaz, `onStatus` çağırmaz ve ödeme oturumunu tamamlanmış olarak işaretler, bu yüzden üzerindeki sonraki bir `start()` veya `submit()` hata fırlatır. PayPal butonu bu bayrağı yok sayar ve her zaman devam eder.
+
+Promise/Task reddedilirse SDK akışı durdurur. Web’de `onStatus` bu durumda `status: "INTERNAL_ERROR"` ve `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"` ile tetiklenir. `showLoading`, `isLoading: false` gönderir ve görünüm bu noktada kapatılır. Hatayı kullanıcınıza göstermek sizin sorumluluğunuzdadır. React Native’de sonuç, altta yatan yerel SDK’yı izler: Android’de `onStatus`, `message.code: "MERCHANT_CREATE_PAYMENT_FAILED"` ve `message.reason` içinde hata mesajınızla `INTERNAL_ERROR` alır; iOS’ta akış durum bildirmeden kapanır.
+
+iOS’ta ödemeyi yalnızca bazı yöntemler için kendiniz oluşturabilirsiniz. SDK’nın kendi ödeme oluşturma akışına geçmek için geçersiz kılmanızdan `SdkPayments.defaultCreatePayment(token:)` çağırın; bu, `workflow: "SDK_SEAMLESS"` ile oluşturulmuş bir oturum gerektirir:
+
+```swift
+func createPayment(token: [String: Any]) async throws {
+    guard createsPaymentsOnBackend else {
+        try await SdkPayments.defaultCreatePayment(token: token)
+        return
+    }
+    try await myBackend.createPayment(token: token)
+}
+```
+
+React Native’de geçersiz kılmanızdan `SdkPayments.defaultCreatePayment(token)` döndürün. SDK ödemeyi oluşturduğunda çözülür ve aynı `workflow: "SDK_SEAMLESS"` gereksinimi geçerlidir:
+
+```tsx
+createPayment: async (token) => {
+  if (!createsPaymentsOnBackend) {
+    return SdkPayments.defaultCreatePayment(token);
+  }
+  await myBackend.createPayment(token);
+},
+```
+
+Bir kayıt akışında bu controller ödeme verileriyle çağrılmaz ve geçersiz kılmanın etkisi yoktur. Web’de kayıt yapılandırması `createPayment` kabul etmez. TypeScript bunu reddeder, JavaScript yok sayar.
+
+<Warning>
+Ödeme oturumunun `workflow` değerini bu karara uygun seçin. Varsayılan workflow (`SDK_CHECKOUT`) ile oluşturulan oturumlar bu geçersiz kılmayı gerektirir, çünkü backend SDK’dan gelen ödeme oluşturma isteğini reddeder. `createPayment` controller’ını geçersiz kılmıyorsanız oturumu `workflow: "SDK_SEAMLESS"` ile oluşturun. Bu alan `TransactionConfig` içinde değil, [`POST /v1/checkout/sessions` gövdesinde](https://docs.y.uno/tr/reference/checkout-sessions/create-checkout-session#body-workflow) bulunur.
+</Warning>
+
+[Bölünmüş ödemede](/tr/docs/yuno-sdk/features/split-payment) token, bileşik bir token’dır. `POST /v1/payments` bunu reddettiği için `workflow: "SDK_CHECKOUT"` ile `POST /v2/payments` adresine gönderin.
+
+## İmza {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  createPayment: async (token) => {
+    await myBackend.pay({
+      token: token.token,
+      checkout_session: token.checkout_session,
+    })
+  },
+})
+```
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func createPayment(token: [String: Any]) async throws
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+suspend fun createPayment(token: Map<String, Any>)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+createPayment?(token: OneTimeToken): Promise<void>
+```
+
+Backend’iniz ödemeyi oluşturduğunda Promise’i çözün; akışı durdurmak için reddedin. Android’de yerel SDK 60 saniye sonra beklemeyi bırakır ve `message.code: "OperationTimeout"` ile `INTERNAL_ERROR` bildirir.
+
+  </Tab>
+</Tabs>
+
+<Tip>
+Backend çağrınız, gerekli başlıklar dahil [Create Payment API referansını](https://docs.y.uno/tr/reference/payments/create-payment) izlemelidir.
+</Tip>
+
+## OneTimeToken {#onetimetoken}
+
+`OneTimeToken`, token değerini ve ilişkili meta verileri içeren bir sözlük/map’tir.
+
+| Platform | Tür |
+|---|---|
+| Web | `CreatePaymentTokenInformation`. `OneTimeToken` alanları (`token`, `type`, `vaulted_token`, `vault_on_success`, `customer`, `card_data`, `bank_transfer`) artı `checkout_session`, ve mevcutsa `recognitionToken` ile `quote`. |
+| iOS | `[String: Any]` |
+| Android | `Map<String, Any>` |
+| React Native | `OneTimeToken` (`Record<string, unknown>`), platformun yerel token’ının anahtarlarıyla |
+
+Tam referans için [`OneTimeToken`](/tr/docs/yuno-sdk/reference/objects-you-receive#one-time-token) sayfasına bakın.
+
+## İş parçacığı kullanımı {#threading}
+
+iOS ve Android’de `createPayment` ana thread üzerinde çağrılır. Bu işleyicinin içinden arayüzü doğrudan güncelleyebilirsiniz. Ancak yapacağınız her backend çağrısının ana thread dışında yapılması gerektiğini unutmayın. React Native’de JavaScript thread’i üzerinde çalışır ve yerel SDK döndürülen Promise’i bekler.
+
+## İlgili {#related}
+
+- [İşlemler](/tr/docs/basic-concepts/transactions). Bir ödemenin Yuno’da nasıl aktığı.
+- [Ödeme durumu değerleri](https://docs.y.uno/tr/reference/payments/status-and-response-codes/payment). Durum ve alt durum referansı.
+- [`OneTimeToken`](/tr/docs/yuno-sdk/reference/objects-you-receive#one-time-token). Token nesnesi referansı.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). SDK ödeme durumunu sorguladıktan sonra çağrılır.

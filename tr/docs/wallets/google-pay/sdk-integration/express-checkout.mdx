@@ -1,0 +1,370 @@
+---
+title: "Express checkout"
+description: "Android veya Web SDK kullanarak Google Pay sayfasında sipariş dökümünü gösterin, teslimat yöntemleri sunun ve teslimat adresi değişikliklerine yanıt verin."
+---
+
+Yuno Android SDK 2.24.0 ve Yuno Web SDK 1.10.8 sürümünden itibaren kullanılabilir.
+
+Sipariş dökümü, teslimat adresi güncellemeleri ve teslimat yöntemi seçici, Google Pay sayfasını bir express checkout’a dönüştürür:
+
+- **Sipariş dökümü**: tek bir toplam yerine ara toplamı, teslimatı, vergileri ve indirimleri gösterin.
+- **Teslimat adresi güncellemeleri**: müşteri teslimat adresini seçtiğinde veya değiştirdiğinde, sayfadan ayrılmadan siparişi yeniden hesaplayın.
+- **Teslimat yöntemi seçici**: müşterinin sayfada Standart, Ekspres veya Aynı gün seçeneklerinden birini seçmesine izin verin, fiyat anında güncellenir.
+
+Her özellik isteğe bağlıdır. Bunları kullanmazsanız Google Pay entegrasyonunuz tam olarak eskisi gibi çalışır.
+
+## Gereksinimler {#requirements}
+
+| Gereksinim | Değer |
+|---|---|
+| Yuno Android SDK | 2.24.0 veya daha yeni, `minSdkVersion` 23 (Android 6.0) veya daha yüksek. Manifest değişikliği gerekmez. |
+| Yuno Web SDK | 1.10.8 veya daha yeni |
+| Google Pay | Yuno hesabınızda etkin |
+
+<Warning>
+  **Android’de 2.24.0 sürümüne yükseltme, geriye dönük uyumsuz bir değişikliktir.**
+
+  - `minSdkVersion` değerini 23 veya daha yükseğe ayarlayın. 21 veya 22 ile derleme, manifest birleştirme adımında başarısız olur.
+  - Uygulamanız `com.google.android.gms:play-services-wallet` bağımlılığını `20.0.0` sürümünün altına sabitlediyse sabitlemeyi kaldırın veya `20.0.0` ya da daha yüksek bir sürüm kullanın.
+  - `startCheckout`, `startPayment`, `startPaymentLite`, `startPaymentSeamlessLite` veya `continuePayment` fonksiyonlarını tüm argümanları konuma göre geçirerek çağırıyorsanız çağrıyı güncelleyin: son callback’ten önce yeni bir isteğe bağlı parametre eklendi. Adlandırılmış argümanlar veya sondaki lambda kullanan çağrılarda değişiklik gerekmez.
+
+  Ayrıntılar için bkz. [Android SDK değişiklik günlüğü](/tr/changelog/android#v2-24-0).
+</Warning>
+
+Web’de geriye dönük uyumsuz değişiklik ve sayfa değişikliği yoktur: SDK, Google Pay’i sizin için yükler ve yapılandırır. Sabit bir SDK sürümü yüklüyorsanız (örneğin bir bütünlük karmasıyla), sürümün 1.10.8 veya daha yeni olduğundan emin olun.
+
+## Nasıl çalışır {#how-it-works}
+
+1. Backend’iniz, ödeme oturumunu oluştururken `summary_items` ve/veya `shipping_methods` ekler.
+2. Uygulamanız, ödeme akışını başlatırken `onShippingAddressChanged` kaydeder.
+3. Google Pay sayfasında teslimat yöntemini değiştirmek, uygulamanızı çağırmadan fiyatı anında günceller. Teslimat adresini seçmek veya değiştirmek işleyicinizi çağırır; böylece yeni toplamlar, yeni yöntemler veya bir hata döndürebilirsiniz.
+4. Müşteri onayladıktan sonra tek kullanımlık token, seçilen yöntemi ve tam adresi içeren bir `shipping` nesnesi içerir.
+
+İki kural her yerde geçerlidir:
+
+- Her `summary_items` listesi genel toplamla bitmelidir. Bunun `amount` değeri sayfada gösterilen toplamdır ve `label` değeri yanında gösterilir (mağaza adınızı öneririz).
+- Tüm tutarlar oturumun para birimini kullanmalıdır. Farklı bir para birimi, SDK’nın o dökümü veya yanıtı yok saymasına neden olur.
+
+## Adım 1: Sipariş dökümünü gösterin (yalnızca backend) {#step-1-show-an-order-breakdown-backend-only}
+
+[Ödeme oturumunu oluştururken](/tr/reference/checkout-sessions/create-checkout-session) `summary_items` ekleyin:
+
+```json
+{
+  "amount": { "currency": "USD", "value": 108.00 },
+  "customer_id": "customer-uuid",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "summary_items": [
+    { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+    { "id": "tax", "label": "Tax", "amount": { "currency": "USD", "value": 8.00 } },
+    { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 108.00 } }
+  ]
+}
+```
+
+Sayfa artık toplamı “ACME Inc.” etiketiyle gösteren, genişletilebilir bir döküm gösterir. Uygulama kodu gerekmez.
+
+- `subtotal`, `shipping`, `tax` ve `discount` kimlikleri Google’ın yerel satır türlerini kullanır. Diğer her kimlik normal bir satır olarak görünür. Müşteri yalnızca sizin etiketlerinizi görür.
+- Son kayıt genel toplam olmalı ve oturum tutarıyla eşleşmelidir (Android’de tolerans 0.001, Web’de 0.01). Eşleşmezse sayfa yalnızca toplamı gösterir.
+- İndirimler negatif olabilir, örneğin `-5.00`.
+- En az iki kayıt gönderin: bir satır ve genel toplam. Liste geçersizse (ikiden az kayıt, eksik etiket veya tutar, karışık para birimleri, toplam yok) sayfa yalnızca toplamı gösterir. Hiçbir şey bozulmaz ve müşteri hata görmez.
+- Döküm olmadan Web SDK, tutarı checkout dilinde “Total” olarak etiketler (SDK 1.11.17 veya daha yeni).
+- Ayrıca `shipping_methods` gönderir (Adım 2) ve işleyiciyi kaydederseniz, sayfa ilk yöntemin dökümünü gösterir ve bu liste yok sayılır.
+
+## Adım 2: Sayfada teslimat yöntemleri sunun {#step-2-offer-shipping-methods-on-the-sheet}
+
+Ödeme oturumuna `shipping_methods` ekleyin. Her yöntemin kendi `summary_items` listesi vardır; böylece müşteri yöntemi değiştirir değiştirmez sayfa fiyatı güncelleyebilir:
+
+```json
+"shipping_methods": [
+  {
+    "id": "standard",
+    "label": "Standard shipping",
+    "detail": "Arrives in 3-5 business days",
+    "amount": { "currency": "USD", "value": 5.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 5.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 105.00 } }
+    ]
+  },
+  {
+    "id": "express",
+    "label": "Express shipping",
+    "detail": "Arrives in 1-2 business days",
+    "amount": { "currency": "USD", "value": 12.00 },
+    "summary_items": [
+      { "id": "subtotal", "label": "Subtotal", "amount": { "currency": "USD", "value": 100.00 } },
+      { "id": "shipping", "label": "Shipping", "amount": { "currency": "USD", "value": 12.00 } },
+      { "id": "total", "label": "ACME Inc.", "amount": { "currency": "USD", "value": 112.00 } }
+    ]
+  }
+]
+```
+
+Seçici, Adım 3’teki işleyiciye ihtiyaç duyar. İşleyici olmadan sayfa yöntemleri yok sayar ve eskisi gibi çalışır.
+
+- Her yöntemin benzersiz bir kimliği olmalıdır. İki yöntem aynı kimliği paylaşıyorsa seçici gösterilmez.
+- İlk yöntem önceden seçilidir.
+- Fiyat seçenek adında gösterilir, örneğin “$5.00: Standard shipping”. `detail` açıklama olarak gösterilir.
+- Yöntem değiştirmek uygulamanızı veya backend’inizi asla çağırmaz. Toplam, o yöntemin `summary_items` listesinden gelir.
+- Her yöntemin `summary_items` listesi o yöntemin toplamıyla bitmelidir; bu toplam oturum tutarından farklı olabilir. En az bir satır ve toplam gönderin. Yalnızca toplamı olan bir yöntem döküm göstermez ve Google’ın varsayılan toplam etiketini kullanır.
+- Herhangi bir yöntem geçersizse seçici gösterilmez.
+- `delivery_estimate` (`{ "from": "YYYY-MM-DD", "to": "YYYY-MM-DD" }`) kabul edilir, ancak Google Pay bunu Android’de veya Web’de göstermez.
+
+## Adım 3: Teslimat adresi değişikliklerine yanıt verin {#step-3-react-to-shipping-address-changes}
+
+Akışı başlatırken `onShippingAddressChanged` kaydedin. İşleyiciniz, maskelenmiş adresi alır ve yeni toplamlar, yeni yöntemler, bir hata ya da sayfayı olduğu gibi bırakmak için hiçbir şey ile yanıt verir.
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+import com.yuno.sdk.payments.shipping.*
+
+activity.startCheckout(
+    checkoutSession = session,
+    countryCode = "US",
+    callbackOTT = { token -> /* create the payment on your server */ },
+    onShippingAddressChanged = { paymentMethodType, shippingInfo, complete ->
+        // paymentMethodType is "GOOGLE_PAY"
+        myShippingService.quoteAsync(shippingInfo.shippingAddress) { quote ->
+            complete(quote) // a ShippingUpdate, or null to keep the current values
+        }
+    },
+)
+```
+
+Aynı isteğe bağlı parametre `startPayment`, `startPaymentLite`, `startPaymentSeamlessLite` ve `continuePayment` içinde de bulunur. Bir akışı her başlattığınızda kaydedin.
+
+</Tab>
+<Tab title="Web">
+
+Checkout’u başlatırken `onShippingAddressChanged` fonksiyonunu `externalButtons` kökünde kaydedin:
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY)
+
+await yuno.startCheckout({
+  checkoutSession: CHECKOUT_SESSION,
+  elementSelector: '#root',
+  countryCode: 'US',
+  language: 'en',
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      // paymentMethodType is "GOOGLE_PAY"
+      const quote = await myShippingService.quote(shippingInfo.shippingAddress)
+      return quote // a ShippingUpdate, or null to keep the current values
+    },
+  },
+  async createPayment(oneTimeToken) {
+    // create the payment on your server
+  },
+})
+
+await yuno.mountCheckout()
+```
+
+- İşleyici `async` bir fonksiyon olmalı veya bir Promise döndürmelidir. Düz bir nesne döndürürse SDK yanıtı yok sayar.
+- Google Pay düğmesini gösteren her akışta çalışır (`mountCheckout`, `mountExternalButtons` ve `mountSeamlessExternalButtons`), yeter ki bunu `startCheckout` veya `startSeamlessCheckout` fonksiyonuna geçirin.
+- Google Pay düğmesi oluşturulmadan önce kaydedin. SDK, düğme göründüğünde bunu bir kez kontrol eder.
+- İşleyici Apple Pay ile paylaşılır: müşteri Apple Pay ile ödediğinde `paymentMethodType: "APPLE_PAY"` ile çağrılır; bu nedenle cüzdana göre fiyatı farklı hesaplıyorsanız bu değere göre dallanın.
+
+</Tab>
+</Tabs>
+
+### Aldıklarınız: ShippingInfo {#what-you-receive-shippinginfo}
+
+Yetkilendirmeden önce Google adresin yalnızca bir kısmını paylaşır; bu, teslimat ve vergileri hesaplamak için yeterlidir:
+
+| Alan | Tür | Örnek |
+|---|---|---|
+| `shippingAddress.city` | `String?` | `"Mountain View"` |
+| `shippingAddress.state` | `String?` | `"CA"` |
+| `shippingAddress.postalCode` | `String?` | `"94043"` (bazı ülkelerde kısaltılmış olabilir) |
+| `shippingAddress.countryCode` | `String?` | `"US"` |
+
+Her alan eksik olabilir: Android’de `null`, Web’de yok. Tam adres tek kullanımlık token içinde gelir (Adım 4).
+
+### Döndürdükleriniz: ShippingUpdate {#what-you-return-shippingupdate}
+
+Bunların herhangi bir kombinasyonuyla veya sayfayı olduğu gibi bırakmak için `null` ile yanıt verin. Android’de `complete(...)` çağırın; Web’de değeri işleyiciden döndürün.
+
+<Tabs>
+<Tab title="Android">
+
+```kotlin
+// A) New totals for this address
+complete(ShippingUpdate(
+    summaryItems = listOf(
+        SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+        SummaryItem("tax", "Tax", SummaryAmount("USD", 10.00)),
+        SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 110.00)), // must be last
+    ),
+))
+```
+
+```kotlin
+// B) New shipping methods for this address
+complete(ShippingUpdate(
+    shippingMethods = listOf(
+        ShippingMethod(
+            id = "same-day", label = "Same-day delivery", detail = "Today before 9pm",
+            amount = SummaryAmount("USD", 15.00),
+            summaryItems = listOf(
+                SummaryItem("subtotal", "Subtotal", SummaryAmount("USD", 100.00)),
+                SummaryItem("shipping", "Shipping", SummaryAmount("USD", 15.00)),
+                SummaryItem("total", "ACME Inc.", SummaryAmount("USD", 115.00)),
+            ),
+        ),
+    ),
+))
+```
+
+```kotlin
+// C) An address you can't serve
+complete(ShippingUpdate(
+    errors = listOf(ShippingError(
+        code = "CITY_NOT_SUPPORTED",
+        message = "We don't ship to this city yet", // shown to the customer
+    )),
+))
+```
+
+</Tab>
+<Tab title="Web">
+
+```javascript
+// A) New totals for this address
+return {
+  summaryItems: [
+    { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+    { id: 'tax', label: 'Tax', amount: { currency: 'USD', value: 10.00 } },
+    { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 110.00 } }, // must be last
+  ],
+}
+```
+
+```javascript
+// B) New shipping methods for this address
+return {
+  shippingMethods: [
+    {
+      id: 'same-day', label: 'Same-day delivery', detail: 'Today before 9pm',
+      amount: { currency: 'USD', value: 15.00 },
+      summaryItems: [
+        { id: 'subtotal', label: 'Subtotal', amount: { currency: 'USD', value: 100.00 } },
+        { id: 'shipping', label: 'Shipping', amount: { currency: 'USD', value: 15.00 } },
+        { id: 'total', label: 'ACME Inc.', amount: { currency: 'USD', value: 115.00 } },
+      ],
+    },
+  ],
+}
+```
+
+```javascript
+// C) An address you can't serve
+return {
+  errors: [
+    { code: 'CITY_NOT_SUPPORTED', message: "We don't ship to this city yet" }, // shown to the customer
+  ],
+}
+```
+
+</Tab>
+</Tabs>
+
+### Kurallar {#rules}
+
+| Durum | Ne olur |
+|---|---|
+| `null` döndürürsünüz (veya Web’de hiçbir şey) | Mevcut değerler kalır. |
+| Geç yanıt verirsiniz | Olabildiğince hızlı yanıt verin. SDK kendi zaman sınırını koymaz, ancak Google koyar (Web’de yaklaşık 30 ile 45 saniye). Bundan sonra sayfa bir zaman aşımı bildirimi gösterir ve mevcut değerleri korur. Android’de yalnızca ilk `complete(...)` sayılır. |
+| Bir para birimi oturumdan farklıdır | Hatalar dahil yanıtın tamamı yok sayılır. |
+| `summaryItems` gönderirsiniz | Liste genel toplamla bitmelidir; bu toplam sayfa toplamı olur. Oturum tutarından farklı olabilir. Her zaman bir etiket gönderin. |
+| `shippingMethods` gönderirsiniz | Seçeneklerin yerini alırlar ve ilki önceden seçilir. Bunun dökümü toplamı belirler ve aynı yanıttaki üst düzey `summaryItems` yok sayılır. Her yönteme `summaryItems` ekleyin, aksi halde müşteri yöntem değiştirdiğinde toplam değişmez. Yalnızca oturumda zaten geçerli `shipping_methods` varsa gösterilirler; aksi halde atılırlar ve `summaryItems` ile `errors` yine de uygulanır. |
+| Bir yöntem geçersizdir veya iki yöntem aynı kimliği paylaşır | Android’de yanıtın tamamı yok sayılır. Web’de yöntemler yok sayılır ve toplamlar değişmez, ancak aynı yanıttaki bir hata yine de gösterilir. |
+| `errors` gönderirsiniz | Google ilk hatayı sayfada gösterir. Şu kodlar adres alanını işaret eder: `CITY_NOT_SUPPORTED`, `STATE_NOT_SUPPORTED`, `COUNTRY_NOT_SUPPORTED`, `POSTAL_CODE_INVALID`, `ADDRESS_NOT_SUPPORTED`. Diğer her kod genel bir hata olarak gösterilir. Aynı yanıtta toplamlar veya yöntemler de varsa Google hatayı gösterir ve bunları uygular. |
+| İşleyiciniz hata fırlatır (veya Web’de reddedilir) | Mevcut değerler kalır. Sayfa ve uygulamanız çökmez. |
+| Sayfa açılır | Google genellikle işleyicinizi hemen varsayılan adresle çağırır. İşleyicinizi birden fazla kez çağrılması güvenli olacak şekilde yazın ve o ilk çağrıya bağımlı olmayın. O çağrıda yöntemler döndürürseniz oturumdaki yöntemlerin yerini alırlar; bunları korumak için `null` döndürün. |
+
+Seçici gösterilirken fiyatları değiştirmek için tam `shippingMethods` listesini döndürün; her yöntemin kendi `summaryItems` listesi olsun. Yalnızca `summaryItems` döndürürseniz toplam değişir, ancak müşteri bir sonraki yöntem değişikliğinde sayfa o yöntemin özgün dökümüne geri döner.
+
+<Warning>
+  Sayfadaki bir hata ödemeyi engellemez. Müşteri yine de ödeyebilir ve token, reddettiğiniz adresi taşır. Ödemeyi oluştururken adresi her zaman sunucunuzda doğrulayın. Bir satışın gerçekleşmemesi gerekiyorsa, o adres için kullanılabilir teslimat yöntemi döndürmeyin.
+</Warning>
+
+## Adım 4: Sonucu tek kullanımlık token’da okuyun {#step-4-read-the-result-in-the-one-time-token}
+
+Müşteri onayladıktan sonra `callbackOTT` (Android) veya `createPayment` (Web) içinde aldığınız tek kullanımlık token, tam adresi ve seçilen yöntemi içeren bir `shipping` nesnesi içerir:
+
+```json
+"shipping": {
+  "method": {
+    "id": "express",
+    "label": "Express shipping",
+    "amount": { "currency": "USD", "value": 12.00 }
+  },
+  "address": {
+    "address_line_1": "1600 Amphitheatre Parkway",
+    "address_line_2": "",
+    "city": "Mountain View",
+    "state": "CA",
+    "zip_code": "94043",
+    "country": "US"
+  }
+}
+```
+
+- `method`, sayfada seçilen yöntemdir; müşteri değiştirmediyse ilk yöntemdir. Etiketi, fiyat olmadan sizin gönderdiğiniz etikettir.
+- Boş adres alanları Android’de boş dizeler olarak gelir, Web’de ise dışarıda bırakılır.
+- `summary_items` geri gönderilmez.
+- Bir işleyici kaydetmezseniz token `shipping` içermez.
+
+Bu nesneyi sunucunuzda nihai tutarı tahsil etmek, adresi doğrulamak ve siparişi göndermek için kullanın.
+
+## Her durumda ne olur {#what-happens-in-each-case}
+
+| İşleyici kayıtlı | Oturumda `summary_items` | Oturumda `shipping_methods` | Google Pay sayfası |
+|---|---|---|---|
+| Hayır | Hayır | Hayır | Eskisi gibi (tek toplam) |
+| Hayır | Evet | Fark etmez | Döküm, adres güncellemesi yok |
+| Hayır | Fark etmez | Evet | İşleyici olmadan yöntemler yok sayılır. Geçerli bir `summary_items` yine de gösterilir |
+| Evet | Hayır | Hayır | Adres güncellemeleri; toplamlar yanıtlarınıza göre değişir. Seçici yok |
+| Evet | Evet | Hayır | Önce döküm; yanıtlarınız bunu güncelleyebilir |
+| Evet | Fark etmez | Evet | Tam deneyim: seçici, anında yöntem değişiklikleri ve adres güncellemeleri |
+
+## Bilmekte fayda var {#good-to-know}
+
+- Adresler müşterinin Google hesabına aittir. Google Pay’in TEST ortamında yalnızca Google’ın test adreslerini görürsünüz; kendi adresinizi ekleyemezsiniz.
+- Sayfa, işleyici kaydedilir kaydedilmez teslimat adresi ister. İşleyici olmadan, yalnızca teslimat adresi Checkout Builder’da zorunlu alan olarak etkinleştirildiğinde ister.
+- Müşteri adresi değiştirdiğinde, siz yeni yöntemler döndürmedikçe seçilen yöntem seçili kalır.
+- **Gizlilik:** SDK adresleri, email’leri veya ödeme verilerini asla günlüğe kaydetmez.
+- Google Pay Pix (Brezilya) etkilenmez.
+
+## Sorun giderme {#troubleshooting}
+
+| Belirti | Olası neden |
+|---|---|
+| Yükseltmeden sonra derleme manifest birleştirmede başarısız oluyor (Android) | `minSdkVersion` değeriniz 23’ün altında. |
+| Seçici görünmüyor | İşleyici bu akış başlangıcında kaydedilmemiş (Web’de düğme oluşturulurken kaydedilmemiş), iki yöntem aynı kimliği paylaşıyor, bir yöntem geçersiz (her birinin kimlik, etiket, tutar ve toplamla biten `summary_items` değerine ihtiyacı vardır) veya bir para birimi oturumdan farklı. |
+| Döküm görünmüyor | `summary_items` geçersiz (toplam yok, boş etiket, karışık para birimleri) veya toplam oturum tutarından farklı. |
+| İşleyicim hiç çağrılmıyor | Web’de düğme oluşturulduktan sonra eklenmiş veya `externalButtons`, `startCheckout` ya da `startSeamlessCheckout` fonksiyonuna geçirilmemiş. Teslimat yöntemini değiştirmek bunu asla çağırmaz; test etmek için adresi değiştirin. |
+| İşleyicim çalışıyor ama sayfa değişmiyor | Web’de işleyici bir Promise yerine düz bir nesne döndürüyor; onu `async` yapın. |
+| İşleyicimin döndürdüğü yöntemler görünmüyor ama toplamlar görünüyor | Oturumda geçerli `shipping_methods` yoktu, bu nedenle güncellenecek bir seçici yok. Oturumda en az bir geçerli yöntem gönderin. |
+| Sayfa açıldığında yöntemlerim oturumdakilerin yerini aldı | Google, sayfa açıldığında işleyicinizi çağırır ve yanıtınız uygulanır. Oturumdaki yöntemleri korumak için o çağrıda `null` döndürün. |
+| Yöntem değiştirmek toplamı değiştirmiyor | Yöntemlerde `summaryItems` yok. Her yöntem için bir döküm gönderin. |
+| Bir yöntem toplamı gösteriyor ama dökümü göstermiyor | `summary_items` listesinde yalnızca toplam var. En az bir satır ekleyin. |
+| Müşteri yöntem değiştirdiğinde yeni toplamım eskisine dönüyor | Seçici gösterilirken yalnızca `summaryItems` döndürdünüz. Bunun yerine tam `shippingMethods` listesini döndürün. |
+| Bir müşteri reddettiğim bir adresle ödeme yaptı | Sayfadaki hatalar ödemeyi engellemez. Ödemeyi oluştururken adresi sunucunuzda doğrulayın. |
+| Sayfa yanıtımdan sonra eski toplamları koruyor | Yanıtınız Google’ın zaman sınırından sonra geldi, `complete(...)` iki kez çağrıldı (Android) veya bir para birimi oturumdan farklı. |
+| Teslimat tarihleri görünmüyor | Google Pay `delivery_estimate` alanını göstermez. |
+
+## İlgili dokümantasyon {#related-documentation}
+
+* [Google Pay genel bakış](/docs/google-pay)
+* [Kurulum ve tek seferlik ödemeler](/tr/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Apple Pay SDK entegrasyonu](/tr/docs/wallets/apple-pay/apple-pay-sdk-integration)
+* [Web SDK başvurusu: `externalButtons`](/tr/docs/sdks/resources/references/web#express-button-styling-externalbuttons)
+* [Android SDK değişiklik günlüğü](/tr/changelog/android#v2-24-0) ve [Web SDK değişiklik günlüğü](/tr/changelog/web#v1-10-8)

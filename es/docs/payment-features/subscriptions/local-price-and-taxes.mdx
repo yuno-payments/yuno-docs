@@ -1,0 +1,117 @@
+---
+title: "Precio local e impuestos (Stripe Billing)"
+description: "Cobra el primer pago de una suscripción de Stripe Billing en la moneda del cliente y con el impuesto de su dirección, en un enlace de pago alojado o con el Lite SDK"
+---
+
+Con [Stripe Billing](/es/docs/payment-features/subscriptions/stripe-billing) como tu sistema de suscripciones, Yuno puede mostrar el precio en la moneda local del cliente y agregar el impuesto de su dirección antes del primer pago. Cuando el pago es aprobado, Yuno crea la suscripción en Stripe con ese impuesto en su primera factura. Las renovaciones las factura Stripe en la moneda de tus precios y las cobra Yuno.
+
+Tú eliges cómo paga el cliente:
+
+- **Enlace de pago alojado:** Yuno aloja toda la página. Tú solo creas el enlace.
+- **Lite SDK:** tú renderizas el checkout en tu página y cotizas el impuesto desde tu backend.
+
+<Warning>
+**Habilitado por organización**
+
+El precio local (cotizaciones de tipo de cambio) y el cobro de impuestos están desactivados por defecto. Pide a tu Technical Account Manager o Key Account Manager que los habilite, primero en sandbox y luego en producción. Tu cuenta también necesita el [onboarding de Stripe Billing](/es/docs/payment-features/subscriptions/stripe-billing#prerequisites) con Stripe Tax activo en tu cuenta de Stripe.
+</Warning>
+
+## Cómo funciona {#how-it-works}
+
+1. **Creas el enlace o la sesión de checkout** con `external_subscription`: el cliente de Stripe y los precios a vender. Yuno todavía no crea nada en Stripe.
+2. **El cliente ve el precio local.** Cuando el país del cliente tiene una tasa publicada, la página se abre en la moneda local con la tasa, y el cliente puede cambiar a la moneda del precio y volver. Solo se convierten los precios en USD.
+3. **El cliente indica la dirección de facturación.** El país siempre se pide. El código postal se pide para Estados Unidos y Canadá. Una empresa puede agregar su nombre y su ID fiscal para recibir el tratamiento de empresa (por ejemplo, la inversión del sujeto pasivo en la UE). Los campos de empresa se muestran solo cuando están activados para tu organización: consulta a tu equipo de cuenta de Yuno.
+4. **Yuno cotiza el impuesto** con Stripe Tax cada vez que cambian el país, el código postal o el ID fiscal, y muestra el total. Una cotización de impuestos es válida por 30 minutos; después, la página vuelve a cotizar antes de cobrar.
+5. **El cliente paga el total cotizado,** en la moneda seleccionada, a través de tu enrutamiento.
+6. **Yuno crea la suscripción en Stripe:** el cliente, los precios, la tarjeta como método de pago predeterminado y la primera factura marcada como pagada con el impuesto cotizado. Un pago rechazado no crea nada en Stripe.
+
+## Antes de empezar {#before-you-start}
+
+- **Precios en USD** si usas precio local: las cotizaciones de tipo de cambio solo convierten desde USD.
+- **Registros de Stripe Tax** en los lugares donde cobras impuestos. Sin un registro, Stripe responde que no se aplica ningún impuesto. Para cobrar IVA a consumidores en la UE, Stripe necesita un registro OSS.
+- **Un cliente de Yuno** para el comprador (`customer_payer.id`): Yuno usa su país para elegir la moneda local.
+
+## Opción 1: enlace de pago alojado {#option-1-hosted-payment-link}
+
+Crea el enlace con `local_pricing`, `tax_collection` y `external_subscription`. Consulta [Crear enlace de pago](/es/reference/payment-links/create-payment-link).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "description": "Pro plan, monthly",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 29 },
+  "payment_method_types": ["CARD"],
+  "one_time_use": true,
+  "vault_on_success": true,
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "local_pricing": true,
+  "tax_collection": true,
+  "external_subscription": {
+    "provider": "STRIPE_BILLING",
+    "customer_id": "cus_RplXYZ",
+    "items": [{ "price": "price_1QwAbc", "quantity": 1 }]
+  }
+}
+```
+
+- `vault_on_success: true` es obligatorio con `external_subscription`: Yuno crea la suscripción con la tarjeta almacenada. Sin él se cobra al cliente y no se crea ninguna suscripción.
+- `amount.value` debe ser el subtotal de los precios, en su moneda (precio por cantidad, sumado). Si no lo es, el enlace se abre pero el pago se rechaza con `TAX_QUOTE_INVALID` cuando el cliente paga.
+- La moneda local sale del país del cliente y, después, del país de su dirección de facturación. Sin país, el enlace se abre en la moneda del precio.
+- `local_pricing` y `tax_collection` son independientes: puedes usar uno sin el otro.
+- Un enlace que cobra impuestos nunca aplica una [promoción](/es/docs/payment-features/promotions).
+
+Envía el `checkout_url` de la respuesta al cliente. Los errores que la página puede mostrar están en [Errores del checkout alojado](/es/reference/payment-links/hosted-checkout-errors).
+
+## Opción 2: Lite SDK {#option-2-lite-sdk}
+
+1. **Crea la sesión de checkout** con `tax_collection: true` y `external_subscription` (`customer_id` e `items`). Consulta [Crear sesión de checkout](/es/reference/checkout-sessions/create-checkout-session).
+2. **Inicia el checkout con `onBillingAddressChanged`.** El SDK lo llama cuando cambia la facturación; tu backend cotiza el impuesto con [Crear cotización de impuestos](/es/reference/taxes/create-tax-quote) y tú devuelves el total. Consulta [Checkouts con impuestos](/es/docs/sdks/lite-web/payment#checkouts-with-taxes).
+3. **Crea el pago** en `createPayment` con el total cotizado como `amount`, `vault_on_success: true`, `customer_payer.id`, `external_subscription.customer_id` y una entrada por cada línea de la cotización en `additional_data.order.taxes`, cada una con `source: YUNO_TAX_QUOTE` y el último `tax_quote_id`. Consulta [Crear pago](/es/reference/payments/create-payment).
+
+Cada entrada de impuesto copia una línea de la cotización, con el `taxable_amount` de la línea como `tax_base`:
+
+```json
+"additional_data": {
+  "order": {
+    "taxes": [
+      {
+        "type": "SALES_TAX",
+        "tax_base": 12.00,
+        "value": 1.07,
+        "percentage": 8.875,
+        "source": "YUNO_TAX_QUOTE",
+        "tax_quote_id": "txq_2a8a493dcc5c4230b4cf8d9359fd200a"
+      }
+    ]
+  }
+}
+```
+
+Llama a la cotización desde el navegador solo con la clave pública. Envía `checkout_session` y `address` y nunca expongas la clave secreta privada en el cliente. Una sesión de checkout creada sin `external_subscription` no se puede cotizar: la llamada devuelve `400` `TAX_QUOTE_NOT_APPLICABLE` ("the checkout session has no external_subscription to quote"). Crea la sesión con `tax_collection: true` y `external_subscription`, como en el paso 1.
+
+Para cobrar un precio local desde tu propia página, cotiza primero el impuesto y luego cotiza el `total` de la cotización de impuestos con [Crear cotización de tasa de cambio](/es/reference/fx-rates/create-fx-quote). Envía el monto local y la cotización en el `amount` del pago, antes de que la cotización expire:
+
+```json
+"amount": {
+  "currency": "GBP",
+  "value": 17.55,
+  "source": "YUNO_FX_QUOTE",
+  "fx_quote_id": "fxq_489ADC389DA445208339882D50D03F46"
+}
+```
+
+`fx_quote_id` es obligatorio cuando `source` es `YUNO_FX_QUOTE` y no se permite en otro caso. Un monto local enviado sin ellos se cobra como un pago simple en esa moneda, y no se crea ninguna suscripción. Stripe se mantiene en la moneda del precio: el cliente paga el monto local y la primera factura se paga por el total cotizado.
+
+## Pruebas en sandbox {#testing-in-sandbox}
+
+- Usa tu cuenta de prueba de Stripe con Stripe Tax activo y al menos un registro, por ejemplo Nueva York: un comprador con código postal `10001` recibe un impuesto sobre las ventas de 8.875%.
+- Un comprador en un país sin registro recibe `NO_TAX`.
+- Verifica el resultado en Stripe: una nueva suscripción en la moneda del precio y su primera factura pagada, con el impuesto.
+
+## Conviene saber {#good-to-know}
+
+- **Las cotizaciones expiran.** La cotización de impuestos dura 30 minutos y la cotización de tipo de cambio hasta su `expires_at`. Una cotización expirada nunca se cobra: la página vuelve a cotizar y el cliente confirma el nuevo total.
+- **Las renovaciones son en la moneda del precio.** El precio local se aplica solo al primer pago.
+- **Reembolsos.** Un reembolso del primer pago agrega una nota de crédito a su factura en Stripe. La suscripción sigue activa: cancélala en Stripe si no se debe volver a cobrar al cliente.
+- **IDs fiscales.** El ID fiscal que indica el cliente se guarda en el cliente de Stripe, así las próximas facturas mantienen el tratamiento de empresa.

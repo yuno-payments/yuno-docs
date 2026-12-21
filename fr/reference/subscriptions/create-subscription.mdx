@@ -1,0 +1,83 @@
+---
+title: "Créer un abonnement"
+openapi: "/openapi/fr/subscriptions/create-subscription.json POST /subscriptions"
+description: "Crée un plan d'abonnement récurrent avec des cycles de facturation, des périodes d'essai et des identifiants de paiement enregistrés."
+---
+
+<Note>
+**Créer l'abonnement avec son premier paiement**
+
+Cet endpoint démarre un abonnement à partir d'un `vaulted_token` que vous détenez déjà. Si le client s'inscrit et paie en même temps, vous pouvez à la place envoyer un bloc `subscription` sur [Créer un paiement](/fr/reference/payments/create-payment) : un seul appel débite la carte et crée l'abonnement à partir de ce même prélèvement. Cette route n'est documentée que pour les paiements par carte sans friction. Consultez [Démarrer un abonnement avec le premier paiement](/fr/docs/payment-features/subscriptions/start-with-payment).
+</Note>
+
+<Note>
+**Appliquer une promotion à la création de l'abonnement**
+
+Envoyez `promotion` avec un `id` ou un `code` pour appliquer une promotion associée au plan. Le premier prélèvement inclut la réduction. L'abonnement doit être sur un plan auquel la promotion est associée. L'abonnement conserve sa propre copie de la promotion, qui n'est pas modifiée par la suite. Consultez [Promotions sur les plans d'abonnement](/fr/docs/payment-features/subscriptions/promotions).
+
+```json
+{ "promotion": { "id": "8f2d6c1e-3b7a-4c55-9a1e-2f4d8b7c6a10" } }
+```
+
+Une promotion `AUTOMATIC` associée au plan s'applique automatiquement lorsque l'abonnement est créé sur ce plan. Si la requête envoie aussi une `promotion`, la réduction la plus élevée l'emporte ; les deux ne se cumulent pas.
+</Note>
+
+<Warning>
+**Fin de l'abonnement**
+
+Les champs `billing_cycles` et `availability.finish_at` s'influencent mutuellement. Si les deux sont renseignés à la création de l'abonnement, celui-ci passe à l'état `COMPLETED` dès qu'il atteint l'événement le plus proche défini dans ces champs, qu'il s'agisse du cycle de facturation ou du `finish_at` correspondant.
+</Warning>
+
+<Warning>
+**Utilisation des identifiants pour un CIT précédent**
+
+Si vous créez un paiement CIT (par ex. Apple Pay ou carte) *avant* de créer l'abonnement et que vous transmettez le jeton enregistré obtenu à l'abonnement, vous **devez** inclure `payment_method.card.usage` pour indiquer s'il s'agit de la première utilisation ou d'une utilisation suivante. Sans cela, les prélèvements suivants seront traités comme des CIT et refusés par le prestataire.
+
+Payload requis pour les nouveaux abonnements :
+
+```json
+{
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "{{vaulted_token}}",
+    "card": {
+      "usage": "USED"
+    }
+  }
+}
+```
+</Warning>
+
+## Erreurs de promotion {#promotion-errors}
+
+La création d'un abonnement avec `promotion` peut échouer avec les codes ci-dessous. Dans chaque cas, rien n'est créé.
+
+| HTTP | `code` | Quand |
+| :--- | :----- | :--- |
+| `404` | `PROMOTION_NOT_FOUND` | L'ID ou le code de `promotion` est inconnu ou appartient à un autre compte. |
+| `422` | `PROMOTION_NOT_ATTACHED_TO_PLAN` | La promotion n'est pas associée au plan. |
+| `422` | `PROMOTION_NOT_APPLICABLE` | La promotion ne peut pas être appliquée. Le champ `reason` en donne la raison, par exemple `USAGE_LIMIT_REACHED`, `EXPIRED`, ou `PROMOTIONS_NOT_ENABLED` lorsque les promotions ne sont pas activées pour votre organisation. |
+| `503` | `PROMOTION_ENGINE_UNAVAILABLE` | Le service de promotions n'a pas répondu. Réessayez la requête. |
+| `504` | `PROMOTION_ENGINE_TIMEOUT` | Le service de promotions n'a pas répondu à temps. Réessayez la requête. |
+
+Une promotion `AUTOMATIC` associée au plan est traitée différemment. Si elle ne peut pas être appliquée, parce qu'elle est désactivée, expirée ou n'a plus d'utilisations disponibles, l'abonnement est créé sans elle et la requête réussit quand même. Il en va de même lorsque le service de promotions ne trouve pas la promotion associée. Seul un `503` ou `504` interrompt la création.
+
+Consultez la section [Codes de réponse HTTP](/fr/reference/getting-started/response-codes) pour le détail des résultats d'erreur possibles.
+
+## Définir une règle de remboursement {#setting-a-refund-rule}
+
+`refund_rule` peut être définie à la création pour configurer le calcul d'un remboursement `CUSTOM` lorsqu'une requête d'annulation ultérieure ne contient pas de `refund_amount` :
+
+<CodeGroup>
+```json A share of the charged amount
+{ "refund_rule": { "type": "PERCENT", "percent": 50 } }
+```
+
+```json A flat amount
+{ "refund_rule": { "type": "FIXED", "amount": { "value": 8000, "currency": "COP" } } }
+```
+</CodeGroup>
+
+`PERCENT` et `FIXED` sont exclusifs : une règle `PERCENT` ne contient que `percent` (0–100), une règle `FIXED` que `amount`. Le `amount.currency` d'une règle `FIXED` doit être égal à la devise de l'abonnement.
+
+Elle peut être modifiée ou effacée plus tard sur [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription#setting-a-refund-rule), et elle est décrite sur [l'objet abonnement](/fr/reference/subscriptions/the-subscription-object). Consultez [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription#custom) pour son utilisation. Disponible pour les organisations qui l'ont activée ; contactez Yuno. Pour les autres, l'envoi de `refund_rule` est ignoré silencieusement et rien n'est enregistré.

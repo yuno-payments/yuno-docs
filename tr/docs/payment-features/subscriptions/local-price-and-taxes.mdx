@@ -1,0 +1,117 @@
+---
+title: "Yerel fiyat ve vergiler (Stripe Billing)"
+description: "Bir Stripe Billing aboneliğinin ilk ödemesini müşterinin para biriminde ve adresindeki vergiyle, barındırılan bir ödeme bağlantısında veya Lite SDK ile tahsil edin"
+---
+
+Abonelik sisteminiz [Stripe Billing](/tr/docs/payment-features/subscriptions/stripe-billing) olduğunda Yuno, fiyatı müşterinin yerel para biriminde gösterebilir ve ilk ödemeden önce müşterinin adresindeki vergiyi ekleyebilir. Ödeme onaylandığında Yuno, aboneliği Stripe’ta bu vergiyle ilk faturasında oluşturur. Yenilemeleri Stripe, fiyatlarınızın para biriminde faturalandırır ve Yuno tahsil eder.
+
+Müşterinin nasıl ödeyeceğini siz seçersiniz:
+
+- **Barındırılan ödeme bağlantısı:** Sayfanın tamamını Yuno barındırır. Siz yalnızca bağlantıyı oluşturursunuz.
+- **Lite SDK:** Checkout’u kendi sayfanızda siz oluşturur ve vergiyi backend’inizden teklif alarak hesaplarsınız.
+
+<Warning>
+**Kuruluş bazında etkinleştirilir**
+
+Yerel fiyat (FX teklifleri) ve vergi tahsilatı varsayılan olarak kapalıdır. Önce sandbox’ta, ardından canlı ortamda etkinleştirilmesi için Technical Account Manager’ınıza veya Key Account Manager’ınıza başvurun. Hesabınız ayrıca, Stripe hesabınızda Stripe Tax’in etkin olduğu [Stripe Billing onboarding’ini](/tr/docs/payment-features/subscriptions/stripe-billing#prerequisites) gerektirir.
+</Warning>
+
+## Nasıl çalışır {#how-it-works}
+
+1. **Bağlantıyı veya ödeme oturumunu** `external_subscription` ile oluşturursunuz: Stripe müşterisi ve satılacak fiyatlar. Yuno henüz Stripe’ta hiçbir şey oluşturmaz.
+2. **Müşteri yerel fiyatı görür.** Müşterinin ülkesi için yayımlanmış bir kur olduğunda sayfa, kurla birlikte yerel para biriminde açılır ve müşteri fiyatın para birimine geçip geri dönebilir. Yalnızca USD fiyatlar dönüştürülür.
+3. **Müşteri fatura adresini girer.** Ülke her zaman sorulur. Posta kodu Amerika Birleşik Devletleri ve Kanada için sorulur. Bir işletme, işletme muamelesi görmek için (örneğin AB’de ters ödeme) adını ve vergi kimliğini ekleyebilir. İşletme alanları yalnızca kuruluşunuz için açıldığında görünür: Yuno hesap ekibinize sorun.
+4. **Yuno vergiyi Stripe Tax ile teklif eder:** ülke, posta kodu veya vergi kimliği her değiştiğinde yeniden teklif alır ve toplamı gösterir. Bir vergi teklifi 30 dakika geçerlidir; bundan sonra sayfa, tahsilattan önce yeniden teklif alır.
+5. **Müşteri teklif edilen toplamı** seçilen para biriminde, yönlendirmeniz üzerinden öder.
+6. **Yuno aboneliği Stripe’ta oluşturur:** müşteri, fiyatlar, varsayılan ödeme yöntemi olarak kart ve teklif edilen vergiyle ödenmiş olarak işaretlenen ilk fatura. Reddedilen bir ödeme Stripe’ta hiçbir şey oluşturmaz.
+
+## Başlamadan önce {#before-you-start}
+
+- Yerel fiyat kullanıyorsanız **USD cinsinden fiyatlar**: FX teklifleri yalnızca USD’den dönüştürür.
+- Vergi tahsil ettiğiniz yerlerde **Stripe Tax kayıtları**. Kayıt yoksa Stripe vergi uygulanmadığını yanıtlar. AB’de tüketicilere VAT uygulamak için Stripe’ın OSS kaydına ihtiyacı vardır.
+- Alıcı için **bir Yuno müşterisi** (`customer_payer.id`): Yuno, yerel para birimini seçmek için müşterinin ülkesini kullanır.
+
+## Seçenek 1: barındırılan ödeme bağlantısı {#option-1-hosted-payment-link}
+
+Bağlantıyı `local_pricing`, `tax_collection` ve `external_subscription` ile oluşturun. Bkz. [Ödeme bağlantısı oluşturun](/tr/reference/payment-links/create-payment-link).
+
+```json
+{
+  "account_id": "<your_account_id>",
+  "description": "Pro plan, monthly",
+  "country": "US",
+  "amount": { "currency": "USD", "value": 29 },
+  "payment_method_types": ["CARD"],
+  "one_time_use": true,
+  "vault_on_success": true,
+  "customer_payer": { "id": "<yuno_customer_id>" },
+  "local_pricing": true,
+  "tax_collection": true,
+  "external_subscription": {
+    "provider": "STRIPE_BILLING",
+    "customer_id": "cus_RplXYZ",
+    "items": [{ "price": "price_1QwAbc", "quantity": 1 }]
+  }
+}
+```
+
+- `external_subscription` ile `vault_on_success: true` zorunludur: Yuno aboneliği saklanan kart üzerinde oluşturur. Bu olmadan müşteriden tahsilat yapılır ve abonelik oluşturulmaz.
+- `amount.value`, fiyatların kendi para biriminde ara toplamı olmalıdır (fiyat çarpı adet, toplanmış hali). Değilse bağlantı açılır, ancak müşteri ödeme yaptığında ödeme `TAX_QUOTE_INVALID` ile reddedilir.
+- Yerel para birimi önce müşterinin ülkesinden, ardından fatura adresinin ülkesinden gelir. Ülke yoksa bağlantı, fiyatın para biriminde açılır.
+- `local_pricing` ve `tax_collection` birbirinden bağımsızdır: birini diğeri olmadan kullanabilirsiniz.
+- Vergi tahsil eden bir bağlantı hiçbir zaman [promosyon](/docs/payment-features/promotions) uygulamaz.
+
+Yanıttaki `checkout_url` değerini müşteriye gönderin. Sayfanın gösterebileceği hatalar [Barındırılan checkout hataları](/tr/reference/payment-links/hosted-checkout-errors) sayfasında listelenmiştir.
+
+## Seçenek 2: Lite SDK {#option-2-lite-sdk}
+
+1. **Ödeme oturumunu** `tax_collection: true` ve `external_subscription` (`customer_id` ve `items`) ile oluşturun. Bkz. [Ödeme oturumu oluşturun](/tr/reference/checkout-sessions/create-checkout-session).
+2. **Checkout’u `onBillingAddressChanged` ile başlatın.** SDK, fatura bilgisi değiştiğinde bunu çağırır; backend’iniz vergiyi [Vergi teklifi oluşturun](/tr/reference/taxes/create-tax-quote) ile teklif alır ve siz toplamı döndürürsünüz. Bkz. [Vergili checkout’lar](/tr/docs/sdks/lite-web/payment#checkouts-with-taxes).
+3. **Ödemeyi** `createPayment` içinde, teklif edilen toplamı `amount` olarak, `vault_on_success: true`, `customer_payer.id`, `external_subscription.customer_id` ve teklifin her satırı için `additional_data.order.taxes` içinde bir kayıtla oluşturun; her kayıtta `source: YUNO_TAX_QUOTE` ve son `tax_quote_id` bulunur. Bkz. [Ödeme oluşturma](/tr/reference/payments/create-payment).
+
+Her vergi kaydı teklifin bir satırını kopyalar, satırın `taxable_amount` değeri `tax_base` olur:
+
+```json
+"additional_data": {
+  "order": {
+    "taxes": [
+      {
+        "type": "SALES_TAX",
+        "tax_base": 12.00,
+        "value": 1.07,
+        "percentage": 8.875,
+        "source": "YUNO_TAX_QUOTE",
+        "tax_quote_id": "txq_2a8a493dcc5c4230b4cf8d9359fd200a"
+      }
+    ]
+  }
+}
+```
+
+Teklifi tarayıcıdan yalnızca public key ile çağırın. `checkout_session` ve `address` gönderin ve private secret key’i istemci tarafında asla açığa çıkarmayın. `external_subscription` olmadan oluşturulan bir ödeme oturumu için teklif alınamaz: çağrı `400` `TAX_QUOTE_NOT_APPLICABLE` döndürür ("the checkout session has no external_subscription to quote"). Oturumu, 1. adımdaki gibi `tax_collection: true` ve `external_subscription` ile oluşturun.
+
+Kendi sayfanızdan yerel fiyat tahsil etmek için önce vergiyi teklif alın, ardından vergi teklifinin `total` değerini [FX teklifi oluşturun](/tr/reference/fx-rates/create-fx-quote) ile teklif alın. Teklifin süresi dolmadan, yerel tutarı ve teklifi ödemenin `amount` alanında gönderin:
+
+```json
+"amount": {
+  "currency": "GBP",
+  "value": 17.55,
+  "source": "YUNO_FX_QUOTE",
+  "fx_quote_id": "fxq_489ADC389DA445208339882D50D03F46"
+}
+```
+
+`source` değeri `YUNO_FX_QUOTE` olduğunda `fx_quote_id` zorunludur, aksi halde kullanılamaz. Bunlar olmadan gönderilen yerel tutar, o para biriminde düz bir ödeme olarak tahsil edilir ve abonelik oluşturulmaz. Stripe fiyatın para biriminde kalır: müşteri yerel tutarı öder ve ilk fatura teklif edilen toplam için ödenmiş olur.
+
+## Sandbox’ta test etme {#testing-in-sandbox}
+
+- Stripe Tax’in etkin olduğu ve en az bir kaydın bulunduğu Stripe test hesabınızı kullanın, örneğin New York: posta kodu `10001` olan bir alıcıdan 8.875% satış vergisi alınır.
+- Kaydı olmayan bir ülkedeki alıcı için sonuç `NO_TAX` olur.
+- Sonucu Stripe’ta kontrol edin: fiyatın para biriminde yeni bir abonelik ve vergiyle birlikte ödenmiş ilk faturası.
+
+## Bilmekte fayda var {#good-to-know}
+
+- **Teklifler sona erer.** Vergi teklifi 30 dakika, FX teklifi ise `expires_at` değerine kadar geçerlidir. Süresi dolmuş bir teklif asla tahsil edilmez: sayfa yeniden teklif alır ve müşteri yeni toplamı onaylar.
+- **Yenilemeler fiyatın para biriminde yapılır.** Yerel fiyat yalnızca ilk ödeme için geçerlidir.
+- **İadeler.** İlk ödemenin iadesi, Stripe’ta faturasına bir alacak dekontu ekler. Abonelik etkin kalır: müşteriden bir daha tahsilat yapılmaması gerekiyorsa aboneliği Stripe’ta iptal edin.
+- **Vergi kimlikleri.** Müşterinin verdiği vergi kimliği Stripe müşterisine kaydedilir, böylece sonraki faturalar işletme muamelesini korur.

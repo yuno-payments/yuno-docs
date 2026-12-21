@@ -1,0 +1,69 @@
+---
+title: "订阅状态"
+description: "说明订阅生命周期的各个状态：已创建、活跃、试用中、逾期、已暂停、已完成、已取消和错误。"
+---
+
+Yuno 让您直接通过 API 管理订阅状态，无需额外的网站或应用程序。您可以创建、暂停、恢复和取消订阅。
+
+## 工作流 {#workflow}
+
+在以下工作流中，您可以看到订阅的各种状态以及如何更新这些状态。
+
+<Frame>
+  <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="订阅生命周期：从 CREATED 到 TRIALING 或 ACTIVE，包括 PAUSED、PAST_DUE、COMPLETED 和 CANCELED，以及贯穿性的 ERROR 状态" />
+</Frame>
+
+处于试用阶段的订阅与活跃订阅的行为相同：它可以被暂停，在收费失败时进入 `PAST_DUE`，并在之后的收费成功时返回 `TRIALING`。任何非终态都可以取消；使用 `initial_payment_validation: true` 创建的订阅如果首次支付失败，会直接从 `CREATED` 变为 `CANCELED`。
+
+## 订阅状态 {#subscription-status}
+
+订阅可能处于下表所述的状态。
+
+| 状态 | 描述 |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CREATED` | 初始支付尚未处理时的过渡状态。仅在使用 `initial_payment_validation: true` 创建订阅时出现。 |
+| `ACTIVE` | 订阅已创建并关联了客户，且已处于活跃状态。 |
+| `TRIALING` | 订阅处于计划开头的试用阶段。试用结束后自动转为 `ACTIVE`。 |
+| `PAST_DUE` | 一次定期收费失败，订阅正在等待恢复。订阅会继续计费：下一次成功的收费会使其返回 `ACTIVE`，如果试用阶段仍在进行，则返回 `TRIALING`。请参阅[智能重试](/zh-hans/docs/payment-features/subscriptions/retries)；对于 `PIX_AUTOMATIC` 订阅，请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder)，了解其改为遵循的固定重试阶梯。 |
+| `PAUSED` | 订阅已暂停，可以重新激活。 |
+| `COMPLETED` | 订阅已到达结束日期和时间，因此已完成。 |
+| `CANCELED` | 订阅已取消。请查看 `cancellation_source` 了解取消的触发原因。 |
+| `ERROR` | 处理过程中发生错误。 |
+
+<Note>
+  如果您的订阅从未进入 `PAST_DUE`，说明您的账户尚未启用该状态：
+  定期收费失败时，订阅在重试期间会保持 `ACTIVE`。请联系您的
+  Yuno 代表为您启用。
+</Note>
+
+## 状态转换矩阵 {#status-transition-matrix}
+
+每个单元格显示使订阅从所在行的状态转为所在列的状态的条件。N/A 表示不存在该转换。计费本身永远不会使订阅离开 `COMPLETED` 或 `CANCELED`：离开这两个状态的唯一方式是显式调用[重新激活订阅](/zh-hans/reference/subscriptions/reactivate-subscription)。
+
+| 从 \ 到 | `TRIALING` | `ACTIVE` | `PAST_DUE` | `PAUSED` | `COMPLETED` | `CANCELED` |
+| ------------ | ---------- | -------- | ---------- | -------- | ----------- | ---------- |
+| `CREATED` | 首次支付已确认，且计划以试用阶段开始 | 首次支付已确认 | N/A | N/A | N/A | 在 `initial_payment_validation` 下首次支付失败，或订阅被取消 |
+| `TRIALING` | N/A | 试用阶段结束 | 一次定期收费失败¹ | 订阅被暂停 | 达到 `billing_cycles.total` 或可用期结束 | 由您取消、因计划取消而取消，或由 `retries.cancel_on_exhausted_retries` 取消 |
+| `ACTIVE` | [计划变更](/zh-hans/reference/subscriptions/change-subscription-plan)落在试用阶段内 | N/A | 一次定期收费失败¹ | 订阅被暂停 | 达到 `billing_cycles.total` 或可用期结束 | 由您取消、因计划取消而取消，或由 `retries.cancel_on_exhausted_retries` 取消 |
+| `PAST_DUE` | 试用阶段仍在进行时，之后的收费成功 | 之后的收费成功 | N/A | N/A | 可用期结束 | 由您取消，或重试结束仍未支付成功且 `retries.cancel_on_exhausted_retries` 为 `true` |
+| `PAUSED` | 在试用阶段仍在进行时恢复 | 在试用阶段结束后恢复 | N/A | N/A | N/A | 订阅被取消 |
+| `COMPLETED` | 在试用阶段覆盖该周期时[重新激活](/zh-hans/reference/subscriptions/reactivate-subscription) | [重新激活](/zh-hans/reference/subscriptions/reactivate-subscription)，且仍有剩余计费周期 | N/A | N/A | N/A | N/A |
+| `CANCELED` | 在试用阶段覆盖该周期时[重新激活](/zh-hans/reference/subscriptions/reactivate-subscription) | [重新激活](/zh-hans/reference/subscriptions/reactivate-subscription) | N/A | N/A | N/A | N/A |
+
+¹ 仅适用于账户已启用 `PAST_DUE` 的情况；否则，订阅在重试期间会保持其当前状态。
+
+<Note>
+  `ERROR` 不属于此流程：它专用于处理失败，不属于上述
+  正常生命周期。
+</Note>
+
+## 取消订阅 {#canceling-a-subscription}
+
+您可以取消处于 `CREATED`、`ACTIVE`、`TRIALING`、`PAST_DUE` 和 `PAUSED` 状态的订阅，既可以
+通过[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription)，也可以在 Dashboard 中操作。
+`COMPLETED` 和 `CANCELED` 状态的订阅无法取消：这样做会返回 `400 INVALID_STATE`，对已取消的订阅重复取消
+也会返回该结果。这两种状态都可以通过[重新激活订阅](/zh-hans/reference/subscriptions/reactivate-subscription)恢复为
+`ACTIVE`。
+
+同一 endpoint 还可以将取消安排在未来的日期或计费周期执行，而不是
+立即执行：请参阅[取消订阅](/zh-hans/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead)。

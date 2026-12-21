@@ -1,0 +1,155 @@
+---
+title: "Aperçu des prestataires en marque blanche"
+description: "Référence destinée aux commerçants pour la surface d'API publique qui contrôle les prestataires de paiement proposés par votre dashboard en marque blanche, ainsi que les textes, liens et logos affichés pour eux."
+---
+
+Si vous intégrez le Yuno Dashboard sous votre propre marque, vos utilisateurs voient un onglet **Providers** quand ils ajoutent une connexion. Ces endpoints contrôlent ce que cet onglet affiche : les prestataires que vous proposez, ainsi que le nom, les instructions de connexion, le lien de documentation et le logo affichés pour chacun.
+
+Ce que vous enregistrez ici est une **surcouche du catalogue de prestataires Yuno**, et non le catalogue lui-même. Yuno publie environ 260 prestataires ; votre surcouche indique lesquels votre dashboard propose et où vos propres textes remplacent ceux de Yuno. Lisez le catalogue séparément et superposez-y cette surcouche.
+
+<Note>
+Cette surface filtre un sélecteur. Ce n'est **pas une autorisation** : masquer un prestataire l'empêche d'apparaître dans l'onglet Providers, mais n'empêche pas de créer une connexion avec lui par d'autres moyens.
+</Note>
+
+## Contrat commun {#common-contract}
+
+### URL de base {#base-urls}
+
+| Environnement | Mode du dashboard | URL de base |
+| --- | --- | --- |
+| Sandbox | Test Mode | `https://api-sandbox.y.uno` |
+| Production | Live Mode | `https://api.y.uno` |
+
+Chaque chemin ci-dessous est relatif à `/v1`.
+
+### Authentification et en-têtes {#authentication--headers}
+
+| En-tête | Obligatoire | Remarques |
+| --- | --- | --- |
+| `public-api-key` | oui | Votre clé d'API publique. |
+| `private-secret-key` | oui | Votre clé secrète privée. Côté serveur uniquement. |
+| `Content-Type: application/json` | sur `PATCH` et `PUT` | |
+
+L'**organisation propriétaire des clés d'API** est le périmètre de chaque appel. Il n'y a aucun `account_id` dans cette surface : la surcouche appartient à l'organisation, et non à l'un de ses comptes. Les clés sandbox lisent et écrivent la surcouche du Test Mode, les clés de production celle du Live Mode, et les deux sont entièrement séparées.
+
+### Formats d'erreur {#error-formats}
+
+Deux enveloppes peuvent vous parvenir, et celle que vous recevez dépend de l'endroit où la requête a échoué.
+
+Erreurs de validation et d'authentification de l'API publique :
+
+```json
+{
+  "code": "VALIDATION_ERROR",
+  "messages": ["provider_id is invalid"]
+}
+```
+
+Rejets en amont, transmis sous la forme `application/problem+json` :
+
+```json
+{
+  "title": "Invalid provider instructions",
+  "status": 400,
+  "detail": "The instruction override was rejected",
+  "violations": [
+    "name: only Yuno's own providers can be renamed; 'STRIPE' cannot"
+  ]
+}
+```
+
+`violations` est présent sur les rejets qui valident un document entier ou un logo, et liste **tous** les problèmes à la fois plutôt qu'un seul par aller-retour : corrigez-les ensemble au lieu de renvoyer la requête pour découvrir le suivant.
+
+## Ce qu'il faut savoir avant d'écrire {#what-you-need-to-know-before-writing}
+
+### La liste d'autorisation est en opt-in {#the-allowlist-is-opt-in}
+
+Un prestataire n'est proposé que lorsqu'une entrée de la liste d'autorisation le nomme. `filtered` indique si votre organisation a au moins une entrée :
+
+- `filtered: false` : vous n'avez aucune entrée dans la liste d'autorisation. Pour une organisation en marque blanche, cela signifie qu'**aucun prestataire n'est proposé** dans le Dashboard tant que vous n'en activez pas ; ce n'est pas un état « tout afficher ». (La surcouche ne filtre que les organisations en marque blanche : une organisation standard voit toujours tout le catalogue.)
+- `filtered: true` : vous avez une liste d'autorisation, et `allowed` sur chaque prestataire indique si celui-ci y figure.
+
+Basez-vous sur `filtered`, **jamais** sur la longueur de `providers`. La liste est aussi non vide quand vos seules entrées sont des remplacements d'instructions ou de logos, et un prestataire qui porte un texte ou un logo personnalisé sans être proposé y apparaît avec `allowed: false`.
+
+<Warning>
+`DELETE /v1/whitelabel/providers` et `PUT /v1/whitelabel/providers` avec un `provider_ids` vide aboutissent au même état : zéro entrée dans la liste d'autorisation, `filtered: false`. Avec la règle d'opt-in, ce n'est **pas** un interrupteur « tout afficher ». Traitez les deux comme « supprimer toutes les entrées », et reconstruisez la liste avec `PUT` plutôt que de la vider pour élargir ce que vous proposez.
+</Warning>
+
+### Les remplacements écrasent, ils ne fusionnent jamais {#overrides-replace-they-never-merge}
+
+Un remplacement d'instructions est un **document entier**. `PUT` enregistre ce que vous envoyez et efface ce que vous omettez, donc un champ que vous laissez de côté revient à la valeur du catalogue Yuno. La modification sûre consiste à lire avec `GET`, changer le seul champ voulu, puis renvoyer le document entier.
+
+La même règle s'applique champ par champ en lecture : un champ **absent** signifie « conserver la valeur du catalogue » ; un champ présent mais vide signifie « le remplacer par rien ».
+
+### L'identité appartient aux prestataires propres à Yuno {#identity-belongs-to-yunos-own-providers}
+
+Vous pouvez modifier les textes d'un prestataire. Son **identité**, elle, n'est pas modifiable :
+
+- `name` et un logo personnalisé ne sont acceptés **que pour les prestataires appartenant à Yuno** : un ID de catalogue contenant `YUNO`, comme `YUNO_3DS` ou `YUNO_FRAUD_SCREENING`.
+- Tout autre prestataire est rejeté avec `400` et une entrée `violations` qui nomme l'ID.
+
+Vous pouvez toujours remplacer les instructions, les étapes de configuration et `more_info_url` sur chaque prestataire.
+
+### Les liens doivent être en https {#links-must-be-https}
+
+`more_info_url` et chaque `link` d'une étape d'instructions doivent être une URL https : le dashboard les affiche comme des href. Tout le reste est refusé.
+
+### Les logos sont distincts des instructions, et `logo_url` est éphémère {#logos-are-separate-from-instructions-and-logourl-is-ephemeral}
+
+Les instructions et les logos sont des ressources indépendantes : supprimer l'une laisse l'autre intacte, et aucune n'ajoute le prestataire à votre liste d'autorisation.
+
+<Warning>
+`logo_url` est **présignée à chaque lecture et de courte durée**. Elle n'est jamais stockée et n'est jamais la même deux fois. Affichez-la immédiatement et relisez le prestataire pour en obtenir une nouvelle : ne la conservez jamais, ne la mettez jamais en cache et ne la collez jamais dans un autre système.
+</Warning>
+
+Les envois de logos transitent en base64 dans du JSON, et non en multipart. L'image doit être au format PNG ou JPEG (déterminé par les octets du fichier lui-même, donc un SVG renommé `.png` est refusé), carrée, d'au moins 200x200 pixels et d'au plus 64 Ko décodée. Les corps de requête de plus de 256 Ko sont rejetés avec `413`.
+
+### Les écritures sont attribuées à l'API {#writes-are-attributed-to-the-api}
+
+Une écriture faite via ces endpoints affiche `created_by` et `updated_by` avec la valeur sentinelle composée uniquement de zéros `00000000-0000-0000-0000-000000000000` : « écrit via l'API » plutôt que par une personne dans le dashboard. Les écritures faites par un utilisateur dans le Dashboard portent l'ID de cet utilisateur.
+
+### Le Dashboard et l'API portent les mêmes données {#the-dashboard-and-the-api-are-the-same-data}
+
+Les modifications faites ici apparaissent immédiatement dans l'onglet **Providers** en marque blanche du Dashboard, et les modifications faites là-bas sont renvoyées par ces endpoints. Il n'y a pas d'étape de synchronisation ni de seconde source de vérité.
+
+## Un script type {#a-typical-script}
+
+<Steps>
+  <Step title="Lire ce que vous avez">
+    Appelez [List the White-label Provider Overlay](/fr/reference/organizations/whitelabel/list-providers). Vérifiez `filtered` pour savoir si vous avez une liste d'autorisation, et lisez `allowed` pour chaque prestataire. Superposez le résultat au catalogue de prestataires Yuno pour afficher un sélecteur complet.
+  </Step>
+
+  <Step title="Définir ce que vous proposez">
+    Utilisez [Update Several Providers' Visibility](/fr/reference/organizations/whitelabel/update-providers-visibility) pour activer ou désactiver quelques prestataires sans redéfinir les autres, ou [Replace the Provider Allowlist](/fr/reference/organizations/whitelabel/replace-provider-allowlist) quand votre écran enregistre l'ensemble complet. Désactiver un prestataire conserve son remplacement d'instructions, donc vos textes survivent à la bascule.
+  </Step>
+
+  <Step title="Écrire vos textes, un prestataire à la fois">
+    Pour chaque prestataire que vous personnalisez, lisez le document actuel avec [Retrieve a Provider's Instruction Override](/fr/reference/organizations/whitelabel/retrieve-provider-instructions), modifiez-le, et renvoyez-le en entier avec [Replace a Provider's Instruction Override](/fr/reference/organizations/whitelabel/replace-provider-instructions). N'oubliez pas que les champs omis reviennent à ceux du catalogue.
+  </Step>
+
+  <Step title="Ajouter des logos là où c'est autorisé">
+    Pour les prestataires appartenant à Yuno uniquement, envoyez un PNG ou un JPEG carré avec [Upload a Provider Logo](/fr/reference/organizations/whitelabel/upload-provider-logo).
+  </Step>
+
+  <Step title="Répliquer le Test Mode vers le Live Mode">
+    Les deux modes contiennent des surcouches séparées. Lisez toute la surcouche avec vos clés **sandbox**, puis rejouez les mêmes écritures sur `https://api.y.uno` avec vos clés de **production**. Comme `PUT` remplace un document entier et que le `PUT` de la liste d'autorisation remplace un ensemble entier, rejouer une lecture suffit pour que le Live Mode corresponde au Test Mode, sans aucune comparaison.
+  </Step>
+</Steps>
+
+## Endpoints {#endpoints}
+
+| Endpoint | Méthode et chemin |
+| --- | --- |
+| [List the White-label Provider Overlay](/fr/reference/organizations/whitelabel/list-providers) | `GET /v1/whitelabel/providers` |
+| [Retrieve a Provider Overlay](/fr/reference/organizations/whitelabel/retrieve-provider) | `GET /v1/whitelabel/providers/{provider_id}` |
+| [Update a Provider's Visibility](/fr/reference/organizations/whitelabel/update-provider-visibility) | `PATCH /v1/whitelabel/providers/{provider_id}` |
+| [Update Several Providers' Visibility](/fr/reference/organizations/whitelabel/update-providers-visibility) | `PATCH /v1/whitelabel/providers` |
+| [Replace the Provider Allowlist](/fr/reference/organizations/whitelabel/replace-provider-allowlist) | `PUT /v1/whitelabel/providers` |
+| [Clear the Provider Allowlist](/fr/reference/organizations/whitelabel/clear-provider-allowlist) | `DELETE /v1/whitelabel/providers` |
+| [Retrieve a Provider's Instruction Override](/fr/reference/organizations/whitelabel/retrieve-provider-instructions) | `GET /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Replace a Provider's Instruction Override](/fr/reference/organizations/whitelabel/replace-provider-instructions) | `PUT /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Delete a Provider's Instruction Override](/fr/reference/organizations/whitelabel/delete-provider-instructions) | `DELETE /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Upload a Provider Logo](/fr/reference/organizations/whitelabel/upload-provider-logo) | `PUT /v1/whitelabel/providers/{provider_id}/logo` |
+| [Delete a Provider Logo](/fr/reference/organizations/whitelabel/delete-provider-logo) | `DELETE /v1/whitelabel/providers/{provider_id}/logo` |
+
+La mise en place des organisations, des comptes et des utilisateurs qui sous-tendent un déploiement en marque blanche est décrite dans [B2B Organization Management](/fr/docs/using-yuno/b2b-organization-management).

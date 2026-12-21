@@ -1,0 +1,90 @@
+---
+title: React Native Headless
+sidebarTitle: Headless
+description: 使用 Headless 集成为您的支付构建完全自定义的界面。
+---
+
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+
+当您需要完全控制每个界面元素、需要高度定制的 checkout 体验，或拥有自行构建界面的开发资源时，可以构建完全自定义的支付表单。
+
+## 集成工作流 {#integration-workflow}
+
+```typescript
+import { YunoSdk } from '@yuno-payments/yuno-sdk-react-native';
+
+const CustomPaymentForm = () => {
+  const [cardNumber, setCardNumber] = useState('');
+  const [expiry, setExpiry] = useState('');
+  const [cvv, setCvv] = useState('');
+  
+  const processPayment = async () => {
+    try {
+      // 1. Use headless API to generate a one-time token
+      const result = await YunoSdk.generateToken({
+        checkoutSession: 'session_id',
+        paymentMethod: {
+          type: 'CARD',
+          card: {
+            number: cardNumber,
+            expirationMonth: parseInt(expiry.split('/')[0]),
+            expirationYear: parseInt(expiry.split('/')[1]),
+            securityCode: cvv,
+            holderName: 'John Doe',
+            type: 'CREDIT',
+          },
+        },
+      }, 'session_id', 'US');
+      
+      
+      // 2. Create payment with token on your backend
+      await createPayment(result.token);
+      
+      // 3. Handle 3DS if needed - use getThreeDSecureChallenge
+      const challengeResult = await YunoSdk.getThreeDSecureChallenge('session_id', 'US');
+      if (challengeResult.type === 'URL') {
+        // Open 3DS URL in WebView, then continue payment
+        await YunoSdk.continuePayment('session_id', 'US', true);
+      }
+      
+    } catch (error) {
+      console.error('Payment error:', error);
+    }
+  };
+  
+  return (
+    <View>
+      <TextInput
+        placeholder="Card Number"
+        value={cardNumber}
+        onChangeText={setCardNumber}
+      />
+      <TextInput
+        placeholder="MM/YY"
+        value={expiry}
+        onChangeText={setExpiry}
+      />
+      <TextInput
+        placeholder="CVV"
+        value={cvv}
+        onChangeText={setCvv}
+        secureTextEntry
+      />
+      <Button title="Pay" onPress={processPayment} />
+    </View>
+  );
+};
+```
+
+## 处理 3DS {#handling-3ds}
+
+对于 headless 集成，如果支付需要认证，您必须手动触发 3DS 挑战。
+
+1.  在您的 backend 上创建支付后，如果状态为 `WAITING_FOR_ACTION`，请调用 `YunoSdk.getThreeDSecureChallenge`。
+2.  如果返回了 URL，请将其显示给用户。
+3.  用户完成挑战后，调用 `YunoSdk.continuePayment` 以完成交易。

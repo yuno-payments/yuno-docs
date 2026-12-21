@@ -1,0 +1,155 @@
+---
+title: "白标服务提供商概述"
+description: "面向商户的公共 API 参考，用于控制您的白标 dashboard 提供哪些支付服务提供商，以及为它们显示的文字、链接和徽标。"
+---
+
+如果您以自己的品牌嵌入 Yuno Dashboard，您的用户在添加连接时会看到 **Providers** 选项卡。这些 endpoint 控制该选项卡显示的内容：您提供哪些服务提供商，以及为每个服务提供商显示的名称、连接说明、文档链接和徽标。
+
+您在此存储的是 **Yuno 服务提供商目录之上的叠加层**，而不是目录本身。Yuno 发布约 260 个服务提供商；您的叠加层说明您的 dashboard 提供其中哪些服务提供商，以及在哪些地方用您自己的文字替换 Yuno 的文字。请单独读取目录，再将此叠加层合并到目录之上。
+
+<Note>
+此接口用于筛选选择器。它**并非授权机制**：隐藏服务提供商会使其不再出现在 Providers 选项卡中，但不会阻止通过其他方式针对该服务提供商创建连接。
+</Note>
+
+## 通用契约 {#common-contract}
+
+### 基础 URL {#base-urls}
+
+| 环境 | Dashboard 模式 | 基础 URL |
+| --- | --- | --- |
+| Sandbox | Test Mode | `https://api-sandbox.y.uno` |
+| Production | Live Mode | `https://api.y.uno` |
+
+下面的每个路径都相对于 `/v1`。
+
+### 身份验证与标头 {#authentication--headers}
+
+| 标头 | 必填 | 备注 |
+| --- | --- | --- |
+| `public-api-key` | 是 | 您的公共 API 密钥。 |
+| `private-secret-key` | 是 | 您的私有密钥。仅限服务器端使用。 |
+| `Content-Type: application/json` | 用于 `PATCH` 和 `PUT` | |
+
+**拥有 API 密钥的组织**是每次调用的作用范围。此接口中任何地方都没有 `account_id`：叠加层属于组织，而不属于组织下的某个账户。Sandbox 密钥读写 Test Mode 叠加层，生产环境密钥读写 Live Mode 叠加层，两者完全独立。
+
+### 错误格式 {#error-formats}
+
+您会收到两种信封结构，具体是哪一种取决于请求在何处失败。
+
+公共 API 校验和身份验证错误：
+
+```json
+{
+  "code": "VALIDATION_ERROR",
+  "messages": ["provider_id is invalid"]
+}
+```
+
+上游驳回，以 `application/problem+json` 透传：
+
+```json
+{
+  "title": "Invalid provider instructions",
+  "status": 400,
+  "detail": "The instruction override was rejected",
+  "violations": [
+    "name: only Yuno's own providers can be renamed; 'STRIPE' cannot"
+  ]
+}
+```
+
+`violations` 出现在校验整个文档或徽标的驳回中，并且会一次性列出**所有**问题，而不是每次往返只列出一个：请一并修复，而不是反复重新提交来发现下一个问题。
+
+## 写入前需要了解的内容 {#what-you-need-to-know-before-writing}
+
+### 允许列表需要主动启用 {#the-allowlist-is-opt-in}
+
+只有当某个允许列表条目指定了某个服务提供商时，才会提供该服务提供商。`filtered` 告诉您组织是否至少有一个条目：
+
+- `filtered: false`：您完全没有允许列表条目。对于白标组织，这意味着在您启用一些服务提供商之前，Dashboard 中**不提供任何服务提供商**；这并不是“显示全部”的状态。（叠加层只会筛选白标组织；标准组织始终看到完整的目录。）
+- `filtered: true`：您有允许列表，每个服务提供商上的 `allowed` 说明该服务提供商是否在列表中。
+
+请根据 `filtered` 进行分支判断，**切勿**根据 `providers` 的长度判断。当您仅有的条目是说明覆盖或徽标覆盖时，该列表同样不为空；带有自定义文字或自定义徽标但未被提供的服务提供商也会以 `allowed: false` 出现在列表中。
+
+<Warning>
+`DELETE /v1/whitelabel/providers` 和 `provider_ids` 为空的 `PUT /v1/whitelabel/providers` 会达到相同的状态：零个允许列表条目，`filtered: false`。在主动启用规则下，这**并不是**“显示全部”的开关。请将两者都视为“删除所有条目”，若要扩大您提供的范围，请使用 `PUT` 重建列表，而不是将其清空。
+</Warning>
+
+### 覆盖会替换，从不合并 {#overrides-replace-they-never-merge}
+
+说明覆盖是一个**完整文档**。`PUT` 会存储您发送的内容并清除您省略的内容，因此您未包含的字段会恢复为 Yuno 目录中该字段的值。安全的编辑方式是：使用 `GET` 读取，修改那一个字段，然后将整个文档放回。
+
+读取时，同样的规则逐字段适用：**缺失**的字段表示“保留目录的值”；存在但为空的字段表示“替换为空”。
+
+### 身份属于 Yuno 自有的服务提供商 {#identity-belongs-to-yunos-own-providers}
+
+服务提供商的文字可以由您更改。但其**身份**不可以：
+
+- `name` 和自定义徽标**仅适用于 Yuno 自有的服务提供商**，即目录 id 中包含 `YUNO` 的服务提供商，例如 `YUNO_3DS` 或 `YUNO_FRAUD_SCREENING`。
+- 其他任何服务提供商都会被驳回，返回 `400`，并带有一个指出该 id 的 `violations` 条目。
+
+您仍然可以覆盖每个服务提供商的说明、设置步骤和 `more_info_url`。
+
+### 链接必须为 https {#links-must-be-https}
+
+`more_info_url` 以及说明步骤中的每个 `link` 都必须是 https URL，因为 dashboard 会将它们渲染为 href。其他任何内容都会被拒收。
+
+### 徽标与说明相互独立，且 `logo_url` 是临时的 {#logos-are-separate-from-instructions-and-logourl-is-ephemeral}
+
+说明和徽标是相互独立的资源：删除其中一个不会影响另一个，两者都不会将服务提供商加入您的允许列表。
+
+<Warning>
+`logo_url` **在每次读取时预签名，且有效期很短**。它从不存储，也绝不会两次相同。请立即渲染它，需要新的链接时重新读取服务提供商；切勿持久保存、缓存它，或将其粘贴到其他系统中。
+</Warning>
+
+徽标上传以 base64 形式放在 JSON 中传输，而不是 multipart。图片必须为 PNG 或 JPEG（由文件本身的字节判断，因此重命名为 `.png` 的 SVG 会被拒收），必须为正方形，至少 200x200 像素，解码后最大 64 KB。超过 256 KB 的请求体会被驳回，返回 `413`。
+
+### 写入归属于 API {#writes-are-attributed-to-the-api}
+
+通过这些 endpoint 进行的写入，其 `created_by` 和 `updated_by` 显示为全零哨兵值 `00000000-0000-0000-0000-000000000000`，表示“通过 API 写入”，而不是由 dashboard 中的某个人写入。用户在 Dashboard 中进行的写入会带有该用户的 id。
+
+### Dashboard 与 API 使用相同的数据 {#the-dashboard-and-the-api-are-the-same-data}
+
+在此所做的更改会立即显示在 Dashboard 的白标 **Providers** 选项卡中，在那里所做的更改也会由这些 endpoint 返回。不存在同步步骤，也没有第二个可信来源。
+
+## 典型脚本 {#a-typical-script}
+
+<Steps>
+  <Step title="读取现有内容">
+    调用[列出白标服务提供商叠加层](/zh-hans/reference/organizations/whitelabel/list-providers)。检查 `filtered` 以了解您是否有允许列表，并读取每个服务提供商的 `allowed`。将结果合并到 Yuno 服务提供商目录上，以渲染完整的选择器。
+  </Step>
+
+  <Step title="设置您提供的服务提供商">
+    使用[更新多个服务提供商的可见性](/zh-hans/reference/organizations/whitelabel/update-providers-visibility)开启或关闭少数几个服务提供商，而无需重新声明其余服务提供商；当您的界面保存完整集合时，请使用[替换服务提供商允许列表](/zh-hans/reference/organizations/whitelabel/replace-provider-allowlist)。关闭服务提供商会保留其说明覆盖，因此您的文字在切换后仍然保留。
+  </Step>
+
+  <Step title="逐个服务提供商编写您的文字">
+    对于您要自定义的每个服务提供商，使用[检索服务提供商的说明覆盖](/zh-hans/reference/organizations/whitelabel/retrieve-provider-instructions)读取当前文档，编辑后使用[替换服务提供商的说明覆盖](/zh-hans/reference/organizations/whitelabel/replace-provider-instructions)将整个文档发回。请记住，省略的字段会恢复为目录中的值。
+  </Step>
+
+  <Step title="在允许的地方添加徽标">
+    仅对于 Yuno 自有的服务提供商，使用[上传服务提供商徽标](/zh-hans/reference/organizations/whitelabel/upload-provider-logo)上传正方形的 PNG 或 JPEG。
+  </Step>
+
+  <Step title="将 Test Mode 复制到 Live Mode">
+    两种模式拥有各自独立的叠加层。使用您的 **sandbox** 密钥读取整个叠加层，然后使用您的**生产环境**密钥针对 `https://api.y.uno` 重放相同的写入。由于 `PUT` 是整个文档的替换，而允许列表的 `PUT` 是整个集合的替换，因此重放读取结果就足以使 Live Mode 与 Test Mode 一致，无需比较差异。
+  </Step>
+</Steps>
+
+## Endpoints {#endpoints}
+
+| Endpoint | 方法和路径 |
+| --- | --- |
+| [列出白标服务提供商叠加层](/zh-hans/reference/organizations/whitelabel/list-providers) | `GET /v1/whitelabel/providers` |
+| [检索服务提供商叠加层](/zh-hans/reference/organizations/whitelabel/retrieve-provider) | `GET /v1/whitelabel/providers/{provider_id}` |
+| [更新服务提供商的可见性](/zh-hans/reference/organizations/whitelabel/update-provider-visibility) | `PATCH /v1/whitelabel/providers/{provider_id}` |
+| [更新多个服务提供商的可见性](/zh-hans/reference/organizations/whitelabel/update-providers-visibility) | `PATCH /v1/whitelabel/providers` |
+| [替换服务提供商允许列表](/zh-hans/reference/organizations/whitelabel/replace-provider-allowlist) | `PUT /v1/whitelabel/providers` |
+| [清空服务提供商允许列表](/zh-hans/reference/organizations/whitelabel/clear-provider-allowlist) | `DELETE /v1/whitelabel/providers` |
+| [检索服务提供商的说明覆盖](/zh-hans/reference/organizations/whitelabel/retrieve-provider-instructions) | `GET /v1/whitelabel/providers/{provider_id}/instructions` |
+| [替换服务提供商的说明覆盖](/zh-hans/reference/organizations/whitelabel/replace-provider-instructions) | `PUT /v1/whitelabel/providers/{provider_id}/instructions` |
+| [删除服务提供商的说明覆盖](/zh-hans/reference/organizations/whitelabel/delete-provider-instructions) | `DELETE /v1/whitelabel/providers/{provider_id}/instructions` |
+| [上传服务提供商徽标](/zh-hans/reference/organizations/whitelabel/upload-provider-logo) | `PUT /v1/whitelabel/providers/{provider_id}/logo` |
+| [删除服务提供商徽标](/zh-hans/reference/organizations/whitelabel/delete-provider-logo) | `DELETE /v1/whitelabel/providers/{provider_id}/logo` |
+
+白标部署背后的组织、账户和用户的设置，请参阅 [B2B 组织管理](/zh-hans/docs/using-yuno/b2b-organization-management)。

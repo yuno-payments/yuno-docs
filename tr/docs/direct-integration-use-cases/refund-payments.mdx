@@ -1,0 +1,80 @@
+---
+title: "Ödemeleri iade etme"
+description: "Tahsil edilmiş bir ödemenin tamamen veya kısmen nasıl iade edileceğini, iade endpoint’leri arasında nasıl seçim yapılacağını ve iade sonucunun nasıl yorumlanacağını gösterir."
+---
+
+Bu kılavuzda, Yuno’da daha önce oluşturulmuş bir ödemenin iade edilmesine ilişkin talimatları bulacaksınız.
+
+## Gereksinimler {#requirements}
+
+Bir ödemeyi iade etmek için şunlara ihtiyacınız vardır:
+
+* Yuno Dashboard’da şunlardan oluşan [API kimlik bilgilerinize](/tr/docs/using-yuno/settings/developers-credentials) erişim:
+  * `public-api-key`
+  * `private-secret-key`
+* [Ödeme oluşturma](/tr/reference/payments/create-payment) endpoint’i ile ödeme oluşturulduktan sonra alınan ödeme kimlik verileri ve [Ödeme tahsilatı](/tr/reference/payments/capture-authorization) endpoint’i ile gerçekleştirilen tahsilat işleminin verileri:
+  * `id`: Ödemenin benzersiz tanımlayıcısı; ödeme oluşturulduktan sonra `id` parametresinden alınır.
+  * `transaction_id`: İşlemin benzersiz tanımlayıcısı. Bu bilgi için, ödemeyi nasıl tahsil ettiğinize bağlı olarak farklı bir kaynak kullanırsınız.
+    * Ödemeyi tek bir işlemle oluşturup tahsil ettiyseniz `transaction_id` değerini, [Ödeme oluşturma](/tr/reference/payments/create-payment) endpoint’i ile ödeme oluşturulduktan sonra `transaction.id` parametresinden alırsınız.
+    * Önce yetkilendirme, ardından ödeme tahsilatı yaptıysanız `transaction_id` olarak, [Ödeme tahsilatı](/tr/reference/payments/capture-authorization) endpoint’i ile ödeme tahsil edildikten sonra alınan `id` parametresindeki değeri kullanırsınız.
+    * Ödemeyi daha sonra [ID ile ödeme getirme](/tr/reference/payments/retrieve-payment-by-id) endpoint’i ile getirirseniz `transactions` dizisinden `type` değeri `PURCHASE` veya `CAPTURE` olan işlemin `id` değerini alın. Bir `REFUND` işleminin `id` değeri iade için kullanılamaz.
+
+<Note>
+**Yuno Postman Collections’ı keşfedin**
+
+Yuno, kullanım senaryolarını yerel ortamınızda yeniden üretmek için kullanabileceğiniz [Postman Collections](/tr/reference/getting-started/postman-collections) sunar.
+</Note>
+
+## Ödemeyi iade etme {#refund-a-payment}
+
+Bir iade başlatırsanız, daha önce oluşturulmuş ancak henüz iade edilmemiş bir tahsilatın tutarı geri ödenir. Tutar, tahsilatın yapıldığı özgün ödeme yöntemine geri aktarılır.
+
+Yuno, bir ödemeyi iade etmek için üç endpoint sunar. Bunlar aynı istek gövdesini paylaşır ve her çağrı, her deneme için yeni bir değer içeren `X-Idempotency-Key` başlığı gerektirir:
+
+* [Ödemeyi iade etme](/tr/reference/payments/refund-payment): Belirli bir işlemi iade eder. Ödemenin `id` ve `transaction_id` değerlerini girin. Hangi işlemin iade edileceğini tam olarak kontrol etmek istediğinizde kullanın.
+* [Ödemeyi iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-a-payment): Ödeme düzeyinde çalışır, bu nedenle `transaction_id` gerekmez. Yuno, ödeme tahsil edilmemişse iptal eder, tahsil edilmişse iade eder. `reason` alanı zorunludur.
+* [İşlemle ödemeyi iptal etme veya iade etme](/tr/reference/payments/cancel-or-refund-payment-with-transaction): Aynı otomatik kararı belirli bir `transaction_id` için uygular.
+
+Ayrıca, istek gövdesindeki `amount` nesnesini kullanarak iade edilecek tutarı belirtmeniz gerekir:
+
+* Tam iade: `amount` alanını boş bırakın.
+* Kısmi iade: İade tutarını `amount` parametresiyle belirtin.
+
+<Note>
+**Yuno promosyonu olan ödemeler**
+
+İade, müşterinin ödediği tutar, yani `amount.value` eksi `discount_amount` üzerinden hesaplanır. Tam iade bu tutarı geri öder ve ödemeyi `REFUNDED` durumuna taşır; iade edilecek kalan tutarın üzerindeki bir `amount` değeri `400 INVALID_PARAMETERS` ile reddedilir. Bkz. [Promosyonlar](/docs/payment-features/promotions#refunds-captures-and-cancellations).
+</Note>
+
+<Warning>
+**Aynı anda tek iade**
+
+Aynı işlem üzerinde önceki iade hâlâ devam ederken yeni bir iade başlatmayın. Bir sonrakini göndermeden önce önceki iadenin nihai bir duruma (`SUCCEEDED`, `DECLINED` veya `ERROR`) ulaşmasını bekleyin.
+</Warning>
+
+## İade sonuçları {#refund-results}
+
+Yanıt, `transaction.type = REFUND` olan yeni bir işlem içerir. İadenin sonucunu yorumlamak için işlemin `status` değerini kullanın:
+
+* `SUCCEEDED`: Sağlayıcı iadeyi kabul etti. Tam iadede ödeme `status = REFUNDED` ve `sub_status = REFUNDED` durumuna geçer. Kısmi iadede ödeme `status = SUCCEEDED` değerini korur ve `sub_status` değeri `PARTIALLY_REFUNDED` olarak değişir.
+* `PENDING`: Sağlayıcı iadeyi asenkron olarak onaylar. Onay gelene kadar ödemede `status = REFUNDED` ve `sub_status = PENDING_PROVIDER_CONFIRMATION` görünür. Nihai durumu almak için, [Ödeme durumunu kontrol etme](#check-the-payment-status) bölümünde açıklandığı gibi webhook’ları veya getirme endpoint’lerini kullanın.
+* `DECLINED` veya `ERROR`: Sağlayıcı ya da kart sahibinin kartı çıkaran bankası iadeyi reddetti. Hiçbir fon hareket etmez ve ödeme önceki `status` ve `sub_status` değerlerini korur. Nedeni öğrenmek için işlemin `response_code` ve `response_message` değerlerini kontrol edin. Neden giderildikten sonra iadeyi yeni bir `X-Idempotency-Key` ile yeniden gönderin veya Yuno’nun iadeyi otomatik olarak yeniden denemesi için istekte `simplified_mode` değerini `true` yapın; bu, [İşlem yeniden denemeleri](/tr/docs/payment-features/transaction-retries) sayfasında açıklanmıştır.
+
+<Note>
+**Sağlayıcıya bağlı davranış**
+
+Bir iadenin senkron olarak onaylanıp onaylanmadığı veya `PENDING` durumunda kalıp kalmadığı, kısmi iadelere ve aynı işlem üzerinde birden fazla iadeye izin verilip verilmediği ve alışverişten sonra bir iadenin ne kadar süre kabul edileceği, ödemeyi işleyen sağlayıcıya bağlıdır. Birçok kart acquirer’ı, iadeyi kart sahibinin hesabına karşı çevrimiçi bir işlem olarak işler ve hemen nihai bir durumla yanıt verir; bu da kartı çıkaran bankanın iadeyi reddedebileceği anlamına gelir. Entegrasyonunuz bu davranışlardan herhangi birine dayanıyorsa, yönlendirmenizdeki sağlayıcılar için bunları Yuno ile doğrulayın.
+</Note>
+
+<Note>
+**İade işlem süresi**
+
+İade işlem süresi ödeme türüne göre değişir. Test modundayken iadeler Sandbox ortamında anında işlenir. Sandbox bağlantınız sağlayıcının kendi test ortamına işaret ediyorsa iade o ortama gönderilir ve önce başarılı bir test alışverişi gerektirir.
+</Note>
+
+### Ödeme durumunu kontrol etme {#check-the-payment-status}
+
+Herhangi bir nedenle ödeme iadesini doğrulamanız gerekirse:
+
+* Ödeme hakkında ayrıntılı bilgi almak için [ID ile ödeme getirme](/tr/reference/payments/retrieve-payment-by-id) veya [merchant_order_id ile ödeme getirme](/tr/reference/payments/retrieve-payment-by-merchant-order-id) endpoint’ini kullanın.
+* Alternatif olarak, her olay için bildirim almak üzere webhook’ları kurun. Yuno’da webhook’ların nasıl yapılandırılacağını öğrenmek için [Webhooks](/tr/docs/webhooks/configure-webhooks) kılavuzuna bakın.

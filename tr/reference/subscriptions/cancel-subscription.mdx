@@ -1,0 +1,363 @@
+---
+title: "Aboneliği iptal edin"
+openapi: "/openapi/tr/subscriptions/cancel-subscription.json POST /subscriptions/{subscription_id}/cancel"
+description: "Bir aboneliği hemen iptal eder veya iptali gelecekteki bir tarih ya da faturalama döngüsü için zamanlar."
+---
+
+Bu endpoint’i boş bir gövdeyle (veya hiç gövde olmadan) çağırmak aboneliği hemen iptal eder ve
+`status` değerini `CANCELED` olarak değiştirir. Bu davranış değişmemiştir ve hâlâ kesindir: anında yapılan
+bir iptal geri alınamaz.
+
+`CREATED`, `ACTIVE`, `TRIALING`, `PAST_DUE` ve `PAUSED` durumlarından iptal edebilirsiniz. `COMPLETED` ve
+`CANCELED` son durumlardır; bu yüzden bunlardan birinden iptal etmek `400 INVALID_STATE` döndürür, zaten iptal edilmiş
+bir abonelikte ikinci bir iptal de buna dahildir. [Abonelik durumu](/tr/reference/subscriptions/status-subscriptions) bölümüne bakın.
+
+## Anında iptalde iade {#refund-on-immediate-cancel}
+
+<Note>
+**Yalnızca izin listesindeki kuruluşlar**
+
+İade teklifi, zamanlanmış iptalden bağımsız olarak kuruluş bazında kısıtlanır. Çağrılarınız `400`
+yanıtı ve `"Refund quote is not enabled for this organization."` mesajıyla dönüyorsa, bunu etkinleştirmek için
+Yuno temsilcinizle iletişime geçin.
+</Note>
+
+Yuno’nun geçerli faturalama döngüsü için bir iade teklifi hesaplaması amacıyla, anında bir iptalle (yani `schedule` yok)
+birlikte bir `refund` modu gönderin. Yuno teklifi yalnızca **hesaplar**; hiçbir zaman para hareket ettirmez.
+Yanıttaki `refund.execution` her zaman `"MERCHANT"` değerindedir: iadeyi, teklif edilen tutarı girdi olarak kullanarak
+kendi ödeme kanalınız üzerinden siz yürütürsünüz.
+
+```json Cancel with a prorated refund
+{
+  "refund": "PRORATED"
+}
+```
+
+| Değer | Davranış |
+|---|---|
+| `NONE` (varsayılan) | İade hesaplanmaz. `refund` anahtarı olmamasıyla aynıdır. |
+| `PRORATED` | Mevcut döngünün kullanılmayan kısmını, takvim günlerine göre iade eder. |
+| `FULL` | Mevcut döngü için tahsil edilen tutarın tamamını iade eder. |
+| `CUSTOM` | Satıcının sağladığı tutarı, döngü için tahsil edilenle sınırlı olarak iade eder. |
+
+`refund`, `schedule` ile birleştirilemez: ikisini birlikte göndermek ya da `refund` ile birlikte
+`"schedule": null` göndermek, herhangi bir şey yazılmadan önce `400` ile reddedilir. `refund: NONE` veya
+`refund` alanını tamamen atlamak, `schedule` ile birlikte de normal şekilde çalışır.
+
+### İade esası {#the-refund-basis}
+
+Her iade modu aynı esasa göre hesaplanır: **aboneliğin en son tahsil edilen
+ödemesi**; aboneliğin kendi liste fiyatı veya bir tahmin hiçbir zaman esas alınmaz. Bir promosyon taşıyan bir
+döngü için bu tutarlar, indirimden sonra ödenen net tutardır ve `basis.charged_amount` bunu
+gösterir. Mevcut döngüde hiç tahsil edilmiş ödeme yoksa (reddedilen bir ödeme, hâlâ beklemede olan bir ödeme
+veya bir boşluk), `PRORATED`, `FULL` ve `CUSTOM` hepsi `400 REFUND_NOT_AVAILABLE` döndürür; gerçek bir
+`$0` aşaması (hiçbir şey tahsil edilmeyen bir deneme veya promosyon aşaması) ya da tamamen bir
+promosyonla karşılanan bir döngü hariç; bunlar `amount: 0.00` ile `200` döndürür. Orada iade edilecek bir şey yoktur, ama bu
+bir hata değildir.
+
+Bir `PAST_DUE` aboneliğin devam eden döngü için tahsil edilmiş bir ödemesi yoktur, bu yüzden aynı kural
+geçerlidir: `refund: NONE` (veya `refund` olmaması) yine normal şekilde iptal eder, ancak diğer her mod
+`400 REFUND_NOT_AVAILABLE` döndürür; yanıt `current_status: "PAST_DUE"` taşır.
+
+### PRORATED {#prorated}
+
+Mevcut döngünün kullanılmayan günlerini takvim tarihi aritmetiğiyle iade eder; saat veya
+dakika hiçbir zaman kullanılmaz:
+
+- `period_start`: son tahsil edilen ödemenin ücretlendirildiği tarih.
+- `period_end`: mevcut döngünün doğal olarak sona erdiği tarih; aboneliğin `availability.finish_at` değeri varsa ve
+  daha erkene düşüyorsa bu değerle sınırlanır.
+- `unused_days = period_days − used_days`; burada `used_days`, iptal ettiğiniz günü tam bir kullanılmış
+  gün olarak sayar: 30 günlük bir döngünün 10. gününde herhangi bir saatte iptal etmek yine 10 kullanılmış gün sayılır.
+- `amount = charged_amount × unused_days / period_days`, para biriminin küçük birimlerinde `HALF_UP` ile
+  yuvarlanır.
+
+Örneğin, `$30.00` tahsil edilen 30 günlük bir döngü, 10. günde iptal edildi: 10 gün kullanıldı, 20 gün kullanılmadı,
+`amount = 30.00 × 20/30 = 20.00`.
+
+```json Cancel with a prorated refund — response
+{
+  "refund": {
+    "mode": "PRORATED",
+    "amount": { "value": 20.00, "currency": "USD" },
+    "unused_days": 20,
+    "period_days": 30,
+    "basis": {
+      "billing_cycle": 4,
+      "charged_amount": { "value": 30.00, "currency": "USD" },
+      "payment_id": "<example>",
+      "charged_at": "<example>"
+    },
+    "execution": "MERCHANT",
+    "quoted_at": "<example>"
+  }
+}
+```
+
+Saat veya dakika bazında faturalanan bir aboneliğin anlamlı bir “gün” kavramı yoktur, bu yüzden `PRORATED`
+orada `400` yanıtı ve `"proration is not available for sub-daily cadences"` mesajıyla döner. `FULL` ve `CUSTOM`
+bundan etkilenmez; ikisi de günden kısa bir sıklıkta çalışmaya devam eder.
+
+### FULL {#full}
+
+Mevcut döngünün `basis.charged_amount` değerinin tamamını iade eder; `amount` her zaman
+`basis.charged_amount` ile tam olarak eşittir ve `unused_days`, `period_days` değerine eşittir (döngünün tamamı
+kullanılmamış sayılır).
+
+### CUSTOM {#custom}
+
+Bir `CUSTOM` iade, tutarını şu sırayla iki yerden birinden alır:
+
+1. İptal isteğinde gönderirseniz `refund_amount`.
+2. Aksi halde aboneliğe yapılandırılmış `refund_rule`.
+
+İkisi de yoksa iptal `400` `BAD_REQUEST` ile reddedilir:
+`"refund: CUSTOM requires refund_amount or a configured refund_rule."` `CUSTOM` hiçbir zaman hesaplanmış
+bir tutara geri dönmez. `refund_rule`, [Oluşturma](/tr/reference/subscriptions/create-subscription#setting-a-refund-rule)
+veya [Güncelleme](/tr/reference/subscriptions/update-subscription#setting-a-refund-rule) sırasında ayarlanır ve
+[Abonelik nesnesi](/tr/reference/subscriptions/the-subscription-object) sayfasında açıklanır.
+
+```json Cancel G — the request's refund_amount wins over the configured refund_rule
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5000, "currency": "COP" }
+}
+// refund.amount.value: 5000 — the configured refund_rule (a FIXED rule for 10000) is not used
+```
+
+```json Cancel H — no refund_amount sent, the configured refund_rule wins
+{
+  "refund": "CUSTOM"
+}
+// refund.amount.value: 10000 — the subscription's stored FIXED refund_rule
+```
+
+<Note>
+**Kullanılabilirlik**
+
+Yapılandırılmış bir `refund_rule`, bunun için etkinleştirilmiş kuruluşlarda kullanılabilir; Yuno ile iletişime
+geçin. Henüz etkinleştirilmemiş bir kuruluşta `CUSTOM` bugün olduğu gibi davranır: istekteki
+`refund_amount` zorunludur ve böyle bir kuruluş için bir `refund_rule` hiçbir zaman
+yapılandırılamaz.
+</Note>
+
+Hesaplanmış veya kurala dayalı bir tutar yerine belirli bir tutarı iade etmek için `refund_amount` alanını `"refund": "CUSTOM"` ile
+birlikte gönderin:
+
+```json Cancel with a custom refund amount
+{
+  "refund": "CUSTOM",
+  "refund_amount": { "value": 5.00, "currency": "USD" }
+}
+```
+
+Yanıttaki `amount` alanı, `refund_amount` değerinizin aynen geri yansıtılmış halidir; yeniden hesaplanmaz veya
+yeniden yuvarlanmaz. `refund_amount.value` değeri `0` değerinden büyük olmalı ve mevcut döngünün
+tahsil edilen tutarını aşmamalıdır, `refund_amount.currency` ise aboneliğin kendi para birimiyle eşleşmelidir.
+
+### İade nesnesini okuma {#reading-the-refund-object}
+
+İstekteki `refund` değeri `NONE` olduğunda veya atlandığında yanıttaki `refund` alanı `null` olur. Aksi halde:
+
+| Alan | Açıklama |
+|---|---|
+| `mode` | `PRORATED`, `FULL` veya `CUSTOM`: istenen değeri yansıtır. |
+| `amount` | Hesaplanan (veya `CUSTOM` için geri yansıtılan) iade tutarı. |
+| `unused_days` / `period_days` | Tutarın hesaplandığı gün sayısı girdileri. `FULL` için `unused_days`, `period_days` değerine eşittir; döngünün tamamı kullanılmamış sayılır. |
+| `basis.billing_cycle` | İadenin hesaplandığı faturalama döngüsü. |
+| `basis.charged_amount` | O döngü için gerçekte tahsil edilen tutar: iadenin üst sınırı. |
+| `basis.payment_id` | Tahsil edilen ödemenin kendi kimliği. Başvurulacak ödemesi olmayan bir `$0` aşaması teklifinde `null`. |
+| `basis.charged_at` | O ödemenin tahsil edildiği zaman. Başvurulacak ödemesi olmayan bir `$0` aşaması teklifinde `null`. |
+| `execution` | Her zaman `"MERCHANT"`: Yuno teklifi hesaplar, iadeyi siz yürütürsünüz. |
+| `quoted_at` | Bu teklifin hesaplandığı zaman. |
+
+### `refund` nerede görünür {#where-refund-appears}
+
+- **İptal `200` yanıtı** her zaman `refund` anahtarını taşır: teklif hesaplanmadıysa `null`,
+  aksi halde nesne.
+- **`GET /v1/subscriptions/{id}`** ve **`GET /v1/subscriptions?merchant_reference=...`** de, bir kez
+  var olduğunda *son hesaplanan* `refund` değerini taşır: bir iade teklifiyle iptal etmek onu kalıcı hale getirir, bu yüzden
+  bu aboneliğin sonraki her okumasında bu ikisinden biriyle görünmeye devam eder.
+- **`GET /v1/subscriptions`** (sayfalandırılmış liste) hiçbir girdide `refund` **taşımaz**, o abonelik
+  bir teklifle iptal edilmiş olsa da olmasa da: liste öğesi, tam abonelik nesnesinden daha küçük bir özet yapısıdır
+  ve `refund` içerdiği alanlardan biri değildir.
+- **`subscription.cancel` webhook olayı** `refund` alanını yalnızca bir teklif gerçekten hesaplandığında taşır
+  (`PRORATED`/`FULL`/`CUSTOM`); `NONE` veya iade belirtilmemiş bir iptalde `null` değil, alan hiç bulunmaz.
+
+## Bunun yerine iptali zamanlama {#scheduling-a-cancellation-instead}
+
+<Note>
+**Yalnızca izin listesindeki kuruluşlar**
+
+Zamanlanmış iptal kuruluş bazında kısıtlanır. Çağrılarınız `400` yanıtı ve `"Scheduled
+cancellation is not enabled for this organization."` mesajıyla dönüyorsa, bunu etkinleştirmek için Yuno temsilcinizle
+iletişime geçin.
+</Note>
+
+İptali şimdi uygulamak yerine ertelemek için bir `schedule` nesnesi gönderin. Abonelik,
+zamanlama tetiklenene kadar mevcut durumunda kalır ve faturalama normal şekilde devam eder.
+
+```json Schedule after 3 more billing cycles
+{
+  "schedule": {
+    "after_cycles": 3
+  }
+}
+```
+
+```json Schedule for a specific date
+{
+  "schedule": {
+    "at": "2026-11-01T00:00:00Z"
+  }
+}
+```
+
+`schedule` aşağıdakilerden tam olarak birini alır:
+
+| Alan | Tür | Kurallar |
+|---|---|---|
+| `after_cycles` | tam sayı | 1 ile 60 arası ve aboneliğin kalan faturalama döngülerini aşamaz (planın bir toplamı varsa `billing_cycles.total − billing_cycles.current`). |
+| `at` | Zaman damgası | UTC farkı içeren ISO 8601, gelecekte olmalı ve aboneliğin `availability.finish_at` değeri varsa ondan önce olmalıdır. |
+
+İkisini birden göndermek veya hiçbirini göndermemek `400` döndürür.
+
+`frequency.execution: MERCHANT` ile faturalanan bir `PIX_AUTOMATIC` aboneliği için iptal zamanlanamaz;
+bunu farklı bir ödeme yöntemi türünde `at` veya `after_cycles` olarak zamanlayın ya da
+bunun yerine hemen iptal edin.
+
+### Yeniden denemeler çalışırken davranış {#behavior-while-retries-are-running}
+
+<Note>
+**`past_due_behavior`, ürün onayı bekleyerek `cancel_scheduled` üzerinde geri yansıtılır**
+
+Motor şu anda, zamanlama için çözümlenen `past_due_behavior` değerini (açık bir değer
+veya varsayılan `EXHAUST_RETRIES`) her yanıtta `cancel_scheduled.past_due_behavior` alanına
+yazar. Ürün bunu amaçlanan harici sözleşme olarak onaylayana kadar bu yansımayı geçici kabul edin;
+değişebilir.
+</Note>
+
+`past_due_behavior`, zamanlanmış bir iptalin, zamanlama aksi halde tetiklenecekken abonelik `PAST_DUE`
+durumundaysa ne yapacağını belirler:
+
+| Değer | Davranış |
+|---|---|
+| `EXHAUST_RETRIES` (varsayılan) | Zamanlanmış iptal bekler: devam eden döngü için yeniden denemeler çalışmaya devam eder ve iptal yalnızca abonelik `PAST_DUE` durumundan çıktığında (düzeldiğinde veya yeniden denemeler tükendiğinde) tetiklenir. |
+| `SKIP_RETRIES` | Zamanlanmış iptal, bekleyen yeniden denemelerin bitmesini beklemeden hemen tetiklenir. |
+
+```json Schedule and skip retries if PAST_DUE when it fires
+{
+  "schedule": {
+    "after_cycles": 1,
+    "past_due_behavior": "SKIP_RETRIES"
+  }
+}
+```
+
+`past_due_behavior` değerinden bağımsız olarak, bir `PAST_DUE` aboneliği iptal etmek (ister hemen ister
+bir zamanlama vadesi geldiği için) hiçbir zaman hata vermez ve o döngünün yeniden denemelerini her zaman durdurur. Şunlara bakın:
+[Abonelik durumu](/tr/reference/subscriptions/status-subscriptions) ve
+[Yeniden denemeler](/tr/docs/payment-features/subscriptions/retries).
+
+<Note>
+İade işleme yalnızca **anında** iptalde kullanılabilir:
+[Anında iptalde iade](#refund-on-immediate-cancel) bölümüne bakın. Zamanlanmış iptalle birlikte gelmez:
+bir `schedule` isteği aynı zamanda bir `refund` modu taşıyamaz.
+</Note>
+
+## Zamanlanmış bir iptali geri alma {#undoing-a-scheduled-cancellation}
+
+Beklemedeki bir zamanlamayı temizlemek için `"schedule": null` gönderin. Abonelik bunun dışında etkilenmez:
+durum değişmez, ücret alınmaz.
+
+```json Undo a scheduled cancellation
+{
+  "schedule": null
+}
+```
+
+Hiçbir şey zamanlanmamışken `"schedule": null` göndermek etkisizdir: `200` döner, `cancel_scheduled` değeri
+`null` olarak kalır ve webhook gönderilmez. Bir zamanlama temizlendiğinde bunun yerine `subscription.cancel_schedule_canceled`
+olayı tetiklenir.
+
+## Sonucu okuma {#reading-the-result}
+
+Yanıt, diğer tüm abonelik endpoint’leriyle aynı [Abonelik](/tr/reference/subscriptions/the-subscription-object)
+yapısını taşır. Burada dört alan önemlidir:
+
+- `cancel_scheduled`: bekleyen bir iptal yoksa `null`, aksi halde zamanlamanın `mode`,
+  `after_cycles`/`at`, `requested_at` ve `past_due_behavior` değerleri.
+- `retries.stopped`, `retries.attempts_made`, `retries.outcome`, `retries.next_retry_at`: abonelik
+  `PAST_DUE` olduğunda veya beklemede bir `cancel_scheduled` olduğunda doldurulur; aksi halde atlanır.
+- `unpaid_cycle`: mevcut faturalama döngüsü `PAST_DUE` olduğunda ve henüz sonuçlanmadığında bulunur.
+- `refund`: iade teklifi hesaplanmadıysa `null` (iptal dışı okumalarda yok), aksi halde
+  teklif edilen tutar ve esası. [Anında iptalde iade](#refund-on-immediate-cancel) bölümüne bakın.
+
+<Note>
+**`retries` ve `unpaid_cycle` alanlarının iptal sonrasında kalıcılığı ürün onayı beklemektedir**
+
+Her iki alan da isteğin yapıldığı andaki canlı abonelik durumundan hesaplanır. Abonelik `CANCELED` durumuna ulaştıktan sonra gönderilen bir `GET
+/v1/subscriptions/{id}` isteğinin, süren döngüye ait yeniden deneme anlık görüntüsünü / ödenmemiş döngüyü göstermeye devam edip etmediği veya
+son durumda bunları atlayıp atlamadığı henüz kararlı bir sözleşme olarak onaylanmamıştır: buna güvenmeden önce
+canlı bir yanıtla doğrulayın.
+</Note>
+
+Alanların tam başvurusu için [Abonelik nesnesi](/tr/reference/subscriptions/the-subscription-object)
+sayfasına bakın.
+
+## Duraklatılmış bir abonelikte iptal zamanlama {#scheduling-a-cancellation-on-a-paused-subscription}
+
+Duraklatılmış bir abonelik için yine de iptal zamanlanabilir. Abonelik `PAUSED` iken `schedule.after_cycles`
+reddedilir, çünkü duraklatma faturalama saatini dondurur ve saymaya başlanacak bir döngü
+sınırı yoktur:
+
+```json 400 — after_cycles on a paused subscription
+{
+  "code": "BAD_REQUEST",
+  "messages": [
+    "schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."
+  ]
+}
+```
+
+`schedule.at` için böyle bir kısıtlama yoktur: döngü saati gerektirmez, bu yüzden `PAUSED` bir abonelikte
+normal şekilde kabul edilir. [Aboneliği duraklatın](/tr/reference/subscriptions/pause-subscription) bölümüne bakın.
+
+## Webhook’lar {#webhooks}
+
+- `subscription.cancel_scheduled`: bu endpoint üzerinden bir iptal zamanlandığında gönderilir.
+- `subscription.cancel_schedule_canceled`: bekleyen zamanlanmış bir iptal
+  `"schedule": null` ile geri alındığında gönderilir.
+
+Anında bir iptal (boş gövde veya vadesi gelen bir zamanlama) önceden olduğu gibi yine `subscription.cancel`
+olayını gönderir; zamanlama, yalnızca zamanlama ve geri alma eylemlerinin kendileri için kendi olaylarını gönderir.
+`subscription.cancel` olayının payload’ı da `refund` taşır ve iptal yanıtının kendisiyle aynı kuralı izler:
+yalnızca bir teklif gerçekten hesaplandığında (`PRORATED`/`FULL`/`CUSTOM`) bulunur,
+`NONE`/iade belirtilmemiş bir iptalde bulunmaz.
+
+## Hatalar {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Ne zaman |
+|---|---|---|
+| `400` | `BAD_REQUEST` | Tanınmayan bir üst düzey anahtar veya `schedule` içinde tanınmayan bir anahtar. |
+| `400` | `BAD_REQUEST` | `schedule` hem `at` hem `after_cycles` taşıyor veya ikisini de taşımıyor. |
+| `400` | `BAD_REQUEST` | `after_cycles` 1 ile 60 arasında bir tam sayı değil veya kalan faturalama döngülerini aşıyor. |
+| `400` | `BAD_REQUEST` | Abonelik `PAUSED` iken `after_cycles` gönderildi: `"schedule.after_cycles cannot be resolved while the subscription is paused; use schedule.at instead."` |
+| `400` | `BAD_REQUEST` | `at`, UTC farkı içeren bir ISO 8601 tarih-saat değeri değil, gelecekte değil ya da `availability.finish_at` tarihine denk geliyor veya ondan sonra. |
+| `400` | `BAD_REQUEST` | `past_due_behavior`, `EXHAUST_RETRIES` veya `SKIP_RETRIES` değil. |
+| `400` | `BAD_REQUEST` | Zamanlanmış iptal bu kuruluş için etkinleştirilmemiş. |
+| `400` | `BAD_REQUEST` | `frequency.execution: MERCHANT` ile faturalanan bir `PIX_AUTOMATIC` aboneliği için iptal zamanlanamaz. |
+| `400` | `BAD_REQUEST` | `refund`, `NONE`, `PRORATED`, `FULL`, `CUSTOM` değerlerinden biri değil. |
+| `400` | `BAD_REQUEST` | `refund` (`NONE` dışındaki herhangi bir mod), `"schedule": null` dahil `schedule` ile birleştirilmiş. |
+| `400` | `BAD_REQUEST` | İade teklifi bu kuruluş için etkinleştirilmemiş (`refund: NONE`/yok hiçbir zaman kısıtlanmaz). |
+| `400` | `BAD_REQUEST` | `refund_amount`, `refund: CUSTOM` olmadan gönderilmiş. |
+| `400` | `BAD_REQUEST` | `refund: CUSTOM`, ne `refund_amount` ne de aboneliğe yapılandırılmış bir `refund_rule` ile gönderilmiş: `"refund: CUSTOM requires refund_amount or a configured refund_rule."` |
+| `400` | `BAD_REQUEST` | `refund_amount.value` eksik, `0` değerinden büyük değil veya mevcut döngünün tahsil edilen tutarını (üst sınır) aşıyor. |
+| `400` | `BAD_REQUEST` | `refund_amount.currency` eksik veya aboneliğin kendi para birimiyle eşleşmiyor. |
+| `400` | `BAD_REQUEST` | Günden kısa (`HOUR`/`MINUTE`) bir sıklıkta `refund: PRORATED`. |
+| `400` | `REFUND_NOT_AVAILABLE` | `refund` değeri `NONE` değil ve mevcut faturalama döngüsünde iade edilecek tahsil edilmiş ödeme yok (her `PAST_DUE` durumunu içerir). `current_status` taşır. |
+| `400` | `INVALID_STATE` | Aboneliğin durumu iptali desteklemiyor (`COMPLETED` veya zaten `CANCELED`). |
+
+</div>

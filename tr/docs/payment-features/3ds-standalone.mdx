@@ -1,0 +1,816 @@
+---
+title: "3DS Standalone"
+description: "Yönlendirme yapılandırmasıyla, ödeme sağlayıcısı veya yetkilendirme olmadan yalnızca 3D Secure kimlik doğrulamasını çalıştırın"
+---
+
+3DS Standalone yalnızca 3D Secure kimlik doğrulama adımını çalıştırır: hiçbir ödeme sağlayıcısı devreye girmez ve yetkilendirme yapılmaz. Yanıt, kimlik doğrulama sonucunu döndürür (ECI + CAVV kriptogramı ve ilgili veriler). Satıcı bu sonucu bir sonraki adımı belirlemek için kullanır, örneğin acquirer’ına iletir.
+
+Akış standart `/payments` endpoint’ini kullanır. Nelerin çalışacağı yönlendirmenin nasıl yapılandırıldığına bağlıdır. Standalone için yönlendirme **yalnızca** Yuno 3DS bağlantısına çözümlenmeli ve hiçbir ödeme sağlayıcısı bağlı olmamalıdır; böylece yalnızca kimlik doğrulama çalışır.
+
+## Dashboard yapılandırması {#dashboard-configuration}
+
+### Adım 1: Yuno 3DS bağlantısını oluşturun {#step-1-create-the-yuno-3ds-connection}
+
+**Dashboard → Connections → Add Connection** yolunu izleyin ve **Yuno 3DS** seçeneğini belirleyin. **"Yuno 3DS Standalone"** onay kutusunu işaretleyin, acquirer verilerini doldurun ve **Next** düğmesine tıklayın.
+
+**Acquirer verileri**, acquirer’ınızın sağladığı 3DS kayıt verileridir. Varsayılan sağlayıcı (Netcetera) için alanlar şunlardır:
+
+- **Acquirer BIN**: işlemi takas etmek ve uzlaştırmak için kullanılan Banka Kimlik Numarası ve lisanslı olduğu ülke.
+- **Acquirer Merchant ID**: acquirer’ın sağladığı üyelik numarası.
+- **Merchant Category Code (MCC)**: satıcı kategorinizi temsil eden ve acquirer tarafından sağlanan kod.
+- **Merchant Name**: işlemi gerçekleştiren resmi işletme adı.
+- **Merchant URL**: satıcının web sitesi veya çevrimiçi platformu.
+- **Merchant Country Code**: ödemenin işlendiği ülke ([ISO 3166-1](https://en.wikipedia.org/wiki/ISO_3166-1)).
+
+<Frame><img src="/images/reference/3ds-standalone/image1.gif" alt="Set up credentials alanlarını gösteren Yuno 3DS bağlantısı düzenleme formu: Name, Integration type, Challenge Indicator, Experience for the challenge, Transactions expire time, Allow authentication attempt ve 3DS authentication preferred version" /></Frame>
+
+### Adım 2: Yönlendirmeyi yapılandırın {#step-2-configure-the-route}
+
+**Dashboard → Routing** yolunu izleyin ve tüm işlemleri Yuno 3DS bağlantısına yönlendiren bir **CARD** yönlendirmesi oluşturun. Standalone trafiği işleyen dal **yalnızca** Yuno 3DS bağlantısına çözümlenmelidir: hiçbir ödeme sağlayıcısı olmamalıdır.
+
+<Note>
+Bir ödeme sağlayıcısına yönlendiren bir CARD yönlendirmeniz zaten olabilir ve standalone kimlik doğrulamanın bununla birlikte çalışmasını isteyebilirsiniz. Standalone trafiği, metadata üzerinde bir koşul grubuyla (örneğin `3ds_connection = standard`) yalnızca Yuno 3DS bağlantısına yönlendirerek ayırabilirsiniz.
+</Note>
+
+<Frame><img src="/images/reference/3ds-standalone/image3.png" /></Frame>
+
+#### Belirli bir bağlantı seçme (birden fazla 3DS Standalone bağlantısı) {#selecting-a-specific-connection-more-than-one-3ds-standalone-connection}
+
+Birden fazla **3DS Standalone bağlantısı** yapılandırmış olabilirsiniz, örneğin biri **Data Only**, diğeri **tercihsiz** (standart) olarak ayarlanmış. Bu durumda yönlendirici hangisini kullanacağına kendi başına karar veremez; bu yüzden seçimi **metadata** ile açıkça yönlendirin.
+
+Mekanizma, her zaman birlikte çalışması gereken iki bölümden oluşur:
+
+1. **Yönlendirmede:** her bağlantı için bir metadata anahtarını eşleştiren bir koşul grubu ekleyin. Örneğin bir bağlantı için `3ds_connection = standard`, diğeri için farklı bir değer. Her değer trafiği istediğiniz bağlantıya yönlendirir.
+2. **İsteklerde:** aynı anahtar/değeri taşıyan bir `metadata` girdisi ekleyin. Bu girdi hem 3DS Setup isteğinde hem de `/payments` isteğinde gönderilmeli ve **her ikisinde de aynı** olmalıdır.
+
+<Warning>
+3DS Setup ve ödeme birbirinden bağımsız olarak yönlendirilir. 3DS Setup’ta gönderilen `metadata`, `/payments` içinde gönderilen `metadata` ile eşleşmezse her çağrı farklı bir bağlantıya çözümlenebilir. Bu durumda Setup ve ödeme farklı bağlantılar üzerinde çalışır ve kimlik doğrulama tamamlanmaz. Yönlendirmeden **aynı** bağlantının seçilmesi için her iki çağrıda da **aynı** `metadata` değerini gönderin.
+</Warning>
+
+`metadata`, `{ "key", "value" }` girdilerinden oluşan bir JSON dizisidir. Aynı girdiyi hem Setup’ta hem de ödemede gönderin:
+
+```json
+"metadata": [
+  {
+    "key": "3ds_connection",
+    "value": "standard"
+  }
+]
+```
+
+<Note>
+Bu, tek bir 3DS Standalone bağlantınız olduğunda geçerlidir. **Yönlendirmede bunun dışında başka koşul grubu yoksa** (başka bağlantı veya koşul yoksa) bu metadata seçimi gerekmez. Yönlendirme bu bağlantıya otomatik olarak çözümlenir.
+
+Yönlendirme, 3DS Standalone bağlantısını başka koşullarla da birleştirebilir, örneğin ikinci bir standalone bağlantıyla. Bu durumda, bağlantıyı ayırmak ve seçmek için yukarıdaki metadata mekanizmasını kullanın.
+</Note>
+
+## Standalone akışı (3DS Setup kullanarak) {#standalone-flow-using-3ds-setup}
+
+Standalone akışı, ödemede referans verilen bir `three_d_secure_setup_id` üreten bir **3DS Setup** üzerinden çalışır.
+
+### 1. 3DS Setup oluşturma {#1-generate-a-3ds-setup}
+
+3DS Setup’ın `type` alanında iki olası değer vardır. Fark, kimlik doğrulama için kullanılan **tarayıcı/cihaz verilerini kimin topladığıdır**:
+
+<div className="code-nowrap-table dense-table">
+
+| `type` | Ne yapar | Ne zaman kullanılır |
+| :--- | :--- | :--- |
+| `STANDARD` (varsayılan) | Yuno (3DS sağlayıcısı aracılığıyla) cihaz verisi toplamayı yönetir. Yanıt bir `collect_url` ve bir `token` döndürür; satıcı, `collect_url` adresini `token` ile yükleyerek toplamayı tamamlamalıdır. | Standart akış: cihaz verisi toplamayı Yuno / 3DS sağlayıcısının yürütmesine izin verin. |
+| `MERCHANT_PROVIDED` | Satıcı gerekli tüm verileri kendisi gönderir (`browser_info` ve `device_fingerprints`); bu nedenle cihaz verisi toplama adımı yapılmaz. | Bir 3DS sağlayıcısı bu verileri zaten kendi başına topluyor ve size iletiyorsa. |
+
+</div>
+
+<Note>
+Birden fazla 3DS Standalone bağlantınız varsa `metadata` değerini bu isteğe ekleyin (aşağıda gösterildiği gibi). Bu, Setup’ı hedeflenen bağlantıya yönlendirir. Aynı `metadata` değerini daha sonra `/payments` isteğinde de göndermeyi unutmayın.
+</Note>
+
+#### STANDARD türü {#type-standard}
+
+Cihaz verisi toplamayı Yuno yapar. Satıcı, yanıtta dönen `collect_url` adresine gidip yine orada sağlanan `token` değerini kullanarak toplamayı tamamlamalıdır.
+
+`STANDARD` varsayılandır; bu nedenle `type` alanı atlanabilir.
+
+**İstek**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/three-d-secure/setups' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account_id",
+    "type": "STANDARD",
+    "card": {
+        "holder_name": "TEST CUSTOMER",
+        "number": "4916994064252017",
+        "expiration_month": 12,
+        "expiration_year": 26,
+        "security_code": "123"
+    },
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ]
+}'
+```
+
+<CodeGroup>
+
+```json Netcetera 3DS
+{
+    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f",
+    "collect_url": "https://ndm-prev.3dss-non-prod.cloud.netcetera.com/acs/3ds-method",
+    "token": "eyJ0aHJlZURTTWV0aG9kTm90aWZpY2F0aW9uVVJMIjoiaHR0cHM6Ly9zYW5kYm94LnkudW5vL25ldGNldGVyYS0zZHMtd2ViaG9vay92MS9zdGFydCIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNTkxOTI0ODktMzcxMy00ZDFiLTg5NGItYWMxNWFjNWI2ZjZmIn0",
+    "provider_id": "NETCETERA_3DS",
+    "timeout_value": 3000,
+    "account_id": "account_id"
+}
+```
+
+```json Cybersource 3DS
+{
+    "three_d_secure_setup_id": "06bc1782-b00d-4ef7-9b56-78f066821d2e",
+    "collect_url": "https://cas.client.cardinaltrusted.com/centinelapi/V1/Cruise/Collect",
+    "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...",
+    "provider_id": "CYBERSOURCE_3DS",
+    "timeout_value": 3000,
+    "account_id": "05327270-54f8-4189-b2fc-492864ecfc47"
+}
+```
+
+```json Checkout.com 3DS
+{
+    "three_d_secure_setup_id": "eae7eca3-902b-475d-a2ea-a434aa57391b",
+    "collect_url": "",
+    "token": "",
+    "provider_id": "CHECKOUT_COM_3DS",
+    "timeout_value": 3000,
+    "account_id": "05327270-54f8-4189-b2fc-492864ecfc47"
+}
+```
+
+</CodeGroup>
+
+**Cihaz verisi toplamayı tamamlama**
+
+`collect_url` ve `token` değerlerini aldıktan sonra, ödemeyi oluşturmadan **önce** cihaz verisi toplamayı (3DS Method) tamamlayın.
+
+<Note>
+**Önerilen uygulama (yalnızca referans, sabit bir sözleşme değildir).** Alan adı ve işleyiş 3DS sağlayıcısına göre değişebilir. Kullandığınız sağlayıcıya göre doğrulayın. Genel fikir: gizli bir iframe oluşturun ve token’ı `collect_url` adresine POST eden bir formu otomatik gönderin. `timeout_value` ile belirtilen süre kadar bekleyin, ardından ödemeyi oluşturmaya devam edin.
+
+```html
+<!-- Hidden iframe that receives the collection POST -->
+<iframe name="ddc-iframe" style="display:none"></iframe>
+
+<!-- Auto-submitting form: POST the token to the collect_url -->
+<form id="ddc-form" target="ddc-iframe" method="POST" action="COLLECT_URL">
+  <input type="hidden" name="threeDSMethodData" value="TOKEN">
+</form>
+
+<script>
+  document.getElementById('ddc-form').submit();
+  // wait up to timeout_value (e.g. 3000) before continuing to create the payment
+</script>
+```
+</Note>
+
+<Note>
+Sağlayıcı **boş** bir `collect_url` ve `token` döndürürse (örneğin yukarıdaki `CHECKOUT_COM_3DS`), toplama adımı yoktur. Bu adımı atlayın ve doğrudan ödemeyi oluşturun.
+</Note>
+
+#### MERCHANT_PROVIDED türü {#type-merchantprovided}
+
+Satıcı gerekli tüm verileri kendisi gönderir (`browser_info` ve `device_fingerprints`); bu nedenle cihaz verisi toplama adımı yapılmaz.
+
+<Note>
+`device_fingerprints` alanını yalnızca bu verileri kendi başına toplayan (yani `collect_url` kullanmayan) bir 3DS sağlayıcısı size parmak izi `id` değerini ilettiğinde kullanın. Bu `id` değerini buraya iletin. `provider_id`, bağlantıda yapılandırılan 3DS sağlayıcısıyla eşleşmelidir.
+</Note>
+
+**İstek**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/three-d-secure/setups' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account_id",
+    "type": "MERCHANT_PROVIDED",
+    "card": {
+        "holder_name": "TEST CUSTOMER",
+        "number": "4556557955726624",
+        "expiration_month": 12,
+        "expiration_year": 26,
+        "security_code": "123"
+    },
+    "browser_info": {
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "accept_header": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "color_depth": "24",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "language": "es-CO",
+        "java_enabled": false,
+        "javascript_enabled": true,
+        "browser_time_difference": "300",
+        "platform": "WEB"
+    },
+    "device_fingerprints": [
+        {
+            "id": "3dae048e-b95e-47c6-8064-ea7f1aa16e90",
+            "provider_id": "NETCETERA_3DS"
+        }
+    ],
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ]
+}'
+```
+
+**Yanıt**
+
+```json
+{
+    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f",
+    "account_id": "account_id",
+    "type": "MERCHANT_PROVIDED",
+    "browser_info": {
+        "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "accept_header": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "color_depth": "24",
+        "screen_height": "1080",
+        "screen_width": "1920",
+        "language": "es-CO",
+        "javascript_enabled": true,
+        "java_enabled": false,
+        "browser_time_difference": "300",
+        "platform": "WEB"
+    },
+    "device_fingerprints": [
+        {
+            "provider_id": "NETCETERA_3DS",
+            "id": "3dae048e-b95e-47c6-8064-ea7f1aa16e90"
+        }
+    ]
+}
+```
+
+### 2. Ödemeyi oluşturma {#2-create-the-payment}
+
+Önceki adımda üretilen `three_d_secure_setup_id` ile ödemeyi oluşturun. Yönlendirme yalnızca Yuno 3DS bağlantısına çözümlendiği için (ödeme sağlayıcısı yok) yalnızca kimlik doğrulama çalışır ve 3DS sonucu döndürülür. Yetkilendirme yapılmaz.
+
+<Warning>
+**Ödeme yöntemi:** bu bir standalone 3DS kimlik doğrulama akışı olduğundan kart akış için önceden hazır olmalıdır. Ya istekte `card_data` gönderin ya da **önceden kaydedilmiş (vault’a alınmış)** bir ödeme yöntemine referans verin. `vault_on_success: true` göndermeyin: bu akış bunu desteklemez.
+</Warning>
+
+<Warning>
+Belirli bir bağlantıyı seçmek için 3DS Setup’ta `metadata` kullandıysanız burada **aynı** `metadata` değerini göndermeniz **gerekir**. Aksi halde ödeme, Setup’tan farklı bir 3DS Standalone bağlantısına yönlendirilebilir.
+</Warning>
+
+**İstek**
+
+```bash
+curl --location 'https://api-staging.y.uno/v1/payments' \
+--header 'X-idempotency-key: idempotency-key' \
+--header 'public-api-key: api-key' \
+--header 'private-secret-key: secret-key' \
+--header 'Content-Type: application/json' \
+--data '{
+    "account_id": "account-code",
+    "description": "3DS",
+    "country": "CO",
+    "merchant_order_id": "order_id",
+    "merchant_reference": "merchant_reference",
+    "workflow": "DIRECT",
+    "callback_url": "https://www.example.com",
+    "amount": {
+        "currency": "COP",
+        "value": "27500"
+    },
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "customer_payer": {
+        "id": "customer_id"
+    },
+    "payment_method": {
+        "type": "CARD",
+        "detail": {
+            "card": {
+                "three_d_secure": {
+                    "three_d_secure_setup_id": "59192489-3713-4d1b-894b-ac15ac5b6f6f"
+                },
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "number": "4916994064252017",
+                    "expiration_month": 12,
+                    "expiration_year": 26,
+                    "security_code": "123"
+                }
+            }
+        }
+    }
+}'
+```
+
+<Note>
+**İş akışı:** **frictionless** / **data-only** kimlik doğrulama satır içinde çözümlenir (örnekler `workflow: DIRECT` ile çalıştı) ve sonuç ödeme yanıtında gelir. **Challenge** için kart sahibinin işlem yapması gerekir; bu nedenle ödeme `PENDING` durumuyla, bir `redirect_url` ve `checkout.sdk_action_required: true` ile döner. Bunu yeniden yönlendirmeyi destekleyen bir iş akışıyla (`REDIRECT`) veya Yuno SDK ile işleyin (bkz. [Kimlik doğrulama sonuçları → Challenge](#challenge)).
+</Note>
+
+Ödemenin üst düzey `status` / `sub_status` alanları sonucu bildirir; 3DS sonucu ise `payment_method.payment_method_detail.card.three_d_secure` içinde yer alır:
+
+- **Frictionless / Data Only** → `status: SUCCEEDED`, `sub_status: THREE_D_SECURE_VERIFIED`.
+- **Challenge** → `status: PENDING`, `sub_status: WAITING_ADDITIONAL_STEP`, `checkout.sdk_action_required: true` ve bir `redirect_url` ile (daha sonra çözümlenir; bkz. [Webhook bildirimi](#webhook-notification)).
+- **Başarısız / reddedilen kimlik doğrulama** → `status: DECLINED`.
+
+Standalone bir ödeme sonunda ya `SUCCEEDED` / `THREE_D_SECURE_VERIFIED` (kimlik doğrulama tamamlandı) ya da `DECLINED` (kimlik doğrulama başarısız oldu veya reddedildi) durumuna çözümlenir. İşlem düzeyindeki durum ve 3DS yanıt kodları standart Yuno referansını izler: [İşlem durumları ve yanıt kodları](/tr/reference/payments/status-and-response-codes/transaction). Örnek kodlar arasında `SUCCEEDED_THREE_D_SECURE`, `CHALLENGE_REQUIRED`, `AUTHENTICATION_FAILED_THREE_D_SECURE` ve `REJECTED_THREE_D_SECURE_REQUIRED` bulunur.
+
+## Kimlik doğrulama sonuçları {#authentication-outcomes}
+
+### Frictionless {#frictionless}
+
+`three_d_secure` nesnesi (kart ayrıntısının içinde):
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "05",
+    "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+    "transaction_id": "7f5e8c1a-5c98-411e-b54b-dbff770ea045",
+    "directory_server_transaction_id": "fbaa20f0-09c4-48bd-b0fd-01fdbf9188cf",
+    "pares_status": "Y",
+    "acs_id": "ab4a9485-afdb-4003-a619-3aaeea0670d7"
+}
+```
+
+<Accordion title="Tam ödeme yanıtını görüntüleyin">
+```json
+{
+    "id": "7f524e10-534c-4a3f-aad8-14128156a958",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "SUCCEEDED",
+    "sub_status": "THREE_D_SECURE_VERIFIED",
+    "merchant_order_id": "order-833aaade-323d-40c2-9f2c-49f5964bd055",
+    "created_at": "2026-06-26T23:43:09.385435Z",
+    "updated_at": "2026-06-26T23:43:10.424600Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "",
+        "sdk_action_required": false
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "45565579",
+                    "lfd": "6624",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "BANCO BILBAO VIZCAYA ARGENTARIA BBVA",
+                    "country_code": "ES",
+                    "category": "GOLD",
+                    "type": "CREDIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "05",
+                        "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+                        "transaction_id": "7f5e8c1a-5c98-411e-b54b-dbff770ea045",
+                        "directory_server_transaction_id": "fbaa20f0-09c4-48bd-b0fd-01fdbf9188cf",
+                        "pares_status": "Y",
+                        "acs_id": "ab4a9485-afdb-4003-a619-3aaeea0670d7"
+                    },
+                    "fingerprint": "85749aa9-c233-4e72-99b9-cbc1065500b6",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "6036a7d1-c3f2-4817-a73a-4402c24ea070",
+        "type": "THREE_D_SECURE",
+        "status": "SUCCEEDED",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "SUCCEEDED_THREE_D_SECURE",
+        "response_message": "3DS validation successful",
+        "merchant_reference": "merchant-17912e48-74b9-4435-996a-2fc1f44e1468"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "DIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+**Akış özeti:**
+1. Kimlik doğrulama isteği ACS’ye gönderilir.
+2. ACS, kullanıcı etkileşimi olmadan risk analiziyle kimlik doğrulaması yapar.
+3. `pares_status = Y` ile tüm verileri (kriptogram, ECI, dsTransID, sürüm) döndürür; ödeme `SUCCEEDED` / `THREE_D_SECURE_VERIFIED` olur.
+4. Sonuç ödeme yanıtında kullanılabilir. Sorumluluk kayması (liability shift) = **evet**.
+
+### Data Only {#data-only}
+
+`three_d_secure` nesnesi (kart ayrıntısının içinde):
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "04",
+    "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+    "transaction_id": "a6f1faa7-2690-4d57-a589-311a3a62dedf",
+    "directory_server_transaction_id": "fcf62fd5-4ff7-429c-9882-2dadf92f7ee3",
+    "pares_status": "I",
+    "acs_id": "9caec967-14e2-4eed-bc35-3fa231c60c14"
+}
+```
+
+<Accordion title="Tam ödeme yanıtını görüntüleyin">
+```json
+{
+    "id": "37372cdc-415d-46ad-95af-96b9de106ef1",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "SUCCEEDED",
+    "sub_status": "THREE_D_SECURE_VERIFIED",
+    "merchant_order_id": "order-b3cb9c62-4c9c-4e48-89fa-f6bb09725c9d",
+    "created_at": "2026-06-26T23:45:21.558465Z",
+    "updated_at": "2026-06-26T23:45:22.373691Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "",
+        "sdk_action_required": false
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "49169940",
+                    "lfd": "2017",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                    "country_code": "UZ",
+                    "category": "CLASSIC",
+                    "type": "DEBIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "04",
+                        "cryptogram": "MTIzNDU2Nzg5MDA5ODc2NTQzMjE=",
+                        "transaction_id": "a6f1faa7-2690-4d57-a589-311a3a62dedf",
+                        "directory_server_transaction_id": "fcf62fd5-4ff7-429c-9882-2dadf92f7ee3",
+                        "pares_status": "I",
+                        "acs_id": "9caec967-14e2-4eed-bc35-3fa231c60c14"
+                    },
+                    "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "85d030b5-3d34-4fdb-bb4f-a6dfcad243bb",
+        "type": "THREE_D_SECURE",
+        "status": "SUCCEEDED",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "SUCCEEDED_THREE_D_SECURE",
+        "response_message": "3DS validation successful",
+        "merchant_reference": "merchant-d2d686aa-d441-49f1-9b66-2608473b848d"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "DIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+**Akış özeti:**
+1. Kartı çıkaran bankanın risk modellerini beslemek için yalnızca tarayıcı/cihaz verileri paylaşılır: gerçek bir kimlik doğrulama yapılmaz.
+2. Akış frictionless gibi devam eder ve bir sonuç döndürür (`SUCCEEDED` / `THREE_D_SECURE_VERIFIED`, `pares_status = I`).
+3. Sorumluluk kayması (liability shift) = **HAYIR**: dolandırıcılık sorumluluğu satıcıda kalır. Genellikle ECI 04.
+
+### Challenge {#challenge}
+
+Ödeme, bir `redirect_url` ve `checkout.sdk_action_required: true` ile `PENDING` olarak döner. Bu noktada `three_d_secure` nesnesi challenge verilerini taşır (`pares_status: C`, boş ECI ve kodlanmış challenge isteğini içeren bir `cryptogram`):
+
+```json
+"three_d_secure": {
+    "version": "2.3.1",
+    "electronic_commerce_indicator": "",
+    "cryptogram": "eyJhY3NUcmFuc0lEIjoiZTVmMDIzZDItMjlhNy00ODRlLWFhODgtMDlmYjdlOTRhODFmIiwiY2hhbGxlbmdlV2luZG93U2l6ZSI6IjA1IiwibWVzc2FnZVR5cGUiOiJDUmVxIiwibWVzc2FnZVZlcnNpb24iOiIyLjMuMSIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNDk5NGZmNGUtZWFkZC00MzFmLWJiMjEtY2MwMjY5YWZiMTJlIn0",
+    "transaction_id": "4994ff4e-eadd-431f-bb21-cc0269afb12e",
+    "directory_server_transaction_id": "d0a1890a-1e38-4c1c-9e05-e2019a04e772",
+    "pares_status": "C",
+    "acs_id": "e5f023d2-29a7-484e-aa88-09fb7e94a81f"
+}
+```
+
+<Accordion title="Tam ödeme yanıtını görüntüleyin">
+```json
+{
+    "id": "1b5de250-2e52-4622-9c21-a30c70804d9a",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "description": "3DS",
+    "country": "CO",
+    "status": "PENDING",
+    "sub_status": "WAITING_ADDITIONAL_STEP",
+    "merchant_order_id": "order-87af5f63-6679-4a3b-b436-3a1c9b72c823",
+    "created_at": "2026-06-26T23:47:51.448941Z",
+    "updated_at": "2026-06-26T23:47:52.397292Z",
+    "amount": {
+        "captured": 0.00,
+        "currency": "COP",
+        "refunded": 0.00,
+        "value": 27500.00
+    },
+    "checkout": {
+        "session": "39d9a15c-0ef0-4b10-b0bb-b64090b82f53",
+        "sdk_action_required": true
+    },
+    "payment_method": {
+        "type": "CARD",
+        "payment_method_detail": {
+            "card": {
+                "verify": false,
+                "capture": true,
+                "installments": 1,
+                "redirect_url": "https://checkout.sandbox.y.uno/payment?session=2e42a863-54e7-4607-8391-e504a2166b3e&3ds=true",
+                "card_data": {
+                    "holder_name": "TEST CUSTOMER",
+                    "iin": "49169940",
+                    "lfd": "2017",
+                    "number_length": 16,
+                    "brand": "VISA",
+                    "scheme": "VISA",
+                    "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                    "country_code": "UZ",
+                    "category": "CLASSIC",
+                    "type": "DEBIT",
+                    "three_d_secure": {
+                        "version": "2.3.1",
+                        "electronic_commerce_indicator": "",
+                        "cryptogram": "eyJhY3NUcmFuc0lEIjoiZTVmMDIzZDItMjlhNy00ODRlLWFhODgtMDlmYjdlOTRhODFmIiwiY2hhbGxlbmdlV2luZG93U2l6ZSI6IjA1IiwibWVzc2FnZVR5cGUiOiJDUmVxIiwibWVzc2FnZVZlcnNpb24iOiIyLjMuMSIsInRocmVlRFNTZXJ2ZXJUcmFuc0lEIjoiNDk5NGZmNGUtZWFkZC00MzFmLWJiMjEtY2MwMjY5YWZiMTJlIn0",
+                        "transaction_id": "4994ff4e-eadd-431f-bb21-cc0269afb12e",
+                        "directory_server_transaction_id": "d0a1890a-1e38-4c1c-9e05-e2019a04e772",
+                        "pares_status": "C",
+                        "acs_id": "e5f023d2-29a7-484e-aa88-09fb7e94a81f"
+                    },
+                    "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                    "expiration_month": 12,
+                    "expiration_year": 26
+                }
+            }
+        }
+    },
+    "transactions": {
+        "id": "01aa5d77-1c91-4d95-9b5d-fbf1c7e863e2",
+        "type": "THREE_D_SECURE",
+        "status": "PENDING",
+        "category": "CARD",
+        "amount": 27500.00,
+        "provider_id": "NETCETERA_3DS",
+        "response_code": "CHALLENGE_REQUIRED",
+        "response_message": "Transaction waiting for the challenge completion",
+        "merchant_reference": "merchant-b2ceeae3-b3bb-4de5-b7d3-51ba87179781"
+    },
+    "callback_url": "https://www.example.com",
+    "workflow": "REDIRECT",
+    "metadata": [
+        {
+            "key": "3ds_connection",
+            "value": "standard"
+        }
+    ],
+    "simplified_mode": false
+}
+```
+</Accordion>
+
+<Note>
+Kart sahibi challenge’ı tamamladığında **nihai** sonuç ödeme webhook’u aracılığıyla iletilir (aşağıdaki [Webhook bildirimi](#webhook-notification) bölümüne bakın). Başarılı olduğunda ödeme, doldurulmuş `electronic_commerce_indicator` ve `cryptogram` / CAVV, `pares_status: Y` ve `has_challenge: true` ile `status: SUCCEEDED` / `THREE_D_SECURE_VERIFIED` gösterir. Challenge başarısız olursa ödeme `status: DECLINED` gösterir.
+</Note>
+
+**Akış özeti:**
+1. Ödeme yanıtı, `checkout.sdk_action_required: true` ve bir `redirect_url` ile `PENDING` / `WAITING_ADDITIONAL_STEP` olarak gelir (`response_code: CHALLENGE_REQUIRED`).
+2. Kart sahibi, kartı çıkaran bankanın challenge’ını tamamlamalıdır:
+   - **Yuno SDK ile:** SDK challenge’ı otomatik olarak gösterir.
+   - **Yeniden yönlendirmeyi destekleyen bir iş akışıyla (`REDIRECT`):** kart sahibini, challenge’ı tamamlayabilmesi için ödeme yanıtında dönen `redirect_url` adresine yeniden yönlendirin.
+3. Kart sahibi challenge’ı tamamlar (OTP, biyometri, Out-of-Band, Decoupled, Passkeys/FIDO-SPC). Bu işlem asenkrondur.
+4. İşlem bittiğinde kart sahibi `callback_url` adresinize döndürülür. Nihai kimlik doğrulama sonucu ödeme webhook’u (`payment.purchase`) aracılığıyla iletilir veya `GET /v1/payments/{id}` ile okunabilir.
+5. Başarılı olduğunda (`pares_status = Y`) ödeme `SUCCEEDED` / `THREE_D_SECURE_VERIFIED` olur ve sorumluluk kayması (liability shift) = **evet**. Challenge başarısız olursa ödeme `DECLINED` olur. Sonuç gelene kadar satıcı ödemeyi `PENDING` olarak görür.
+
+### Başarısız / reddedilen {#failed--rejected}
+
+1. ACS, kimliği doğrulanmamış bir sonuç döndürür (`pares_status N` / `R`) veya kimlik doğrulama reddedilir.
+2. Ödeme `DECLINED` olarak çözümlenir; işlem, `AUTHENTICATION_FAILED_THREE_D_SECURE` veya `REJECTED_THREE_D_SECURE_REQUIRED` gibi bir hata yanıt kodu taşır.
+3. Sorumluluk kayması yoktur: başarılı bir kimlik doğrulama yoktur.
+
+## Sonucu alma {#receiving-the-result}
+
+**Frictionless** ve **data-only** için `three_d_secure` sonucu ödeme yanıtında hemen kullanılabilir (`status: SUCCEEDED`). **Challenge** için sonuç, kart sahibi işlemi bitirdiğinde asenkron olarak iletilir (bkz. [Webhook bildirimi](#webhook-notification)). Alternatif olarak, nihai `three_d_secure` sonucunu okumak için `GET /v1/payments/{id}` endpoint’ini sorgulayın.
+
+## Webhook bildirimi {#webhook-notification}
+
+Kimlik doğrulama sonucu standart Yuno ödeme bildirimiyle iletilir: ödeme durumu güncellemeleri için **zaten kullandığınız aynı webhook**. 3DS’e özel ayrı bir webhook yoktur. Olay, `type_event: "payment.purchase"` içeren bir `payment` bildirimidir. Ödeme `data.payment` altındadır ve 3DS sonucu `data.payment.transactions.payment_method.payment_method_detail.card.three_d_secure` içindedir.
+
+<Note>
+**Reddedilen** bir kimlik doğrulama için aynı webhook (`payment.purchase`) iletilir; yalnızca durum değişir. Ödeme `DECLINED` olur ve işlem, `AUTHENTICATION_FAILED_THREE_D_SECURE` veya `REJECTED_THREE_D_SECURE_REQUIRED` gibi bir hata yanıt kodu taşır.
+</Note>
+
+**Örnek: başarılı kimlik doğrulama (tamamlanan bir challenge sonrasında)**
+
+<Accordion title="Webhook payload’unu görüntüleyin">
+```json
+{
+    "type": "payment",
+    "type_event": "payment.purchase",
+    "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+    "retry": 0,
+    "version": 2,
+    "data": {
+        "payment": {
+            "id": "b5f22a56-285f-4ea5-a26c-0651a53c0771",
+            "account_id": "5d8960b3-ca3c-4b8b-9891-0c190d4dae1c",
+            "description": "3DS",
+            "country": "CO",
+            "status": "SUCCEEDED",
+            "sub_status": "THREE_D_SECURE_VERIFIED",
+            "merchant_order_id": "order-781223d2-4ade-436b-9ac1-a7f675ae0339",
+            "created_at": "2026-06-26T23:50:39.456437Z",
+            "updated_at": "2026-06-26T23:50:59.882628Z",
+            "amount": {
+                "currency": "COP",
+                "value": 27500,
+                "refunded": 0,
+                "captured": 0
+            },
+            "checkout": {
+                "session": "1ae63f1a-d587-4ee3-8fe1-7871e4dbd39f",
+                "sdk_action_required": true
+            },
+            "transactions": {
+                "id": "4aaad7e2-95c9-4499-af1d-7d8147c29a61",
+                "type": "THREE_D_SECURE",
+                "status": "SUCCEEDED",
+                "category": "CARD",
+                "amount": 27500,
+                "provider_id": "NETCETERA_3DS",
+                "response_code": "SUCCEEDED_THREE_D_SECURE",
+                "response_message": "3DS validation successful",
+                "merchant_reference": "merchant-14b2aa13-ee69-41d5-9d6c-48a2e0bde1ee",
+                "payment_method": {
+                    "type": "CARD",
+                    "payment_method_detail": {
+                        "card": {
+                            "verify": false,
+                            "capture": true,
+                            "installments": 1,
+                            "card_data": {
+                                "holder_name": "TEST CUSTOMER",
+                                "iin": "49169940",
+                                "lfd": "2017",
+                                "number_length": 16,
+                                "brand": "VISA",
+                                "scheme": "VISA",
+                                "issuer_name": "PRIVATE OJSC BANK ASIA ALLIANCE BANK",
+                                "country_code": "UZ",
+                                "category": "CLASSIC",
+                                "type": "DEBIT",
+                                "three_d_secure": {
+                                    "version": "2.3.1",
+                                    "electronic_commerce_indicator": "02",
+                                    "cryptogram": "JAmi21makAifmwqo2120cjq1AAA=",
+                                    "transaction_id": "6cf8f7dd-0d15-40f1-a520-55e89e048942",
+                                    "directory_server_transaction_id": "b24df687-0a2d-43be-b555-82aef699dfbc",
+                                    "liability_shift": null,
+                                    "authentication_created_at": null,
+                                    "has_challenge": true,
+                                    "authentication_id": null,
+                                    "pares_status": "Y",
+                                    "acs_id": "afa24c2f-fb84-4d33-8399-74e60a1e0380",
+                                    "strong_customer_authentication_exemptions": null,
+                                    "cavv_algorithm": null,
+                                    "ds_risk_score": null
+                                },
+                                "fingerprint": "b966eb1f-aea6-4d66-8532-0b76cdf9dc72",
+                                "expiration_month": 12,
+                                "expiration_year": 26
+                            }
+                        }
+                    }
+                },
+                "connection_data": {
+                    "id": "636226c6-a02b-4ef1-8925-9ec4a499fd59",
+                    "name": "Yuno 3DS Standalone"
+                }
+            },
+            "callback_url": "https://www.example.com",
+            "workflow": "REDIRECT",
+            "metadata": [
+                {
+                    "key": "3ds_connection",
+                    "value": "standard"
+                }
+            ]
+        }
+    }
+}
+```
+</Accordion>
+
+## Yanıt alanları {#response-fields}
+
+| Alan | Anlamı |
+| :--- | :--- |
+| `version` | Kimlik doğrulamada kullanılan 3D Secure protokol sürümü (örn. 2.1.0 / 2.2.0 / 2.3.1). Daha yeni sürümler ek challenge yöntemlerini (OOB, Passkeys/FIDO vb.) etkinleştirir. |
+| `electronic_commerce_indicator` (ECI) | Kimlik doğrulama sonucunu ve dolandırıcılık sorumluluğunu kimin üstlendiğini belirtir. Visa: 05 kimliği doğrulandı / 06 deneme yapıldı / 07 kimliği doğrulanmadı. Mastercard: 02 kimliği doğrulandı / 01 deneme yapıldı / 00 kimliği doğrulanmadı. Bir challenge hâlâ beklemedeyken boştur. |
+| `cryptogram` | CAVV/AAV: kimlik doğrulamanın gerçekleştiğine dair, kartı çıkaran bankanın ürettiği kriptografik kanıt. Her işlem için benzersizdir; 3DS’i doğrulamak için yetkilendirmede acquirer’a gönderilir. Bir challenge beklemedeyken bu alan, bunun yerine kodlanmış challenge isteğini taşır. |
+| `transaction_id` | 3DS Server Transaction ID (`threeDSServerTransID`): 3DS2’de 3DS Server tarafından atanan 3DS işlem tanımlayıcısı. AReq/ARes mesajlarını ilişkilendirir. (Bu, 3DS2 değeridir; eski 3DS1 "XID" farklı bir alandır.) |
+| `directory_server_transaction_id` (dsTransID) | 3DS2’de Directory Server (Visa/Mastercard) tarafından atanan benzersiz işlem tanımlayıcısı. Yetkilendirmede kriptogramla birlikte taşınması zorunlu bir değerdir. |
+| `pares_status` | Kimlik doğrulama sonucu (EMVCo transStatus): Y kimliği doğrulandı, N başarısız, A deneme yapıldı, U kullanılamıyor, R reddedildi, C challenge gerekli, I yalnızca veri. |
+| `acs_id` | Kimlik doğrulamayı işleyen, kartı çıkaran bankanın ACS (Access Control Server) tanımlayıcısı. Yanıt veren ACS’ye referans/izlenebilirlik için kullanılır. |
+| `has_challenge` | Kimlik doğrulamanın bir challenge’dan geçip geçmediği (`true`) veya frictionless / data-only olup olmadığı (`false`). Webhook payload’unda bulunur. |
+| `liability_shift` | Yukarıda açıklanan sorumluluk sonuçlarının Boolean özeti: dolandırıcılık sorumluluğu kartı çıkaran bankaya geçtiğinde `true`, satıcıda kaldığında `false`. Bazı başarılı kimlik doğrulama durumları dahil `null` da olabilir. Beklenmedik biçimde `null` görürseniz ve ters ibraz yönetimi için bu alana güveniyorsanız Yuno desteğiyle iletişime geçin. |
+
+## Test (sandbox) {#testing-sandbox}
+
+3DS sandbox’ı, her sonucu zorlamak için belirli test kartları kullanır ve kartlar bağlantıda yapılandırılan 3DS sağlayıcısına bağlıdır.
+
+### Netcetera (varsayılan) {#netcetera-default}
+
+Kart sahibi `TEST CUSTOMER`, son kullanma tarihi `12/26`, CVV `123`:
+
+| Kart numarası | Sonuç |
+| :--- | :--- |
+| `4556557955726624` | Frictionless |
+| `4916994064252017` | Challenge / Data Only |
+
+### Cybersource {#cybersource}
+
+Kart sahibi `John Doe`, son kullanma tarihi `01/26`, CVV `123`:
+
+| Kart numarası | Sonuç |
+| :--- | :--- |
+| `4000000000001000` | Frictionless |
+| `4000000000001091` | Challenge |
+
+### Checkout.com {#checkoutcom}
+
+| Kart numarası | Sonuç |
+| :--- | :--- |
+| `4485040371536584` | Frictionless |
+| `4242424242424242` | Challenge |
+
+Sandbox’ta bir challenge için `Checkout1!` parolasıyla tamamlayın. Son kullanma tarihi/CVV ve ek kartlar için Checkout.com 3DS test kartları belgelerine bakın.

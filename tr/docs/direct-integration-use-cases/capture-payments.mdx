@@ -1,0 +1,108 @@
+---
+title: "Ödeme tahsilatı"
+description: "Capture Payment endpoint’i ile beklemedeki bir yetkilendirmenin manuel olarak nasıl tahsil edileceğini gösterir."
+---
+
+Bu kılavuzda, Yuno’da daha önce oluşturulmuş bir ödemeyi manuel olarak tahsil etmeye yönelik adım adım talimatları bulacaksınız.
+
+<Note>
+**Otomatik gecikmeli tahsilat**
+
+Yuno’nun ödemeleri belirli bir gecikmeden sonra otomatik olarak tahsil etmesini tercih ediyorsanız, ödemeyi oluştururken `delayed_capture_settings` ayarını yapılandırabilirsiniz. Daha fazla bilgi için [İptal ve tahsilat akışı](/tr/docs/payment-features/Cancel-and-capture-flow) kılavuzuna bakın.
+</Note>
+
+<Warning>
+**Hangi ödemeler tahsil edilebilir**
+
+Yalnızca **PENDING** durumundaki ödemeler tahsil edilebilir. Olası ödeme durumlarıyla ilgili daha fazla ayrıntı için [Ödeme durumu](/tr/docs/basic-concepts/payments-1) sayfasına bakın.
+
+Ödeme zaten **SUCCEEDED** durumundaysa tahsil edilmiştir ve tahsil edilecek bir şey kalmamıştır. Bu durum, satın alma işlemleri (`capture: true`) ve yalnızca anında tahsilatı destekleyen bir sağlayıcıya gönderilen yetkilendirmeler (`capture: false`) için geçerlidir. Bu ikinci durumda Yuno tahsilat işlemini sizin yerinize oluşturur ve ödemeyi `sub_status = CAPTURED` ile birlikte `SUCCEEDED` olarak döndürür, böylece tahsilat çağrısını atlayabilirsiniz.
+</Warning>
+
+## Gereksinimler {#requirements}
+
+Bir ödemeyi tahsil etmek için şunları yapmanız gerekir:
+
+* Yuno Dashboard’daki [API kimlik bilgilerinize](/tr/docs/using-yuno/settings/developers-credentials) erişin. Bunlar şunlardan oluşur:
+  * `public-api-key`
+  * `private-secret-key`
+* [Ödeme oluşturma](/tr/reference/payments/create-payment) endpoint’i ile ödemeyi oluşturduktan sonra aldığınız ödeme kimlik verilerine sahip olun:
+  * `id`: Ödemenin benzersiz tanımlayıcısı, ödeme oluşturulduktan sonra `id` parametresinden alınır.
+  * `transaction_id`: İşlemin benzersiz tanımlayıcısı, ödeme oluşturulduktan sonra `transaction.id` parametresinden alınır.
+
+<Note>
+**Yuno Postman koleksiyonlarını keşfedin**
+
+Yuno, kullanım senaryolarını yerel ortamda yeniden oluşturmak için kullanabileceğiniz [Postman koleksiyonları](/tr/reference/getting-started/postman-collections) sunar.
+</Note>
+
+<Info>
+**Tahsilat seçenekleri**
+
+Bu kılavuz, API endpoint’ini kullanan **manuel tahsilatı** kapsar. Aşağıdakiler dahil diğer tahsilat seçenekleri için:
+
+* **Gerçek zamanlı tahsilat** (anında satın alma)
+* **Gecikmeli tahsilat** (gecikmeden sonra otomatik tahsilat)
+
+[İptal ve tahsilat akışı](/tr/docs/payment-features/Cancel-and-capture-flow) kılavuzuna bakın.
+</Info>
+
+## Ödemeyi tahsil etme {#capture-a-payment}
+
+Bir ödemeyi yalnızca PENDING durumundaysa tahsil edebilirsiniz. Ödemeyi tahsil etmek için [Yetkilendirmeyi tahsil edin](/tr/reference/payments/capture-authorization) endpoint’ini kullanın. Tahsil edilecek ödemeyi belirlemek için `id` ve `transaction_id` değerlerini sağlamanız gerekir. Ayrıca istek gövdesindeki `amount` nesnesiyle tahsil edilecek tutarı belirtmeniz gerekir:
+
+* Tam tahsilat: Tutarı boş bırakın.
+* Kısmi tahsilat: Tahsil edilecek değeri `amount` parametresiyle belirtin.
+
+<Note>
+**Yuno promosyonlu ödemeler**
+
+Yetkilendirilen tutar müşterinin ödediği tutardır, yani `amount.value` eksi `discount_amount`; bu nedenle tam tahsilat bu tutarı alır. Bkz. [Promosyonlar](/docs/payment-features/promotions#refunds-captures-and-cancellations).
+</Note>
+
+<Note>
+**Kısmen onaylanan ödemeler**
+
+Ödemeyi `payment_method.detail.card.partial_approval: true` ile gönderdiyseniz ve sağlayıcı istenenden daha azını onayladıysa, yetkilendirilen tutar `amount.authorized` olur. Tam tahsilat `amount.authorized` tutarını alır ve kısmi tahsilat bu tutarı aşmamalıdır: `amount.authorized` değerinin üzerindeki bir tahsilat `400 INVALID_PARAMETERS` ile reddedilir. Diğer tüm ödemelerde, yetkilendirmeden büyük bir tahsilat sağlayıcıya iletilir ve kabul edilip edilmeyeceğine sağlayıcı karar verir.
+</Note>
+
+Ödemeyi başarıyla tahsil ettiğinizi doğrulamak için [Yetkilendirmeyi tahsil edin](/tr/reference/payments/capture-authorization) endpoint’i yanıtındaki parametrelerin aşağıdaki değerleri içerip içermediğini kontrol edin:
+
+* `type = CAPTURE`
+* `status = SUCCEEDED`
+* `payment.status = SUCCEEDED`
+* `payment.sub_status = CAPTURED/PARTIALLY_CAPTURED`
+
+Yanıt yukarıdaki değerleri içeriyorsa tahsilat başarılıdır.
+
+### Marketplace bölünmüş ödemeleriyle tahsilat {#capture-with-marketplace-splits}
+
+Tahsilat sırasında marketplace bölünmüş ödeme kurallarını ekleyen sağlayıcılarda, bu kuralların eklenmesi başarısız olsa bile tahsilat başarılı olabilir. Tutarlar tahsil edilmiş olarak kalır. Başarılı bir tahsilat durumu tek başına sağlayıcının amaçlanan alıcı dağılımını uyguladığını doğrulamaz.
+
+Dağılım eksik veya yanlışsa ödeme ID’si ve tahsilat işlemi ID’si ile Yuno desteğiyle iletişime geçin. Dağılımı düzeltmek için başka bir tahsilat veya ücretlendirme işlemi başlatmayın. Herkese açık tahsilat yanıtı ve ödeme sorgulama, ayrı bir bölünme inceleme durumu sunmaz.
+
+Bölünmüş ödeme kurallarının eklenmesindeki bir hata, iadeleri tek başına engellemez. İadeler, olağan ödeme ve sağlayıcı kurallarına tabi olmaya devam eder. Zoop ile yapılan bir iade, Zoop’un o anda elinde bulunan bölünme dağılımını kullanır ve bu bölünmede sonraki değişiklikleri kalıcı olarak engelleyebilir. Dağılımın yanlış olduğunu biliyorsanız, iade etmeden önce Yuno desteğiyle iletişime geçin.
+
+### Ödemenin zaten nihai durumda olması {#payment-already-in-a-final-state}
+
+Tahsilat endpoint’ini artık `PENDING` durumunda olmayan bir ödeme için çağırırsanız (örneğin ödeme zaten tahsil edilmiş, iade edilmiş veya iptal edilmişse), endpoint `INVALID_STATUS` koduyla HTTP 400 döndürür:
+
+```json
+{
+  "code": "INVALID_STATUS",
+  "messages": ["Invalid transaction status."]
+}
+```
+
+Bu kodu “bu ödeme için başka işlem uygulanamaz” olarak eşleyin ve tahsilatı yeniden denemeyin. Ödemenin güncel durumunu öğrenmek için [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id) endpoint’ini kullanın.
+
+### Ödeme durumunu kontrol etme {#check-the-payment-status}
+
+Herhangi bir nedenle ödeme tahsilatını doğrulamanız gerekirse:
+
+* Ödeme hakkında ayrıntılı bilgi almak için [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id) veya [Ödemeyi satıcı sipariş kimliğiyle getirin](/tr/reference/payments/retrieve-payment-by-merchant-order-id) kullanın.
+* Alternatif olarak, her olay için bildirim almak üzere webhook’ları yapılandırın. Yuno’da webhook’ları yapılandırmayı öğrenmek için [Webhook’ları yapılandırma](/tr/docs/webhooks/configure-webhooks) kılavuzuna bakın.
+
+## Ayrıca bakın {#see-also}
+
+* [Ödemeleri iptal etme](/tr/docs/direct-integration-use-cases/cancel-payments)

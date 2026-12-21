@@ -1,0 +1,175 @@
+---
+title: "Smart Retries"
+description: "Recover declined recurring card charges by retrying them on an optimized, customizable schedule"
+---
+
+Yuno's Smart Retries help recover declined recurring credit card payments by retrying them on an optimized schedule. By retrying at the right moments, Smart Retries increase the likelihood of payment success, ensuring a consistent revenue stream and reducing involuntary subscriber churn.
+
+### Key advantages
+
+Yuno's Smart Retries offer several benefits that enhance payment processes and revenue recovery:
+
+* **Data-driven decision-making**: Uses a proven retry schedule, or machine-learning-based retry timing via the `SMART` strategy.
+* **Enhanced revenue retrieval**: Increases the chances of successfully collecting payments.
+* **Decreased subscriber turnover**: Minimizes disruptions and involuntary subscriber departures.
+* **Flexible logic**: Allows customization of retry schedules to maximize success opportunities.
+* **Comprehensive approach**: Works in conjunction with other revenue recovery strategies.
+
+### Retry schedule
+
+By default, Yuno applies the fixed retry schedule below. Each delay is measured **from the previous attempt**, not cumulatively from the first attempt. You can also switch to machine-learning-based retry timing, which adapts the moment of each retry per transaction, by setting `strategy` to `SMART` — see [Machine-learning retry timing](#machine-learning-retry-timing).
+
+| Attempt                    | Delay after the previous attempt | Total time after the first attempt |
+| :------------------------- | :------------------------------- | :--------------------------------- |
+| First try (initial charge) | -                                | -                                  |
+| Retry 1                    | 5 hours                          | ~5 hours                           |
+| Retry 2                    | 12 hours                         | ~17 hours                          |
+| Retry 3                    | 24 hours                         | ~41 hours                          |
+| Retry 4                    | 36 hours                         | ~77 hours (~3.2 days)              |
+| Retry 5                    | 48 hours                         | ~125 hours (~5.2 days)             |
+| Retry 6                    | 96 hours                         | ~221 hours (~9.2 days)             |
+
+The last retry is attempted roughly 9.2 days after the initial failed charge.
+
+### Customization
+
+Every business model is unique, so we allow merchants to define specific rules to enhance the flexibility of our retry schedule. You can set the `retries` structure when creating the subscription, and change it later on an existing subscription with [Update Subscription](/reference/subscriptions/update-subscription) — every field except `cancel_on_exhausted_retries`, which is create-only:
+
+<div className="nowrap-col1-table dense-table">
+
+| Parameter          | Type   | Description                                                                                                                              | Example                            |
+| :----------------- | :----- | :--------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------- |
+| `retry_on_decline` | bool   | Indicates whether to retry a payment after a first decline. Defaults to false. This flag is the only switch that enables retries; there is no dashboard toggle. | TRUE |
+| `amount`           | number | Number of retries the subscription will attempt. The maximum equals your environment's configured retry schedule length — 6 in production. A value above the cap is rejected with `400` (`Max retries attempts exceeded`). This cap is set per environment and is not configurable per account via the API. | 4 |
+| `strategy`         | string | The retry strategy. Allowed values: DEFAULT, SMART and CUSTOM_SCHEDULE. DEFAULT uses the fixed schedule above. SMART uses machine-learning-based retry timing — see [Machine-learning retry timing](#machine-learning-retry-timing). CUSTOM_SCHEDULE uses the per-attempt schedule you provide. | `CUSTOM_SCHEDULE` |
+| `stop_on_hard_decline` | bool | When true and a hard decline is detected, retries stop for the current cycle only. On its own, the subscription stays ACTIVE, billing advances to the next cycle, and no cancel/pause or subscription webhook is emitted. If `cancel_on_exhausted_retries` is also true, the subscription is canceled instead — see [Canceling a subscription when retries run out](#canceling-a-subscription-when-retries-run-out). | TRUE |
+| `cancel_on_exhausted_retries` | bool | When true, the subscription is canceled once retries for a billing cycle end without a successful payment, instead of rolling forward to the next cycle. Defaults to false. Create-only: it cannot be changed later — [Update Subscription](/reference/subscriptions/update-subscription) rejects a different value with `400`. See [Canceling a subscription when retries run out](#canceling-a-subscription-when-retries-run-out). | TRUE |
+| `schedule`         | object | Per-attempt schedule for `CUSTOM_SCHEDULE`, an array of objects with `attempt` and `delay_seconds` fields. Up to 7 attempts; attempt numbers must run sequentially from 1, and each `delay_seconds` must be between 1 and 604800 (7 days). Sending it without `strategy` implies `CUSTOM_SCHEDULE`, and the retry amount follows the schedule length. | Attempt: 2, `delay_seconds`: 86400 |
+
+</div>
+
+<Note>
+**Updating retries on an existing subscription**
+
+[Update Subscription](/reference/subscriptions/update-subscription) accepts the same `retries` object (a sent `schedule` replaces the stored one as a whole). The change applies the next time retries are scheduled: a billing cycle already running its retries finishes on the configuration it started with, and the new configuration takes effect from the next cycle.
+</Note>
+
+
+<Note>
+The maximum number of retries equals your environment's configured retry schedule length: 6 in production. Sandbox is currently limited to 5 and is being aligned to match production.
+</Note>
+
+<Note>
+`strategy`: `DEFAULT` applies the fixed schedule above. Use `SMART` for machine-learning-based retry timing, or `CUSTOM_SCHEDULE` together with the `schedule` array to define your own delays.
+</Note>
+
+### Machine-learning retry timing
+
+Set `strategy` to `SMART` to have Yuno's machine-learning model choose **when** each retry is attempted, instead of using the fixed schedule. The model weighs signals such as the decline reason, the country, the card issuer and the payment provider to pick the moment most likely to succeed.
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 4,
+    "strategy": "SMART"
+  }
+}
+```
+
+`SMART` changes retry **timing** only. It does not change how many retries you get: `amount` still controls that, and the same per-environment maximum applies. Any `schedule` array sent alongside `strategy: SMART` is ignored.
+
+<Note>
+Machine-learning timing is applied **from the second retry onward**. The first retry always uses the standard delay from the fixed schedule above.
+</Note>
+
+<Note>
+If a timing decision is not available in time, the retry falls back to the fixed schedule above. Retries are never skipped or dropped because of this — only their timing changes.
+</Note>
+
+<Note>
+`SMART` is available to all accounts.
+</Note>
+
+### Hard declines
+
+For `stop_on_hard_decline`, subscriptions use their own list of hard declines, which can differ from the soft/hard column of the [Declined status](/reference/payments/status-and-response-codes/transaction#declined-status) table. A declined payment is a hard decline when:
+
+* Its final attempt returned one of these transaction response codes: `BAD_FILLED_INFO`, `COUNTRY_NOT_SUPPORTED`, `CURRENCY_NOT_ALLOWED`, `DO_NOT_TRY_AGAIN`, `EXPIRED_CARD`, `INVALID_ACCOUNT`, `INVALID_API`, `INVALID_API_VERSION`, `INVALID_CARD_DATA`, `INVALID_CARD_NUMBER`, `INVALID_CREDENTIALS`, `INVALID_PARAMETERS`, `INVALID_SECURITY_CODE`, `INVALID_TRANSACTION`, `ISSUER_VIOLATION`, `MISSING_PARAMETERS`, `NO_RETRY_LIFE_CYCLE`, `NO_RETRY_POLICY`, `NO_RETRY_SECURITY`, `REPORTED_LOST`, `REPORTED_STOLEN`, `THREE_D_SECURE_REQUIRED`, `TRANSACTION_NOT_FOUND`, `UNAVAILABLE_PAYMENT_METHOD`, `UNSUPPORTED_OPERATION`, `USER_RESTRICTION`.
+* It is a Mastercard payment and the merchant advice code of an attempt is `DO_NOT_TRY_AGAIN`.
+* It was routed through fallback providers and an earlier attempt returned a card-level code: `DO_NOT_TRY_AGAIN`, `EXPIRED_CARD`, `INVALID_CARD_NUMBER`, `REPORTED_LOST`, `REPORTED_STOLEN`, `USER_RESTRICTION`. Other codes on earlier attempts do not count.
+
+A Mastercard decline with `NO_RETRY_LIFE_CYCLE` or `NO_RETRY_POLICY` is not a hard decline when its merchant advice code says to try again later (`TRY_AGAIN_LATER` or `RETRY_AFTER_*`); the retries continue.
+
+### Issuer retry windows
+
+When a decline carries a merchant advice code of the form `RETRY_AFTER_<N>_H` or `RETRY_AFTER_<N>_D`, the next automatic retry never runs before that window has passed, whatever the `strategy` (`DEFAULT`, `SMART` or `CUSTOM_SCHEDULE`): a retry the schedule would run earlier is moved to the end of the window. If the window ends at or after the next billing date, no more retries run for that billing cycle. A manual [Retry Subscription](/reference/subscriptions/retry-subscription) call is not delayed, and Pix Automático subscriptions keep the Pix retry ladder described below.
+
+### Pix Automático subscriptions
+
+The schedule and the `retries` settings on this page apply to subscriptions Yuno retries itself. A `PIX_AUTOMATIC` subscription instead follows the Pix rail's own fixed ladder — up to three retries, one per debit date, within seven days of the debit date — and the settings above cannot be changed on it. A plan that defines its own retries cannot be used for it either: creating the subscription on that plan, or changing it to that plan, is rejected with `400 INVALID_PARAMETERS`. See [Pix Automático](/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder).
+
+### Subscriptions awaiting recovery
+
+Where the `PAST_DUE` status is enabled for the account, a failed recurring charge moves the subscription from `ACTIVE` — or from `TRIALING` — to [`PAST_DUE`](/reference/subscriptions/status-subscriptions) and emits a `subscription.past_due` webhook. The subscription keeps billing and can still be canceled while it is there; the next successful charge returns it to the status it came from and emits the matching `subscription.active` or `subscription.trialing` event.
+
+Where the status is not enabled, a failed charge leaves the subscription in `ACTIVE` while the retries run, and only the `payment.purchase` webhook reports the decline. Contact your Yuno representative to have `PAST_DUE` enabled.
+
+Canceling a `PAST_DUE` subscription — immediately, or because a scheduled cancellation becomes due — never errors and always stops that cycle's retries. See [Cancel Subscription](/reference/subscriptions/cancel-subscription) for scheduling a cancellation ahead of time, including the `past_due_behavior` option that controls whether a pending schedule waits for retries to finish or fires right away.
+
+### Canceling a subscription when retries run out
+
+By default, when every retry for a billing cycle has been attempted and none succeeded, the subscription stays in its current status and billing rolls forward to the next cycle. A subscription backed by a permanently dead card therefore keeps generating failed charges indefinitely.
+
+Set `cancel_on_exhausted_retries` to `true` at creation to change that:
+
+```json
+{
+  "retries": {
+    "retry_on_decline": true,
+    "amount": 3,
+    "cancel_on_exhausted_retries": true
+  }
+}
+```
+
+When retries for a cycle end without a successful payment, Yuno then:
+
+1. Sets the subscription status to `CANCELED`.
+2. Sets `cancellation_source` to `RETRIES_EXHAUSTED`.
+3. Stops all future scheduled billing for the subscription.
+4. Sends one `SUBSCRIPTION.CANCEL` webhook.
+
+This applies whichever way the retries ended — the schedule running to its last attempt, or `stop_on_hard_decline` ending the cycle early after a hard decline. In both cases `cancellation_source` is `RETRIES_EXHAUSTED`.
+
+<Note>
+`cancel_on_exhausted_retries` defaults to `false`. If you omit it, subscriptions behave exactly as they do today. No existing subscription changes behavior.
+</Note>
+
+<Warning>
+**This cancellation is final.** A canceled subscription is no longer billable, so [Retry Subscription](/reference/subscriptions/retry-subscription) is rejected for it. Without this flag you can manually rescue a subscription whose retries were exhausted; with it enabled, that option is gone once the cancellation happens. Enable it only if an exhausted retry schedule should genuinely end the customer's subscription.
+</Warning>
+
+<Note>
+`cancel_on_exhausted_retries` can only be set at creation. [Update Subscription](/reference/subscriptions/update-subscription) rejects a value different from the stored one with `400` (`The field 'retries.cancel_on_exhausted_retries' can only be set when the subscription is created`); the rest of the `retries` object stays updatable.
+</Note>
+
+<Note>
+This flag applies to renewal cycles. Subscriptions created with `initial_payment_validation: true` already cancel themselves when their first payment fails, and that path reports `cancellation_source` as `SYSTEM` rather than `RETRIES_EXHAUSTED`.
+</Note>
+
+### Testing retries in sandbox
+
+With the [Yuno Testing Gateway](/docs/direct-integration-use-cases/yuno-testing-gateway) set up as your card provider in sandbox, each of its [test cards](/docs/direct-integration-use-cases/yuno-testing-gateway#test-card-payments-with-yuno-testing-gateway) returns a fixed transaction response code. Pick the card according to what you want to test:
+
+* **Full retry schedule**: use a card that returns a soft decline, such as `DECLINED_BY_BANK`, `DO_NOT_HONOR` or `INSUFFICIENT_FUNDS`.
+* **`stop_on_hard_decline`**: set `stop_on_hard_decline` to `true` and use a card that returns a hard decline, such as `REPORTED_STOLEN` or `INVALID_CARD_DATA`.
+
+Which response codes count as hard declines is listed in [Hard declines](#hard-declines).
+
+Keep in mind:
+
+* Set `retry_on_decline` to `true` when you create the test subscription. It defaults to `false`, and without it no retries run.
+* Sandbox is limited to 5 retries, so an `amount` above 5 is rejected there.
+* Send `cancel_on_exhausted_retries` when you create the test subscription; it cannot be added afterwards.
+* When retries run out with `cancel_on_exhausted_retries` enabled, confirm with [Retrieve Subscription](/reference/subscriptions/retrieve-subscription) that `status` is `CANCELED` and `cancellation_source` is `RETRIES_EXHAUSTED`, and that your webhook endpoint received one `SUBSCRIPTION.CANCEL` event.

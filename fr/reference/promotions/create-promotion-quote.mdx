@@ -1,0 +1,124 @@
+---
+title: "Créer un devis de promotion"
+openapi: "/openapi/fr/promotions/create-promotion-quote.json POST /promotions/quote"
+description: "Calcule le prix d'un paiement avant sa création. Renvoie un devis signé lorsqu'une promotion s'applique, ou un aperçu du prix d'un code de promotion."
+noindex: true
+---
+
+<Warning>
+**Promotions est activé par organisation**
+
+Tant que Yuno n'a pas activé Promotions pour votre organisation, cet endpoint répond `204` (rien ne s'applique). Demandez à votre Technical Account Manager ou à votre Key Account Manager. Consultez [Promotions](/fr/docs/payment-features/promotions#enable-promotions-for-your-organization).
+</Warning>
+
+<Note>
+**Vous utilisez un lien de paiement ou le Web SDK ? Vous n'appelez pas cet endpoint**
+
+La page de checkout d'un lien de paiement demande le devis d'elle-même dès qu'elle a identifié la carte à partir des premiers chiffres saisis par le client, et met à jour le prix et la remise dans son récapitulatif de commande. Le Web SDK le demande lui aussi d'lui-même, avec votre clé publique, et transmet le devis à votre page. Appelez cet endpoint depuis une intégration API directe : depuis votre serveur avec votre clé secrète, ou depuis le navigateur avec votre clé publique. Consultez [Promotions](/fr/docs/payment-features/promotions).
+</Note>
+
+## Deux façons de l'appeler {#two-ways-to-call-it}
+
+* **Clé secrète, depuis votre serveur.** Envoyez `amount` et `account_id`, et pas de `checkout_session`. C'est le flux décrit ci-dessous.
+* **Clé publique, depuis le navigateur.** Envoyez `checkout_session` à la place de `amount` ; le montant provient de la session. Yuno prend le compte à partir de la session de paiement, donc `account_id` est facultatif ici, et une valeur que vous envoyez doit correspondre au compte de la session. `country` est toujours validé par rapport à cette session. La session ne doit pas avoir déjà servi à payer, ne doit pas avoir plus de 2 heures et doit appartenir à votre organisation.
+
+`payment_method` est obligatoire dans les deux cas. Un devis est valable 30 minutes après son émission, dans les deux cas. `code` est facultatif dans les deux cas : envoyez-le pour calculer le prix d'un code de promotion. Consultez [Price a promotion code](#price-a-promotion-code).
+
+```json Secret key (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+```json Public key (browser)
+{
+    "checkout_session": "3f0c2b1e-7d5a-4b1c-9e2f-8a6d4c1b0e77",
+    "country": "AR",
+    "payment_method": { "type": "CARD", "bin": "457896", "card_type": "CREDIT" }
+}
+```
+
+## Comment utiliser le devis {#how-to-use-the-quote}
+
+1. Envoyez le contexte du paiement que vous allez créer. `amount` est le montant d'origine, avant toute promotion. Pour une carte, envoyez dans `payment_method` soit son `bin` (les 6 à 8 premiers chiffres), soit un jeton (`token` ou `vaulted_token`), jamais les deux.
+2. Avec `200`, affichez `charge_amount` à votre client. C'est ce qu'il paiera. La réponse inclut `quote_id`, `promotions` (une seule entrée aujourd'hui : `id`, `name`, `description`, `discount`, `discount_amount`), les trois totaux en dehors de la liste (`original_amount`, `discount_amount`, `charge_amount`) et `expires_at`. Le `quote_id` est long, d'environ 300 à 730 caractères : stockez-le en entier (jusqu'à 1000 caractères) et envoyez-le sans le modifier. Une requête qui contient un `code` obtient plutôt un aperçu, sans `quote_id` ni `expires_at` : consultez [Price a promotion code](#price-a-promotion-code).
+3. Créez le paiement avec le même `amount` d'origine et `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`. Consultez [Create Payment](/fr/reference/payments/create-payment) et [Promotions](/fr/docs/payment-features/promotions).
+
+Une promotion s'applique **uniquement** lorsque le paiement contient ce `quote_id` dans une ligne de remise. Un paiement qui n'en contient pas est débité en totalité.
+
+## Règles {#rules}
+
+* **La meilleure économie l'emporte.** Lorsque deux promotions ou plus correspondent, le devis porte sur celle qui fait économiser le plus au client, puis la plus ancienne, puis le plus petit `id`. Une promotion par paiement ; pas de cumul. Un `code` participe à la même sélection.
+* **30 minutes.** Un devis est valable jusqu'à `expires_at`, 30 minutes après son émission. Pendant ce délai, le paiement est débité au prix indiqué dans le devis, même si la date de fin de la promotion est passée après l'émission du devis, ou si vous avez désactivé la promotion après l'émission du devis.
+* **Chaque condition doit déjà être remplie.** Un devis n'existe que si toutes les conditions de la promotion sont réunies pour le contexte que vous envoyez.
+* **Prix du devis ou pas de paiement.** Si le devis a expiré, ou si le montant, la devise ou le compte du paiement diffère de ce que vous avez demandé, ou si le paiement diffère sur un détail auquel le devis est lié (le pays, le moyen de paiement, le type de carte et le BIN de la carte lorsque les conditions de la promotion les utilisent, et la session de paiement lorsque le devis a été fait avec une session), Yuno rejette le paiement avec `422` et l'un des codes `PROMOTION_*` répertoriés dans [Promotions](/fr/docs/payment-features/promotions#the-customer-pays-the-quoted-price-or-the-payment-is-rejected). Il ne recalcule jamais le prix. Obtenez un nouveau devis et envoyez la nouvelle tentative avec une nouvelle `X-Idempotency-Key`.
+* **Rien n'est consommé.** Un devis est une lecture. Redemander donne le même prix ; le `expires_at`, et donc le `quote_id`, évoluent avec le moment de votre demande : n'utilisez donc pas l'identifiant comme clé. Un devis que vous n'utilisez jamais n'a besoin d'aucun nettoyage, et un même devis peut servir à plusieurs paiements.
+* **L'absence de correspondance n'est pas une erreur.** La réponse est `204` lorsque rien ne s'applique. Créez le paiement comme d'habitude, sans `quote_id` dans une ligne de remise. Un `204` signifie aussi que Promotions n'est pas activé pour votre organisation ou est temporairement désactivé par Yuno, que Yuno n'a pas pu calculer le prix du paiement à temps, ou qu'une promotion automatique ramènerait le débit à zéro (une promotion ne ramène jamais un débit à zéro ; pour un code, consultez [Price a promotion code](#price-a-promotion-code)). Si la requête elle-même échoue (`408`, `5xx`, aucune réponse), créez aussi le paiement comme d'habitude : un devis ne bloque jamais un paiement.
+* **BIN ou jeton, jamais les deux, dans `payment_method`.** Un serveur qui détient le numéro de carte envoie `payment_method.bin`, les 6 à 8 premiers chiffres. Un serveur qui détient un jeton envoie `payment_method.token` ou `payment_method.vaulted_token`, et Yuno déduit le BIN et le type de carte à partir de la carte, exactement comme pour le paiement. Deux éléments quelconques parmi `bin`, `token` et `vaulted_token` envoyés ensemble sont rejetés avec `400 INVALID_PARAMETERS` : ne copiez donc pas le `payment_method` d'une requête Create Payment qui contient les deux jetons. Une promotion avec une condition `bins` a besoin du BIN, et une promotion avec une condition `card_types` a besoin du `card_type` (pas du BIN) ; sans eux, elle ne s'applique pas. Les wallets (Apple Pay, Google Pay) ne sont pas une cible prise en charge dans cette version : ne construisez pas encore sur un devis de wallet.
+* **Envoyez le BIN, jamais le numéro de carte.** `payment_method.bin` correspond aux 6 à 8 premiers chiffres de la carte, uniquement des chiffres. Moins de 6 chiffres, plus de 8 (un préfixe de carte plus long ou le numéro de carte complet inclus), ou autre chose que des chiffres est rejeté avec `400 INVALID_PARAMETERS`.
+
+## Calculer le prix d'un code de promotion {#price-a-promotion-code}
+
+Une promotion qui exige un code ne s'applique que lorsque le paiement contient ce code. Pour afficher la remise avant que le client ne paie, envoyez le code dans `code` avec le reste du contexte :
+
+```json Code (server)
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "country": "US",
+    "payment_method": { "type": "CARD" },
+    "code": "SUMMER10"
+}
+```
+
+Cet endpoint n'envoie aucune clé d'idempotence, la réponse est donc un **aperçu** : les mêmes montants qu'un devis, sans `quote_id` ni `expires_at`.
+
+```json Preview (200)
+{
+    "promotions": [
+        {
+            "id": "00000000-0000-4000-8000-0000000000b1",
+            "name": "Summer 10",
+            "description": null,
+            "discount": { "type": "PERCENTAGE", "value": 10 },
+            "discount_amount": { "currency": "USD", "value": 25.00 }
+        }
+    ],
+    "original_amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "charge_amount": { "currency": "USD", "value": 225.00 }
+}
+```
+
+* **Un aperçu montre le prix et rien de plus.** Affichez `charge_amount` à votre client. Yuno ne signe, ne stocke et ne compte rien. Un aperçu ne peut pas être payé : il n'y a aucun `quote_id` à placer dans une ligne de remise. Le paiement contient lui-même le code, `additional_data.order.discounts: [{ "code": "SUMMER10" }]`. Consultez [Promotion codes](/fr/docs/payment-features/promotion-codes#send-the-code-on-the-payment).
+* **Le code compte de 3 à 32 caractères :** lettres, chiffres, `_` et `-`. Yuno le fait correspondre sans tenir compte de la casse. Un code avec un autre caractère ou une autre longueur ne trouve aucune promotion et répond `404 PROMOTION_NOT_FOUND`.
+* **`payment_method.type` est toujours obligatoire** sur cet endpoint, comme sans code.
+* **L'aperçu ne compte aucune utilisation du code.** Yuno compte une utilisation lorsqu'un paiement contient le code. Consultez [Promotion codes](/fr/docs/payment-features/promotion-codes#uses-and-limits).
+* **Un code qui ne s'applique pas est refusé, pas prévisualisé.** Il répond `404` ou `422`, pas `204`. La réponse est `404 PROMOTION_NOT_FOUND` lorsqu'aucune promotion du compte ne détient le code ou que la promotion qui le détient n'a pas commencé, et `422 PROMOTION_NOT_APPLICABLE` avec un `reason` lorsqu'elle détient le code et ne s'applique pas : `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` ou `ZERO_CHARGE`. [Promotion Error Codes](/fr/reference/promotions/promotion-error-codes) donne le message de chacun.
+* **Un code qui laisse un débit de zéro répond `ZERO_CHARGE`.** Lorsque le code l'emporte et que le débit serait nul ou négatif (une remise de 100 %, ou une remise fixe égale ou supérieure au montant), la réponse est `422 PROMOTION_NOT_APPLICABLE` avec le motif `ZERO_CHARGE`, comme sur un paiement. Ce motif passe avant `USAGE_LIMIT_REACHED`.
+* **L'aperçu peut porter sur une autre promotion.** Lorsqu'une promotion automatique fait économiser plus au client que le code, l'aperçu porte sur cette promotion, et `promotions[0].id` est son identifiant. Une promotion automatique qui laisserait un débit de zéro répond `204`.
+* **Une requête sans `code` est inchangée.** Elle obtient un devis signé, avec `quote_id` et `expires_at`. Un paiement qui contient un code est calculé avec sa `X-Idempotency-Key`, et ce devis est signé et compte une utilisation. Consultez [Promotion codes](/fr/docs/payment-features/promotion-codes#uses-and-limits).
+
+```json Code that leaves a charge of zero (422)
+{
+    "code": "PROMOTION_NOT_APPLICABLE",
+    "messages": ["The promotion leaves a charge of zero on this amount."],
+    "reason": "ZERO_CHARGE"
+}
+```
+
+## Réponses {#answers}
+
+| Statut | Signification |
+| --- | --- |
+| `200` | Une promotion s'applique : le devis. Une requête avec un `code` obtient un aperçu, sans `quote_id` ni `expires_at`. |
+| `204` | Rien ne s'applique (une requête avec un `code` obtient plutôt un `404` ou un `422`), Promotions n'est pas activé pour votre organisation ou est temporairement désactivé par Yuno, Yuno n'a pas pu calculer le prix du paiement à temps, ou une promotion automatique ramènerait le débit à zéro. Pas de corps. |
+| `400` | La requête ne passe pas la validation (`INVALID_PARAMETERS`, `INVALID_ACCOUNT_ID`, `CHECKOUT_SESSION_NOT_EXISTS` ou `BAD_REQUEST`, avec le motif dans `messages[]`), ou la session de paiement a déjà été utilisée ou a expiré. |
+| `401` | Les identifiants sont absents ou invalides. |
+| `404` | `PROMOTION_NOT_FOUND` : la requête contient un `code`, et aucune promotion du compte ne le détient, ou la promotion qui le détient n'a pas commencé, ou le code contient un caractère en dehors de `A-Z`, `0-9`, `_` et `-` ou une longueur en dehors de 3 à 32. |
+| `422` | `PROMOTION_NOT_APPLICABLE` : la requête contient un `code` qu'une promotion détient et qui ne s'applique pas. Le `reason` est `EXPIRED`, `DISABLED`, `USAGE_LIMIT_REACHED`, `CONDITIONS_NOT_MET`, `CURRENCY_MISMATCH`, `ZERO_DISCOUNT` ou `ZERO_CHARGE`. |
+| `408` | Yuno a mis trop de temps à répondre. Traitez-le comme un `204`. |
+| `413` | Le corps dépasse 16 KiB. |

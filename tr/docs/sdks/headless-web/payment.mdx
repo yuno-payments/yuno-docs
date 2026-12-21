@@ -1,0 +1,769 @@
+---
+title: Headless SDK (Payment Web)
+excerpt: ''
+deprecated: false
+hidden: false
+metadata:
+  title: Headless SDK (Payment Web)
+  description: >-
+    Yuno’nun Headless SDK’sını (Payment Web) web uygulamanıza entegre etmek için
+    token üretimi ve 3DS yönetimini de kapsayan adım adım kılavuz.
+  robots: index
+description: "Headless SDK ile web üzerinde ödeme oluşturun, tek kullanımlık token’lar üretin ve 3DS işlemlerini yönetin"
+---
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+<br />
+
+Yuno’nun Headless SDK’sı ödeme oluşturmanızı sağlar. Headless SDK’yı kullanırken, ödeme sağlayıcısının gerektirdiği tüm zorunlu alanları API üzerinden istemeniz ve göndermeniz gerektiğini unutmayın. Bu alanlar, ödemeyi sağlayıcının API’sinde oluşturmak için gereklidir.
+
+Yuno’nun Headless SDK’sı, ödemeleri iki farklı senaryoda oluşturmanızı sağlar:
+
+* Kredi kartı bilgilerini kullanarak [tek kullanımlık token](/tr/docs/basic-concepts/tokens) oluşturun, ardından bir ödeme oluşturun.
+* Daha önce kaydedilmiş bir kredi kartının `vaulted_token` değerini kullanarak [tek kullanımlık token](/tr/docs/basic-concepts/tokens) oluşturun, ardından bir ödeme oluşturun.
+
+Aşağıdaki adımlar, Yuno’nun Headless SDK’sını kullanarak bir ödeme oluşturmayı açıklar.
+
+## Adım 1: Kütüphaneyi projenize ekleyin {#step-1-include-the-library-in-your-project}
+
+Headless SDK uygulamasına geçmeden önce, SDK’yı projenize doğru şekilde entegre etmek için ayrıntılı talimatlar içeren [SDK Integration Overview](/tr/docs/sdks/overview/quickstart) sayfasına bakın.
+
+Entegrasyon kılavuzu üç esnek yöntem sunar:
+
+1. Doğrudan HTML script ekleme
+2. Dinamik JavaScript enjeksiyonu
+3. NPM modülü kurulumu
+
+Geliştirme iş akışınıza ve teknik gereksinimlerinize en uygun entegrasyon yöntemini seçin. SDK entegrasyonunu tamamladıktan sonra, Headless checkout özelliğini uygulamak için aşağıdaki adımlarla devam edebilirsiniz.
+
+<Note>
+**TypeScript kütüphanesi**
+
+TypeScript kullanıyorsanız Yuno, Yuno Web SDK’sında bulunan tüm yöntemleri görmek için kullanabileceğiniz bir [kütüphane](https://www.npmjs.com/package/@yuno-payments/sdk-web-types) sunar.
+</Note>
+
+## Adım 2: Headless SDK’yı public key ile başlatın {#step-2-initialize-headless-sdk-with-the-public-key}
+
+JavaScript uygulamanızda, geçerli bir `PUBLIC_API_KEY` sağlayarak `Yuno` sınıfından bir örnek oluşturun.
+
+```javascript
+const yuno = await Yuno.initialize(PUBLIC_API_KEY);
+```
+
+<Note>
+**Kimlik bilgileri**
+
+Daha fazla bilgi için kimlik bilgileri sayfasına bakın: [/reference/getting-started/authentication](/tr/reference/getting-started/authentication)
+</Note>
+
+## Adım 3: Ödeme sürecini başlatın {#step-3-start-the-checkout-process}
+
+Ardından, gerekli yapılandırma parametrelerini sağlayarak `apiClientPayment` fonksiyonuyla ödeme sürecini başlatacaksınız.
+
+### Parametreler {#parameters}
+
+Ödemeyi aşağıdaki seçeneklerle yapılandırın:
+
+| Parameter          | Description                                                                                                                                                                                                                                                                                   |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `country_code`     | Bu parametre, ödeme sürecinin hangi ülke için ayarlandığını belirtir. İstenen ülke kodunu temsil eden bir `ENUM` değeri kullanın. Desteklenen ülkelerin ve karşılık gelen kodlarının tam listesini [Country Coverage](/tr/docs/sdks/resources/country-coverage) sayfasında bulabilirsiniz. |
+| `checkout_session` | Mevcut ödemenin, [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’i kullanılarak oluşturulan ödeme oturumunu ifade eder. Örnek: `'438413b7-4921-41e4-b8f3-28a5a0141638'`                                                                                                         |
+
+```javascript
+const apiClientPayment = await yuno.apiClientPayment({
+  country_code: "US",
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+});
+```
+
+### Dolandırıcılık parmak izlerini önceden yükleme {#preloading-fraud-fingerprints}
+
+Hesabınız, parmak izi script’i yapılandırılmış dolandırıcılık zaman aşımından uzun sürebilen bir sağlayıcıyla [dolandırıcılık taraması](/docs/basic-concepts/fraud) kullanıyorsa, `executeFraudCheck` fonksiyonunu müşteriniz “Öde” düğmesine tıkladığında değil, ödeme formu oluşturulduğunda çağırın. Bazı sağlayıcıların parmak izi script’leri belirli bölgelerde zaman aşımından daha uzun sürede yüklenir. `apiClientPayment` ve `generateToken` fonksiyonlarını tıklama anında art arda çağırmak, parmak izi yüklenmeden tek kullanımlık token’ın oluşturulmasına yol açabilir. Bu, token’ın cihaz parmak izi olmadan oluşturulacağı anlamına gelir.
+
+```javascript
+// Wrong: calling everything at "Pay" click time
+payButton.onclick = async () => {
+  const apiClientPayment = await yuno.apiClientPayment({ country_code, checkout_session });
+  const oneTimeToken = await apiClientPayment.generateToken({ checkout_session, payment_method });
+};
+// The fraud provider's beacon may not have loaded in time, so the fingerprint can be missing from the token
+```
+
+```javascript
+// Correct: preload the fraud fingerprint when the form renders
+await yuno.executeFraudCheck({ checkout_session, country_code });
+
+// Later, when the customer clicks "Pay":
+payButton.onclick = async () => {
+  const apiClientPayment = await yuno.apiClientPayment({ country_code, checkout_session });
+  const oneTimeToken = await apiClientPayment.generateToken({ checkout_session, payment_method });
+  // The fingerprint is already cached, no race condition
+};
+```
+
+## Adım 4: Token oluşturun {#step-4-generate-token}
+
+Tüm kullanıcı bilgilerini topladıktan sonra ödemeyi başlatabilirsiniz. Önce `apiClientpayment.generateToken` fonksiyonunu kullanarak tek kullanımlık bir token (OTT) oluşturmanız gerekir. Bu fonksiyon asenkron olduğundan, tetiklenen hataları doğru şekilde ele almak için `try/catch` kullanabilirsiniz. Aşağıdaki örnekler, tek kullanımlık token’ı oluşturmak için farklı senaryoları gösterir:
+
+1. **Örnek 1**: Ödeme yöntemi olarak bir kart kullanarak ve gerekli tüm kart bilgilerini ekleyerek tek kullanımlık bir token oluşturun.
+2. **Örnek 2**: `vaulted_token` bilgilerini kullanarak tek kullanımlık bir token oluşturun.
+
+Tek bir ödemeyi iki karta bölmek için `payment_method` içinde bir dizi (array) geçirin. [Tek bir ödemeyi iki karta bölme](#split-one-payment-across-two-cards) bölümüne bakın.
+
+<Note>
+**Vaulted token kullanmanın avantajları**
+
+SDK ile bir vaulted token kullandığınızda, kart yönlendirmenizde yapılandırdığınız sağlayıcılardan gelen tüm dolandırıcılık bilgileri toplanır. Bu bilgiler tek kullanımlık token’a eklenir. Ayrıca sağlayıcı gerektiriyorsa taksit bilgilerini ve güvenlik kodunu da ekleyebilirsiniz.
+</Note>
+
+```javascript Example 1
+const oneTimeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  payment_method: {
+    type: "CARD",
+    vaulted_token: null,
+    card: {
+      save: false,
+      detail: {
+        expiration_month: 11,
+        expiration_year: 25,
+        number: "4111111111111111",
+        security_code: "123",
+        holder_name: "ANDREA B",
+        type: "CREDIT"
+      },
+      installment: {
+        id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+        value: 1
+      }
+    },
+    customer: {},
+    device_fingerprint: "0753b47f-bb43-86ab-647b-d735b67baac6",
+    third_party_session_id: "QbJU2KolVUm1fhQR0s9qgrS0ArEQmEfE"
+  }
+});
+```
+
+### Örnek 1 için parametreler {#parameters-for-example-1}
+
+| Parameter                      | Description                                                                   |
+| ------------------------------ | ----------------------------------------------------------------------------- |
+| `checkout_session`             | Create Checkout Session endpoint’i ile oluşturulan ödeme oturumu       |
+| `payment_method.type`          | Ödeme yöntemi türü, “CARD” olarak ayarlanır                                            |
+| `payment_method.vaulted_token` | İsteğe bağlı: Daha önce kaydedilmiş bir ödeme yönteminiz varsa kullanın                |
+| `card.save`                    | İsteğe bağlı: Kart için vaulted token oluşturmak üzere “true” olarak ayarlayın              |
+| `card.detail`                  | Numara, son kullanma tarihi, güvenlik kodu ve kart sahibi adını içeren kart bilgileri |
+| `card.detail.type`             | İsteğe bağlı: “CREDIT” veya “DEBIT”. Göndermezseniz Yuno türü kart numarasından algılar. Yalnızca emin olduğunuzda gönderin, çünkü yanlış bir tür ret yanıtına yol açabilir |
+| `card.installment`             | İsteğe bağlı: Yalnızca bir taksit planı yapılandırılmışsa gereklidir                  |
+| `customer`                     | İsteğe bağlı: Müşteri bilgileri nesnesi                                         |
+| `device_fingerprint`           | İsteğe bağlı: Yalnızca dolandırıcılık taraması yapılandırılmışsa gereklidir                      |
+| `third_party_session_id`       | İsteğe bağlı: Yalnızca üçüncü taraf yapılandırması varsa gereklidir                   |
+
+```javascript Example 2
+const oneTimeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  payment_method: {
+    type: "CARD",
+    vaulted_token: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+    card: {
+      detail: {
+        security_code: "123"
+      },
+      installment: {
+        id: "64ceacef-0886-4c81-9779-b2b3029c4e8b",
+        value: 1
+      }
+    }
+  }
+});
+```
+
+### Örnek 2 için parametreler {#parameters-for-example-2}
+
+| Parameter                      | Description                                                             |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| `checkout_session`             | Create Checkout Session endpoint’i ile oluşturulan ödeme oturumu |
+| `payment_method.type`          | Ödeme yöntemi türü, “CARD” olarak ayarlanır                                      |
+| `payment_method.vaulted_token` | Daha önce kaydedilmiş bir ödeme yönteminin vaulted token’ını kullanın         |
+| `card.detail.security_code`    | Kaydedilmiş kartın güvenlik kodu                                     |
+| `card.installment`             | İsteğe bağlı: Yalnızca bir taksit planı yapılandırılmışsa gereklidir            |
+
+Aşağıdaki kod bloğu, yukarıdaki her iki örnek için `apiClientPayment.generateToken` fonksiyonunun yanıtlarını gösterir:
+
+```json Example 1
+{
+  "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+  "vaulted_token": null,
+  "vault_on_success": false,
+  "type": "CARD",
+  "card_data": {
+    "holder_name": "ANDREA B",
+    "iin": "41111111",
+    "lfd": "1111",
+    "number_length": 16,
+    "security_code_length": 3,
+    "brand": "VISA",
+    "type": "CREDIT",
+    "category": "CREDIT",
+    "issuer_name": "JPMORGAN CHASE BANK N A",
+    "issuer_code": null
+  },
+  "customer": {
+    "first_name": "Cesar",
+    "last_name": "Sanchez",
+    "email": "cesar.sanchez@y.uno",
+    "gender": "",
+    "phone": null,
+    "billing_address": null,
+    "document": null,
+    "browser_info": {
+      "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+      "accept_header": "*/*",
+      "accept_content": "*/*",
+      "accept_browser": "*/*",
+      "color_depth": "24",
+      "screen_height": "1080",
+      "screen_width": "2560",
+      "javascript_enabled": true,
+      "java_enabled": false,
+      "browser_time_difference": "300",
+      "language": "en-US"
+    },
+    "device_fingerprint": "19764508-c9df-a90b-a365-83b2d718c12e"
+  },
+  "installment": null,
+  "country": "CO"
+}
+```
+
+```json Example 2
+{
+  token: 'ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d',
+  vaulted_token: aad8578e-ac2f-40a0-8065-25b5957f6555,
+  vault_on_success: false,
+  type: 'CARD',
+  card_data: {
+    holder_name: 'ANDREA B',
+    iin: '41111111',
+    lfd: '1111',
+    number_length: 16,
+    security_code_length: 3,
+    brand: 'VISA',
+    type: 'CREDIT',
+    category: 'CREDIT',
+    issuer_name: 'JPMORGAN CHASE BANK N A',
+    issuer_code: null,
+  },
+  customer: {
+    first_name: 'Cesar',
+    last_name: 'Sanchez',
+    email: 'cesar.sanchez@y.uno',
+    gender: '',
+    phone: null,
+    billing_address: null,
+    document: null,
+    browser_info: {
+      user_agent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+      accept_header: '*/*',
+      accept_content: '*/*',
+      accept_browser: '*/*',
+      color_depth: '24',
+      screen_height: '1080',
+      screen_width: '2560',
+      javascript_enabled: true,
+      java_enabled: false,
+      browser_time_difference: '300',
+      language: 'en-US',
+    },
+    device_fingerprint: '19764508-c9df-a90b-a365-83b2d718c12e',
+  },
+  installment: null,
+  country: 'CO',
+}
+```
+
+## Adım 5: Ödemeyi oluşturun {#step-5-create-the-payment}
+
+Tek kullanımlık token’ı aldıktan sonra, nihai ödeme sonucunu almak için [Create Payment endpoint](/tr/reference/payments/create-payment)’ini kullanarak ödemeyi oluşturabilirsiniz. [Adım 4](#step-4-generate-token) içinde alınan tek kullanımlık token’ı isteğin `payment_method.token` parametresiyle ileteceksiniz. Aşağıdaki kod bloğu, bir ödeme oluşturma isteği örneğini gösterir:
+
+```json
+{
+  "merchant_order_id": "0000022",
+  "country": "US",
+  "account_id": "<Your account_id>",
+  "description": "Test",
+  "amount": {
+    "currency": "USD",
+    "value": 500
+  },
+  "customer_payer": {
+    "id": "cfae0941-7234-427a-a739-ef4fce966c79"
+  },
+  "checkout": {
+    "session": "<checkout session>"
+  },
+  "workflow": "SDK_CHECKOUT",
+  "payment_method": {
+    "type": "CARD",
+    "token": "2cd31999-e44e-4de3-bbe4-179981ff4295"
+  }
+}
+```
+
+Endpoint yanıtı, ödemeyi tamamlamak için ek işlemlerin gerekip gerekmediğini belirleyen `sdk_action_required` parametresini sağlar:
+
+* Müşteriniz senkron bir ödeme yöntemi seçerse ödeme anında tamamlanır. Bu senaryoda API yanıtındaki `sdk_action_required` alanı `false` olur ve ödeme süreci bu adımda sona erer.
+* Ödeme akışını tamamlamak için SDK’nın ek etkileşimi gerektiğinde `sdk_action_required` değeri `true` olur. Bu durumda [Adım 6](#step-6-get-the-3ds-challenge-url) içindeki talimatları izlemeniz gerekir.
+
+## Adım 6: 3DS doğrulama URL’sini alın {#step-6-get-the-3ds-challenge-url}
+
+[3DS Card Verification](/tr/docs/security-and-compliance/3d-secure) sayfasında açıklandığı gibi, 3DS içeren bir ödeme müşterinin kimliğini kontrol etmek için ek bir doğrulama gerektirebilir. Bir 3DS doğrulamasıyla ilgili ek bir doğrulama adımı gerekiyorsa [Create Payment](/tr/reference/payments/create-payment) endpoint’ine verilen yanıt şu bilgileri içerir:
+
+* Bir `THREE_D_SECURE ` işlem türü.
+* Durum `PENDING` ve alt durum `WAITING_ADDITIONAL_STEP`.
+* `sdk_action_required` değeri `true`.
+
+3DS doğrulama URL’sini almak için, ödemeyi oluşturmak için kullanılan `checkoutSession` değerini sağlayarak `getThreeDSecureChallenge` fonksiyonunu çağırmanız gerekir.
+
+```javascript
+const data = await apiClientPayment.getThreeDSecureChallenge(checkoutSession?: string): Promise<{url: string}>
+```
+
+Kart, müşterinin kimliğini doğrulamak için bir doğrulama gerektirmiyorsa `url` değeri `null` döner.
+
+İki karta bölünmüş bir ödeme için bu fonksiyonu her kart başına bir kez çağırın. [Her kartın 3DS doğrulamasını çalıştırma](#run-the-3ds-challenge-of-each-card) bölümüne bakın.
+
+Bir web tarayıcısında URL’yi yeni bir sekmede veya bir IFrame içinde açabilirsiniz. URL’yi bir iframe içinde açmak için `embedded = true` parametresini ayarlamanız gerekir. Aksi halde, varsayılan değeri `false` olan bu parametreyi atlayabilirsiniz. Aşağıdaki kod bloğu, 3DS doğrulama içeriğini bir IFrame içinde görüntüleme örneğini gösterir:
+
+```javascript
+document.querySelector('#element').innerHTML = `
+   <iframe
+     src="${data.url}&embedded=true"
+     height="700px"
+     width="100%"
+     border="0"
+     frameBorder="0">
+   </iframe>
+ `;
+
+window.addEventListener('message', (event) => {
+   if (
+        !event.origin.toLocaleLowerCase().includes('sdk-3ds') ||
+        event?.data?.origin !== 'CHALLENGE'
+   ) {
+     return
+   }
+   document.querySelector('#element').innerHTML = '';
+   if (event.data.status === 'ERROR') {
+     document.querySelector('#element').innerHTML = 'There was an error';
+   } else {
+     document.querySelector('#element').innerHTML = 'Challenge was finished';
+   }
+});
+```
+
+Müşterilerinizi, doğrulamayı tamamlamaları için `redirect_url` tarafından sağlanan URL’ye yeniden yönlendirmekten siz sorumlusunuz. Müşteri 3DS doğrulamasını başarıyla tamamladığında otomatik olarak `callback_url` adresine yeniden yönlendirilir. Bu `callback_url` değerini, [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) endpoint’i ile `checkout_session` oluştururken sağlamıştınız.
+
+Headless SDK ödeme akışını tamamlamak için [Yuno Webhooks](/tr/docs/webhooks/configure-webhooks) kullanmanız gerekir. Webhook’lar, 3DS doğrulamasının sonucu ve nihai ödeme durumu hakkında sizi hızla bilgilendirerek ödeme işleminin ilerleyişine dair gerçek zamanlı güncellemeler almanızı sağlar. Webhook’lara ek olarak, [Retrieve Payment by ID](/tr/reference/payments/retrieve-payment-by-id) endpoint’ini kullanarak ödeme bilgilerini alabilirsiniz.
+
+## Adım 7: Ödeme eylemlerini alın {#step-7-get-payment-actions}
+
+Bazen ödeme akışına devam etmek için ek bir eylem gerekebilir. Hangi eylemin gerektiğini belirlemek için, ödemeyi oluşturmak için kullanılan `checkoutSession` değerini sağlayarak `getContinuePaymentAction` yöntemini çağırmanız gerekir.
+
+```javascript
+const data = await apiClientPayment.getContinuePaymentAction({ checkoutSession: string }): Promise<ContinuePaymentAction>
+```
+
+`getContinuePaymentAction` yöntemi bir `ContinuePaymentAction` nesnesi döndürür. Bu nesne, sağlayıcıya ve gereken belirli adıma bağlı olarak ödeme akışına devam etmek için gereken eylemi tanımlar.
+
+### `ContinuePaymentAction` yanıt yapısı {#continuepaymentaction-response-structure}
+
+Yanıt, gereken eylemin türü ve bu eylemi gerçekleştirmek için gerekli veriler hakkında bilgi içerir:
+
+```typescript
+type ContinuePaymentAction = {
+  type: Provider.Type;
+  action: Provider.Action;
+  payment_code?: {
+    code: string;
+    reference: string;
+    expiration_time?: number;
+  };
+  image?: {
+    type: string;
+    value: string;
+    reference: string;
+    expiration_time?: number;
+    additional_data?: Record<string, undefined>;
+  };
+  redirect?: {
+    init_url: string;
+    success_url: string;
+    error_url: string;
+  };
+  otp?: {
+    length: number;
+    expiration_time: number;
+    retries: {
+      accepts: boolean;
+      number: number;
+    };
+    resend: {
+      timer: number;
+      number: number;
+    };
+    payment_instructions: string;
+  };
+  three_d_secure_redirect?: {
+    init_url: string;
+    access_token: string;
+    redirect_url?: string;
+  };
+  transaction_id?: string;
+  request_html?: {
+    body?: Record<string, string>;
+    headers?: Record<string, string>;
+    method?: "POST" | "GET" | "PUT" | "PATCH" | "DELETE";
+    url: string;
+  };
+  sdk_provider?: {
+    client_id?: string;
+    intent?: string;
+    components?: string;
+    gateway: string;
+    init_url?: string;
+    merchant_id: string;
+    amount: {
+      currency: string;
+      value: number;
+    };
+    protocol_version?: string;
+    provider_id?: string;
+    payment_methods?: string[];
+    supported_networks?: string[];
+    session?: {
+      epoch_timestamp: number;
+      expires_at: number;
+      merchant_session_identifier: string;
+      nonce: string;
+      merchant_identifier: string;
+      domain_name: string;
+      display_name: string;
+      signature: string;
+      operational_analytics_identifier: string;
+      retries: number;
+      psp_id: string;
+    };
+    provider_token_id?: string;
+  };
+  render_html?: {
+    content?: string;
+    redirect_url?: string;
+  };
+  info?: {
+    screen_info?: string;
+  };
+  render_iframe: {
+    init_url: string;
+    access_token: string;
+    redirect_url?: string;
+  };
+};
+```
+
+### `ContinuePaymentAction` alanları {#continuepaymentaction-fields}
+
+| Field                     | Description                                                                      |
+| ------------------------- | -------------------------------------------------------------------------------- |
+| `type`                    | Ödeme sağlayıcısı türü (örneğin MERCADO_PAGO, DLOCAL vb.)                      |
+| `action`                  | Ödemeye devam etmek için gereken belirli eylem (örneğin REDIRECT_URL, OTP vb.) |
+| `payment_code`            | Ödeme sağlayıcısı nakit tabanlı ödemeler için bir ödeme kodu düzenlediğinde kullanılır     |
+| `image`                   | Kullanıcıya bir görselin (örneğin QR kodu) gösterilmesi gerektiğinde kullanılır                 |
+| `redirect`                | Üçüncü taraf ödeme akışları için yeniden yönlendirme gerektiğinde kullanılır                     |
+| `otp`                     | Akış OTP (tek kullanımlık şifre) doğrulaması gerektirdiğinde kullanılır                   |
+| `three_d_secure_redirect` | Kullanıcıyı güvenli bir doğrulama adımına yeniden yönlendiren 3DS akışları için kullanılır          |
+| `transaction_id`          | Varsa benzersiz işlem kimliği                                              |
+| `request_html`            | Dinamik HTML ve başlıklarla bir ödeme formu oluşturmak için kullanılır                      |
+| `sdk_provider`            | SDK tabanlı sağlayıcılar için kullanılır (örneğin Apple Pay, Google Pay)                       |
+| `render_html`             | HTML içeriğini doğrudan uygulamada göstermek için kullanılır                                 |
+| `info`                    | Genel bilgi veya mesajlaşma (örneğin onay mesajını göster)               |
+| `render_iframe`           | Sağlayıcının kullanıcı etkileşimi için bir iframe oluşturması gerektiğinde kullanılır            |
+
+### Sağlayıcı türleri ve işlemler {#provider-types-and-actions}
+
+Aşağıdaki enum’lar desteklenen ödeme sağlayıcılarını ve olası işlemleri tanımlar:
+
+```typescript
+export declare namespace Provider {
+  enum Type {
+    MERCADO_PAGO = "MERCADO_PAGO",
+    WOMPI = "WOMPI",
+    PAYMENTEZ = "PAYMENTEZ",
+    GETNET = "GETNET",
+    TRANSFEERA = "TRANSFEERA",
+    CYBERSOURCE_3DS = "CYBERSOURCE_3DS",
+    NETCETERA_3DS = "NETCETERA_3DS",
+    XENDIT_3DS = "XENDIT_3DS",
+    DLOCAL = "DLOCAL",
+    CIELO = "CIELO",
+    INSWITCH = "INSWITCH",
+    PAGALEVE = "PAGALEVE",
+    UNLIMINT_3DS = "UNLIMINT_3DS"
+  }
+
+  enum Action {
+    PAYMENT_CODE = "PAYMENT_CODE",
+    IMAGE = "IMAGE",
+    REDIRECT_URL = "REDIRECT_URL",
+    FORM = "FORM",
+    INFO = "INFO",
+    OTP = "OTP",
+    SDK_PROVIDER = "SDK_PROVIDER",
+    THREE_D_SECURE_REDIRECT_URL = "THREE_D_SECURE_REDIRECT_URL",
+    REQUEST_HTML = "REQUEST_HTML",
+    RENDER_HTML = "RENDER_HTML",
+    RENDER_IFRAME = "RENDER_IFRAME"
+  }
+}
+```
+
+### Sağlayıcı türleri ve işlemler referansı {#provider-types-and-actions-reference}
+
+| Provider Type     | Description                   |
+| ----------------- | ----------------------------- |
+| `MERCADO_PAGO`    | Mercado Pago ödeme sağlayıcısı |
+| `WOMPI`           | Wompi ödeme sağlayıcısı        |
+| `PAYMENTEZ`       | Paymentez ödeme sağlayıcısı    |
+| `GETNET`          | Getnet ödeme sağlayıcısı       |
+| `TRANSFEERA`      | Transfeera ödeme sağlayıcısı   |
+| `CYBERSOURCE_3DS` | Cybersource 3DS sağlayıcısı      |
+| `NETCETERA_3DS`   | Netcetera 3DS sağlayıcısı        |
+| `XENDIT_3DS`      | Xendit 3DS sağlayıcısı           |
+| `DLOCAL`          | DLocal ödeme sağlayıcısı       |
+| `CIELO`           | Cielo ödeme sağlayıcısı        |
+| `INSWITCH`        | Inswitch ödeme sağlayıcısı     |
+| `PAGALEVE`        | Pagaleve ödeme sağlayıcısı     |
+| `UNLIMINT_3DS`    | Unlimint 3DS sağlayıcısı         |
+
+| Action Type                   | Description                         |
+| ----------------------------- | ----------------------------------- |
+| `PAYMENT_CODE`                | Kullanıcıya ödeme kodunu göster           |
+| `IMAGE`                       | Görsel göster (örneğin QR kodu)          |
+| `REDIRECT_URL`                | Kullanıcıyı harici bir sayfaya yeniden yönlendir  |
+| `FORM`                        | Kullanıcı girdisini toplamak için bir form oluştur |
+| `INFO`                        | Bilgilendirme ekranı göster        |
+| `OTP`                         | Kullanıcıdan OTP girişi iste         |
+| `SDK_PROVIDER`                | Ödemeyi işlemek için SDK’yı kullan          |
+| `THREE_D_SECURE_REDIRECT_URL` | 3DS kimlik doğrulamasını başlat            |
+| `REQUEST_HTML`                | Bir HTML form isteği gönder         |
+| `RENDER_HTML`                 | Uygulamada statik HTML oluştur       |
+| `RENDER_IFRAME`               | Sağlayıcı arayüzü için iframe oluştur       |
+
+### Farklı eylem türlerini ele alma {#handling-different-action-types}
+
+Yanıttaki `action` alanına göre her eylem türünü uygun şekilde ele almanız gerekir:
+
+#### `REDIRECT_URL` işlemi {#redirecturl-action}
+
+İşlem `REDIRECT_URL` olduğunda kullanıcıyı `data.redirect.init_url` içinde sağlanan URL’ye yeniden yönlendirmeniz gerekir:
+
+```javascript
+if (data.action === "REDIRECT_URL") {
+  window.location.href = data.redirect.init_url;
+}
+```
+
+#### Diğer eylem türleri {#other-action-types}
+
+Her eylem türü, sağlanan verilere göre özel bir ele alma gerektirir:
+
+* **PAYMENT_CODE**: Ödeme kodunu ve referansı kullanıcıya gösterin
+* **IMAGE**: Kullanıcıya bir QR kodu veya başka bir görsel gösterin
+* **OTP**: Kullanıcıya bir OTP giriş formu sunun
+* **SDK_PROVIDER**: İlgili sağlayıcının SDK’sını başlatın
+* **RENDER_IFRAME**: Sağlayıcının arayüzünü içeren bir iframe gösterin
+
+<Note>
+**Ödeme işlemlerini ele alma**
+
+Her işlem türünü ele alma uygulaması, uygulamanızın arayüz framework’üne ve gereksinimlerine bağlı olacaktır. Yapılandırdığınız ödeme sağlayıcılarının döndürebileceği tüm olası işlem türlerini ele aldığınızdan emin olun.
+</Note>
+
+<Note>
+**Demo uygulaması**
+
+Sağlanan kod örneklerine ek olarak, Yuno SDK’larının eksiksiz bir uygulaması için [demo uygulamasına](https://github.com/yuno-payments/yuno-sdk-web) erişebilirsiniz (depodan klonlayın).
+</Note>
+
+## Tek bir ödemeyi iki karta bölme {#split-one-payment-across-two-cards}
+
+Web SDK 1.11.43 sürümünden itibaren `generateToken`, iki kartın birlikte finanse ettiği bir ödeme için tek bir token oluşturabilir. Her kart, tutarın kendi payını öder. Akış yalnızca headless’tır: bunun için checkout arayüzü yoktur. Etkinleştirme, durumlar, iptaller, işlemler ve hatalar için [Pay with two cards](/tr/docs/payment-features/pay-with-two-cards) sayfasına bakın.
+
+<Note>
+**Sürüm**
+
+Web SDK 1.11.43 veya üzeri gerekir. SDK’yı `https://sdk-web.y.uno/v1.11/main.js` adresinden yüklüyorsanız zaten bu sürümü alırsınız. npm ile kuruyorsanız `npm install @yuno-payments/sdk-web@^9` komutunu çalıştırın: 9.x paketi CDN’den, 1.11.43 veya üzerini sunan `v1.11` hattını yükler. Paketin 10.x sürümü Web SDK v2’yi yükler.
+</Note>
+
+### Her iki kart için tek token oluşturma {#generate-one-token-for-both-cards}
+
+`payment_method` değerini tek bir nesne yerine, her kart için bir öğe olmak üzere tam olarak iki öğeli bir dizi olarak geçirin. Her öğe, tek bir ödeme yöntemiyle aynı alanları (`type`, `card` veya `vaulted_token`, `customer`, `device_fingerprints`, `third_party_data`) ve o kartın ödediği `amount` değerini alır. `total` değerini `payment_method` ile birlikte gönderin: onsuz ödeme daha sonra reddedilir.
+
+```javascript
+const compositeToken = await apiClientPayment.generateToken({
+  checkout_session: "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  total: { currency: "USD", value: 100 },
+  payment_method: [
+    {
+      type: "CARD",
+      amount: { currency: "USD", value: 60 },
+      card: {
+        detail: {
+          expiration_month: 11,
+          expiration_year: 29,
+          number: "4111111111111111",
+          security_code: "123",
+          holder_name: "ANDREA B",
+          type: "CREDIT"
+        }
+      }
+    },
+    {
+      type: "CARD",
+      amount: { currency: "USD", value: 40 },
+      vaulted_token: "aad8578e-ac2f-40a0-8065-25b5957f6555",
+      card: {
+        detail: {
+          security_code: "123"
+        }
+      }
+    }
+  ]
+});
+```
+
+| Parameter                         | Description                                                                                                                                  |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `payment_method`                  | Her kart için bir öğe olmak üzere tam olarak iki öğeli bir dizi. Öğelerin sırası, kartların 3DS’ten geçme sırasıdır.                          |
+| `payment_method[].type`           | Ödeme yöntemi türü, “CARD” olarak ayarlanır.                                                                                                          |
+| `payment_method[].card`           | Örnek 1’deki gibi kart bilgileri. Her öğe için `card` veya `vaulted_token` gerekir.                                                                |
+| `payment_method[].vaulted_token`  | Örnek 2’deki gibi, daha önce kaydedilmiş bir kartın vaulted token’ını kullanın.                                                                        |
+| `payment_method[].amount.currency`| Bu kartın ödediği payın para birimi. Boş olmamalıdır.                                                                                      |
+| `payment_method[].amount.value`   | Bu kartın ödediği tutar, sıfırdan büyük bir sayı olarak.                                                                                                  |
+| `total`                           | Ödemeyi oluşturmak için gereklidir. Her öğe `total.currency` değerini kullanmalı ve öğe tutarlarının toplamı `total.value` değerine eşit olmalıdır. Yuno bunu ayrıca ödeme oturumu tutarıyla karşılaştırır. |
+
+SDK, tek bir kartta olduğu gibi her öğe için dolandırıcılık verilerini ve tarayıcı bilgilerini toplar. Bir dizi geçirdiğinizde fonksiyon tek bir bileşik token döndürür:
+
+```json
+{
+  "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+  "checkout_session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3",
+  "expires_at": "2026-10-22T15:30:00Z"
+}
+```
+
+Bir nesne geçirdiğinizde `generateToken` eskisi gibi davranır ve [Adım 4](#step-4-generate-token) içinde gösterilen yanıtı döndürür. Mevcut entegrasyonlar değişmez.
+
+SDK, herhangi bir istek göndermeden önce diziyi kontrol eder ve hatalı öğeyi belirten bir hata fırlatır. Çağrıyı `try/catch` içine alın.
+
+| Input                                                     | Error message                                                                          |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| İkiden az öğe                                      | `payment_method must have at least two items; use an object for one payment method`   |
+| `card` veya `vaulted_token` içermeyen bir öğe                 | `payment_method[1] needs card or vaulted_token`                                        |
+| Eksik, sıfır veya negatif bir `amount.value`                | `payment_method[0].amount.value=0 is not valid`                                        |
+| Boş bir `amount.currency`                                | `payment_method[0].amount.currency= is not valid`                                      |
+| Bilinmeyen bir `type`                                         | `payment_method[0].type=CARDS is not valid`                                            |
+| `total.currency` değerinden farklı bir öğe para birimi          | `payment_method[1].amount.currency=EUR does not match total.currency=USD`              |
+| Toplamı `total.value` değerine eşit olmayan öğe tutarları          | `payment_method amounts add up to 60 + 30 but total.value=100`                         |
+
+### Ödemeyi oluşturma {#create-the-payment}
+
+Ödemeyi sunucunuzdan `POST /v2/payments` ile oluşturun (canlı ortamda `https://api.y.uno/v2/payments`, sandbox’ta `https://api-sandbox.y.uno/v2/payments`). Diğer ödeme endpoint’leriyle aynı kimlik doğrulama başlıklarını kullanın. [Adım 5](#step-5-create-the-payment) içindeki v1 [Create Payment endpoint](/tr/reference/payments/create-payment)’i tek bir ödeme yönteminin token’ı içindir; bileşik token `POST /v2/payments` adresine gider.
+
+```json
+{
+  "merchant_order_id": "0000023",
+  "country": "US",
+  "account_id": "<Your account_id>",
+  "description": "Order paid with two cards",
+  "amount": {
+    "currency": "USD",
+    "value": 100
+  },
+  "customer_payer": {
+    "first_name": "Andrea",
+    "last_name": "B",
+    "email": "andrea.b@example.com"
+  },
+  "checkout": {
+    "session": "eec6578e-ac2f-40a0-8065-25b5957f6dd3"
+  },
+  "workflow": "SDK_CHECKOUT",
+  "payment_method": {
+    "token": "ee78bc2a-63b4-45bb-bd28-3e6829ab1c3d",
+    "capture": true
+  },
+  "callback_url": "https://merchant.example.com/checkout/return"
+}
+```
+
+| Field                   | Description                                                                                                       |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `amount.value`          | Ödemenin toplamı: kart tutarlarının toplamı.                                                            |
+| `amount.currency`       | Kart tutarlarıyla aynı para birimi.                                                                            |
+| `checkout.session`      | Bileşik token’ı oluşturduğunuz ödeme oturumu.                                                         |
+| `workflow`              | `SDK_CHECKOUT` olarak ayarlayın.                                                                                            |
+| `payment_method.token`  | Bileşik token. `payment_method.type` gerekmez: token kartları zaten tanımlar.                 |
+| `payment_method.capture`| Ödemenin tahsil edilip edilmeyeceği.                                                                                   |
+| `callback_url`          | İsteğe bağlı. Her kartın 3DS doğrulamasının müşterinizi geri döndürdüğü adres. Bir kart 3DS gerektirebiliyorsa gönderin.                |
+
+Her kartın sonucunu okumak için sunucunuzdan aynı kimlik doğrulama başlıklarıyla `GET /v2/payments/{payment_id}` çağırın. Bunun `payment_method.payment_methods` dizisi her kart için bir giriş içerir; her giriş kendi `sequence` (kartın token içindeki konumu), `type`, `amount` ve `transactions` alanlarına sahiptir. Bir kartın kendi durumu yoktur: her kartın sonucunu işlemlerinden okuyun; kartın `THREE_D_SECURE` işlemi, doğrulamasının sonucunu taşır. Ödeme düzeyindeki `status` ve `sub_status` her iki kartı özetler. v1 Retrieve Payment endpoint’i ödemeyi bütün olarak gösterir, her kartı ayrı göstermez. Tam yanıt, durumlar ve işlemler için [Pay with two cards](/tr/docs/payment-features/pay-with-two-cards) sayfasına ve [Retrieve Payment (two cards)](/tr/reference/payments/retrieve-payment-two-cards) referansına bakın.
+
+### Her kartın 3DS doğrulamasını çalıştırma {#run-the-3ds-challenge-of-each-card}
+
+Kartlar 3DS gerektirdiğinde `getThreeDSecureChallenge` fonksiyonunu `payment_method` dizisinin sırasıyla her kart için bir kez çağırın. Döndürdüğü her URL’yi [Adım 6](#step-6-get-the-3ds-challenge-url) içinde açıklandığı gibi görüntüleyin ve onu yeniden çağırmadan önce o doğrulamanın bitmesini bekleyin. Her çağrı, dizi sırasına göre hâlâ 3DS bekleyen ilk kartın doğrulamasını döndürür. Doğrulama gerektirmeyen bir kart atlanır; böylece sonraki çağrı, doğrulama gerektiren bir sonraki kartı zaten döndürür. Artık 3DS bekleyen kart kalmadığında çağrı `url: null` ile sonuçlanır: bu, durma işaretidir, bir kartın muaf tutulduğunun işareti asla değildir. Yuno bir doğrulamanın sonucunu müşteri tamamladıktan birkaç saniye sonra kaydeder; bu nedenle sonraki kart için `getThreeDSecureChallenge` fonksiyonunu çağırmadan önce kartın `THREE_D_SECURE` işleminin `PENDING` durumundan çıkmasını bekleyin (webhook’unuz veya `GET /v2/payments/{payment_id}` ile); bundan önce yapılan bir çağrı aynı kartın doğrulamasını yeniden döndürebilir.
+
+```javascript
+// showChallenge renders the URL in an iframe, as in Step 6,
+// and resolves with event.data.status when the CHALLENGE message arrives.
+// waitForCardResult asks your server to poll GET /v2/payments/{payment_id}
+// until the THREE_D_SECURE transaction of that card is no longer PENDING.
+async function runCardChallenges(checkoutSession, paymentId, cardCount) {
+  for (let sequence = 1; sequence <= cardCount; sequence++) {
+    const { url } = await apiClientPayment.getThreeDSecureChallenge(checkoutSession);
+
+    if (!url) {
+      return; // No card is waiting for 3DS
+    }
+
+    const status = await showChallenge(url);
+
+    if (status === 'ERROR') {
+      return; // The payment has ended: do not offer the other card
+    }
+
+    await waitForCardResult(paymentId, sequence);
+  }
+}
+```
+
+Tek kartla ödenen bir ödeme eskisi gibi davranır: bir çağrı, bir doğrulama.
+
+### Yuno iki kartı nasıl işler {#how-yuno-processes-the-two-cards}
+
+* 3DS gerektiren bir kartın tahsilatı, kendi doğrulaması biter bitmez yapılır. 3DS gerektirmeyen bir kartın tahsilatı ödeme oluşturulduğunda yapılır.
+* Bir kartın doğrulaması başarısız olursa veya kartı çıkaran banka reddederse ödemenin tamamı sona erer. Yuno, daha önce tahsil edilmiş bir kartın tahsilatını iptal eder ve diğer kartın bekleyen 3DS’ini iptal eder. Müşterinizden kalan kartla devam etmesini istemeyin: bunun yerine yeni bir ödeme başlatın.
+* Nihai ödemede `payment_method.payment_methods` içinde her kart için bir giriş bulunur; her giriş kendi `sequence`, `type`, `amount` ve `transactions` alanlarına sahiptir. Kart başına durum yoktur: her kartın sonucunu işlemlerinden okuyun. Bunu [webhook’larınızdan](/tr/docs/webhooks/configure-webhooks) veya `GET /v2/payments/{payment_id}` ile okuyun.
+
+## Hata yönetimi {#error-handling}
+
+SDK tarafından döndürülen hataları, örneğin başarısız ödemeleri veya doğrulama hatalarını, uygulamanızda ele alın. HTTP durum ve yanıt kodları için API referansındaki [Status and response codes](/tr/reference/getting-started/response-codes) sayfasına bakın. Bir ödemeyi iade etmek için [Refund payments](/tr/docs/direct-integration-use-cases/refund-payments) sayfasına ve [Refund payment](/tr/reference/payments/refund-payment) API’sine bakın.
+
+## Güncel kalın {#stay-updated}
+
+En son SDK güncellemeleri ve sürüm geçmişi için [changelog](/tr/changelog/web#v1-6-0) sayfasını ziyaret edin.

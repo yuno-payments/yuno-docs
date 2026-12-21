@@ -1,0 +1,145 @@
+---
+title: "onStatus"
+sidebarTitle: "Résultat du paiement (onStatus)"
+description: "Reçoit le statut final de la transaction."
+---
+
+`onStatus` est invoqué lorsque la transaction atteint son état final. C'est le seul moyen de savoir comment la transaction s'est terminée.
+
+## Comportement {#behavior}
+
+Ce contrôleur n'a pas de comportement par défaut. Si vous ne l'implémentez pas, vous ne recevrez pas le statut final. Sur Web, `transaction()` affiche aussi un avertissement dans la console lorsque la configuration n'a pas de fonction `onStatus`.
+
+Lorsqu'il est implémenté, le SDK remet le statut à votre gestionnaire une fois la tokenisation, la création du paiement (ou la création du paiement côté commerçant via `createPayment`), le 3DS et la résolution du statut terminés.
+
+Certaines transmissions ne sont pas finales : sur iOS et Android, un paiement asynchrone peut signaler `PENDING` d'abord et son statut final plus tard, et la fermeture d'un écran de paiement signale ce que le client a fait, pas la manière dont le paiement s'est terminé. Voir [Transmissions non finales](#deliveries-that-are-not-final).
+
+## Signature {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+Déclarez-le comme champ de la configuration.
+
+```typescript
+sdkPayments.transaction({
+  ...,
+  onStatus: (result) => console.log(result.status),
+})
+```
+
+`result` a la même forme dans les flux de paiement et d'inscription :
+
+| Champ | Ce qu'il contient |
+| --- | --- |
+| `status` | Le statut du backend. Un statut que cette version du SDK ne connaît pas arrive sous la forme `INTERNAL_ERROR` (voir ci-dessous). |
+| `substatus` | Le sous-statut du backend, ou `null` lorsque le backend n'en a envoyé aucun. |
+| `message` | `{ source: 'backend', code: <response_code> }` pour un paiement `DECLINED`, `REJECTED`, `EXPIRED`, `CANCELED` ou `ERROR` lorsque le backend a envoyé un code de réponse. `null` dans tous les autres cas. |
+
+Un statut que cette version du SDK ne connaît pas n'est pas transmis tel quel. Il arrive sous la forme `INTERNAL_ERROR` avec `message.code` `UNSUPPORTED_STATUS` et `message.reason` défini sur `unsupported status: <value>`.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+func onStatus(status: SdkPayments.TransactionStatus)
+```
+
+`SdkPayments.TransactionStatus` contient `status` et `substatus` (les valeurs du backend, transmises telles quelles pour les statuts que cette version du SDK connaît) et un `message` facultatif renseigné lors des résultats en erreur. Un statut que le SDK ne connaît pas arrive sous la forme `INTERNAL_ERROR` avec `message.code` `UNSUPPORTED_STATUS`, comme sur Web. Les valeurs de `message.code` émises par le SDK lui-même sont listées dans [Status](/fr/docs/yuno-sdk/reference/objects-you-receive#status).
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+fun onStatus(status: TransactionStatus)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```typescript
+onStatus(status: TransactionStatus): void
+```
+
+`onStatus` est le seul rappel que le contrôleur doit implémenter. `status` contient `status`, `substatus` et `message` exactement comme le SDK natif de la plateforme les remet.
+
+  </Tab>
+</Tabs>
+
+Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status) pour la forme du payload, le champ `message` et les valeurs émises par le SDK (`INTERNAL_ERROR`, `USER_CANCEL`).
+
+## Confirmer sur votre serveur {#confirm-on-your-server}
+
+<Warning>
+`onStatus` est un signal côté client. Utilisez-le pour piloter votre interface, jamais comme source de vérité pour l'exécution de la commande.
+</Warning>
+
+`onStatus` s'exécute sur l'appareil de l'utilisateur, il peut donc être manqué (l'application est fermée, le réseau tombe, l'utilisateur ferme la page en cours de flux) ou manipulé (tout ce qui s'exécute côté client peut être altéré). Un `SUCCEEDED` remis à votre gestionnaire n'est pas la preuve que l'argent a été transféré.
+
+Avant d'expédier des biens, d'accorder un accès ou de marquer une commande comme payée, confirmez le résultat sur votre backend :
+
+- **Webhooks (recommandé).** Configurez des [webhooks](/fr/docs/webhooks) pour que Yuno notifie votre backend de chaque changement de statut de paiement, indépendamment de ce qui se passe côté client. Vérifiez la signature de la notification avant de lui faire confiance.
+- **Interroger l'API.** Depuis votre backend, appelez [Retrieve Payment by ID](/fr/reference/payments/retrieve-payment-by-id) (ou [par `merchant_order_id`](/fr/reference/payments/retrieve-payment-by-merchant-order-id)) et lisez le statut dans la réponse.
+
+Considérez `onStatus` comme le déclencheur de la mise à jour de l'écran, et la confirmation côté serveur comme le déclencheur de l'exécution de la commande.
+
+## Transmissions non finales {#deliveries-that-are-not-final}
+
+### Paiements asynchrones sur mobile {#asynchronous-payments-on-mobile}
+
+Sur iOS et Android, `onStatus` peut s'exécuter plus d'une fois pour une même transaction. Les moyens de paiement asynchrones (PIX, boleto, OXXO, virements bancaires et similaires) signalent le `status` `PENDING` dès que le paiement existe et que le client dispose des instructions de paiement, avec le `substatus` du backend s'il y en a un. Le statut final arrive dans un appel ultérieur, une fois que Yuno a confirmé le paiement.
+
+Traitez `PENDING` comme non final : gardez votre écran dans un état d'attente et confirmez le résultat sur votre serveur. Les applications React Native reçoivent les mêmes transmissions que le SDK natif de la plateforme.
+
+### Lorsque le client ferme un écran de paiement sur mobile {#when-the-shopper-closes-a-payment-screen-on-mobile}
+
+Sur iOS et Android, ce que `onStatus` reçoit dépend de l'écran que le client ferme. Dans tous les cas, le paiement n'est pas annulé sur le backend.
+
+| Écran que le client ferme | `onStatus` reçoit | Que faire |
+| --- | --- | --- |
+| Instructions de paiement : code QR PIX, boleto, OXXO et autres écrans de code ou de bon | `PENDING` / `CLOSED_BY_USER` | Gardez la commande ouverte. Le code reste payable jusqu'à son expiration, attendez donc le webhook. |
+| Page du prestataire Pix Parcelado | `PENDING` / `CLOSED_BY_USER` | Gardez la commande ouverte. Le paiement peut encore aboutir, attendez donc le webhook. |
+| Toute autre redirection ou webview : banque, portefeuille, PSE et similaires | `USER_CANCEL`, sans `substatus` | Le client a fermé l'écran ou appuyé sur le bouton Retour, mais le prestataire peut encore finaliser le paiement. Vérifiez-le sur votre serveur avant d'afficher une annulation ou d'annuler la commande. |
+
+### Transmissions Web qui laissent le formulaire monté {#web-deliveries-that-keep-the-form-mounted}
+
+Sur Web, ces transmissions ne sont pas finales. Le formulaire reste monté après elles, le client peut donc réessayer :
+
+| `onStatus` reçoit | Quand | Que faire |
+| --- | --- | --- |
+| `INTERNAL_ERROR` avec `message.code` `FORM_INVALID` | Vous avez soumis un formulaire non valide, avec [`transaction.submit()`](/fr/docs/yuno-sdk/controllers/show-view#web-submit-from-your-own-button) ou avec `transaction.start({ paymentMethod })` sur la liste des moyens de paiement. | Laissez le client corriger les champs et soumettre à nouveau. |
+| `DECLINED` ou `ERROR` | Un paiement par carte que le SDK peut réessayer, lorsque vous remplacez `createPayment`. Le SDK déplace le formulaire vers une nouvelle session de paiement, affiche les erreurs de champ et conserve le formulaire. | Réactivez votre bouton de paiement. Le prochain `submit()` ou `start()` paie sur la nouvelle session, que `token.checkout_session` transmet à `createPayment`. |
+| `INTERNAL_ERROR` avec `message.code` `COLLECT_FAILED` | Vous remplacez `createPayment` et un portefeuille Mercado Pago échoue avant de produire un jeton. | Rien. Le bouton du portefeuille reste monté et le client peut réessayer. |
+
+Sans `createPayment`, un formulaire monté par `start()` ne permet pas de nouvelle tentative sur place : le refus est final et parvient à `onStatus`. Sur la liste des moyens de paiement et avec les secure fields, le SDK réessaie sur place et n'appelle pas `onStatus` pour la tentative refusée.
+
+Sur Web, `USER_CANCEL` arrive aussi lorsque vous appelez `transaction.unmount()` alors qu'un formulaire est monté et que la transaction n'a pas encore remis de statut, sauf si un paiement est en cours. Démontez après le déclenchement de `onStatus`, ou traitez cette transmission comme le départ du client du paiement.
+
+## Codes d'erreur Web {#web-error-codes}
+
+Sur Web, un `INTERNAL_ERROR` avec `message.source` `'sdk'` peut contenir ces valeurs dans `message.code` :
+
+| `message.code` | Signification |
+| --- | --- |
+| `FORM_INVALID` | Le formulaire soumis n'est pas valide. Non final, voir [Transmissions Web qui laissent le formulaire monté](#web-deliveries-that-keep-the-form-mounted). |
+| `COLLECT_FAILED` | Un portefeuille a échoué avant de produire un jeton. `message.reason` indique la cause. |
+| `WALLET_DATA_MISSING` | Un `start()` headless avec `MERCADO_PAGO_SUPERTOKEN` a omis `wallet.thirdPartyToken`, `wallet.providerMethodId` ou `wallet.providerMethodType`. Aucun jeton n'est créé. `message.reason` indique les champs manquants. |
+| `UNSUPPORTED_STATUS` | Le backend a renvoyé un statut que cette version du SDK ne connaît pas. `message.reason` vaut `unsupported status: <value>`. |
+| `ELEMENT_NOT_FOUND` | L'élément transmis à `paymentMethodList.mount()` n'est pas dans le document, ou le conteneur du formulaire a été supprimé pendant le chargement du formulaire. Un `elementSelector` de configuration qui ne correspond à rien entraîne plutôt le rejet de `start()` avec `elementSelector "<selector>" was not found in the document.`. |
+| `UNEXPECTED_ERROR` | Un échec que le SDK ne classe pas, y compris un chunk du SDK dont le téléchargement a échoué. `message.reason` contient le message d'erreur. |
+
+Avec `message.source` `'backend'`, `message.code` est le code d'erreur du backend, ou le statut HTTP lorsque le corps de la réponse n'en a pas. Testez `message.code` pour les cas que vous gérez et traitez le reste comme un échec générique.
+
+## Threading {#threading}
+
+Sur iOS et Android, `onStatus` est invoqué sur le thread principal. Vous pouvez mettre à jour l'interface directement depuis ce gestionnaire. Sur React Native, il s'exécute sur le thread JavaScript.
+
+## Voir aussi {#related}
+
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Valeurs et informations sur les sous-statuts.
+- [Transactions](/fr/docs/basic-concepts/transactions). Comment un paiement circule dans Yuno.
+- [Valeurs des statuts de paiement](https://docs.y.uno/fr/reference/payments/status-and-response-codes/payment). Référence des statuts et sous-statuts.
+- [`showStatusScreen`](/fr/docs/yuno-sdk/reference/objects-you-pass#showstatusscreen). Indicateur pour activer ou désactiver l'écran de résultat intégré du SDK.

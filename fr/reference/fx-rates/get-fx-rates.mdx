@@ -1,0 +1,89 @@
+---
+title: "Obtenir les taux de change"
+openapi: "/openapi/fr/fx-rates/get-fx-rates.json GET /fx-rates"
+description: "Consultez le taux de change quotidien officiel de Yuno, la même référence que Yuno utilise pour ses propres rapports, afin que vos prix et votre rapprochement soient alignés sur les nôtres."
+---
+
+Les commerçants qui vendent à l'international ont besoin d'un taux de référence unique pour fixer leurs prix dans une devise et effectuer le rapprochement dans une autre. Cet endpoint renvoie **le taux de change quotidien officiel de Yuno**, la même référence que Yuno utilise pour ses propres rapports, exprimé en **unités de la devise pour 1 USD**.
+
+Environ 161 devises sont publiées chaque jour. `USD` lui-même est publié avec un taux de `1`.
+
+<Note>
+**Activé par organisation**
+
+Cette API nécessite une activation pour votre organisation. Contactez votre Key Account Manager (KAM) pour l'activer.
+</Note>
+
+## Ce que c'est, et ce que ce n'est pas {#what-this-is-and-what-it-is-not}
+
+Il s'agit d'un **taux de référence**, publié une fois par jour pour une journée clôturée. Yuno ne s'engage pas à traiter ou à régler les paiements à ce taux.
+
+- Il est en lecture seule : pas de cotation, pas de verrouillage, aucune conversion appliquée à un paiement.
+- Ce n'est pas un taux en direct ni infrajournalier. La valeur d'une journée est définitive une fois le chargement quotidien clôturé.
+- Pour convertir une transaction réelle au checkout, utilisez plutôt [Taux de conversion](/fr/reference/conversion-rate/get-conversion-rate). C'est un produit différent : une cotation d'un prestataire pour une transaction.
+
+## Choisir ce que vous demandez {#choosing-what-you-ask-for}
+
+Chaque paramètre est facultatif, et la forme de la réponse dépend de ce que vous envoyez :
+
+| Vous envoyez | Vous obtenez |
+| -------- | ------- |
+| Rien | La dernière journée disponible, toutes les devises. |
+| `currency=COP` | La dernière journée disponible, cette devise uniquement. |
+| `start_date=2026-09-28` | Cette journée, toutes les devises. |
+| `start_date=2026-09-28&end_date=2026-09-30` | Cette période, toutes les devises. |
+| `start_date=…&currency=COP` | La journée ou la période, cette devise uniquement. |
+
+`end_date` est le seul paramètre qui a un compagnon : il ne peut pas être utilisé sans `start_date`. Tous les autres fonctionnent seuls.
+
+**Limites de période :** jusqu'à 31 jours lorsque `currency` est omis, et jusqu'à 366 jours lorsque vous demandez une seule devise.
+
+### La dernière journée disponible {#the-latest-available-day}
+
+Sans dates, vous obtenez la dernière journée publiée plutôt qu'une date que vous devez calculer. La journée en cours n'est jamais servie, car sa valeur n'est pas définitive tant que le chargement quotidien n'est pas clôturé : la journée la plus récente que vous pouvez recevoir est donc hier (UTC).
+
+Si un chargement quotidien est retardé, c'est aussi la manière la plus sûre de demander : vous recevez la journée la plus récente qui existe réellement, au lieu d'une réponse vide pour une journée qui n'a jamais été publiée.
+
+## Lire la réponse {#reading-the-response}
+
+```json
+{
+  "base_currency": "USD",
+  "rates": [
+    { "fx_date": "2026-09-28", "currency": "BRL", "rate": 5.3214 },
+    { "fx_date": "2026-09-28", "currency": "COP", "rate": 3306.859716727782946 },
+    { "fx_date": "2026-09-28", "currency": "USD", "rate": 1 }
+  ]
+}
+```
+
+Trois règles s'appliquent à chaque réponse :
+
+1. **Triée** par `fx_date`, puis par `currency`.
+2. **Une valeur par devise et par jour.** Lorsque plusieurs sources existent pour une journée, l'arbitrage se fait au sein de Yuno et ne fait pas partie de ce contrat.
+3. **Ce qui n'existe pas est simplement absent.** Une journée ou une devise sans taux publié ne figure pas dans `rates`, et une période sans aucune publication renvoie `200` avec un tableau vide, pas une erreur. Considérez un `rates` vide comme « rien n'est publié pour ce que vous avez demandé », jamais comme un échec.
+
+<Warning>
+**Analysez `rate` avec un type décimal.**
+
+Les taux comportent jusqu'à 15 décimales. `3306.859716727782946` lu comme un double devient `3306.859716727783`, et la différence apparaîtra dans le rapprochement. Utilisez le type décimal ou grand nombre de votre langage, pas un flottant : `BigDecimal` en Java, `decimal.Decimal` en Python, `shopspring/decimal` en Go, une bibliothèque décimale en JavaScript plutôt que `JSON.parse` seul.
+</Warning>
+
+### Codes de devise {#currency-codes}
+
+Les codes sont pour la plupart conformes à la norme ISO 4217, mais l'ensemble publié inclut aussi des codes qui ne sont pas des devises fiat, comme `BTC`, `XAU` (or) et `XAG` (argent). Un code bien formé que Yuno ne publie pas n'est pas une erreur : il renvoie un tableau `rates` vide.
+
+## Mise en cache {#caching}
+
+Une journée publiée ne change jamais, une réponse pour une journée passée peut donc être mise en cache indéfiniment. Une requête sans dates est la seule dont la réponse évolue, une fois par jour.
+
+## Erreurs {#errors}
+
+Les erreurs renvoient un `code` et un tableau `messages`. Le message nomme le paramètre fautif.
+
+| HTTP | `code` | Quand |
+| ---- | ------ | ---- |
+| 400 | `INVALID_PARAMETERS` | `end_date` envoyé sans `start_date` ; une date qui n'est pas au format `YYYY-MM-DD` ou qui n'existe pas ; `end_date` antérieur à `start_date` ; `end_date` postérieur à hier (UTC) ; une période au-delà de la limite ; un `currency` qui ne comporte pas trois lettres. |
+| 401 | `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` | En-têtes `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` manquants ou invalides. |
+| 403 | `PRODUCT_NOT_ENABLED` | « L'API FX Rates est activée par organisation. Contactez votre Key Account Manager (KAM) pour l'activer. » |
+| 503 | `SERVICE_UNAVAILABLE` | La source des taux est temporairement inaccessible. Réessayez ; les données sont inchangées. |

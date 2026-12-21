@@ -1,0 +1,234 @@
+---
+title: "Promoções"
+description: "Defina um desconto uma vez e deixe a Yuno aplicá-lo aos pagamentos que se qualificam, com o preço que o cliente viu no checkout"
+noindex: true
+---
+
+Uma promoção é um desconto que você define uma vez, por exemplo "10% de desconto com cartões de crédito em outubro". A Yuno verifica um pagamento em relação às suas promoções quando você pede uma cotação e cobra exatamente o preço cotado quando o pagamento leva essa cotação. Na página de checkout de um link de pagamento, a Yuno faz tudo isso por você e mostra o preço com desconto.
+
+<Warning>
+**As promoções são ativadas por organização**
+
+As promoções vêm desativadas por padrão. A Yuno as ativa para a sua **organização**, e elas passam a funcionar nas contas dessa organização. Peça ao seu Technical Account Manager ou Key Account Manager para ativá-las, primeiro em sandbox e depois em produção.
+
+Enquanto não estiverem ativadas, nenhuma promoção se aplica aos seus pagamentos: [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote) responde `204`, e o checkout mostra o preço regular.
+</Warning>
+
+## Como funciona {#how-it-works}
+
+Uma promoção chega a um pagamento em três etapas. A **cotação** é o elo entre elas: é o preço que o cliente viu, e o pagamento cobra esse preço.
+
+1. **Crie a promoção.** Use o Dashboard da Yuno. Você define o desconto, as datas e as condições que um pagamento deve atender (BIN ou faixa de BIN do cartão, tipo de cartão, meio de pagamento, país, moeda, valor mínimo ou máximo). Para dar um código aos seus clientes, crie uma promoção com código pela API. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes).
+2. **Obtenha uma cotação.** Antes do pagamento, a Yuno calcula o preço: qual promoção se aplica, o valor original, o desconto e a cobrança. A resposta traz `quote_id`, `promotions` (uma entrada hoje, com `id`, `name`, `description`, `discount` e `discount_amount`), `original_amount`, `discount_amount`, `charge_amount` e `expires_at`. Na página de checkout de um link de pagamento, isso acontece automaticamente. Com o Web SDK, o SDK faz o pedido e entrega a cotação para a sua página. Em uma integração direta pela API, você chama [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote).
+3. **Crie o pagamento com a cotação.** Envie o `amount` original e `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "qte_…" }]` em [Criar pagamento](/pt-br/reference/payments/create-payment). A Yuno cobra o total cotado e retorna o detalhamento. A página de checkout de um link de pagamento adiciona a linha automaticamente; com o Web SDK ou a API, o seu servidor a adiciona.
+
+| Integração | Pede a cotação | Mostra o preço | Envia a linha `YUNO_PROMOTION` |
+| --- | --- | --- | --- |
+| Link de pagamento (página de checkout hospedada pela Yuno) | O checkout | O checkout | O checkout |
+| Web SDK (checkout Full e Lite) | O SDK | Sua página, a partir de `onPromotionQuoteUpdated` | Seu servidor, a partir de `tokenWithInformation.quote` |
+| API direta | Seu servidor | Seu aplicativo | Seu servidor |
+| Seamless | Não compatível | Não compatível | Não compatível |
+
+<Note>
+**Uma promoção só se aplica quando o pagamento leva um ID de cotação ou um código em uma linha de desconto**
+
+A Yuno nunca dá desconto em um pagamento por conta própria. Um pagamento sem `quote_id` nem `code` em `additional_data.order.discounts` é cobrado integralmente, exatamente como hoje, mesmo quando uma promoção teria correspondido a ele. Um ID de cotação enviado em qualquer outro lugar é ignorado, e o pagamento é cobrado integralmente.
+</Note>
+
+## Ativar as promoções para a sua organização {#enable-promotions-for-your-organization}
+
+1. Peça ao seu Technical Account Manager ou Key Account Manager para ativar as promoções para a sua organização. Comece pelo sandbox.
+2. Depois de ativadas, dê aos membros da equipe que trabalham com promoções a permissão **Manage promotions** (para criá-las e desativá-las) e a permissão **View promotions** (para vê-las), e então crie as suas promoções pelo Dashboard. Cada promoção pertence a um `account_id`, a conta que você selecionou ao criá-la. Se você executa a mesma campanha em várias contas, crie-a uma vez por conta.
+3. Teste um pagamento em sandbox com um cartão que atenda às condições e depois solicite a produção.
+
+A Yuno também pode desativar as promoções para uma organização. Quando estão desativadas, as cotações respondem `204` e o checkout mostra o preço regular, de modo que o cliente nunca vê um desconto que o pagamento não honra. As promoções também podem ser desativadas temporariamente pela Yuno para todas as organizações. Enquanto estão desativadas, as cotações também respondem `204`, e um pagamento que ainda leva uma cotação é rejeitado com `422 PROMOTION_ENGINE_UNAVAILABLE`: crie o pagamento novamente sem a promoção. Um pagamento que leva um código é recusado com `422 PROMOTION_NOT_APPLICABLE` e o motivo `ENGINE_UNAVAILABLE`.
+
+## Criar uma promoção {#create-a-promotion}
+
+Crie promoções no Dashboard da Yuno, ou crie promoções com código pela API ([Criar promoção](/pt-br/reference/promotions/create-promotion)). Você define o nome, uma descrição opcional (o checkout mostra ambos), o período, o desconto e as condições. [O objeto de promoção](/reference/promotions/the-promotion-object) descreve cada campo e os seus limites.
+
+O que saber antes de criar uma:
+
+* **As promoções não podem ser editadas.** A única alteração é desativar uma, e isso é definitivo. Para mudar um desconto, desative a promoção e crie uma nova. Isso mantém todo pagamento passado explicável.
+* **Não há exclusão.** Uma promoção desativada ou encerrada permanece na sua lista.
+* **O status segue as datas.** `SCHEDULED` antes de `starts_at`, `ACTIVE` dentro do período, `EXPIRED` depois de `ends_at` e `DISABLED` assim que você a desativa. As datas são em UTC.
+* **Todas as condições devem ser atendidas.** E (AND) entre as chaves de condição, OU (OR) dentro da lista `values` de cada chave. Omita uma chave para não ter condição nessa dimensão.
+* **Descontos fixos têm uma moeda.** Um desconto `FIXED` lista um valor por moeda (cada um acima de zero). Quando você também define uma condição de valor, as duas devem listar as mesmas moedas, ou a Yuno rejeita a promoção.
+
+## Códigos de promoção {#promotion-codes}
+
+Uma promoção pode exigir um código. Crie-a pela API, com `redemption.mode` definido como `CODE`. Envie um código próprio, ou um prefixo, e a Yuno gera o código a partir dele. Depois, envie o código em uma linha de desconto de [Criar pagamento](/pt-br/reference/payments/create-payment): `additional_data.order.discounts: [{ "code": "SUMMER10" }]`. A Yuno troca o código por uma cotação, conta um uso do código e cobra o valor com desconto. Uma promoção com código pode limitar os seus usos com `limits.total`. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes) para o fluxo completo, e [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote#price-a-promotion-code) para mostrar o preço de um código antes do pagamento. Essa resposta é uma prévia, sem `quote_id`: o pagamento leva o código. Um pagamento enviado com `X-Dry-Run: true` não pode levar um código.
+
+## Quando mais de uma promoção corresponde {#when-more-than-one-promotion-matches}
+
+Um pagamento recebe **uma** promoção. As promoções não se somam.
+
+Quando duas ou mais promoções correspondem ao mesmo pagamento, a Yuno escolhe **a que mais economiza para o cliente**. Se duas economizam o mesmo valor, vence a mais antiga (menor `created_at`); se isso também empatar, vence o menor `id`. O resultado é o mesmo toda vez que você pergunta.
+
+Um código compete na mesma seleção. Quando um pagamento leva um código, a promoção do código e as promoções automáticas que correspondem ao pagamento competem, e o código não tem vantagem. Um código que falha é recusado com o seu próprio motivo, e nenhuma promoção automática toma o lugar dele. Consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#when-a-code-and-an-automatic-promotion-both-apply).
+
+| Pagamento de USD 250 | Economia | Resultado |
+| --- | --- | --- |
+| Promoção A: 10% de desconto | USD 25 | |
+| Promoção B: USD 30 de desconto | USD 30 | **Se aplica** |
+
+Um desconto fixo é limitado ao valor do pagamento, mas uma promoção nunca gera uma cobrança de zero: uma cotação cuja cobrança seria zero responde `204` (nada se aplica), e um pagamento cuja cotação cobraria zero é rejeitado com `422 PROMOTION_QUOTE_INVALID`. Um pagamento ou uma requisição de cotação que leva um código e cobraria zero é recusado com `422 PROMOTION_NOT_APPLICABLE` e o motivo `ZERO_CHARGE`; consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#uses-and-limits). Um desconto percentual é arredondado para cima na metade (half up) até a menor unidade da moeda, e uma promoção cujo desconto é zero não se aplica.
+
+## O que o cliente vê no checkout {#what-the-customer-sees-at-checkout}
+
+Na página de checkout de um link de pagamento, você não constrói nada. Assim que o checkout identifica o cartão pelos primeiros dígitos que o cliente digita, ele pede a cotação à Yuno. Quando uma promoção se aplica, o checkout:
+
+1. Mostra o nome da promoção acima das linhas de preço.
+2. **Atualiza o resumo do pedido**: o preço original, o desconto e o novo total. O botão de pagar continua dizendo "Pay": o novo total está no resumo.
+
+Se o cliente trocar o cartão, ou mudar para um meio de pagamento que não se qualifica, o resumo volta ao preço regular. Quando nenhuma promoção se aplica, o checkout fica exatamente como hoje. Se a Yuno rejeitar o pagamento por causa da cotação (um erro `PROMOTION_*`, veja [abaixo](#the-customer-pays-the-quoted-price-or-the-payment-is-rejected)), o checkout mostra "The price changed. Review it and pay again.", é montado novamente e o cliente informa o cartão de novo; as promoções permanecem desativadas pelo resto desse checkout, então o resumo do pedido mostra o preço regular e o cliente paga esse preço.
+
+| Order summary | USD |
+| --- | --- |
+| Original price | 250.00 |
+| Discount | − 25.00 |
+| **Total Due** | **225.00** |
+
+Somente os links de pagamento têm isso. Com o Web SDK, o checkout não muda o preço: a sua página muda, como descrito a seguir.
+
+## Integração com o Web SDK {#web-sdk-integration}
+
+Com o Web SDK (checkout Full e Lite), o SDK pede a cotação à Yuno com a sua chave pública assim que identifica o cartão pelos primeiros dígitos que o cliente digita, e para cada um dos cartões salvos do cliente. Quando uma promoção se aplica, ele mostra um rótulo ao lado do cartão ("10% off"), mas não muda o preço: você mostra o preço e envia a cotação no pagamento. As promoções não são aplicadas no Seamless. As carteiras ainda não estão incluídas (veja [abaixo](#whats-not-included-yet)), então os botões externos não recebem cotação hoje.
+
+1. **Mostre o preço.** Passe `onPromotionQuoteUpdated` para `startCheckout`. Ele recebe a promoção que se aplica ao meio de pagamento que o cliente selecionou, e `null` quando não há nenhuma: nenhuma promoção se aplica, o cliente trocou o cartão ou o meio de pagamento, ou a cotação expirou. O SDK então pede novamente e uma nova promoção chega em seguida, se alguma se aplicar, então `null` pode chegar logo antes dela. Mostre o seu `computed.total` (o que o cliente paga), `computed.discount` e `name`, e volte ao preço regular em `null`. A [referência do Web SDK](/pt-br/docs/sdks/resources/references/web#promotions) lista cada campo.
+2. **Envie a cotação no pagamento.** Quando o cliente paga, o seu callback `yunoCreatePayment` recebe `tokenWithInformation`. Quando há uma cotação ativa para esse cartão, `tokenWithInformation.quote` contém a linha de desconto, `{ "type": "YUNO_PROMOTION", "quote_id": "…" }`. A partir do seu servidor, crie o pagamento com o `amount` original e `additional_data.order.discounts: [tokenWithInformation.quote]`, como mostrado [abaixo](#create-the-payment-with-the-quote). Sem a linha, o pagamento é cobrado integralmente.
+
+Uma cotação nunca bloqueia o checkout: um `204`, um erro ou um timeout deixa o preço regular e o SDK não mostra rótulo. A [referência do Web SDK](/pt-br/docs/sdks/resources/references/web) lista os callbacks.
+
+## Integração direta pela API {#direct-api-integration}
+
+Sem a página de checkout de um link de pagamento nem o Web SDK, você pede a cotação por conta própria e a envia no pagamento. Chame [Criar cotação de promoção](/pt-br/reference/promotions/create-promotion-quote) a partir do seu servidor com a sua chave secreta (`amount` no corpo), ou a partir do navegador com a sua chave pública (`checkout_session` em vez de `amount`; a Yuno obtém a conta da sessão de checkout, então `account_id` é opcional nesse caso, e um valor que você enviar deve corresponder à conta da sessão; `country` continua sendo validado em relação à sessão). Em uma integração com o Web SDK, o SDK já faz a segunda opção por você.
+
+1. **Obtenha a cotação.** Envie o contexto do pagamento: conta, país e `payment_method`. Para um cartão, envie dentro de `payment_method` o seu `bin` (os primeiros 6 a 8 dígitos do cartão) com `card_type`, ou um token (`token` ou `vaulted_token`) a partir do qual a Yuno resolve o cartão. Nunca os dois: um `bin` junto com um token, um `bin` junto com um vaulted token, ou um `token` junto com um `vaulted_token` é rejeitado com `400 INVALID_PARAMETERS`, assim como um `bin` com menos de 6 dígitos, mais de 8 (nunca envie o número completo do cartão) ou qualquer coisa que não sejam dígitos. Uma promoção com uma condição `bins` precisa do BIN, e uma com uma condição `card_types` precisa do `card_type` (não do BIN); sem eles, ela não se aplica. Um BIN de 6 dígitos só corresponde a condições que cobrem todo o seu bloco de 6 dígitos, então envie 8 dígitos quando uma promoção listar prefixos de 8 dígitos ou faixas estreitas. As carteiras (Apple Pay, Google Pay) não são um alvo compatível nesta versão (veja [abaixo](#whats-not-included-yet)): não desenvolva em cima de uma cotação de carteira ainda.
+2. **Mostre o preço.** Em `200`, mostre `charge_amount` ao seu cliente. Em `204`, crie o pagamento como de costume, sem `quote_id` em uma linha de desconto. Um `204` também significa que a Yuno não conseguiu calcular o preço do pagamento a tempo, que as promoções estão temporariamente desativadas pela Yuno, ou que uma promoção automática tornaria a cobrança zero. Se a própria requisição falhar (`408`, `5xx` ou sem resposta), crie o pagamento também pelo preço integral: um pagamento nunca depende de uma cotação.
+3. **Crie o pagamento com a cotação.** Envie o `amount` original e `additional_data.order.discounts: [{ "type": "YUNO_PROMOTION", "quote_id": "<quote_id>" }]`, como mostrado abaixo.
+
+### Criar o pagamento com a cotação {#create-the-payment-with-the-quote}
+
+Envie o valor **original** e uma linha de desconto com `type: YUNO_PROMOTION` e o `quote_id` em [Criar pagamento](/pt-br/reference/payments/create-payment). A Yuno rejeita um pagamento que envia o valor com desconto em vez do original. Cada linha tem um `type`: `MERCHANT` (o padrão) para um desconto que você calculou, com `id`, `name` e `unit_amount`; `YUNO_PROMOTION` para uma cotação, apenas com `quote_id`. Escreva o `type` exatamente como mostrado, em maiúsculas: qualquer outra grafia, como `yuno_promotion`, retorna `400`. Uma linha `YUNO_PROMOTION` rejeita `id`, `name` e `unit_amount`; uma linha `MERCHANT` rejeita `quote_id`; qualquer mistura retorna `400`. Uma linha com `quote_id` e sem `type` é lida como `YUNO_PROMOTION`, e o mesmo vale para uma linha com `code` e sem `type` (consulte [Códigos de promoção](/pt-br/docs/payment-features/promotion-codes#send-the-code-on-the-payment)). Uma linha de promoção por pagamento, um ID de cotação ou um código, e no máximo 10 linhas de desconto no total.
+
+O `quote_id` é opaco e longo: cerca de 300 a 730 caracteres, então armazene-o inteiro, até 1000 caracteres, e nunca o interprete nem o encurte. A Yuno rejeita um `quote_id` com mais de 1000 caracteres, ou com espaços ou caracteres de controle, com `422 PROMOTION_QUOTE_INVALID`. A linha `YUNO_PROMOTION` é aceita somente em Criar pagamento (`POST /v1/payments`).
+
+Esta é a parte da requisição que importa aqui; o resto é o corpo de [Criar pagamento](/pt-br/reference/payments/create-payment) que você já envia.
+
+```json Request
+{
+    "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+    "country": "AR",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [{ "type": "YUNO_PROMOTION", "quote_id": "qte_eyJ2IjoxLCJrIjoi…" }]
+        }
+    }
+}
+```
+
+<Warning>
+**Não subtraia o desconto por conta própria**
+
+Envie o `amount` original e o `quote_id` em uma linha de desconto. A Yuno calcula a cobrança.
+</Warning>
+
+### O que o pagamento leva {#what-the-payment-carries}
+
+`amount` na resposta e em todo webhook `payment.*` é o valor que você enviou, nunca reescrito. O valor líquido cobrado está na transação (`transactions.amount`, um número na moeda do pagamento). O desconto total da Yuno é um novo `discount_amount`, a soma das linhas `YUNO_PROMOTION`. A Yuno preenche a sua linha de desconto `YUNO_PROMOTION` (`quote_id`, `id` = o ID da promoção, `unit_amount` = o desconto na moeda do pagamento e, quando a Yuno o tem, `name`). Suas próprias linhas `MERCHANT` mantêm o `id`, o `name` e o `unit_amount`. A Yuno pede ao provedor que cobre o valor líquido; a linha de desconto chega a um provedor, sem o seu `quote_id`, somente onde o conector dele mapeia descontos do pedido.
+
+```json Response
+{
+    "id": "b2c9d0e1-6f0e-4c2a-9c55-7d8a0b311f2e",
+    "status": "SUCCEEDED",
+    "amount": { "currency": "USD", "value": 250.00 },
+    "discount_amount": { "currency": "USD", "value": 25.00 },
+    "additional_data": {
+        "order": {
+            "discounts": [
+                {
+                    "type": "YUNO_PROMOTION",
+                    "quote_id": "qte_eyJ2IjoxLCJrIjoi…",
+                    "id": "b7c1a4f2-6e0d-4a3b-9c55-1f2e7d8a0b31",
+                    "name": "10% off with credit cards - Mother's Day",
+                    "unit_amount": 25.00,
+                    "discount_indicator": null,
+                    "discount_rate": null
+                },
+                {
+                    "type": "MERCHANT",
+                    "id": "LOYALTY-5",
+                    "name": "Loyalty 5%",
+                    "unit_amount": 12.50,
+                    "discount_indicator": null,
+                    "discount_rate": null
+                }
+            ]
+        }
+    },
+    "transactions": {
+        "type": "PURCHASE",
+        "amount": 225.00
+    }
+}
+```
+
+| Campo | Significado |
+| --- | --- |
+| `amount` | O valor que você enviou. Nunca reescrito. |
+| `discount_amount` | Desconto total da Yuno neste pagamento (soma das linhas `YUNO_PROMOTION`), como `currency` e `value`. No nível superior nas respostas de Criar pagamento e de Reembolso; dentro de `payment` em webhooks, em Consultar pagamento e nas respostas de captura e cancelamento. Ausente quando nenhuma promoção foi aplicada. |
+| `additional_data.order.discounts[]` com `type: YUNO_PROMOTION` | Sua linha de cotação, preenchida pela Yuno após a verificação: `quote_id`, `id` (o ID da promoção), `unit_amount` (o desconto na moeda do pagamento) e `name` quando a Yuno o tem. |
+| `additional_data.order.discounts[]` com `type: MERCHANT` | Seus próprios descontos, com o `id`, o `name` e o `unit_amount` que você enviou. Em um pagamento com promoção, eles vêm depois da linha da Yuno e levam `type: MERCHANT`, tanto na resposta de Criar pagamento quanto em Consultar pagamento e nos webhooks. |
+| `transactions.amount` | O valor líquido cobrado: `amount` menos `discount_amount`. Criar pagamento e os webhooks levam um objeto `transactions`; Consultar pagamento retorna `transactions[]`. |
+
+* `amount − discount_amount` = o valor da transação.
+* `discount_amount` e a linha de desconto da Yuno descrevem a promoção anexada quando o pagamento foi criado, seja qual for o resultado: Consultar pagamento e os webhooks de um pagamento recusado, cancelado ou reembolsado ainda os mostram (as respostas de cancelamento e reembolso levam apenas `discount_amount`), e os reembolsos nunca os reduzem. Use `status`, `sub_status` e a transação para saber se o valor líquido foi cobrado.
+* Um pagamento sem promoção é, byte a byte, a resposta de hoje.
+* Todo webhook `payment.*` leva o mesmo `discount_amount` e a mesma linha de desconto preenchida.
+
+### Reembolsos, capturas e cancelamentos {#refunds-captures-and-cancellations}
+
+As operações trabalham sobre o valor líquido que o cliente pagou, enquanto `amount.value` continua sendo o original. No exemplo acima, `amount` é 250.00 e o líquido é 225.00:
+
+* **Reembolso.** Deixe `amount` vazio para reembolsar o que o cliente pagou e ainda não foi reembolsado (225.00). Um reembolso acima disso é rejeitado com `400 INVALID_PARAMETERS`. O pagamento chega a `REFUNDED` quando o líquido é reembolsado, então `amount.refunded` passa a ser igual a 225.00, e não a `amount.value`; antes disso, o `sub_status` é `PARTIALLY_REFUNDED`.
+* **Captura.** Deixe `amount` vazio para capturar o que foi autorizado (o líquido). `amount.captured` passa a ser 225.00 e o `sub_status` passa a ser `CAPTURED`; um valor menor o deixa em `PARTIALLY_CAPTURED`.
+* **Cancelamento.** Anula a autorização pelo valor líquido; o pagamento mantém o seu `discount_amount`.
+* **Tudo o que lê o valor usa o líquido**: regras de roteamento, fraude, 3D Secure e recibos. Um split de pagamento não pode alocar mais do que o líquido (`400`). As parcelas não são uma combinação compatível nesta versão (veja [abaixo](#whats-not-included-yet)).
+
+### O cliente paga o preço cotado, ou o pagamento é rejeitado {#the-customer-pays-the-quoted-price-or-the-payment-is-rejected}
+
+Uma cotação é válida por **30 minutos** depois de emitida (`expires_at`), em todos os caminhos. Dentro desse tempo, o pagamento cobra o preço cotado, mesmo que a data de término da promoção tenha passado depois da emissão da cotação. Um pagamento que já foi criado é concluído pelo preço cotado, mesmo que `expires_at` passe nesse meio-tempo.
+
+Se a Yuno não puder honrar a cotação, ela **rejeita o pagamento**: nenhum pagamento é criado, e ela nunca cobra o preço integral silenciosamente. Peça uma nova cotação e mostre o novo preço, ou confirme o preço integral com o cliente. Uma cotação não é consumida, então uma nova tentativa após uma recusa pode reutilizá-la enquanto ela for válida, e uma cotação pode sustentar vários pagamentos. A nova tentativa é uma nova requisição: envie uma nova `X-Idempotency-Key`. Uma rejeição que vem da verificação da cotação consome a sua chave, e reutilizá-la retorna `400 IDEMPOTENCY_DUPLICATED`. Cada rejeição em Criar pagamento usa o corpo de erro padrão (`code` e `messages[]`), sem campo `reason`. Use `code` para decidir: `messages[]` é texto informativo cuja redação pode variar para o mesmo código e pode mudar, então nunca o interprete.
+
+| HTTP | Código | Quando | O que fazer |
+| --- | --- | --- | --- |
+| `422` | `PROMOTION_QUOTE_INVALID` | O ID da cotação está malformado (mais de 1000 caracteres, ou com espaços ou caracteres de controle), não é um ID emitido pela Yuno (a assinatura não é verificada), a Yuno não consegue aplicá-lo como uma única promoção, ou a promoção tornaria a cobrança zero. | Obtenha uma nova cotação. |
+| `422` | `PROMOTION_QUOTE_EXPIRED` | A cotação passou de `expires_at`. | Obtenha uma nova cotação. |
+| `422` | `PROMOTION_ACCOUNT_MISMATCH` | O pagamento está em uma conta diferente da cotação. | Use a cotação na conta para a qual ela foi feita. |
+| `422` | `PROMOTION_AMOUNT_MISMATCH` | O valor ou a moeda difere da cotação. | Envie o valor original cotado. |
+| `422` | `PROMOTION_CONTEXT_MISMATCH` | O país, o meio de pagamento, o tipo de cartão ou o BIN do cartão (primeiros 6 a 8 dígitos) diferem da cotação, nos campos que as condições da promoção usam, ou a sessão de checkout difere daquela com a qual a cotação foi feita. Também é retornado para um pagamento com PayPal com um valor alternativo em outra moeda, para um pagamento que leva uma conversão de moeda e para um link de pagamento com preço local que o cliente paga na moeda local: uma promoção é precificada na própria moeda do pagamento. | Obtenha uma nova cotação para o contexto real. Para usar uma promoção, envie o pagamento na própria moeda dele, sem conversão; em um link de pagamento com preço local, o cliente paga na moeda do link para obter a promoção. |
+| `422` | `PROMOTION_ENGINE_UNAVAILABLE` | A Yuno não conseguiu verificar a cotação a tempo (após uma nova tentativa), ou as promoções estão temporariamente desativadas pela Yuno. Nada foi cobrado. | A mesma ação cobre os dois casos: mostre o preço regular e crie o pagamento novamente sem a promoção (sem linha `YUNO_PROMOTION`, com uma nova `X-Idempotency-Key`). Não adivinhe um preço. Uma nova requisição de cotação responde `204` enquanto isso durar. |
+| `422` | `PROMOTION_SUBSCRIPTION_UNSUPPORTED` | O pagamento leva uma `subscription`, uma `external_subscription` ou uma `external_invoice`. As promoções se aplicam a pagamentos únicos. | Envie o pagamento sem a linha de cotação. |
+| `400` | `INVALID_PARAMETERS` | Uma linha de desconto quebra as regras: mistura campos `MERCHANT` e `YUNO_PROMOTION`, tem um `type` diferente de exatamente `MERCHANT` ou `YUNO_PROMOTION`, ou um `quote_id` em branco, o pagamento leva duas linhas de cotação ou mais de 10 linhas, ou a linha está em uma rota que não a aceita (pagamentos com vários meios, links de pagamento, sessões de checkout, captura). | Corrija a linha; `messages[]` indica o campo. |
+| `400` | `IDEMPOTENCY_DUPLICATED` | Você reutilizou a `X-Idempotency-Key` de um pagamento que foi rejeitado enquanto a cotação era verificada. | Use uma nova chave. |
+
+A verificação compara a conta, o valor, a expiração e a sessão de checkout quando os dois lados a têm, além dos detalhes do pagamento que participam das condições da promoção: país, meio de pagamento, tipo de cartão e BIN do cartão (um BIN que o pagamento não leva não é comparado). Um valor alterado ou outra conta nunca paga com a cotação, e um cartão com outro BIN ou outro tipo de cartão também não, quando a promoção tem uma condição de cartão. Uma promoção sem condição de cartão aceita qualquer cartão.
+
+## O que ainda não está incluído {#whats-not-included-yet}
+
+* **Assinaturas e pagamentos recorrentes.** As promoções se aplicam a pagamentos únicos; um pagamento que leva uma `subscription`, uma `external_subscription` ou uma `external_invoice` é rejeitado com `PROMOTION_SUBSCRIPTION_UNSUPPORTED`, e a página de checkout de um link de pagamento de assinatura não mostra nenhuma promoção e cobra o preço regular.
+* **Outras rotas de pagamento.** A linha de cotação é aceita somente em Criar pagamento, e não em pagamentos com vários meios, links de pagamento ou sessões de checkout criados pela API, nem em captura. Uma linha de código segue a mesma regra. Um link de pagamento aberto na sua página de checkout recebe o desconto quando o cliente paga.
+* **Conversão de moeda.** Uma promoção é precificada na própria moeda do pagamento e a Yuno não converte um pagamento com promoção. Um pagamento com uma promoção da Yuno e uma conversão de moeda é rejeitado com `422 PROMOTION_CONTEXT_MISMATCH`: defina o seu preço em cada moeda e envie o pagamento sem a conversão.
+* **Links de pagamento com preço local.** Em um link de pagamento com `local_pricing`, a promoção se aplica somente enquanto o cliente paga na moeda do link. Enquanto a moeda local está selecionada, a página de checkout não mostra nenhuma promoção e cobra o preço local; um pagamento enviado com uma promoção na moeda local é rejeitado com `422 PROMOTION_CONTEXT_MISMATCH`. O preço local prevalece; a promoção volta quando o cliente retorna para a moeda do link.
+* **Links de pagamento que cobram impostos.** Um link de pagamento com `tax_collection` vende uma assinatura do Stripe Billing, e uma promoção nunca se aplica a ele, em nenhuma moeda: a página de checkout não mostra nenhuma promoção e cobra o preço com o imposto.
+* **Seamless.** O SDK cria o pagamento por conta própria, então nenhuma promoção é solicitada nem aplicada.
+* **Meios de pagamento.** Esta versão é apenas para cartões. PSE, transferências bancárias, meios de pagamento em dinheiro e de voucher, e outros meios de pagamento alternativos não são um alvo compatível: não configure as condições de uma promoção para um deles e não peça uma cotação para um pagamento que use um deles.
+* **Carteiras.** Apple Pay e Google Pay não são um alvo compatível nesta versão. Não configure uma promoção para um meio de pagamento de carteira e não desenvolva em cima dos botões externos do Web SDK pedindo uma cotação. A Yuno não bloqueia isso hoje: uma promoção de cartão ainda se aplica a um pagamento de carteira que chega à Yuno tipado como cartão, então ele é cotado e recebe desconto como qualquer outro pagamento com cartão.
+* **Parcelas.** Pagar um valor com promoção em parcelas não é compatível nesta versão, e a Yuno também não bloqueia isso hoje: um pagamento com promoção enviado com parcelas recebe o desconto, mas o plano de parcelas mostrado ao cliente é calculado sobre o valor original, sem desconto.
+* **Combinação de promoções.** Uma promoção por pagamento.
+* **Limites de uso em promoções automáticas.** Somente uma promoção com código pode limitar os seus usos (`limits.total`). Uma promoção automática não tem limite de resgate, e uma cotação não é consumida. Nenhuma promoção limita o valor total que ela desconta.
+* **Edição de uma promoção.** Desative e crie uma nova.
+* **Cupons.**

@@ -1,0 +1,457 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Yuno Transaction Reporting API",
+    "version": "1.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "security": [],
+  "paths": {
+    "/reporting/transactions": {
+      "post": {
+        "summary": "Signaler des transactions hors Yuno",
+        "description": "Signale des transactions traitées directement avec un prestataire (en dehors de Yuno). Chaque événement accepté est enregistré comme un paiement Yuno normal avec `origin: REPORTED` : visible dans le dashboard, les listes et les analyses, mais jamais routé, réessayé ni débité par Yuno.",
+        "operationId": "report-transactions",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "PUBLIC-API-KEY",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Votre clé d'API publique."
+          },
+          {
+            "in": "header",
+            "name": "PRIVATE-SECRET-KEY",
+            "schema": {
+              "type": "string"
+            },
+            "description": "Votre clé secrète privée. Ne l'exposez jamais côté client."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "account_id",
+                  "events"
+                ],
+                "properties": {
+                  "account_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "UUID du compte Yuno auquel appartiennent les paiements signalés."
+                  },
+                  "events": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 500,
+                    "description": "Un événement ou un lot de 500 au maximum. Les événements sont traités un par un : un événement invalide ne rejette jamais le lot.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "report_id",
+                        "merchant_order_id",
+                        "country",
+                        "payment_method_type",
+                        "result",
+                        "amount",
+                        "provider_id"
+                      ],
+                      "properties": {
+                        "report_id": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "description": "Votre identifiant unique pour cet événement : la clé de déduplication. Un événement dont le `report_id` a déjà été ingéré est compté comme un doublon et n'est jamais ingéré deux fois, ce qui rend les nouvelles tentatives sûres.",
+                          "examples": [
+                            "merchant-rpt-000123"
+                          ]
+                        },
+                        "merchant_order_id": {
+                          "type": "string",
+                          "maxLength": 255,
+                          "description": "Votre référence de commande : la façon dont vous retrouvez le paiement dans le dashboard.",
+                          "examples": [
+                            "order_45678"
+                          ]
+                        },
+                        "country": {
+                          "type": "string",
+                          "minLength": 2,
+                          "maxLength": 2,
+                          "description": "Code pays ISO 3166-1 alpha-2 en majuscules de la transaction (par ex. `US`) ; les codes en minuscules ou inconnus sont rejetés.",
+                          "examples": [
+                            "US"
+                          ]
+                        },
+                        "payment_method_type": {
+                          "type": "string",
+                          "description": "Type de moyen de paiement utilisé chez le prestataire : doit être l'un des types de moyen de paiement de Yuno (par ex. `CARD`, `PIX`) ; les types inconnus sont rejetés.",
+                          "examples": [
+                            "CARD"
+                          ]
+                        },
+                        "result": {
+                          "type": "string",
+                          "enum": [
+                            "SUCCEEDED",
+                            "DECLINED",
+                            "ERROR"
+                          ],
+                          "description": "Le résultat que le prestataire vous a donné. Correspond au statut du paiement avec le type d'événement : `PURCHASE`+`SUCCEEDED` → paiement `SUCCEEDED` ; `AUTHORIZE`+`SUCCEEDED` → `PENDING`/`AUTHORIZED` (une autorisation approuvée n'est pas un montant capturé) ; `DECLINED` → `DECLINED` ; `ERROR` → `ERROR`."
+                        },
+                        "amount": {
+                          "type": "object",
+                          "required": [
+                            "value",
+                            "currency"
+                          ],
+                          "description": "Montant de la transaction. Valeur décimale : un paiement de $99 vaut `99.00`, pas `9900`.",
+                          "properties": {
+                            "value": {
+                              "type": "number",
+                              "minimum": 0,
+                              "description": "Montant décimal, supérieur ou égal à zéro. Un montant `0` est typique des événements `VERIFY` (vérification à zéro dollar).",
+                              "examples": [
+                                99.0
+                              ]
+                            },
+                            "currency": {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 3,
+                              "description": "Code de devise ISO 4217 en majuscules (par ex. `USD`) ; les codes en minuscules ou inconnus sont rejetés.",
+                              "examples": [
+                                "USD"
+                              ]
+                            }
+                          }
+                        },
+                        "provider_id": {
+                          "type": "string",
+                          "description": "Le prestataire avec lequel vous avez traité la transaction : doit être l'un des ids de prestataire du catalogue de Yuno (par ex. `ADYEN`) ; les prestataires inconnus sont rejetés. Affiché sur le paiement, ce qui permet une segmentation par prestataire dans le dashboard et les analyses.",
+                          "examples": [
+                            "ADYEN"
+                          ]
+                        },
+                        "latency_ms": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "description": "Facultatif. Le temps de réponse du prestataire tel que vous l'avez observé, en millisecondes (aller-retour de l'appel d'autorisation). Alimente les analyses de latence par prestataire et les objectifs LATENCY et BALANCED des Routing Recommendations : les événements sans cette valeur n'ont aucune latence sur laquelle les classer.",
+                          "examples": [
+                            180
+                          ]
+                        },
+                        "token_type_used": {
+                          "type": "string",
+                          "enum": [
+                            "FPAN",
+                            "DPAN",
+                            "PROVIDER_TOKEN"
+                          ],
+                          "description": "Facultatif. L'identifiant que vous avez envoyé au prestataire pour cette transaction : `FPAN` : le vrai numéro de carte (funding PAN) ; `DPAN` : le jeton réseau de la carte ; `PROVIDER_TOKEN` : un jeton émis par ce prestataire pour la carte enregistrée (par ex. un jeton de carte enregistrée ou de moyen de paiement enregistré dans le vault propre du prestataire). Alimente l'analyse du taux d'approbation par type de jeton.",
+                          "examples": [
+                            "DPAN"
+                          ]
+                        },
+                        "initiation": {
+                          "type": "string",
+                          "enum": [
+                            "CIT",
+                            "MIT"
+                          ],
+                          "description": "Facultatif. La façon dont la transaction a été initiée chez le prestataire : `CIT` : initiée par le titulaire de la carte (le client était présent au checkout) ; `MIT` : initiée par le commerçant (par ex. un renouvellement d'abonnement). Toute autre valeur rejette l'événement avec `INVALID_EVENT` et le message \"The field 'initiation' must be CIT or MIT.\" Alimente les statistiques de taux d'approbation par initiation dans les Routing Recommendations. Omettez-le pour conserver l'événement exactement comme avant.",
+                          "examples": [
+                            "MIT"
+                          ]
+                        },
+                        "recommendation_id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "description": "Facultatif. Le `recommendation_id` renvoyé par `POST /v1/routing/recommendations` pour ce paiement, afin que Yuno puisse attribuer le résultat signalé à cette recommandation. Doit être la valeur exactement telle que renvoyée : un UUID v4 en minuscules. Il n'est pas validé par rapport aux recommandations existantes. Toute autre valeur rejette l'événement avec `INVALID_EVENT` et le message \"The field 'recommendation_id' must be a UUID.\" Omettez-le (ou envoyez `null`) pour conserver l'événement exactement comme avant.",
+                          "examples": [
+                            "3f9c2a7e-1b7d-4c2a-9a1e-6e1f0c2b9d11"
+                          ]
+                        },
+                        "payment_method_details": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "description": "Facultatif. Détails du moyen de paiement utilisé chez le prestataire, indexés par type de moyen de paiement : aujourd'hui uniquement `card`, et uniquement sur les événements dont le `payment_method_type` est `CARD`. Un `card.bin` sur un événement d'un autre type, ou un conteneur avec toute autre clé, rejette l'événement. Un conteneur vide (`{}` ou `{\"card\": {}}`) est traité comme absent.",
+                          "properties": {
+                            "card": {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "properties": {
+                                "bin": {
+                                  "type": "string",
+                                  "pattern": "^([0-9]{6}|[0-9]{8})$",
+                                  "description": "Le BIN de la carte : exactement les 6 ou 8 premiers chiffres du numéro de carte ; toute autre longueur ou un caractère non numérique rejette l'événement avec `INVALID_EVENT`. Ne constitue pas une donnée de titulaire de carte. Stocké sur la transaction du paiement signalé sous `payment_method.detail.card.card_data.iin` et utilisé pour construire des statistiques au niveau du BIN pour les Routing Recommendations. Omettez-le pour conserver l'événement exactement comme avant.",
+                                  "examples": [
+                                    "45717360"
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        },
+                        "event_type": {
+                          "type": "string",
+                          "enum": [
+                            "PURCHASE",
+                            "AUTHORIZE",
+                            "VERIFY"
+                          ],
+                          "default": "PURCHASE",
+                          "description": "Facultatif. L'opération que vous avez effectuée chez le prestataire : `PURCHASE` : un débit direct (autorisation et capture en une seule étape ; valeur par défaut lorsqu'elle est omise) ; `AUTHORIZE` : une autorisation à capturer plus tard (le paiement passe à `PENDING` avec le sous-statut `AUTHORIZED`) ; `VERIFY` : une vérification de carte / autorisation à zéro dollar (le paiement passe à `SUCCEEDED` avec le sous-statut `VERIFIED`)."
+                        },
+                        "occurred_at": {
+                          "type": "string",
+                          "format": "date-time",
+                          "description": "Facultatif. Le moment où la transaction a eu lieu chez le prestataire (RFC 3339, UTC). Par défaut, l'heure à laquelle Yuno reçoit l'événement.",
+                          "examples": [
+                            "2026-08-14T10:41:07Z"
+                          ]
+                        },
+                        "raw_provider_response": {
+                          "type": "object",
+                          "description": "Facultatif. La charge utile de la réponse du prestataire, telle quelle (JSON, jusqu'à 64 KB). Stockée avec une suppression défensive des données de carte ; jamais renvoyée par aucune API. L'archiver permet à Yuno d'enrichir le paiement plus tard sans rien vous demander de nouveau."
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "examples": {
+                "minimal": {
+                  "summary": "Minimal event (required fields only)",
+                  "value": {
+                    "account_id": "3f2a1b6c-8d4e-4f5a-9b0c-1d2e3f4a5b6c",
+                    "events": [
+                      {
+                        "report_id": "merchant-rpt-000123",
+                        "merchant_order_id": "order_45678",
+                        "country": "US",
+                        "payment_method_type": "CARD",
+                        "result": "SUCCEEDED",
+                        "amount": {
+                          "currency": "USD",
+                          "value": 99.0
+                        },
+                        "provider_id": "ADYEN"
+                      }
+                    ]
+                  }
+                },
+                "full": {
+                  "summary": "Full event (all v1 fields)",
+                  "value": {
+                    "account_id": "3f2a1b6c-8d4e-4f5a-9b0c-1d2e3f4a5b6c",
+                    "events": [
+                      {
+                        "report_id": "merchant-rpt-000125",
+                        "merchant_order_id": "order_45679",
+                        "country": "US",
+                        "payment_method_type": "CARD",
+                        "result": "SUCCEEDED",
+                        "amount": {
+                          "currency": "USD",
+                          "value": 99.0
+                        },
+                        "provider_id": "ADYEN",
+                        "latency_ms": 180,
+                        "token_type_used": "DPAN",
+                        "initiation": "MIT",
+                        "recommendation_id": "3f9c2a7e-1b7d-4c2a-9a1e-6e1f0c2b9d11",
+                        "payment_method_details": {
+                          "card": {
+                            "bin": "45717360"
+                          }
+                        },
+                        "event_type": "PURCHASE",
+                        "occurred_at": "2026-08-14T10:41:07Z",
+                        "raw_provider_response": {
+                          "pspReference": "8815992887",
+                          "resultCode": "Authorised"
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Lot accepté et traité événement par événement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "type": "integer",
+                      "description": "Événements ingérés comme paiements."
+                    },
+                    "duplicates": {
+                      "type": "integer",
+                      "description": "Événements ignorés car leur `report_id` a déjà été ingéré."
+                    },
+                    "rejected": {
+                      "type": "array",
+                      "description": "Événements ayant échoué à la validation, chacun avec sa raison. Le reste du lot n'est pas affecté.",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "report_id": {
+                            "type": "string"
+                          },
+                          "code": {
+                            "type": "string",
+                            "examples": [
+                              "INVALID_EVENT"
+                            ]
+                          },
+                          "messages": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "mixed": {
+                    "value": {
+                      "accepted": 2,
+                      "duplicates": 1,
+                      "rejected": [
+                        {
+                          "report_id": "merchant-rpt-000124",
+                          "code": "INVALID_EVENT",
+                          "messages": [
+                            "The field 'event_type' must be one of: PURCHASE, AUTHORIZE, VERIFY."
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Échec de validation au niveau de la requête : corps mal formé, champ obligatoire manquant ou lot de plus de 500 événements. Un `account_id` qui n'existe pas ou n'appartient pas à votre organisation reçoit la réponse `INVALID_ACCOUNT_ID`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "invalid_request": {
+                    "value": {
+                      "code": "INVALID_REQUEST",
+                      "messages": [
+                        "The field 'events' must contain between 1 and 500 events."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Non autorisé : `NOT_AUTHENTICATED` / `INVALID_CREDENTIALS` (en-têtes `PUBLIC-API-KEY` / `PRIVATE-SECRET-KEY` manquants ou invalides).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "not_authenticated": {
+                    "value": {
+                      "code": "NOT_AUTHENTICATED",
+                      "messages": [
+                        "Missing or invalid PUBLIC-API-KEY / PRIVATE-SECRET-KEY headers."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Interdit : `PRODUCT_NOT_ENABLED` (le produit n'est pas activé pour votre organisation).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "product_not_enabled": {
+                    "value": {
+                      "code": "PRODUCT_NOT_ENABLED",
+                      "messages": [
+                        "The Transaction Reporting API is enabled per organization. Contact your Key Account Manager (KAM) to activate it."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

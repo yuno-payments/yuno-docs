@@ -1,0 +1,184 @@
+---
+title: "更改订阅计划"
+openapi: "/openapi/zh-hans/subscriptions/change-subscription-plan.json POST /subscriptions/{subscription_id}/plan"
+description: "将订阅转移到某个计划，在下一次续订时生效。"
+---
+
+<Note>
+**变更在下一次续订时生效**
+
+调用此 endpoint 时不会产生收费，也不会按比例计费或退款。
+订阅继续按现有时间表计费；新计划的价格从
+下一个续订日期起适用。
+</Note>
+
+## 两种行为，一个 endpoint {#two-behaviors-one-endpoint}
+
+具体采用哪种行为取决于订阅是否已关联计划。
+
+| 订阅 | 结果 | 响应中的 `id` |
+|---|---|---|
+| 未关联计划 | 原地附加到该计划 | 不变 |
+| 已关联计划 | 被取消，并由目标计划上的新订阅替代 | **新的**：旧 `id` 位于 `previous_subscription_id` 中 |
+
+在替代的情况下，原订阅最终处于 `CANCELED` 状态，
+`cancellation_source` 为 `PLAN_CHANGE`，替代订阅继承原订阅
+剩余的计费周期及其下一个续订日期：替代订阅的 `availability.start_at` 和
+`billing_cycles.next_at` 都等于原订阅的 `next_at`，其
+`billing_cycles.current` 从 `1` 重新开始。如果该续订日期已经过去（例如
+长期暂停的订阅），替代订阅会改为在大约一分钟后开始，
+并立即计费。
+
+<Note>
+**计划变更时的促销**
+
+对于已关联计划的订阅，原订阅的促销会结束，`end_reason` 为 `CANCELED`，并且不会转移到替代订阅。替代订阅会获得新计划的 `AUTOMATIC` 促销（如果该计划有）。未关联计划的订阅会如上表所示原地附加：不会替代或取消任何内容，也不会添加自动促销。如需保留已关联计划的订阅的当前促销，请改用 `promotion_behavior` 设为 `KEEP` 的计划变更。请参阅[更新订阅](/zh-hans/reference/subscriptions/update-subscription)和[订阅计划促销](/zh-hans/docs/payment-features/subscriptions/promotions#plan-changes)。
+</Note>
+
+<Warning>
+**在计划到计划的变更后存储返回的 `id`**
+
+替代订阅是另一个不同的订阅。如果您继续使用旧的 `id`，后续调用将
+作用于已取消的订阅。
+</Warning>
+
+## Webhooks {#webhooks}
+
+计划到计划的变更会发出三个事件：
+
+- 针对替代订阅的 `subscription.create`。
+- 针对原订阅的 `subscription.cancel`，带有 `cancellation_source: PLAN_CHANGE`。请勿
+  将其计为流失。
+- 针对替代订阅的 `subscription.plan_changed`，并设置了 `previous_subscription_id`。
+
+附加的情况不会发出上述任何事件。它唯一的 webhook 是状态变更，并且仅在
+计划的阶梯在本次调用中将订阅提升为 `TRIALING` 时发出。
+
+## 跳过目标计划的试用 {#skipping-the-target-plans-trial}
+
+如果目标计划定义了试用或引导阶段，订阅默认会采用整个阶梯，
+这意味着订阅者可以在试用中途更改计划并获得一次新的试用。
+
+将 `skip_trial` 设为 `true` 可防止这种情况。替代订阅从第一次收费起就按目标计划的常规
+价格计费，其状态保持 `ACTIVE`，而不会变为 `TRIALING`。
+
+```json Change plan without granting a new trial
+{
+  "plan_id": "1904911d-5df9-429e-8488-ad41abea1a4d",
+  "skip_trial": true
+}
+```
+
+`skip_trial` 默认为 `false`，且仅适用于计划到计划的变更。对未关联计划的订阅发送
+`skip_trial: true` 会返回 `400`；`false` 与
+省略该标志等效，在任何情况下都会被接受。对于没有阶段的计划，它不会产生
+任何影响。
+
+<Note>
+**`phases` 仍然描述计划**
+
+使用 `skip_trial: true` 时，响应中仍会列出目标计划的 `phases`：该数组
+描述的是 *计划*，而不是此订阅将被如何计费。订阅层级的
+信号是 `status`（保持 `ACTIVE`，而不会变为 `TRIALING`），以及 `current_phase` 和 `billing_phases` 的
+**缺失**：这两个键会从响应中省略，而不是
+作为 `null` 返回，因此请检测其是否缺失，而不是检测 `null`。默认的变更会返回这两个
+已填充的字段。
+</Note>
+
+## 改为保留相同的 `id` {#keeping-the-same-id-instead}
+
+[更新订阅](/zh-hans/reference/subscriptions/update-subscription) 中的 `plan_change` 对象
+会 **原地** 更改订阅的计划：`id` 永远不变，不会取消任何内容，
+也不会触发 `subscription.cancel` webhook。两种机制都不会立即收费，并且无论哪种方式
+都不会按比例计费或退款。它们的区别在于订阅记录会发生什么：
+
+| | 记录 | 下一次收费 |
+|---|---|---|
+| 此 endpoint，计划到计划 | 新的 `id`；原订阅保持 `CANCELED` | 原订阅的下一次续订，按新计划的价格 |
+| 带有 `effective: NEXT_BILLING_CYCLE` 的 `plan_change` | 续订前保持不变，`id` 相同 | 下一次续订，按新计划的价格 |
+| 带有 `effective: IMMEDIATE` 的 `plan_change` | 在本次调用中转移到新计划，`id` 相同 | `billing_cycle_behavior: KEEP`（默认值）保留下一次收费日期；`RESTART` 将其重新锚定为当前时刻加上新计划的频率 |
+
+如果您要为已关联计划的订阅更改计划并希望保留其 `id`，
+请优先使用带有 `effective: IMMEDIATE` 的 `plan_change`，而不是此 endpoint。
+
+`plan_change` 并不是通用的替代方案：它要求订阅已关联
+计划，并且处于 `ACTIVE` 或 `TRIALING` 状态。为没有计划的订阅附加计划，或者
+从 `CREATED` 或 `PAUSED` 状态更改计划，只能通过此 endpoint 完成。
+
+出于向后兼容的原因，两者的试用默认行为不同：
+
+| | 默认行为 |
+|---|---|
+| 此 endpoint | 采用目标计划的阶段（`skip_trial: false`） |
+| 更新订阅中的 `plan_change` | 跳过这些阶段（`phases_behavior: "START_FROM_REGULAR"`） |
+
+只要试用行为对您很重要，请显式设置 `skip_trial` 或 `phases_behavior`。
+
+## 重复调用 {#repeated-calls}
+
+当订阅处于可接受的状态时，重新提交其 **当前** 计划是一个
+幂等的空操作，会返回 `200` 且订阅保持不变，包括您
+只更改 `skip_trial` 的情况，以及该计划此后已被取消的情况。
+
+计划到计划的变更不能在同一个 `subscription_id` 上重复执行。一旦成功，
+原订阅即处于 `CANCELED` 状态，因此向该 `id` 重新提交会返回 `400` `INVALID_STATE`
+（`The subscription status CANCELED does not support plan changes.`），而不是重放
+第一次的结果。请将该错误视为变更已经生效的确认，并将任何
+后续调用指向替代订阅的 `id`。
+
+如果调用超时，请使用 `GET /v1/subscriptions/{subscription_id}` 进行核对，而不是
+盲目重试：变更生效后，原订阅会携带 `cancellation_source: PLAN_CHANGE`，
+替代订阅则是 `previous_subscription_id` 等于该
+`id` 的订阅。在原订阅仍可更改时发送的进行中重试是安全的：只要 `skip_trial` 不变，
+该重试就会被去重。不同的 `skip_trial` 值属于
+不同的操作。
+
+## 要求 {#requirements}
+
+订阅不能处于 `CANCELED` 或 `COMPLETED` 状态，这两种状态会返回 `400` `INVALID_STATE`
+（`The subscription status <STATUS> does not support plan changes.`）。此 endpoint 接受
+`CREATED` 和 `PAUSED` 状态的订阅，而更新订阅中的 `plan_change` 对象
+不接受。
+
+两种情况都要求计划处于 `ACTIVE` 状态并属于该订阅的账户，并且
+对于以 `frequency.execution: MERCHANT` 计费的订阅，两者均不可用。
+
+**为没有计划的订阅附加计划** 还要求计划的计费节奏
+与订阅的一致，并且解析得到的价格使用订阅的币种。
+订阅不能处于试用期，不能已有计费阶段，不能使用
+`billing_date`，也不能使用 `VARIABLE` 金额。
+
+订阅从其下一个未计费的周期开始采用目标计划的阶段阶梯，并且该
+阶梯必须能容纳在订阅剩余的计费周期之内。如果阶梯以覆盖当前进行中周期的
+`TRIAL` 阶段开始，`ACTIVE` 订阅会在本次调用中变为 `TRIALING`；
+`CREATED` 和 `PAUSED` 订阅不会以这种方式被提升。`skip_trial` 无法
+阻止这种情况，因为它是仅适用于计划到计划变更的标志。
+
+**从一个计划更改为另一个计划** 还要求订阅至少
+剩余一个计费周期，并且其可用时间窗口不会在下一次续订之前结束。
+如果目标计划限制了 `allowed_payment_methods`，则必须接受该订阅的支付方式类型，
+并且订阅必须有一个已存储的支付方式。
+目标计划的计费节奏和价格按该计划上的定义适用。
+
+如果订阅有一个待处理的预定变更，本次调用会将其丢弃，且不会发出
+`subscription.plan_change_canceled` webhook；替代订阅以
+`pending_plan_change: null` 开始。
+
+## 错误 {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | 触发条件 |
+|---|---|---|
+| `404` | `PLAN_NOT_FOUND` | 目标计划不存在，或未关联到此账户。 |
+| `400` | `INVALID_STATE` | 订阅的状态不支持计划变更；目标计划未处于有效状态；或可用时间窗口在下一次续订之前结束。 |
+| `400` | `BAD_REQUEST` | 对未关联计划的订阅发送了 `skip_trial: true`；没有剩余的计费周期；订阅以 `frequency.execution: MERCHANT` 计费。 |
+| `400` | `INCORRECT_PAYMENT_METHOD_TYPE` | 目标计划限制了 `allowed_payment_methods`，而订阅的支付方式类型不在列表中。 |
+| `400` | `INVALID_PARAMETERS` | 订阅为 `PIX_AUTOMATIC`，而目标计划定义了自己的重试；Pix Automático 保持 Pix 通道的固定重试。 |
+| `400` | `PAYMENT_METHOD_NOT_FOUND` | 订阅没有已存储的支付方式。 |
+
+</div>
+
+在此处重新提交订阅的当前计划是返回 `200` 的空操作。通过
+[更新订阅](/zh-hans/reference/subscriptions/update-subscription) 中的 `plan_change` 对象表达相同意图
+则会被驳回，返回 `422` `SAME_PLAN`。

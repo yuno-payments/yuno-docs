@@ -1,0 +1,126 @@
+---
+title: "Headless 模式"
+description: "将 React Native Headless 集成（YunoSdk.generateToken + continueCardPayment）迁移到统一的 Transaction API。"
+---
+
+Headless 模式让您在自己的 UI 中收集支付数据：`YunoSdk.generateToken` 对其进行令牌化，由您的 backend 创建支付，再由 `YunoSdk.continueCardPayment` 运行待处理的操作（例如 3DS 挑战），并以最终状态 resolve。在统一 API 中，您将收集到的数据作为 `PaymentMethodSelected` 上的 `transactionData` 传入。SDK 会跳过其表单，进行令牌化，在 `createPayment` 中将令牌交给您，运行 3DS，并通过 `onStatus` 报告结果。
+
+## 开始之前 {#before-you-start}
+
+- 将 `@yuno-payments/yuno-sdk-react-native` 升级到 2.0.0 并运行 `pod install`。您的公共 API 密钥以及您的 backend 创建的结账会话保持不变（[开始之前](/zh-hans/docs/yuno-sdk/get-started#before-you-begin)）。
+- 在 Android 上，`minSdkVersion` 现在为 23。如果您的 `android/build.gradle` 对 Yuno 模块应用了 Compose 编译器插件（1.x 的一种变通做法），请删除该代码块：使用 2.0.0 时，构建会失败并提示“The Compose Compiler requires the Compose Runtime to be on the class path”。
+- 决定由谁创建支付。结账会话的 `workflow` 必须与该决定一致：
+
+| 由谁创建支付 | 在 Headless 中您使用的是 | 在统一 API 中 | 会话 `workflow` |
+|---|---|---|---|
+| 您的 backend | 始终如此：`generateToken`，然后是您自己的 backend 调用 | 实现 `createPayment` | 默认（`SDK_CHECKOUT`） |
+| SDK | 没有对应项：Headless 从不创建支付 | 不实现 `createPayment` | `SDK_SEAMLESS` |
+
+## 对照 {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Headless mode
+import { YunoSdk, CardType } from '@yuno-payments/yuno-sdk-react-native';
+
+const { token } = await YunoSdk.generateToken(
+  {
+    checkoutSession,
+    paymentMethod: {
+      type: 'CARD',
+      vaultedToken: null,
+      card: {
+        save: false,
+        detail: {
+          number: cardNumber,
+          securityCode: cvv,
+          expirationMonth: 12,
+          expirationYear: 28,
+          holderName: holder,
+          type: CardType.CREDIT,
+        },
+      },
+    },
+  },
+  checkoutSession,
+  'CO'
+);
+
+await myBackend.createPayment(token);
+
+// When the payment response has checkout.sdk_action_required = true (3DS, for example)
+const result = await YunoSdk.continueCardPayment(checkoutSession, 'CO');
+console.log('Final state:', result.paymentState);
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const transaction = new Transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  controller: {
+    createPayment: async (token) => {
+      await myBackend.createPayment(token);
+    },
+    onStatus: (status) => {
+      console.log('Final status:', status.status);
+    },
+  },
+});
+
+await transaction.start({
+  type: 'CARD',
+  transactionData: {
+    card: {
+      number: cardNumber,
+      securityCode: cvv,
+      expirationMonth: 12,
+      expirationYear: 28,
+      holderName: holder,
+      type: 'CREDIT',
+    },
+  },
+});
+```
+
+</CodeGroup>
+
+## 变更内容 {#what-changes}
+
+按您编辑代码的顺序分组。**已重命名**：作用相同，名称不同。**已移动**：值相同，归属不同。**已移除**：无需调用任何内容。**新增**：没有旧版对应项。最后一列是除重命名之外您唯一需要做的事情。
+
+### 初始化与配置 {#initialization-and-config}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | 已重命名 | 现在它只接收密钥。`countryCode` 和 `language` 移至 `TransactionConfig`。 |
+| `TokenCollectedData.checkoutSession` 以及 `generateToken` 的 `checkoutSession` 参数 | `TransactionConfig.checkoutSession` | 已移动 | 在配置中设置一次，同时设置您传给 `generateToken` 的 `countryCode`。 |
+| `paymentMethod.type` | `PaymentMethodSelected.type` | 已移动 | 移至父对象。请参阅 [`PaymentMethodSelected`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#payment-method-selected)。 |
+| `paymentMethod.vaultedToken` | `PaymentMethodSelected.vaultedToken` | 已移动 | 移至父对象。 |
+| `paymentMethod.card.detail` | `transactionData.card` | 已移动 | 字段相同，归入 `transactionData` 命名空间且为扁平结构：没有 `detail` 封装层。`CardType.CREDIT` 和 `CardType.DEBIT` 变为字符串 `'CREDIT'` 和 `'DEBIT'`。请参阅 [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。 |
+| `paymentMethod.card.installment` | `transactionData.installment` | 已移动 | 同样是 `{ id, value }`。 |
+| `paymentMethod.card.save` | `transactionData.vaultOnSuccess` | 已重命名 | 在支付成功时保存卡片。 |
+| `paymentMethod.customer` | `transactionData.customer` | 已移动 | 归入 `transactionData` 命名空间，并带有 `document: { documentType, documentNumber }`。每个原生 SDK 使用其支持的客户字段；在开发环境中，封装层会对其忽略的字段发出警告。 |
+
+### 控制器 {#controller}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| *（自由形式的调用，没有控制器）* | `TransactionConfig.controller` | 新增 | 一个带有 `createPayment` 和 `onStatus` 的普通对象（无需其他内容），在配置中传入。 |
+| 在 `generateToken` 之后您自己的 backend 调用 | `createPayment(token)` | 已移动 | SDK 会使用 `token`（完整的一次性令牌对象）调用它。在您的 backend 上创建支付并 resolve 返回的 Promise：这就是您发出“支付已创建，请继续”信号的方式。如果它被 reject，流程会停止：在 Android 上，`onStatus` 会收到 `INTERNAL_ERROR`，其 `message.code` 为 `MERCHANT_CREATE_PAYMENT_FAILED`；在 iOS 上，流程会关闭且不返回状态。请参阅 [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。 |
+| `continueCardPayment` 的 `CardPaymentResult`（`paymentState`、`paymentSubState`） | `onStatus(status)` | 已移动 | 现在由 SDK 驱动完整的生命周期，并在此处报告最终状态，每笔交易一次。`status` 和 `substatus` 来自 backend；SDK 本身只会发出 `INTERNAL_ERROR` 和 `USER_CANCEL`。请参阅 [`Status`](/zh-hans/docs/yuno-sdk/reference/objects-you-receive#status)。 |
+
+### 入口点 {#entry-points}
+
+| Headless | 统一 API | 变更 | 操作 |
+|---|---|---|---|
+| 返回 `{ token }` 的 `YunoSdk.generateToken(data, checkoutSession, countryCode)` | `new Transaction(config).start(paymentSelected)` | 已重命名 | 您不再自行令牌化。使用放在 `transactionData` 下的数据构建 `PaymentMethodSelected` 并启动交易：令牌会在 `createPayment` 中送达给您。 |
+| `YunoSdk.continueCardPayment(checkoutSession, countryCode, showPaymentStatus)` | *（已移除）* | 已移除 | 删除该调用：SDK 会在交易过程中以全屏方式运行 3DS，并将结果报告给 `onStatus`。要保留 SDK 结果页面，请在配置中设置 `showStatusScreen: true`。 |
+| `YunoSdk.receiveDeeplink(url)` | `transaction.handleDeeplink(url)` | 已重命名 | 请参阅[处理 deeplink](/zh-hans/docs/yuno-sdk/features/handle-deeplinks)。 |
+
+## 相关内容 {#related}
+
+- [`TransactionData`](/zh-hans/docs/yuno-sdk/reference/objects-you-pass#transaction-data)。预先收集的数据的结构。
+- [`createPayment`](/zh-hans/docs/yuno-sdk/controllers/create-payment)。令牌的往返流程。
+- [支付方式列表](/zh-hans/docs/yuno-sdk/features/payment-methods-list)。将 SDK 的列表用于选择支付方式，同时由您自己收集数据。

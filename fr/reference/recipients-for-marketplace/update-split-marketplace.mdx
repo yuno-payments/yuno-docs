@@ -1,0 +1,48 @@
+---
+title: "Mettre à jour le paiement fractionné d'une transaction payée"
+openapi: "/openapi/fr/recipients-for-marketplace/update-split-marketplace.json PUT /payments/{payment_id}/transactions/{transaction_id}/split-marketplace"
+description: "Remplacez le split_marketplace d'une transaction déjà payée, avant que le prestataire ne la règle"
+---
+
+Les marketplaces qui redistribuent une commande après le paiement (un autre vendeur livre, un article est remplacé) peuvent remplacer le paiement fractionné d'une transaction payée au lieu de rembourser puis de débiter à nouveau. La mise à jour remplace le paiement fractionné **entier** : les parts que vous envoyez deviennent le paiement fractionné, et les parts que vous n'envoyez pas sont supprimées. Le paiement et la transaction conservent leur statut, et aucune nouvelle transaction n'est créée.
+
+## Quand une mise à jour est acceptée {#when-an-update-is-accepted}
+
+- La transaction est un `PURCHASE` au statut `SUCCEEDED`.
+- Le prestataire l'autorise encore : avant le règlement, et tant que la limite de modifications du paiement fractionné par transaction fixée par le prestataire n'est pas atteinte (chaque mise à jour consomme une fois cette limite par part). Les deux conditions dépendent du prestataire ; lorsque l'une d'elles n'est pas remplie, vous recevez un `409` avec `SPLIT_UPDATE_WINDOW_CLOSED` ou `SPLIT_UPDATE_LIMIT_REACHED`, et le paiement fractionné n'est pas modifié. Yuno compte les modifications déjà effectuées et refuse une mise à jour qui dépasserait la limite avant qu'elle n'atteigne le prestataire.
+- Le paiement n'a aucun remboursement (partiel, total, ou en attente d'une nouvelle tentative), aucune rétrofacturation et aucune annulation de transfert. Sinon, vous recevez un `409` avec `SPLIT_UPDATE_NOT_ALLOWED`.
+- Le prestataire de la transaction la prend en charge. La mise à jour du paiement fractionné n'est disponible que pour les couples prestataire et moyen de paiement où le prestataire la prend en charge, et Yuno active chaque couple par environnement ; contactez Yuno pour activer le vôtre. Pour un couple non activé, la requête renvoie `409` `SPLIT_UPDATE_NOT_ALLOWED` avec le message « The split of this transaction cannot be updated: the provider and payment method of the transaction do not support it », avant que quoi que ce soit ne soit envoyé au prestataire.
+
+Chaque part doit indiquer son bénéficiaire (`recipient_id` ou `provider_recipient_id`, jamais les deux) et son montant. La somme des montants ne doit pas dépasser le montant de la transaction, dans la devise du paiement.
+
+## Idempotence {#idempotency}
+
+`X-Idempotency-Key` est obligatoire. **Un délai d'attente dépassé n'est pas un échec** : la mise à jour a pu être appliquée chez le prestataire même si vous n'avez pas reçu la réponse. Répétez la requête avec la **même clé et le même corps** et vous obtenez le résultat de la première tentative, sans seconde modification chez le prestataire : le même statut, et le paiement tel qu'il est à ce moment (après une mise à jour ultérieure, le paiement fractionné affiché est le paiement fractionné actuel). La même clé avec un corps différent est refusée avec `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT`. Si vous répétez la requête alors que la première tentative est encore en cours (par exemple juste après votre propre délai d'attente dépassé), la réponse est `400` `OPERATION_IN_PROCESS` et rien ne change : attendez quelques secondes et répétez-la avec la même clé. Utilisez une nouvelle clé uniquement pour une nouvelle modification.
+
+## Où lire le paiement fractionné {#where-to-read-the-split}
+
+La réponse est le paiement, dans le même format que [Retrieve payment by ID](/fr/reference/payments/retrieve-payment-by-id). Lisez le paiement fractionné dans `transactions.split_marketplace` ; le tableau `split_marketplace` au niveau du paiement ne le contient pas. Il en va de même pour tout `GET /payments/{payment_id}` ultérieur.
+
+## Quand le prestataire ne confirme pas {#when-the-provider-does-not-confirm}
+
+Si le prestataire ne confirme pas le résultat (un délai d'attente dépassé chez le prestataire, ou un échec pendant qu'il remplaçait les règles), la réponse est un `502` avec `PROVIDER_ERROR` et la mise à jour reste **en cours de vérification** par Yuno. N'envoyez pas de nouvelle mise à jour pour cette transaction : elle est refusée avec `409` `SPLIT_UPDATE_NOT_ALLOWED` jusqu'à la fin de la vérification. Une nouvelle tentative avec la même clé renvoie le même `502`. Les remboursements de ce paiement sont aussi refusés jusqu'à la fin de la vérification (section suivante).
+
+## Remboursements pendant qu'une mise à jour est ouverte {#refunds-while-an-update-is-open}
+
+Tant qu'une mise à jour d'un paiement est en cours ou en cours de vérification, les remboursements de ce paiement (y compris l'annulation ou remboursement) sont refusés avec `400` `OPERATION_IN_PROCESS`, la même réponse que pour toute autre opération en cours sur le paiement. Pendant la vérification, le message l'indique. Rien n'est enregistré pour le remboursement refusé : répétez-le avec la **même clé d'idempotence** une fois la mise à jour terminée. Les remboursements demandés en lot ne sont pas relancés automatiquement ; demandez-les à nouveau.
+
+## Codes de réponse {#response-codes}
+
+| HTTP | `code` | Signification |
+|---|---|---|
+| 200 | — | Le paiement fractionné a été remplacé. La réponse est le paiement. |
+| 400 | `INVALID_PARAMETERS` | Un champ est manquant ou invalide : pas de clé d'idempotence, un paiement fractionné vide, une part sans bénéficiaire ni montant, les deux identifiants de bénéficiaire dans une même part, des montants supérieurs au montant de la transaction, une autre devise, une description de moins de 3 ou de plus de 255 caractères. |
+| 400 | `PAYMENT_NOT_FOUND`, `TRANSACTION_NOT_FOUND` | Le paiement, ou la transaction de ce paiement, est introuvable pour votre compte. |
+| 400 | `OPERATION_IN_PROCESS` | Une autre opération sur le paiement est déjà en cours. Réessayez dans quelques secondes avec la même clé. |
+| 404 | `RECIPIENT_NOT_FOUND` | Un `recipient_id` est inconnu, ou le bénéficiaire n'a pas fait l'objet d'un onboarding auprès du prestataire de la transaction. |
+| 409 | `SPLIT_UPDATE_NOT_ALLOWED` | La transaction n'est pas un achat réussi, le prestataire n'est pas activé, le paiement a un remboursement (y compris un remboursement en attente d'une nouvelle tentative), une rétrofacturation ou une annulation de transfert, ou une mise à jour précédente est en cours de vérification. |
+| 409 | `SPLIT_UPDATE_WINDOW_CLOSED` | Le prestataire n'accepte plus de modifications pour cette transaction. Le paiement fractionné n'a pas été modifié. |
+| 409 | `SPLIT_UPDATE_LIMIT_REACHED` | La limite de modifications du paiement fractionné fixée par le prestataire pour cette transaction a été atteinte. Le paiement fractionné n'a pas été modifié. |
+| 409 | `SPLIT_UPDATE_IN_PROGRESS` | Une autre mise à jour de cette transaction est en cours. Réessayez dans quelques secondes. |
+| 409 | `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT` | La clé d'idempotence a déjà été utilisée avec un corps différent. |
+| 502 | `PROVIDER_ERROR` | Le prestataire n'a pas confirmé le résultat ; la mise à jour est en cours de vérification. |

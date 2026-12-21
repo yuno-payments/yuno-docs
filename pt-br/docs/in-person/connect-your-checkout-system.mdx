@@ -1,0 +1,109 @@
+---
+hidden: true
+noindex: true
+title: "Conecte seu sistema de checkout"
+description: "Como o seu sistema de checkout se comunica com o terminal POS no tipo Local: pareamento, as chamadas que ele faz, como recuperar uma venda após uma falha, cancelamentos, reembolsos, fechamento de lote e comprovantes."
+---
+
+No tipo Local, o seu sistema de checkout se comunica apenas com o terminal POS, dentro da loja. Ele nunca se comunica com o adquirente e nunca toca nos dados do cartão nem no PIN. Esta página lista o que o seu sistema de checkout envia, o que ele recebe de volta e as regras que evitam que um titular do cartão seja cobrado duas vezes.
+
+As chamadas abaixo podem ser feitas diretamente do seu software de checkout, ou pelo Yuno SDK da sua plataforma, se você preferir uma biblioteca cliente a HTTP puro. Se o seu sistema de checkout já usa um protocolo de terminal, o Yuno Payment App pode expor essa mesma interface, para que o seu software de checkout mude o mínimo possível. A interface abaixo é a que a Yuno oferece para novas integrações.
+
+## Transporte e pareamento {#transport-and-pairing}
+
+- **Rede da loja:** HTTPS para o endereço IP do terminal POS na porta 8443, com TLS mútuo.
+- **Cabo:** USB ou RS-232, transportando as mesmas mensagens, cada uma assinada com a chave do sistema de checkout.
+
+Cada terminal POS aceita comandos de um único sistema de checkout pareado. Para parear, um supervisor abre **Settings › Pair checkout** no terminal, que mostra um código de seis dígitos e o início do fingerprint do certificado do terminal. O seu sistema de checkout confere o fingerprint, envia o código com uma requisição de certificado e armazena o certificado de cliente que recebe de volta. A partir daí, toda chamada usa esse certificado. Parear um novo sistema de checkout revoga o anterior.
+
+## As chamadas {#the-calls}
+
+| Chamada | O que faz |
+| --- | --- |
+| `POST /pairing` | Pareia este sistema de checkout com o terminal POS (uma vez por caixa) |
+| `GET /status` | O terminal está pronto? Durante uma venda: em qual etapa ele está e o que o titular do cartão vê |
+| `POST /sales` | Inicia uma venda e espera o resultado |
+| `POST /sales/abort` | Cancela a venda enquanto o terminal ainda está esperando o cartão |
+| `POST /voids` | Cancela uma venda aprovada antes do fechamento do seu lote |
+| `POST /refunds` | Reembolsa toda a venda ou parte dela, com o cartão |
+| `POST /batches/close` | Fecha os lotes do terminal (se a sua loja faz o fechamento pelo checkout) |
+| `GET /transactions?pos_reference=` | Encontra uma venda pela sua referência, por exemplo, após uma falha |
+| `GET /transactions/{payment_id}/receipt` | Linhas do comprovante para uma reimpressão |
+
+## Uma venda {#a-sale}
+
+```json Request · POST /sales
+{
+  "amount": { "value": 125.00, "currency": "USD" },
+  "pos_reference": "ORD-48213",
+  "cashier_id": "0457",
+  "installments": { "count": 6 }
+}
+```
+
+Campos opcionais: `installments` quando o cliente escolheu um plano no checkout, e `subscription` (um ID de plano) para iniciar uma assinatura com esta venda; veja [Pagamentos e eventos](/pt-br/docs/in-person/payments-and-events#subscriptions-started-in-store).
+
+A chamada fica aberta enquanto o cliente paga (até 120 segundos para o cartão) e retorna quando a venda termina. Configure o timeout HTTP do seu sistema de checkout acima disso, por exemplo, 150 segundos.
+
+```json Response (approved)
+{
+  "payment_id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "pos_reference": "ORD-48213",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "response_code": "SUCCEEDED",
+  "amount": { "value": 125.00, "currency": "USD" },
+  "installments": { "count": 6 },
+  "card": { "brand": "VISA", "lfd": "4242", "entry_mode": "CHIP", "cardholder_verification": "ONLINE_PIN" },
+  "acquirer": { "code": "ACQUIRER_A", "acquirer_merchant_id": "8012345", "acquirer_terminal_id": "TA104512" },
+  "authorization_code": "004312",
+  "retrieval_reference_number": "627412003812",
+  "receipt": { "cardholder_copy": ["..."], "merchant_copy": ["..."] }
+}
+```
+
+O `payment_id` é criado pelo terminal POS quando a venda começa e é o mesmo ID que você vê na Payments API, nos webhooks e nos relatórios. Armazene-o com o seu pedido.
+
+| Resultado (`status` / `sub_status`) | O que aconteceu | O que o sistema de checkout faz |
+| --- | --- | --- |
+| `SUCCEEDED` / `APPROVED` | Aprovado | Fecha o cupom e imprime |
+| `DECLINED` / `DECLINED` | Recusado; `response_code` diz o motivo | Mostra o motivo e oferece outro cartão ou outra forma de pagamento |
+| `CANCELED` / `ABORTED` | Cancelado antes do cartão, ou nenhum cartão a tempo | Nada foi cobrado; comece de novo quando estiver pronto |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | O adquirente não respondeu; o terminal estornou com o mesmo adquirente | Nenhuma cobrança permanece; tente de novo, a próxima tentativa pode ir para outro adquirente |
+
+Uma venda recusada é uma resposta `200` normal, não um erro. Erros (`TERMINAL_BUSY`, `NOT_PAIRED`, `NO_ACQUIRER_AVAILABLE`…) significam que nenhuma venda foi iniciada.
+
+## Nunca cobre duas vezes {#never-charge-twice}
+
+<Frame caption="O que o sistema de checkout faz quando perdeu a resposta de uma venda.">
+  <img src="/images/in-person/recovery.svg" alt="Recuperação no caixa: tente de novo com a mesma chave de idempotência se ainda a tiver; caso contrário, busque pela sua referência e reutilize uma venda aprovada; inicie uma nova venda só se nenhuma existir" />
+</Frame>
+
+- **Envie uma chave de idempotência** (`X-Idempotency-Key`) em toda venda e guarde-a com o cupom. Se a sua conexão cair, tente de novo com a mesma chave: o terminal retorna a venda que já está em andamento ou concluída em vez de iniciar outra.
+- **Após uma falha ou uma resposta perdida, consulte antes de cobrar.** Chame `GET /transactions?pos_reference=ORD-48213`. Se houver uma venda aprovada, use-a; inicie uma nova venda só se não houver nenhuma ou se a última terminou sem aprovação.
+- **Reutilizar a sua referência é permitido** após uma recusa, um cancelamento ou um timeout (o cliente tenta outro cartão). Isso só é rejeitado se essa referência já tiver uma venda aprovada.
+
+## Cancelamentos e reembolsos {#voids-and-refunds}
+
+<Frame caption="Quando uma venda pode ser cancelada e quando ela só pode ser reembolsada.">
+  <img src="/images/in-person/void-refund-timeline.svg" alt="Linha do tempo: o cancelamento é possível desde a venda aprovada até o fechamento do lote; o reembolso é possível a partir da venda, passando pela liquidação e pelo depósito" />
+</Frame>
+
+|  | Cancelamento | Reembolso |
+| --- | --- | --- |
+| Quando | Antes do fechamento do lote da venda | A qualquer momento após a venda |
+| Onde | O terminal POS que fez a venda | Qualquer terminal POS da loja com aquele adquirente, ou o dashboard e a API |
+| Cartão | Não é necessário | Presente no terminal e conferido com o original; não é necessário pelo dashboard ou pela API |
+| Valor | A venda inteira | Total ou parcial |
+| Vai para | O adquirente original da venda, sempre | O adquirente original da venda, sempre |
+| Pagamento depois | `CANCELED` | `REFUNDED`, ou `SUCCEEDED` / `PARTIALLY_REFUNDED` |
+
+Cancelamentos e reembolsos nunca seguem as regras de roteamento: eles vão para o adquirente que aprovou a venda. Se o adquirente recusar ou não responder, a venda continua como estava.
+
+## Fechamento de lote {#batch-close}
+
+A Yuno Cloud mantém um lote aberto por terminal e dia comercial. Por padrão, ele fecha toda noite no horário de corte definido para a loja; o seu sistema de checkout também pode fechá-lo com `POST /batches/close`, e um terminal desligado no horário de corte tem o lote fechado pela Yuno em seu nome. Após o fechamento, o adquirente liquida o lote e uma venda não pode mais ser cancelada, apenas reembolsada.
+
+## Comprovantes {#receipts}
+
+O terminal retorna as linhas do comprovante e o seu sistema de checkout as imprime; terminais com impressora também podem imprimi-las. A via do titular do cartão traz a bandeira do cartão e os quatro últimos dígitos, o rótulo da aplicação e o AID, o modo de entrada, o plano de parcelamento, o código de autorização e a referência; ela não traz o ID completo do lojista nem do terminal. Os textos de cabeçalho e rodapé vêm da configuração da loja.

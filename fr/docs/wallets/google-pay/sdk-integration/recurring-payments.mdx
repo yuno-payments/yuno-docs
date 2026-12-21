@@ -1,0 +1,100 @@
+---
+title: "Paiements récurrents"
+description: "Configurez des abonnements Google Pay avec le SDK Yuno : une transaction initiée par le client qui enregistre le jeton, puis des débits initiés par le commerçant sur le jeton enregistré."
+---
+
+Les paiements récurrents Google Pay suivent les deux mêmes étapes que les cartes : une transaction initiée par le client (CIT) qui enregistre l'instrument, puis des transactions initiées par le commerçant (MIT) sur le `vaulted_token` obtenu. La matrice complète de `reason` et `usage` se trouve dans [Stored credentials](/fr/docs/payment-features/stored-credentials#wallet-originated-tokens-apple-pay-and-google-pay).
+
+## Transaction initiée par le client (CIT) {#customer-initiated-transaction-cit}
+
+Pour la CIT, envoyez `vault_on_success: true` et placez `stored_credentials` sous `detail.wallet`, car le moyen de paiement est encore le wallet à ce stade :
+
+```json
+{
+  "account_id": "your-account-id",
+  "description": "Google Pay recurring setup",
+  "merchant_order_id": "order-123",
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": 5000
+  },
+  "checkout": {
+    "session": "checkout-session-id"
+  },
+  "customer_payer": {
+    "id": "customer-uuid",
+    "email": "customer@example.com"
+  },
+  "payment_method": {
+    "type": "GOOGLE_PAY",
+    "token": "one-time-token-from-the-sdk",
+    "vault_on_success": true,
+    "detail": {
+      "wallet": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "FIRST"
+        }
+      }
+    }
+  },
+  "workflow": "SDK_CHECKOUT"
+}
+```
+
+Les paramètres clés d'une CIT sont :
+
+- **`vault_on_success: true`** : enregistre la carte déchiffrée comme un enregistrement `CARD` avec `parent_payment_method_type: GOOGLE_PAY` et renvoie son `vaulted_token` dans la réponse du paiement. `customer_payer.id` doit référencer un client existant (créez-le d'abord avec [Create Customer](/fr/reference/customers/create-customer)). Sans cet identifiant, le paiement réussit quand même mais rien n'est enregistré : la réponse contient un `vaulted_token` vide et aucune erreur.
+- **`detail.wallet.stored_credentials.usage: "FIRST"`** : marque la première transaction de la série récurrente. Yuno stocke le `network_transaction_id` renvoyé par le prestataire sur l'enregistrement sauvegardé.
+
+<Warning>
+  Ne placez pas `stored_credentials` sous `detail.card` pour la CIT. Il n'est pas validé pour un paiement par wallet et peut être ignoré, ce qui laisse l'enregistrement sauvegardé sans indicateurs d'identifiants stockés et sans `network_transaction_id`.
+</Warning>
+
+<Note>
+  Le `vaulted_token` n'est renvoyé que dans la réponse du paiement CIT. Les instruments de wallet enregistrés ne sont volontairement pas inclus dans [Retrieve Enrolled Payment Methods](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api), donc stockez le jeton de votre côté lorsque la CIT réussit.
+</Note>
+
+## Transaction initiée par le commerçant (MIT) {#merchant-initiated-transaction-mit}
+
+Les débits suivants utilisent le `vaulted_token` comme une carte stockée. Aucun jeton Google Pay ni aucune session de paiement n'est nécessaire :
+
+```json
+{
+  "account_id": "your-account-id",
+  "description": "Google Pay recurring payment",
+  "merchant_order_id": "order-124",
+  "country": "US",
+  "amount": {
+    "currency": "USD",
+    "value": 5000
+  },
+  "customer_payer": {
+    "id": "customer-uuid"
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "vaulted-token-from-the-cit-response",
+    "detail": {
+      "card": {
+        "stored_credentials": {
+          "reason": "SUBSCRIPTION",
+          "usage": "USED"
+        }
+      }
+    }
+  },
+  "workflow": "DIRECT"
+}
+```
+
+Les paramètres clés d'une MIT sont :
+
+- **`vaulted_token`** : le jeton renvoyé dans la réponse de la CIT.
+- **`detail.card.stored_credentials.usage: "USED"`** : marque une transaction suivante dans la série. Yuno joint automatiquement le `network_transaction_id` de la CIT.
+
+## Documentation associée {#related-documentation}
+
+* [Configuration et paiements uniques](/fr/docs/wallets/google-pay/google-pay-sdk-integration)
+* [Stored credentials](/fr/docs/payment-features/stored-credentials)

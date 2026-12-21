@@ -1,0 +1,69 @@
+---
+title: "Status da assinatura"
+description: "Explica os status do ciclo de vida da assinatura: criada, ativa, em período de teste, vencida, pausada, concluída, cancelada e erro."
+---
+
+A Yuno permite que você gerencie o status das assinaturas diretamente pela API, sem precisar de sites ou aplicativos adicionais. Você pode criar, pausar, retomar e cancelar assinaturas.
+
+## Fluxo {#workflow}
+
+No fluxo a seguir, você encontra os diferentes status de assinatura e como eles podem ser atualizados.
+
+<Frame>
+  <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Ciclo de vida da assinatura: CREATED para TRIALING ou ACTIVE, com PAUSED, PAST_DUE, COMPLETED e CANCELED, além de um estado transversal ERROR" />
+</Frame>
+
+Uma assinatura na fase de teste se comporta como uma assinatura ativa: ela pode ser pausada, entra em `PAST_DUE` quando uma cobrança falha e volta para `TRIALING` quando uma cobrança posterior é bem-sucedida. Qualquer status não terminal pode ser cancelado, e uma assinatura criada com `initial_payment_validation: true` passa diretamente de `CREATED` para `CANCELED` se o primeiro pagamento falhar.
+
+## Status da assinatura {#subscription-status}
+
+As assinaturas podem ter os status descritos na tabela abaixo.
+
+| Status | Descrição |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `CREATED` | Status transitório enquanto o pagamento inicial ainda não foi processado. Ocorre somente quando a assinatura é criada com `initial_payment_validation: true`. |
+| `ACTIVE` | A assinatura foi criada com um cliente associado e já está ativa. |
+| `TRIALING` | A assinatura está dentro da fase inicial de teste de um plano. Muda para `ACTIVE` automaticamente quando o período de teste termina. |
+| `PAST_DUE` | Uma cobrança recorrente falhou e a assinatura está aguardando recuperação. Ela continua sendo cobrada: a próxima cobrança bem-sucedida a retorna para `ACTIVE`, ou para `TRIALING` se a fase de teste ainda estiver em andamento. Consulte [Smart Retries](/pt-br/docs/payment-features/subscriptions/retries), ou [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder) para a sequência fixa pela qual uma assinatura `PIX_AUTOMATIC` se recupera. |
+| `PAUSED` | A assinatura foi pausada e pode ser reativada. |
+| `COMPLETED` | A assinatura foi concluída porque atingiu a data e a hora de término. |
+| `CANCELED` | Assinatura cancelada. Consulte `cancellation_source` para saber o que causou o cancelamento. |
+| `ERROR` | Ocorreu um erro no processo. |
+
+<Note>
+  Se as suas assinaturas nunca entram em `PAST_DUE`, o status ainda não está habilitado para a sua conta: uma
+  cobrança recorrente que falha mantém a assinatura em `ACTIVE` enquanto as novas tentativas são executadas. Entre em contato com o seu
+  representante da Yuno para habilitá-lo.
+</Note>
+
+## Matriz de transição de status {#status-transition-matrix}
+
+Cada célula mostra o que leva uma assinatura do status da linha para o status da coluna. N/A significa que a transição não existe. A cobrança nunca sai de `COMPLETED` ou `CANCELED` por conta própria: a única forma de sair de qualquer um deles é uma chamada explícita a [Reativar assinatura](/pt-br/reference/subscriptions/reactivate-subscription).
+
+|  De \ Para   | `TRIALING` | `ACTIVE` | `PAST_DUE` | `PAUSED` | `COMPLETED` | `CANCELED` |
+| ------------ | ---------- | -------- | ---------- | -------- | ----------- | ---------- |
+| `CREATED`    | Primeiro pagamento confirmado e o plano começa com uma fase de teste | Primeiro pagamento confirmado | N/A | N/A | N/A | O primeiro pagamento falha com `initial_payment_validation`, ou a assinatura é cancelada |
+| `TRIALING`   | N/A | A fase de teste termina | Uma cobrança recorrente falha¹ | A assinatura é pausada | `billing_cycles.total` é atingido ou a janela de disponibilidade termina | Cancelada por você, pelo cancelamento do plano ou por `retries.cancel_on_exhausted_retries` |
+| `ACTIVE`     | Uma [mudança de plano](/pt-br/reference/subscriptions/change-subscription-plan) cai dentro de uma fase de teste | N/A | Uma cobrança recorrente falha¹ | A assinatura é pausada | `billing_cycles.total` é atingido ou a janela de disponibilidade termina | Cancelada por você, pelo cancelamento do plano ou por `retries.cancel_on_exhausted_retries` |
+| `PAST_DUE`   | Uma cobrança posterior é bem-sucedida enquanto a fase de teste ainda está em andamento | Uma cobrança posterior é bem-sucedida | N/A | N/A | A janela de disponibilidade termina | Cancelada por você, ou as novas tentativas terminam sem um pagamento bem-sucedido e `retries.cancel_on_exhausted_retries` é `true` |
+| `PAUSED`     | Retomada enquanto a fase de teste ainda está em andamento | Retomada após a fase de teste | N/A | N/A | N/A | A assinatura é cancelada |
+| `COMPLETED`  | [Reativada](/pt-br/reference/subscriptions/reactivate-subscription) enquanto uma fase de teste cobre o ciclo | [Reativada](/pt-br/reference/subscriptions/reactivate-subscription), enquanto restarem ciclos de cobrança | N/A | N/A | N/A | N/A |
+| `CANCELED`   | [Reativada](/pt-br/reference/subscriptions/reactivate-subscription) enquanto uma fase de teste cobre o ciclo | [Reativada](/pt-br/reference/subscriptions/reactivate-subscription) | N/A | N/A | N/A | N/A |
+
+¹ Somente quando `PAST_DUE` está habilitado para a conta; caso contrário, a assinatura permanece no status atual enquanto as novas tentativas são executadas.
+
+<Note>
+  `ERROR` fica fora deste fluxo: ele é reservado para falhas de processamento e não faz parte do
+  ciclo de vida normal acima.
+</Note>
+
+## Cancelar uma assinatura {#canceling-a-subscription}
+
+Você pode cancelar uma assinatura em `CREATED`, `ACTIVE`, `TRIALING`, `PAST_DUE` e `PAUSED`, tanto
+por [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription) quanto pelo Dashboard da Yuno.
+`COMPLETED` e `CANCELED` não podem ser canceladas: tentar fazer isso retorna `400 INVALID_STATE`, que também é
+o que um cancelamento repetido de uma assinatura já cancelada retorna. Qualquer uma delas pode voltar para
+`ACTIVE` com [Reativar assinatura](/pt-br/reference/subscriptions/reactivate-subscription).
+
+O mesmo endpoint também pode agendar o cancelamento para uma data ou um ciclo de cobrança futuro em vez de
+aplicá-lo imediatamente. Consulte [Cancelar assinatura](/pt-br/reference/subscriptions/cancel-subscription#scheduling-a-cancellation-instead).

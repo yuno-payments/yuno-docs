@@ -1,0 +1,525 @@
+---
+title: Flutter
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Intégrez le SDK Flutter de Yuno pour les flux de paiement et d'inscription, y compris la personnalisation du style et le dépannage"
+---
+Intégrez le SDK Flutter de Yuno pour les flux Lite de paiement et d'inscription en suivant ces étapes.
+
+## Prérequis {#requirements}
+
+* Flutter SDK installé (Dart inclus).
+* iOS 14.0 ou version ultérieure.
+* Android minSdkVersion 21 ou version ultérieure.
+* Java 8 activé et AndroidX activé.
+* Android Gradle plugin 4.0.0 ou version ultérieure.
+* Proguard 6.2.2 ou version ultérieure.
+* Kotlin Gradle plugin 1.4.0 ou version ultérieure.
+* `FlutterFragmentActivity` pour `MainActivity` sur Android.
+
+## Ajouter le SDK à votre projet {#adding-the-sdk-to-your-project}
+
+Cette section s'applique aux flux de paiement et d'inscription. Effectuez ces étapes avant d'implémenter l'un ou l'autre flux.
+
+### Package Flutter {#flutter-package}
+
+Ajoutez le package Yuno à votre projet Flutter :
+
+```bash
+flutter pub add yuno
+```
+
+### Configuration Android {#android-configuration}
+
+Ajoutez le dépôt Maven de Yuno au fichier `android/build.gradle` au niveau du projet :
+
+```groovy
+allprojects {
+  repositories {
+    google()
+    mavenCentral()
+    maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }
+  }
+}
+```
+
+Utilisez `FlutterFragmentActivity` dans `MainActivity.kt` :
+
+```kotlin
+class MainActivity: FlutterFragmentActivity()
+```
+
+Créez une `Application` personnalisée et initialisez le SDK natif :
+
+```kotlin
+import android.app.Application
+import com.yuno_flutter.yuno_sdk_android.YunoSdkAndroidPlugin
+
+class MyApp : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    YunoSdkAndroidPlugin.initSdk(this, "YUNO_API_KEY")
+  }
+}
+```
+
+Enregistrez ensuite la classe d'application dans `AndroidManifest.xml` :
+
+```xml
+<application
+  android:name=".MyApp">
+```
+
+### Configuration iOS {#ios-configuration}
+
+Aucune configuration spécifique à iOS n'est requise en plus de l'installation du package Flutter. La personnalisation de l'apparence sur iOS se configure avec `IosConfig` lors de l'initialisation du SDK (voir la section [Personnalisations](#customizations)).
+
+## Paiement {#payment}
+
+Suivez ces étapes pour intégrer le flux de paiement Yuno dans votre application Flutter.
+
+<Steps>
+  <Step title="Créer un client et une session de paiement">
+    Avant de lancer un paiement, créez un client et une session de paiement avec l'API côté serveur de Yuno.
+    * Utilisez [Créer un client](/fr/reference/customers/create-customer) pour représenter la personne qui effectue le paiement.
+    * Utilisez [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session) pour définir les détails de la transaction.
+    Conservez l'ID `checkout_session` renvoyé pour les étapes suivantes.
+  </Step>
+
+  <Step title="Initialiser le SDK">
+    Initialisez le Yuno SDK dans votre application Flutter, généralement avant `runApp` dans `main.dart`.
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+      yunoConfig: const YunoConfig(),
+      iosConfig: const IosConfig(),
+    );
+    ```
+  </Step>
+
+  <Step title="Démarrer le processus de checkout">
+    Configurez un listener de paiement (par exemple, `YunoPaymentListener`) dans l'arborescence de vos widgets pour recevoir les événements.
+    ```dart
+    YunoPaymentListener(
+      listener: (context, state) {
+        final ott = state.token;
+        if (ott.isNotEmpty) {
+          // Send ott to your backend
+        }
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="Lancer le paiement">
+    Démarrez le flux de paiement Lite en appelant `startPaymentLite` avec le moyen de paiement sélectionné.
+    ```dart
+    await Yuno.startPaymentLite(
+      arguments: StartPayment(
+        checkoutSession: checkoutSessionId,
+        methodSelected: const MethodSelected(
+          paymentMethodType: 'CARD',
+        ),
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="Obtenir l'OTT (jeton à usage unique)">
+    Une fois que l'utilisateur a rempli le formulaire, le SDK génère un OTT transmis à votre `YunoPaymentListener`.
+    ```dart
+    listener: (context, state) {
+      final ott = state.token;
+      if (ott.isNotEmpty) {
+        // Send ott to your backend
+      }
+    }
+    ```
+  </Step>
+
+  <Step title="Créer le paiement">
+    Utilisez l'OTT de l'étape 5 pour créer le paiement dans votre backend via l'endpoint [Créer un paiement](/fr/reference/payments/create-payment).
+  </Step>
+
+  <Step title="Poursuivre le paiement">
+    Si la réponse inclut `sdk_action_required: true`, appelez `continuePayment` pour gérer le 3DS ou les redirections.
+    ```dart
+    await Yuno.continuePayment(showPaymentStatus: true);
+    ```
+  </Step>
+</Steps>
+
+### Validation du statut du paiement {#payment-status-validation}
+
+Le SDK gère la relation entre le statut du SDK frontend et le statut du paiement dans le backend lorsque les utilisateurs interagissent avec les flux de paiement. Comprendre cette distinction vous aide à gérer correctement les états de paiement dans votre application.
+
+#### Moyens de paiement synchrones (Apple Pay et Google Pay) {#sync-payment-methods-apple-pay-and-google-pay}
+
+Pour les moyens de paiement synchrones comme Apple Pay et Google Pay, lorsqu'un utilisateur annule ou ferme l'interface du portefeuille avant qu'une réponse du prestataire de services de paiement (PSP) ne soit reçue :
+
+* **Statut du SDK** : renvoie `cancelByUser` (CANCELLED_BY_USER)
+* **Statut du paiement dans le backend** : reste `PENDING` jusqu'au délai d'expiration du PSP ou à l'annulation par le commerçant
+* **Important** : le SDK ne renvoie pas `reject` ni `processing` dans ce scénario
+
+#### Moyens de paiement asynchrones (PIX et moyens de paiement par QR code) {#async-payment-methods-pix-and-qr-based-methods}
+
+Pour les moyens de paiement asynchrones, lorsqu'un utilisateur ferme la fenêtre de paiement avant de terminer le paiement :
+
+* **Statut du SDK** : renvoie `cancelByUser`\*.
+* **Statut du paiement dans le backend** : reste `PENDING` et le code de paiement reste valide jusqu'à son expiration.
+* **Réutilisation de la session de paiement** : rouvrir la même session de paiement peut afficher le même code de paiement valide.
+* **Aucune annulation automatique** : le paiement n'est pas annulé automatiquement dans le backend lorsque l'utilisateur ferme la fenêtre.
+* **Confirmation du statut** : `cancelByUser` signifie que l'acheteur a quitté l'écran, et non que le paiement a échoué. Confirmez l'état final via un webhook ou `GET /v1/payments/{payment_id}` avant d'afficher une annulation.
+
+<Note>
+\* Les moyens de paiement qui affichent un code de paiement ou un bon (QR code PIX, boleto, OXXO et similaires), ainsi que Pix Parcelado, renvoient `processing` avec le sous-statut `CLOSED_BY_USER` au lieu de `cancelByUser` lorsque l'utilisateur ferme l'écran. Le paiement reste `PENDING` dans le backend et peut encore être finalisé.
+</Note>
+
+#### Paiements asynchrones expirés {#expired-async-payments}
+
+Si un QR code PIX expire naturellement :
+
+* **Statut dans le backend** : mis à jour en `EXPIRED`
+* **Statut du SDK** : les callbacks du SDK et les endpoints de polling renvoient `EXPIRED` de manière cohérente
+
+### Lire le message de statut et le sous-statut {#reading-the-status-message-and-substatus}
+
+À partir de `yuno` **1.0.19** (SDK Android natif 2.22.0 / iOS 2.23.1), les résultats de paiement et d'inscription contiennent des détails supplémentaires que vous pouvez lire depuis le `state` du listener, en plus du statut :
+
+```dart
+YunoPaymentListener(
+  listener: (context, state) {
+    final status = state.paymentStatus; // reject, succeeded, fail, processing, internalError, cancelByUser
+    final substatus = state.substatus;  // e.g. CLOSED_BY_USER (nullable)
+    final message = state.message;      // structured detail (nullable)
+
+    if (message != null) {
+      debugPrint('${message.source} · ${message.code} · ${message.reason}');
+    }
+  },
+  child: YourWidget(),
+)
+```
+
+Les mêmes champs sont disponibles dans `YunoEnrollmentListener` via `state.enrollmentStatus`, `state.substatus` et `state.message`.
+
+**`state.message` (`YunoStatusMessage?`)**
+
+| Champ | Type | Description |
+| --- | --- | --- |
+| `source` | `String` | Origine du message, généralement `backend` ou `sdk`. |
+| `code` | `String?` | Code lisible par une machine pour le statut. |
+| `reason` | `String?` | Explication lisible par un humain. |
+| `raw` | `String?` | Payload brut fourni par le SDK natif. |
+| `context` | `String?` | Contexte supplémentaire sur le statut. |
+
+**`state.substatus` (`String?`)**
+
+Un statut plus détaillé. Sur iOS, il correspond à `Yuno.Result.substatus` ; sur Android, à la valeur native `PaymentSubStates` (par exemple `CLOSED_BY_USER`). Il vaut `null` lorsque la couche native n'en fournit pas, y compris pour l'inscription sur Android.
+
+<Note>
+`state.message` n'est renseigné que lorsque la transaction est **refusée** ou **rejetée**, ou lorsque le statut est une **erreur interne**. Pour tout autre résultat (par exemple un paiement réussi ou en cours de traitement), il vaut `null`.
+</Note>
+
+`message` et `substatus` peuvent tous deux valoir `null`, vérifiez donc toujours leur valeur avant de les utiliser.
+
+## Inscription {#enrollment}
+
+Suivez ces étapes pour inscrire des moyens de paiement dans votre application Flutter.
+
+<Steps>
+  <Step title="Créer le client et la session">
+    Créez un client et une `customer_session` dans votre backend avec l'endpoint [Créer une session client](/fr/reference/customer-sessions-enrollment/create-customer-session).
+  </Step>
+
+  <Step title="Initialiser le SDK">
+    Assurez-vous que le SDK est initialisé avec votre clé d'API et votre configuration.
+    ```dart
+    await Yuno.init(
+      apiKey: 'YOUR_PUBLIC_API_KEY',
+      countryCode: 'CO',
+    );
+    ```
+  </Step>
+
+  <Step title="Démarrer le processus d'inscription">
+    Configurez un `YunoEnrollmentListener` pour recevoir les mises à jour de statut.
+    ```dart
+    YunoEnrollmentListener(
+      listener: (context, state) {
+        final status = state.enrollmentStatus;
+        // Handle status updates
+      },
+      child: YourWidget(),
+    )
+    ```
+  </Step>
+
+  <Step title="Lancer l'inscription">
+    Appelez `enrollmentPayment` avec l'ID de la session client.
+    ```dart
+    await Yuno.enrollmentPayment(
+      arguments: EnrollmentArguments(
+        customerSession: customerSessionId,
+        showPaymentStatus: true,
+      ),
+    );
+    ```
+  </Step>
+
+  <Step title="Écouter le statut">
+    Surveillez le statut de l'inscription via le callback de votre listener.
+    ```dart
+    listener: (context, state) {
+      final status = state.enrollmentStatus;
+      // Handle completion or errors
+    }
+    ```
+  </Step>
+
+  <Step title="Gérer les deep links (facultatif)">
+    Pour les moyens de paiement qui utilisent une authentification externe, transmettez l'URL de redirection au SDK. Consultez [Gérer le retour du deeplink](#handling-the-deeplink-return) pour savoir comment capturer `uri`.
+    ```dart
+    await Yuno.receiveDeeplink(url: uri);
+    ```
+  </Step>
+</Steps>
+
+## Gérer le retour du deeplink {#handling-the-deeplink-return}
+
+Les moyens de paiement basés sur une redirection (certains APM, 3DS externe et inscription avec authentification externe) font sortir l'utilisateur de votre application, puis le ramènent via un deeplink. Capturez cette URL de retour et transmettez-la à `Yuno.receiveDeeplink`. Cela s'applique aux flux de paiement et d'inscription.
+
+Écoutez les liens entrants (par exemple avec le package [`app_links`](https://pub.dev/packages/app_links)) et transmettez l'URL à `Yuno.receiveDeeplink`. Gérez à la fois le lien de démarrage à froid (application ouverte par le deeplink) et les liens reçus lorsque l'application est déjà en cours d'exécution.
+
+```dart
+late AppLinks _appLinks;
+StreamSubscription<Uri>? _linkSubscription;
+
+Future<void> _initDeepLinks() async {
+  _appLinks = AppLinks();
+
+  // App opened from a deeplink (cold start)
+  final initialLink = await _appLinks.getInitialLink();
+  if (initialLink != null) _handleDeepLink(initialLink);
+
+  // App already running
+  _linkSubscription = _appLinks.uriLinkStream.listen(_handleDeepLink);
+}
+
+void _handleDeepLink(Uri uri) {
+  // Forward the redirect back to the SDK
+  // (optionally gate on your own callback scheme/host)
+  Yuno.receiveDeeplink(url: uri);
+}
+```
+
+## Paramètres {#parameters}
+
+Pour la liste complète des paramètres et des options, consultez les sous-sections suivantes.
+
+### `Yuno.init` {#yunoinit}
+
+| Paramètre     | Description                                                                     |
+| :------------ | :------------------------------------------------------------------------------ |
+| `apiKey`      | Votre clé d'API publique Yuno.                                                  |
+| `countryCode` | Pays dans lequel le paiement est effectué. Voir [Couverture par pays](/fr/docs/sdks/resources/country-coverage). |
+| `yunoConfig`  | Options de configuration du SDK. Voir `YunoConfig` ci-dessous.                  |
+| `iosConfig`   | Configuration de l'apparence sur iOS. Voir `IosConfig` ci-dessous.              |
+
+### `YunoConfig` {#yunoconfig}
+
+| Paramètre             | Description                                                                                                                                                                                                                                                                                                                                   |
+| :-------------------- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `lang`                | Définit la langue utilisée dans les formulaires de paiement. Choisissez l'une des options disponibles : en (anglais), es (espagnol), pt (portugais), ms (malais), id (indonésien), th (thaï), ar (arabe), hi (hindi), bn (bengali), ml (malayalam), ur (ourdou). Voir [Langues prises en charge](#supported-languages) pour plus de détails. |
+| `saveCardEnable`      | Active la case à cocher Save card dans les flux par carte, ce qui permet aux utilisateurs d'enregistrer leur carte pour de futurs paiements. Valeur par défaut : `false`.                                                                                                                                                                  |
+| `keepLoader`          | Garde le loader du SDK visible pendant le flux afin que vous puissiez le masquer manuellement avec `Yuno.hideLoader()`. Valeur par défaut : `false`.                                                                                                                                                                                       |
+
+### `IosConfig` {#iosconfig}
+
+| Paramètre    | Description                                                                                                                                                  |
+| :----------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appearance` | Personnalisation de l'apparence réservée à iOS. Voir [`Appearance`](#appearance-ios) ci-dessous et la section [Personnalisations](#customizations) pour les options de style détaillées. |
+
+### `Appearance` (iOS) {#appearance-ios}
+
+| Paramètre                              | Description                                      |
+| :------------------------------------- | :----------------------------------------------- |
+| `fontFamily`                           | Nom de la famille de polices iOS.                |
+| `accentColor`                          | Couleur d'accent des éléments mis en évidence et actifs. |
+| `buttonBackgrounColor`                | Couleur d'arrière-plan du bouton principal.      |
+| `buttonTitleBackgrounColor`           | Couleur du titre du bouton principal.            |
+| `buttonBorderBackgrounColor`          | Couleur de la bordure du bouton principal.       |
+| `secondaryButtonBackgrounColor`       | Couleur d'arrière-plan du bouton secondaire.     |
+| `secondaryButtonTitleBackgrounColor`  | Couleur du titre du bouton secondaire.           |
+| `secondaryButtonBorderBackgrounColor` | Couleur de la bordure du bouton secondaire.      |
+| `disableButtonBackgrounColor`         | Couleur d'arrière-plan du bouton désactivé.      |
+| `disableButtonTitleBackgrounColor`    | Couleur du titre du bouton désactivé.            |
+| `checkboxColor`                        | Couleur de la case à cocher.                     |
+
+### `StartPayment` (Lite) {#startpayment-lite}
+
+| Paramètre           | Description                                                                                                                                                                                      |
+| :------------------ | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`   | L'ID `checkout_session` créé dans votre backend avec l'endpoint [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session). Cet identifiant de session est requis pour initialiser le flux de paiement. |
+| `methodSelected`    | Les informations sur le moyen de paiement sélectionné. Voir `MethodSelected` ci-dessous pour savoir comment indiquer le type de moyen de paiement et le jeton enregistré facultatif.            |
+| `showPaymentStatus` | Indique si le SDK affiche ses écrans de statut de paiement intégrés une fois le paiement terminé. Définissez-le sur `false` si vous souhaitez gérer l'affichage du statut dans votre propre interface. Valeur par défaut : `true`. |
+
+### `MethodSelected` {#methodselected}
+
+| Paramètre           | Description                                                                                                                                                                                                               |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paymentMethodType` | Type de moyen de paiement sélectionné par l'utilisateur. Valeurs courantes : `CARD`, `PIX`, `PAYPAL`, `MERCADO_PAGO`, `GOOGLE_PAY`, `APPLE_PAY`. Cette valeur doit correspondre à l'un des moyens de paiement disponibles dans votre session de paiement. |
+| `vaultedToken`      | Jeton enregistré facultatif pour réutiliser un moyen de paiement précédemment enregistré. S'il est fourni, le SDK utilise le moyen de paiement enregistré au lieu de demander de nouveaux détails de paiement. Laissez-le vide pour les nouveaux moyens de paiement. |
+
+### `EnrollmentArguments` {#enrollmentarguments}
+
+| Paramètre           | Description                                                                                                                                                                                                          |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `customerSession`   | L'ID `customer_session` créé dans votre backend avec l'endpoint [Créer une session client](/fr/reference/customer-sessions-enrollment/create-customer-session). Cette session sert à associer le moyen de paiement inscrit à un client précis. |
+| `showPaymentStatus` | Indique si le SDK affiche ses écrans de statut d'inscription intégrés une fois l'inscription terminée. Définissez-le sur `false` si vous souhaitez gérer l'affichage du statut dans votre propre interface. Valeur par défaut : `true`. |
+| `countryCode`       | Code pays facultatif à utiliser pour cette inscription à la place du code par défaut. S'il n'est pas fourni, le SDK utilise le code pays de `Yuno.init()`. Voir [Couverture par pays](/fr/docs/sdks/resources/country-coverage) pour les pays pris en charge. |
+
+## Personnalisations {#customizations}
+
+Vous pouvez personnaliser le comportement et l'apparence du SDK avec les options de configuration :
+
+* `YunoConfig` pour la langue, l'enregistrement de la carte et la gestion du loader
+* `IosConfig.appearance` pour le style de l'interface iOS
+* Le style Android passe par la configuration native (voir ci-dessous)
+
+### Personnalisation iOS {#ios-customization}
+
+L'apparence iOS est entièrement personnalisable avec le paramètre `IosConfig.appearance` de `Yuno.init()`. Vous pouvez modifier le style visuel pour l'adapter à l'identité de votre marque, y compris les couleurs, les polices et les boutons.
+
+#### Options de personnalisation iOS disponibles {#available-ios-customization-options}
+
+| Paramètre                              | Type   | Description                                                                                                 |
+| -------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
+| `fontFamily`                           | String | Nom de la famille de polices personnalisée pour tout le texte du SDK. Utilisez le nom de la police tel qu'il est enregistré dans le Info.plist de votre projet iOS. |
+| `accentColor`                          | Color  | Couleur d'accent principale utilisée pour les éléments mis en évidence, les états actifs et les éléments interactifs dans tout le SDK. |
+| `buttonBackgrounColor`                | Color  | Couleur d'arrière-plan des boutons d'action principaux (par exemple, « Pay », « Confirm »).                |
+| `buttonTitleBackgrounColor`           | Color  | Couleur du texte des libellés des boutons principaux.                                                       |
+| `buttonBorderBackgrounColor`          | Color  | Couleur de la bordure des boutons principaux. Utilisez la même couleur que l'arrière-plan pour obtenir des boutons sans bordure. |
+| `secondaryButtonBackgrounColor`       | Color  | Couleur d'arrière-plan des boutons secondaires ou d'annulation.                                             |
+| `secondaryButtonTitleBackgrounColor`  | Color  | Couleur du texte des libellés des boutons secondaires.                                                      |
+| `secondaryButtonBorderBackgrounColor` | Color  | Couleur de la bordure des boutons secondaires.                                                              |
+| `disableButtonBackgrounColor`         | Color  | Couleur d'arrière-plan des boutons désactivés (lorsque l'utilisateur ne peut pas continuer).                |
+| `disableButtonTitleBackgrounColor`    | Color  | Couleur du texte des libellés des boutons désactivés.                                                       |
+| `checkboxColor`                        | Color  | Couleur des cases à cocher comme « Save card for future payments ».                                         |
+
+Lorsque vous utilisez `Color(0xFF...)` pour personnaliser l'apparence iOS, ajoutez `import 'dart:ui';` en haut de votre fichier.
+
+Pour d'autres options de personnalisation iOS, consultez [Personnalisations du SDK (iOS)](/fr/docs/sdks/customization/ios).
+
+### Personnalisation Android {#android-customization}
+
+Sur Android, le SDK Flutter utilise le système de style du SDK Android natif. La personnalisation s'effectue dans la couche Android native avec du code Kotlin/Java lors de l'initialisation du SDK via `YunoSdkAndroidPlugin.initSdk()`.
+
+#### YunoConfig (Android) {#yunoconfig-android}
+
+Le SDK Android offre de nombreuses options de style via la classe de données `YunoConfig` :
+
+<Warning>
+**cardFlow supprimé de YunoConfig (Android 2.11.0+)**
+
+La configuration du flux par carte est désormais gérée exclusivement via le **CheckoutBuilder** du Dashboard. Omettez `cardFlow` dans `YunoConfig`.
+</Warning>
+
+```dart
+class YunoConfig {
+  bool saveCardEnable;
+  YunoConfig({
+    this.saveCardEnable = false,
+  });
+}
+```
+
+#### YunoStyles {#yunostyles}
+
+Contrôlez l'apparence visuelle des composants du SDK :
+
+```kotlin
+data class YunoStyles(
+    val buttonStyles: YunoButtonStyles? = null,
+    val fontFamily: FontFamily? = null
+)
+```
+
+| Paramètre      | Type             | Description                                                                                                                                                        |
+| -------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `buttonStyles` | YunoButtonStyles | Personnalise tous les boutons d'action principaux affichés dans le SDK, y compris l'arrière-plan, le texte, les bordures et les couleurs d'état. Voir YunoButtonStyles ci-dessous pour les options détaillées. |
+| `fontFamily`   | FontFamily       | Définit une famille de polices personnalisée pour tous les éléments de texte du SDK. Utilisez une FontFamily enregistrée dans votre application Android.           |
+
+#### YunoButtonStyles {#yunobuttonstyles}
+
+Ajustez l'apparence des boutons avec ces options :
+
+```kotlin
+data class YunoButtonStyles(
+    val backgroundColor: Color? = null,
+    val contentColor: Color? = null,
+    val cornerRadius: Dp? = null,
+    val elevation: Dp? = null,
+    val padding: Dp? = null,
+    val fontFamily: FontFamily? = null,
+    val fontSize: TextUnit? = null,
+    val fontStyle: FontStyle? = null
+)
+```
+
+| Paramètre         | Type       | Description                                                              |
+| ----------------- | ---------- | ------------------------------------------------------------------------ |
+| `backgroundColor` | Color      | Couleur d'arrière-plan des boutons.                                      |
+| `contentColor`    | Color      | Couleur du texte et des icônes des boutons.                              |
+| `cornerRadius`    | Dp         | Rayon des coins des boutons arrondis. Utilisez `0.dp` pour des boutons carrés. |
+| `elevation`       | Dp         | Hauteur de l'ombre pour l'effet d'élévation de Material Design.        |
+| `padding`         | Dp         | Marge intérieure des boutons.                                            |
+| `fontFamily`      | FontFamily | Famille de polices propre au texte des boutons (remplace la fontFamily globale). |
+| `fontSize`        | TextUnit   | Taille de police du texte des boutons.                                   |
+| `fontStyle`       | FontStyle  | Style de police (normal, italique, gras) du texte des boutons.           |
+
+Configurez les styles dans votre classe `Application` lors de l'initialisation du SDK dans `MyApp.kt`. Pour d'autres options de personnalisation Android, y compris les thèmes XML et la personnalisation des drawables, consultez [Personnalisations du SDK (Android)](/fr/docs/sdks/customization/android).
+
+## Variables d'environnement (recommandé) {#environment-variables-recommended}
+
+Utilisez `--dart-define` pour éviter de coder les clés en dur :
+
+```bash
+flutter run --dart-define="YUNO_API_KEY=apiKey"
+```
+
+Lisez ensuite la clé dans Dart :
+
+```dart
+const apiKey = String.fromEnvironment('YUNO_API_KEY', defaultValue: '');
+```
+
+Si vous avez aussi besoin de la clé côté Android natif, associez `dart-defines` à `BuildConfig`. Lisez ensuite `BuildConfig.YUNO_API_KEY` dans `MyApp` (voir le README du SDK Flutter pour l'extrait complet).
+
+## Dépannage {#troubleshooting}
+
+| Problème                                                         | Cause                                                                                                                                                 | Solution                                                                                                                                                                                                                                             |
+| :--------------------------------------------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Country code has not been initialized. Call Yuno.init() first.` | `Yuno.init()` n'a pas été appelé ou a échoué avant l'appel des méthodes de paiement ou d'inscription.                                                 | Assurez-vous que `Yuno.init()` se termine avant tout appel au SDK, et évitez le hot reload pour les changements de configuration Android. Effectuez un redémarrage complet après les changements d'initialisation.                                   |
+| L'initialisation native d'Android échoue sans erreur visible     | Le SDK Android natif n'a pas été initialisé dans la classe `Application`, ou la classe `Application` personnalisée n'a pas été enregistrée dans `AndroidManifest.xml`. | Vérifiez que : 1) `YunoSdkAndroidPlugin.initSdk()` est appelé dans le `onCreate()` de votre classe `Application` personnalisée, 2) la classe `Application` personnalisée est enregistrée dans `AndroidManifest.xml` avec `android:name=".MyApp"`, 3) la clé d'API est correcte. |
+| Le hot reload provoque des problèmes d'initialisation sur Android | Le hot reload de Flutter ne réexécute pas le code d'initialisation de la plateforme native.                                                          | Effectuez un redémarrage complet de l'application (arrêt puis relance) au lieu d'un hot reload lorsque vous modifiez `Yuno.init()` ou la configuration Android native.                                                                               |
+| Le listener de statut du paiement n'est pas déclenché            | Le widget listener n'est pas dans l'arborescence de widgets au-dessus du point où le paiement est lancé, ou le listener est recréé pendant la navigation. | Assurez-vous que `YunoPaymentListener` ou `YunoMultiListener` englobe la partie concernée de votre arborescence de widgets et persiste pendant la navigation. Placez-le haut dans l'arborescence (par exemple, en englobant `MaterialApp` ou un écran de premier niveau). |
+| Le build Android échoue avec une erreur de dépôt Maven           | Le dépôt Maven de Yuno n'a pas été ajouté, ou a été ajouté au mauvais endroit dans `build.gradle`.                                                    | Ajoutez `maven { url "https://yunopayments.jfrog.io/artifactory/snapshots-libs-release" }` au bloc `repositories` du fichier `android/build.gradle` au niveau du projet (pas dans le `build.gradle` au niveau de l'application). Vérifiez qu'il se trouve dans la section `allprojects`. |
+| `MainActivity` plante sur Android                                | `MainActivity` n'étend pas `FlutterFragmentActivity`, comme l'exige le Yuno SDK.                                                                      | Modifiez votre `MainActivity` pour qu'elle étende `FlutterFragmentActivity` au lieu de `FlutterActivity` : `class MainActivity: FlutterFragmentActivity()`                                                                                           |
+| Le jeton est vide ou nul dans le listener de paiement            | La validation du formulaire de paiement a échoué, ou l'utilisateur a annulé avant de terminer le formulaire.                                          | Vérifiez les erreurs de validation dans le formulaire de paiement. Assurez-vous que tous les champs obligatoires sont correctement remplis. Ajoutez des vérifications de valeur nulle ou vide dans votre listener avant d'utiliser le jeton.        |
+| La personnalisation n'est pas appliquée                          | La personnalisation propre à la plateforme n'est pas configurée correctement, ou des artefacts de build sont en cache.                                | Pour iOS : vérifiez que `IosConfig.appearance` est correctement défini dans `Yuno.init()`. Pour Android : vérifiez le style natif dans le XML ou dans la configuration programmatique. Videz le cache de build avec `flutter clean` et recompilez.   |
+
+## Notes {#notes}
+
+* Le flux de paiement Lite exige que vous affichiez la liste des moyens de paiement et que vous transmettiez le `paymentMethodType` sélectionné.
+* Utilisez `YunoPaymentListener`/`YunoEnrollmentListener` pour recevoir les mises à jour de l'OTT et du statut et piloter les appels vers le backend.
+
+## Langues prises en charge {#supported-languages}
+
+Le SDK Flutter prend en charge les valeurs `YunoLanguage` suivantes :
+
+`en` (anglais), `es` (espagnol), `pt` (portugais), `ms` (malais), `id` (indonésien), `th` (thaï), `ar` (arabe), `hi` (hindi), `bn` (bengali), `ml` (malayalam), `ur` (ourdou).

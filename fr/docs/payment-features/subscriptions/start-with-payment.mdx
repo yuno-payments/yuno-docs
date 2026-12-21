@@ -1,0 +1,390 @@
+---
+title: "Démarrer un abonnement avec le premier paiement"
+description: "Créez le paiement et l'abonnement en un seul appel Create Payment : le premier prélèvement est le paiement lui-même, donc la facturation ne démarre que si le client paie réellement"
+---
+
+La plupart des intégrations d'abonnement nécessitent deux allers-retours : enregistrer la carte pour obtenir un `vaulted_token`, puis appeler [Créer un abonnement](/fr/reference/subscriptions/create-subscription) avec ce jeton. Cela fonctionne, mais l'inscription est répartie sur deux appels, et vous détenez un identifiant stocké avant de savoir si la carte du client sera réellement autorisée.
+
+Le bloc `subscription` de [Créer un paiement](/fr/reference/payments/create-payment) réunit tout cela en un seul appel. Vous envoyez l'instrument et les instructions de récurrence ensemble ; Yuno débite le client et, à la suite de ce même prélèvement, crée l'abonnement. Ce paiement est lié à l'abonnement et enregistré comme son premier cycle de facturation, et la facturation ne démarre pas si le paiement n'aboutit pas.
+
+<Note>
+**Quel parcours choisir ?**
+
+* **Un seul appel** (cette page) : le client s'inscrit et paie tout de suite, et vous voulez que l'inscription réussisse ou échoue d'un seul bloc. Idéal pour les parcours de checkout.
+* **[Créer un abonnement](/fr/reference/subscriptions/create-subscription)** : vous détenez déjà un `vaulted_token` pour le client, par exemple parce qu'il a enregistré une carte plus tôt. Consultez la [vue d'ensemble des abonnements](/fr/docs/payment-features/subscriptions/index) pour ce parcours. Pour faire passer un abonné existant à un autre plan, utilisez [Changer le plan d'un abonnement](/fr/reference/subscriptions/change-subscription-plan) : créer un second abonnement laisse le premier actif et en cours de facturation.
+* **[Liens de paiement](/fr/reference/payment-links/create-payment-link)** : le bloc `subscription` n'est pas pris en charge à la création d'un lien de paiement, il est ignoré au lieu d'être rejeté, donc le lien renvoie `201` et aucun abonnement n'est jamais créé. Encaissez le paiement sur le lien avec `vault_on_success`, puis appelez [Créer un abonnement](/fr/reference/subscriptions/create-subscription) avec le `vaulted_token` obtenu.
+
+Les deux routes produisent un abonnement que vous gérez avec les mêmes endpoints : [suspendre](/fr/reference/subscriptions/pause-subscription), [reprendre](/fr/reference/subscriptions/resume-subscription), [annuler](/fr/reference/subscriptions/cancel-subscription), [récupérer](/fr/reference/subscriptions/retrieve-subscription). Ils ne sont pas configurés de façon identique : le bloc `subscription` de Create Payment comporte moins de champs, et ne permet pas de définir `trial_period`, `soft_descriptor` ni un `name` d'abonnement. `metadata` n'est lu qu'avec `plan_id`, et un abonnement créé à partir d'un plan reprend la configuration de nouvelles tentatives du plan, voir [Créer un abonnement à partir d'un plan](#create-a-subscription-from-a-plan). Lorsque vous envoyez les conditions de l'abonnement dans l'appel (`frequency`, `availability` et `amount`, appelées *conditions en ligne* sur cette page), `retries` et `metadata` sont ignorés, et les **[Smart Retries](/fr/docs/payment-features/subscriptions/retries) sont désactivés** sur un abonnement créé ainsi : un renouvellement refusé n'est pas relancé tant que vous ne les activez pas avec [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription).
+</Note>
+
+## Fonctionnement de l'appel unique {#how-the-one-call-works}
+
+Ces étapes s'appliquent lorsque vous envoyez les conditions de l'abonnement dans l'appel lui-même : `frequency`, `availability` et `amount`. Si vous envoyez un `plan_id` à la place, l'ordre change et Yuno crée l'abonnement **avant** le prélèvement. Voir [Créer un abonnement à partir d'un plan](#create-a-subscription-from-a-plan).
+
+1. **Vous appelez [Créer un paiement](/fr/reference/payments/create-payment)** avec le paiement que vous enverriez de toute façon (montant, pays, moyen de paiement, client), plus un objet `subscription` décrivant la récurrence.
+2. **Yuno débite le client.** C'est un paiement par carte normal : il est routé, il peut être refusé.
+3. **Si le prélèvement aboutit, Yuno crée l'abonnement** et enregistre ce paiement comme son premier cycle de facturation. La réponse du paiement contient `subscription_code`, c'est-à-dire l'`id` du nouvel abonnement.
+4. **Yuno facture ensuite chaque cycle de lui-même**, selon la cadence définie dans `frequency`, jusqu'à ce que l'abonnement se termine, soit annulé ou n'ait plus de cycles de facturation.
+
+Si le prélèvement n'aboutit pas, aucun abonnement n'est créé : vous obtenez un paiement refusé, et c'est tout. Lorsque le prélèvement aboutit, le paiement est lié au nouvel abonnement comme son premier cycle de facturation ; vérifiez ce lien à partir de `subscription_code` dans la réponse du paiement et de [Récupérer un abonnement](/fr/reference/subscriptions/retrieve-subscription) plutôt que de le supposer.
+
+N'appliquez cette vérification qu'une fois que le paiement a atteint un statut terminal. Si le paiement revient avec `PENDING`, l'abonnement n'a pas encore été créé et la réponse contient `subscription_code: null` : attendez le résultat terminal avant de procéder au rapprochement. Sur un paiement déjà terminal et réussi, `subscription_code: null` signifie que l'abonnement n'a pas été créé. Voir [Erreurs](#errors).
+
+### Relancer l'appel {#retrying-the-call}
+
+Create Payment exige un en-tête `X-idempotency-key` : la requête est rejetée avant l'analyse du corps si l'en-tête est absent.
+
+Relancer avec la **même** clé renvoie le paiement d'origine et ne crée pas de second abonnement. Relancer avec une **nouvelle** clé débite à nouveau le client. Donc, si un paiement a réussi sans `subscription_code`, rejouer l'appel n'est pas la solution : la même clé renvoie le paiement d'origine, et une nouvelle clé effectue un second prélèvement. Procédez plutôt à un rapprochement, voir [Erreurs](#errors).
+
+<Note>
+**Moyens de paiement disponibles**
+
+Consultez [Abonnements](/fr/docs/payment-features/subscriptions/index) pour les moyens de paiement pris en charge par les abonnements. Pour inscrire un client Pix Automático à partir d'un plan avec le premier paiement, voir [Créer un abonnement à partir d'un plan](#create-a-subscription-from-a-plan).
+</Note>
+
+## Le bloc `subscription` {#the-subscription-block}
+
+Envoyez `subscription` avec les champs habituels de Create Payment. Le bloc a trois formes, et vous n'en envoyez qu'une seule :
+
+* **Nouvel abonnement avec conditions en ligne :** envoyez `frequency`, `availability` et `amount`, et omettez `id` et `plan_id`. Le tableau ci-dessous décrit cette forme.
+* **Nouvel abonnement à partir d'un plan :** envoyez `plan_id`. Voir [Créer un abonnement à partir d'un plan](#create-a-subscription-from-a-plan).
+* **Abonnement existant :** envoyez `id`. Voir [Débiter un abonnement existant](#charging-an-existing-subscription).
+
+`checkout.session` est obligatoire sur Create Payment, sauf si vous envoyez `"workflow": "DIRECT"` ou `"workflow": "REDIRECT"` : le bloc `subscription` ne change rien à cela. Créez une session avec [Créer une session de paiement](/fr/reference/checkout-sessions/create-checkout-session) et envoyez son identifiant comme `checkout.session`.
+
+<div className="nowrap-col1-table dense-table">
+
+| Champ                  | Type    | Obligatoire                  | Description                                                                                                                                  |
+| :--------------------- | :------ | :--------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------- |
+| `frequency.type`       | string  | Oui                          | Unité de la cadence de facturation. `MONTH` est la seule valeur acceptée sur cette route ; les autres cadences sont disponibles sur [Créer un abonnement](/fr/reference/subscriptions/create-subscription). |
+| `frequency.value`      | integer | Oui (vérifié après le prélèvement) | Nombre d'unités `type` entre deux prélèvements. `{"type": "MONTH", "value": 1}` facture chaque mois, `"value": 3` facture chaque trimestre. Envoyez-le toujours : son absence n'est pas détectée en amont, elle provoque un échec plus tard, à la création de l'abonnement. Nombres entiers uniquement : une valeur fractionnaire n'est pas rejetée en amont et échoue après le prélèvement. |
+| `frequency.execution`  | string  | Oui                          | Qui exécute la récurrence. Envoyez `YUNO`. Voir [`execution` détermine qui facture](#execution-decides-who-bills).                                        |
+| `availability.start_at`| string  | Non                          | Date d'ouverture de la fenêtre d'activité de l'abonnement, UTC [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601). Doit être dans le futur.                     |
+| `availability.finish_at`| string | Non                          | Date de fermeture de la fenêtre, UTC ISO 8601. Doit être postérieure à `start_at` ou, si vous omettez `start_at`, postérieure au moment de l'appel.                      |
+| `amount.value`         | number  | Oui                          | Le montant de chaque prélèvement récurrent. Lorsque `amount.type` vaut `FIXED`, il doit être égal à `amount.value` du paiement : une valeur différente est rejetée avant tout prélèvement. |
+| `amount.currency`      | string  | Oui                          | Code de devise ISO 4217 (3 caractères). Doit correspondre à `amount.currency` du paiement : une devise différente est rejetée avant tout prélèvement. Voir [Référence des pays](/fr/reference/country-reference). |
+| `amount.type`          | string  | Oui                          | `FIXED` ou `VARIABLE`.                                                                                                                        |
+| `billing_cycles.total` | number  | Non                          | Nombre total de cycles à facturer avant que l'abonnement ne soit terminé. Doit être supérieur ou égal à `1`.                                                     |
+| `billing_cycles.current`| number | Non                          | Accepté par l'API mais **ignoré** à la création d'un abonnement : le premier cycle est toujours le cycle 1. Ne l'utilisez pas pour démarrer un abonnement en cours de route. |
+| `id`                   | string  | Uniquement pour un abonnement existant | UUID d'un abonnement existant. Omettez-le pour en créer un nouveau, voir [Débiter un abonnement existant](#charging-an-existing-subscription). |
+
+</div>
+
+Avec des conditions en ligne, l'objet `availability` lui-même est obligatoire, mais ses deux champs sont facultatifs : envoyez `{}` si vous voulez que l'abonnement démarre tout de suite et dure jusqu'à son annulation. Avec `plan_id`, `availability` est entièrement facultatif, voir [Champs que vous pouvez envoyer avec `plan_id`](#fields-you-can-send-with-plan_id).
+
+<Warning>
+**`customer_payer` est obligatoire pour ce parcours**
+
+Un abonnement appartient toujours à un client : un objet `customer_payer` doit donc être présent lorsque vous envoyez un bloc `subscription`. Vous pouvez identifier un client existant avec `customer_payer.id`, ou envoyer le client en ligne (`email`, `merchant_customer_id`, `document`) et laisser Yuno le créer : `id` n'est pas obligatoire. Créez le client à l'avance avec [Créer un client](/fr/reference/customers/create-customer) si vous préférez conserver l'identifiant vous-même.
+</Warning>
+
+<Warning>
+**`billing_cycles` et `availability.finish_at` s'influencent mutuellement**
+
+Si vous définissez les deux, l'abonnement atteint `COMPLETED` à la première des deux échéances : le dernier cycle de facturation ou `finish_at`. Si vous ne définissez ni l'un ni l'autre, Yuno continue de prélever jusqu'à ce que vous annuliez.
+</Warning>
+
+### Exemple complet {#complete-example}
+
+```json Create Payment with a new subscription
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90218",
+  "description": "Streaming Pro — monthly",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 2000
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "checkout": {
+    "session": "0e2a4b0d-59a5-4b0e-8b6a-71a7c0e2f9c3"
+  },
+  "payment_method": {
+    "type": "CARD",
+    "token": "8a7f2c11-0d94-4b3e-8f2a-1c5b7e9d0a44"
+  },
+  "subscription": {
+    "frequency": {
+      "type": "MONTH",
+      "value": 1,
+      "execution": "YUNO"
+    },
+    "availability": {
+      "finish_at": "2027-05-23T20:17:30.277678Z"
+    },
+    "amount": {
+      "value": 2000,
+      "currency": "BRL",
+      "type": "FIXED"
+    },
+    "billing_cycles": {
+      "total": 12
+    }
+  }
+}
+```
+
+`payment_method.token` est le jeton à usage unique que la session de paiement produit pour la carte que le client vient de saisir : c'est l'instrument d'inscription sur cette route. N'utilisez `vaulted_token` que lorsque la carte est déjà enregistrée, comme dans [Débiter un abonnement existant](#charging-an-existing-subscription).
+
+La réponse est un objet de paiement normal avec un champ supplémentaire renseigné :
+
+```json Response (excerpt) — illustrative
+{
+  "id": "8f2c1d24-2b0a-4f7e-a1a2-b0a1d2c3e4f5",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "subscription_code": "1c9f0b2e-7d5a-4c3b-8e1f-9a0b1c2d3e4f"
+}
+```
+
+<Note>
+À titre d'illustration : aucune réponse réelle n'a encore été relevée côté commerçant pour ce parcours. Les noms de champs et leur imbrication sont ceux que cette route ajoute ; les valeurs sont des exemples.
+</Note>
+
+Conservez `subscription_code` : c'est l'`id` de l'abonnement, et c'est ce que vous transmettez à [Récupérer](/fr/reference/subscriptions/retrieve-subscription), [Suspendre](/fr/reference/subscriptions/pause-subscription), [Reprendre](/fr/reference/subscriptions/resume-subscription) et [Annuler](/fr/reference/subscriptions/cancel-subscription).
+
+## `execution` détermine qui facture {#execution-decides-who-bills}
+
+`frequency.execution` indique à Yuno qui est responsable de la génération de chaque prélèvement récurrent. Avec des conditions en ligne, il est obligatoire : il n'y a pas de valeur par défaut. Avec `plan_id`, il vaut `YUNO` par défaut.
+
+* **`YUNO`** : le moteur de Yuno gère le calendrier. Il génère tous les prélèvements après le premier et émet les webhooks `payment.purchase` de chaque cycle. **C'est ce qu'il vous faut pour ce parcours.**
+* **`MERCHANT`** : vous gérez le calendrier. Yuno stocke l'abonnement comme trace de l'accord mais ne prélève jamais dessus ; vous envoyez vous-même chaque nouveau prélèvement comme un paiement initié par le commerçant. Les opérations de cycle de vie qui n'ont de sens que sur un calendrier géré par Yuno, à savoir [Suspendre](/fr/reference/subscriptions/pause-subscription), [Reprendre](/fr/reference/subscriptions/resume-subscription), [Mettre à jour](/fr/reference/subscriptions/update-subscription), [Relancer](/fr/reference/subscriptions/retry-subscription) et [Changer de plan](/fr/reference/subscriptions/change-subscription-plan), sont rejetées avec `400 BAD_REQUEST`.
+
+<Note>
+**Les nouvelles tentatives sont la seule exception à « même objet d'abonnement »**
+
+Avec des conditions en ligne, le bloc `subscription` de Create Payment ne lit aucun objet `retries` : un abonnement créé ainsi démarre donc avec `retry_on_decline: false`, et un renouvellement refusé n'est pas relancé, quelle que soit la valeur de `execution`. Avec `plan_id`, voir [Créer un abonnement à partir d'un plan](#create-a-subscription-from-a-plan). Activez ensuite les [Smart Retries](/fr/docs/payment-features/subscriptions/retries) avec [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription).
+</Note>
+
+<Warning>
+**Les abonnements `MERCHANT` ne facturent jamais d'eux-mêmes**
+
+Si vous envoyez `"execution": "MERCHANT"` en pensant que Yuno débitera le client le mois prochain, rien ne se passera : l'abonnement est créé, tout semble normal, et aucun prélèvement n'est jamais généré. Si c'est Yuno qui doit facturer, envoyez `"execution": "YUNO"`.
+
+Si vous voulez vraiment piloter vous-même la récurrence, vous n'avez pas besoin d'un abonnement : utilisez les [Identifiants stockés](/fr/docs/payment-features/stored-credentials) et envoyez chaque nouveau prélèvement comme un paiement avec `stored_credentials.reason = SUBSCRIPTION`.
+</Warning>
+
+## Authentification lors du premier prélèvement {#authentication-on-the-first-charge}
+
+Le premier prélèvement est une transaction initiée par le client (CIT) sur la surface de paiement ; il est donc éligible au 3DS, ce qui n'est pas le cas d'un renouvellement de [Créer un abonnement](/fr/reference/subscriptions/create-subscription) : cet endpoint prend un `vaulted_token` et démarre un calendrier, sans session client associée et sans surface où présenter un challenge.
+
+<Warning>
+**Sans friction uniquement, pour l'instant**
+
+Cette route n'est documentée que pour l'authentification **sans friction**. Un paiement qui exige un challenge 3DS se termine de façon asynchrone une fois que le client s'est authentifié, et l'aller-retour appel unique + challenge n'a pas été validé de bout en bout : ne vous appuyez pas encore dessus pour inscrire des clients à un abonnement. Gardez le premier prélèvement sans friction, ou utilisez le parcours en deux appels ([Créer un paiement](/fr/reference/payments/create-payment), puis [Créer un abonnement](/fr/reference/subscriptions/create-subscription) avec le `vaulted_token` obtenu) lorsqu'un challenge est attendu. Voir [Configuration et test de 3DS](/fr/docs/direct-integration-use-cases/3ds-configuration-and-testing).
+</Warning>
+
+<Warning>
+**Utilisation de l'identifiant lors des renouvellements**
+
+Le premier prélèvement est une CIT. Chaque prélèvement que Yuno génère ensuite est une transaction initiée par le commerçant sur le même identifiant stocké. Yuno le configure pour vous sur cette route, mais si vous construisez à la main le parcours en deux appels (paiement CIT d'abord, puis Créer un abonnement avec le jeton obtenu), vous devez définir vous-même l'usage de l'identifiant sur ce paiement CIT : `payment_method.detail.card.stored_credentials.usage` (`payment_method.detail.wallet.stored_credentials.usage` pour une CIT Apple Pay ou Google Pay), et sur l'appel Créer un abonnement le champ à plat `payment_method.card.usage: "USED"` (voir [Créer un abonnement](/fr/reference/subscriptions/create-subscription)), sinon les renouvellements seront envoyés comme des CIT et refusés. Voir [Identifiants stockés](/fr/docs/payment-features/stored-credentials).
+</Warning>
+
+## Retrouver le premier prélèvement plus tard {#finding-the-first-charge-later}
+
+Le paiement effectué dans l'appel unique n'est pas une transaction isolée posée à côté de l'abonnement : il est enregistré comme le premier cycle de facturation de l'abonnement. C'est important pour le reporting : s'il n'était pas lié, vos chiffres de revenu récurrent omettraient le premier mois de chaque abonnement.
+
+Deux façons de suivre le lien :
+
+* **À partir du paiement** : `subscription_code` sur l'objet de paiement est l'`id` de l'abonnement. Il figure dans la réponse de Create Payment et dans [Récupérer un paiement](/fr/reference/payments/retrieve-payment-by-id).
+* **À partir de l'abonnement** : [Lister les paiements d'un abonnement](/fr/reference/subscriptions/list-subscription-payments) renvoie l'historique des prélèvements de l'abonnement, et le paiement de l'appel unique y est lié comme premier cycle de facturation, avec le même `id` de paiement que celui renvoyé par l'appel.
+
+<Note>
+**Webhooks de renouvellement**
+
+`subscription.active` est envoyé une seule fois, lorsque l'abonnement devient actif pour la première fois. Il n'est pas renvoyé lors des renouvellements suivants. Suivez plutôt chaque renouvellement avec le webhook `payment.purchase` de chaque cycle. Voir [Abonnements](/fr/docs/payment-features/subscriptions/index#renewal-events).
+</Note>
+
+## Créer un abonnement à partir d'un plan {#create-a-subscription-from-a-plan}
+
+Si vous avez déjà un [plan](/fr/docs/payment-features/subscriptions/plans), vous pouvez y inscrire un client dans le même appel que celui qui prend son premier paiement. Envoyez l'`id` du plan comme `subscription.plan_id` sur Create Payment. L'abonnement reprend le prix, la cadence et l'essai du plan : vous n'envoyez donc ni `amount` ni cadence dans le bloc `subscription`.
+
+Cela fonctionne avec tout moyen de paiement autorisé par le plan, y compris les cartes et Pix Automático :
+
+* **Carte :** envoyez le paiement par carte comme dans l'[exemple complet](#complete-example), avec `plan_id` comme seul champ du bloc `subscription`. Le plan ne peut pas avoir d'essai ni d'autres phases : avec un moyen de paiement autre que Pix Automático, un plan avec phases est rejeté avec `400 INVALID_PARAMETERS`.
+* **[Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#signing-up-from-a-plan-with-the-first-payment) :** le paiement est la mise en place du mandat, et le plan détermine ce que le client approuve. Les plans avec essai gratuit sont pris en charge.
+
+<Warning>
+**Avec un plan, l'abonnement existe avant que le client ne paie**
+
+Avec `plan_id`, Yuno crée l'abonnement **avant** le prélèvement, dès que les contrôles du plan ont réussi. La première réponse contient déjà `subscription_code`, même si le paiement est encore en attente. La règle du reste de cette page, « pas d'abonnement sans prélèvement abouti », ne s'applique pas ici. Voir [Si le premier paiement échoue](#if-the-first-payment-fails) pour ce qu'il faut nettoyer.
+</Warning>
+
+### La requête {#the-request}
+
+```json Create Payment from a plan
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90220",
+  "description": "Streaming BR — monthly",
+  "country": "BR",
+  "workflow": "DIRECT",
+  "amount": {
+    "currency": "BRL",
+    "value": 49.90
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vault_on_success": true
+  },
+  "subscription": {
+    "plan_id": "14898a9d-5a75-433d-ba17-f2ea5b33620c"
+  }
+}
+```
+
+Le `amount` du paiement doit être égal au prix du plan pour le `country` du paiement, dans la même devise. Yuno résout ce prix dans l'ordre suivant : le prix de la phase régulière pour le pays, puis l'entrée `country_prices` du plan pour le pays, puis le `base_amount` du plan. Sur un plan avec essai gratuit, vous envoyez quand même le prix régulier ; l'essai détermine ce qui est prélevé en premier.
+
+### Champs que vous pouvez envoyer avec `plan_id` {#fields-you-can-send-with-planid}
+
+<div className="nowrap-col1-table dense-table">
+
+| Champ                  | Obligatoire | Description |
+| :--------------------- | :------- | :---------- |
+| `plan_id`              | Oui      | UUID (v4) d'un plan actif de votre compte. |
+| `frequency.execution`  | Non      | `YUNO` ou `MERCHANT`. Vaut `YUNO` par défaut. Seul `execution` peut être envoyé dans `frequency` : le plan gère `type` et `value`. |
+| `availability`         | Non      | Comme avec des conditions en ligne. |
+| `billing_cycles.total` | Non      | Nombre total de cycles à facturer. Doit être supérieur ou égal à `1` ; une valeur inférieure est rejetée en amont avec `400 INVALID_REQUEST`. |
+| `metadata`             | Non      | Métadonnées stockées sur l'abonnement. Même format que sur [Créer un abonnement](/fr/reference/subscriptions/create-subscription). |
+
+</div>
+
+**Les nouvelles tentatives viennent du plan.** Lorsque le plan définit sa propre configuration de nouvelles tentatives, l'abonnement la reprend et un objet `retries` envoyé dans cet appel est ignoré ; un objet mal formé est toujours rejeté avec `400`. Un plan sans configuration de nouvelles tentatives reprend le `retries` envoyé ici. Sur un abonnement Pix Automático exécuté par Yuno, pour les organisations où la planification Pix Automático est activée, l'[échelle de nouvelles tentatives Pix](/fr/docs/payment-features/subscriptions/pix-automatico#the-retry-ladder) s'applique (`retry_on_decline: true`).
+
+### Champs que vous ne pouvez pas envoyer avec `plan_id` {#fields-you-cannot-send-with-planid}
+
+Le plan définit déjà ces champs : chacun est donc rejeté avec `400 INVALID_REQUEST`, même si sa valeur est `null` :
+
+`id`, `amount`, `frequency.type`, `frequency.value`, `billing_date`, `trial`, `trial_period`, `phases`
+
+Le message d'erreur nomme le champ :
+
+```json plan_id with a forbidden field
+{
+  "code": "INVALID_REQUEST",
+  "messages": [
+    "The field 'subscription.amount' cannot be sent with 'subscription.plan_id'"
+  ]
+}
+```
+
+Pour `frequency.type` et `frequency.value`, le message indique « Only 'subscription.frequency.execution' can be sent with 'subscription.plan_id' ».
+
+### Ce que la réponse ajoute {#what-the-response-adds}
+
+La réponse du paiement contient trois champs pour cette route :
+
+* `subscription_code` : l'`id` du nouvel abonnement.
+* `plan_id` : le plan de l'abonnement au moment de la création de ce paiement.
+* `plan_assigned_at` : le moment où le plan a été attribué à l'abonnement.
+
+Les trois mêmes champs figurent dans [Récupérer un paiement](/fr/reference/payments/retrieve-payment-by-id) et dans les webhooks de paiement. Les paiements de renouvellement que Yuno génère pour l'abonnement contiennent aussi `plan_id` et `plan_assigned_at`. Sur un paiement effectué sans plan, `plan_id` et `plan_assigned_at` sont absents, et non `null`.
+
+Sur un plan avec essai gratuit, le paiement affiche le prix régulier dans `amount.value`, alors que sa transaction est de `0.00` : c'est la mise en place du mandat, qui ne collecte rien. Un remboursement de ce paiement est rejeté avec `400 INVALID_PARAMETERS`, car rien n'a été collecté.
+
+### Si le premier paiement échoue {#if-the-first-payment-fails}
+
+* **Plan avec essai gratuit :** voir [Pix Automático](/fr/docs/payment-features/subscriptions/pix-automatico#while-a-free-trial-setup-awaits-approval). Une mise en place refusée annule automatiquement l'abonnement.
+* **Plan sans essai :** un premier paiement refusé laisse l'abonnement à l'état `CREATED`. Il n'est jamais facturé, mais il n'est pas annulé non plus : annulez-le avec [Annuler un abonnement](/fr/reference/subscriptions/cancel-subscription). Un premier paiement expiré est différent : la banque du client peut encore envoyer une approbation après l'expiration du code QR, ce qui finalise le paiement et active l'abonnement. Ne l'annulez que si vous n'en voulez pas.
+
+### Erreurs liées à un plan {#errors-from-a-plan}
+
+Les contrôles de la requête échouent avec `400` avant toute création. Les contrôles du plan échouent avec `400` avant l'appel au prestataire : aucun argent ne bouge, aucun abonnement n'est créé, et le paiement est stocké avec le statut `ERROR`.
+
+<div className="nowrap-col1-table dense-table">
+
+| Condition | Code |
+| :-------- | :--- |
+| `plan_id` n'est pas un UUID v4 valide, un champ interdit est envoyé avec lui, ou `billing_cycles.total` est inférieur à `1` | `INVALID_REQUEST` |
+| Le plan n'existe pas ou appartient à un autre compte | `PLAN_NOT_FOUND` |
+| Le plan n'est pas actif (par exemple, annulé) | `INVALID_STATE` |
+| Le moyen de paiement n'est pas autorisé par le plan | `INCORRECT_PAYMENT_METHOD_TYPE` |
+| Le `amount` ou la devise du paiement diffère du prix du plan pour le pays | `INVALID_PARAMETERS` |
+| Plan Pix Automático avec un essai payant, ou un essai sur une cadence différente de la phase régulière | `INVALID_PARAMETERS` |
+| Abonnement Pix Automático sur un plan qui définit ses propres nouvelles tentatives | `INVALID_PARAMETERS` |
+| Un plan avec phases (par exemple, un essai) et un moyen de paiement autre que Pix Automático | `INVALID_PARAMETERS` |
+
+</div>
+
+## Débiter un abonnement existant {#charging-an-existing-subscription}
+
+Le même bloc `subscription` a une troisième forme : envoyez `id` avec l'UUID d'un abonnement qui existe déjà, et le paiement est rattaché à cet abonnement au lieu d'en créer un nouveau. Dans cette forme, vous omettez `frequency`, `availability` et `amount` : l'abonnement les définit déjà.
+
+```json Create Payment for an existing subscription
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-90219",
+  "description": "Streaming Pro — monthly",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 2000
+  },
+  "customer_payer": {
+    "id": "a3b3a0f4-1f1e-4a19-9a2a-6f0f2d6bbd11"
+  },
+  "checkout": {
+    "session": "0e2a4b0d-59a5-4b0e-8b6a-71a7c0e2f9c3"
+  },
+  "payment_method": {
+    "type": "CARD",
+    "vaulted_token": "6d3f7b3c-4c1e-4d1b-9a6a-2f6d1a5f7c88"
+  },
+  "subscription": {
+    "id": "1c9f0b2e-7d5a-4c3b-8e1f-9a0b1c2d3e4f"
+  }
+}
+```
+
+<Warning>
+**`billing_date` est ignoré silencieusement lorsque vous créez un abonnement**
+
+Le bloc de la surface de paiements accepte un objet `billing_date`, mais seulement avec `id` pour un abonnement qui existe déjà. Si vous l'envoyez en *créant* un nouvel abonnement, il n'est **pas** rejeté : il est accepté puis ignoré, et le nouvel abonnement est créé sans lui. Vous obtenez un `201`, et rien ne vous indique que le jour de facturation demandé a été écarté.
+
+Définissez le jour de facturation sur la surface des abonnements avec [Créer un abonnement](/fr/reference/subscriptions/create-subscription) ou [Mettre à jour un abonnement](/fr/reference/subscriptions/update-subscription), et non dans le bloc côté paiements qui en crée un. Cette surface utilise sa propre forme de champ et son propre ensemble de valeurs `type`, qui diffèrent de l'objet côté paiements : ne copiez pas un objet `billing_date` d'un paiement dans un appel d'abonnement.
+</Warning>
+
+## Erreurs {#errors}
+
+Cette section couvre un abonnement dont vous envoyez les conditions dans l'appel (`frequency`, `availability` et `amount`). Pour `plan_id`, voir [Erreurs liées à un plan](#errors-from-a-plan).
+
+Un bloc `subscription` incorrect peut échouer à deux moments différents, et la différence compte : l'un survient avant que le client ne soit débité, l'autre après.
+
+### Rejeté avant tout prélèvement {#rejected-before-any-charge}
+
+Ces cas sont détectés lors de la validation de la requête : l'appel échoue donc avec un `400`, aucun argent ne bouge et aucun abonnement n'est créé :
+
+* `frequency.execution` absent, ou toute valeur autre que `YUNO` / `MERCHANT`.
+* `frequency.type` défini sur autre chose que `MONTH`.
+* `amount.type` défini sur autre chose que `FIXED` / `VARIABLE`.
+* `amount.value` ou `amount.currency` absent, ou une devise qui n'est pas un code ISO 4217 valide.
+* `subscription.amount.currency` différent de `amount.currency` du paiement.
+* `subscription.amount.type` = `FIXED` avec un `subscription.amount.value` différent de `amount.value` du paiement.
+* `frequency`, `availability` ou `amount` absent lors de la création d'un nouvel abonnement (les trois sont obligatoires, sauf si vous envoyez `id` ou `plan_id`).
+* `customer_payer` absent : un paiement a toujours besoin d'un payeur, il est donc refusé avant tout prélèvement.
+
+### Validé à la création de l'abonnement {#validated-when-the-subscription-is-created}
+
+Ces contrôles ont lieu à la création de l'abonnement, c'est-à-dire *après* le prélèvement :
+
+* `availability.start_at` dans le passé, ou `finish_at` égal ou antérieur à `start_at`.
+* `billing_cycles.total` défini sur `0` ou sur un nombre négatif.
+* `frequency.value` absent, ou défini sur un nombre fractionnaire.
+
+<Warning>
+**À ce stade, le paiement a peut-être déjà réussi**
+
+Si l'un de ces contrôles échoue, le prélèvement n'est pas annulé. **Le paiement est maintenu et l'abonnement n'est pas créé** : vous avez un paiement ponctuel réussi et aucune récurrence. La réponse du paiement contient `subscription_code: null`.
+
+N'appliquez cette vérification qu'une fois que le paiement a atteint un statut terminal. Si le paiement revient avec `PENDING`, l'abonnement n'a **pas encore** été créé et `subscription_code` vaut `null` parce que le résultat est encore ouvert : attendez le statut terminal avant d'agir.
+
+Sur un paiement terminal et réussi, considérez `subscription_code: null` comme un signal de rapprochement : remboursez le paiement, ou créez l'abonnement séparément avec [Créer un abonnement](/fr/reference/subscriptions/create-subscription). Ne relancez pas l'appel d'origine, voir [Relancer l'appel](#retrying-the-call). Vérifier ces champs de votre côté avant d'envoyer l'appel réduit ce risque, cela vaut donc la peine.
+</Warning>
+
+Voir [Codes de réponse HTTP](/fr/reference/getting-started/response-codes) pour la liste complète.

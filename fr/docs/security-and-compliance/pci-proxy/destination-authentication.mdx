@@ -1,0 +1,146 @@
+---
+title: "Authentification des destinations"
+description: "Enregistrez une seule fois l'authentification d'une destination (identifiants de signature HMAC ou certificat client mTLS) et laissez le PCI Proxy authentifier chaque transfert à votre place. Les secrets sont en écriture seule et chiffrés au repos."
+keywords: ["pci proxy", "authentification", "mtls", "hmac", "signature", "certificat client", "rotation"]
+---
+
+Au lieu d'envoyer des identifiants de signature à chaque transfert, vous pouvez associer une authentification à une
+destination figurant dans la liste d'autorisation, une seule fois. Ensuite, tout transfert vers cet hôte est authentifié par le
+proxy automatiquement : signé en HMAC, présenté avec votre certificat client mTLS, ou les deux.
+
+Deux types d'authentification sont pris en charge aujourd'hui, et ils peuvent être combinés sur une même destination :
+
+| Type | Ce que fait le proxy à chaque transfert |
+|---|---|
+| `DLOCAL_HMAC` | Signe la requête sortante avec vos identifiants dLocal : définit `X-Login`, `X-Trans-Key`, `X-Date` et la signature HMAC `Authorization` |
+| `MTLS` | Présente votre certificat client pendant la négociation TLS avec la destination |
+
+<Info>
+**Vos secrets sont en écriture seule**
+
+Les éléments secrets (clés de signature et clés privées) sont acceptés à l'enregistrement et ne sont jamais
+renvoyés par aucun endpoint. Ils sont chiffrés avec une clé KMS dédiée avant d'être stockés ;
+le texte en clair n'existe qu'en mémoire pendant la signature d'une requête. Les lectures ne renvoient que
+des éléments non secrets : l'identifiant `x_login`, ou l'empreinte (fingerprint) et l'expiration du certificat.
+</Info>
+
+## Priorité : les en-têtes par requête l'emportent toujours {#precedence-per-request-headers-always-win}
+
+Les [en-têtes de signature par requête](/fr/docs/security-and-compliance/pci-proxy/forward-proxy#signed-destinations-hmac-request-signing)
+(`yuno-proxy-auth` + `yuno-proxy-auth-secret-key`) continuent de fonctionner exactement comme avant. Pour tout
+transfert :
+
+1. Si la requête contient des en-têtes `yuno-proxy-auth*`, ces identifiants sont utilisés.
+2. Sinon, si la destination a un profil persistant, le proxy l'utilise.
+3. Sinon, la requête est transférée sans authentification, comme une simple entrée de la liste d'autorisation.
+
+Lorsqu'un profil `DLOCAL_HMAC` persistant est appliqué, le proxy définit les quatre en-têtes
+(`X-Login`, `X-Trans-Key`, `X-Date`, `Authorization`) à partir du profil : les valeurs que vous envoyez pour
+ces en-têtes dans cette requête sont remplacées. Un certificat mTLS est présenté dès que la
+destination a un profil `MTLS`, quelle que soit la manière dont la requête est signée.
+
+Si le même nom d'hôte est enregistré à la fois pour toute l'organisation et pour un compte précis, la
+destination limitée au compte, et son authentification, l'emporte pour les requêtes portant ce
+`yuno-account-id`.
+
+## Enregistrer une destination avec authentification {#register-a-destination-with-authentication}
+
+Ajoutez un tableau `authentication` à l'[enregistrement de la destination](/fr/docs/security-and-compliance/pci-proxy/allowlist#register-a-destination),
+avec au plus une entrée par type :
+
+```sh
+curl -X POST "https://api.y.uno/v1/pci-proxy/destinations" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "hostname": "api.dlocal.com",
+    "purpose": "Direct payins - dLocal",
+    "authentication": [
+      {
+        "type": "DLOCAL_HMAC",
+        "x_login": "sak_live_...",
+        "x_trans_key": "...",
+        "secret_key": "..."
+      }
+    ]
+  }'
+```
+
+Une entrée mTLS contient le certificat et sa clé privée au format PEM. Le certificat peut
+inclure des certificats intermédiaires ; la clé privée est en écriture seule :
+
+```json
+{
+  "type": "MTLS",
+  "certificate": "-----BEGIN CERTIFICATE-----\n...",
+  "private_key": "<your PEM private key>"
+}
+```
+
+La réponse, comme toute lecture de la destination, ne renvoie que des éléments non secrets :
+
+```json
+{
+  "id": "d290f1ee-6c54-4b01-90e6-d701748f0851",
+  "hostname": "api.dlocal.com",
+  "status": "ENABLED",
+  "authentication": [
+    { "type": "DLOCAL_HMAC", "x_login": "sak_live_..." },
+    {
+      "type": "MTLS",
+      "certificate_fingerprint": "sha256:9f86d081...",
+      "certificate_expires_at": "2027-01-01T00:00:00Z"
+    }
+  ]
+}
+```
+
+Une configuration invalide renvoie `422 INVALID_AUTHENTICATION` : un `type` inconnu, un `type` dupliqué,
+un champ obligatoire manquant ou vide, un champ inattendu, un certificat ou une clé qui ne
+peut pas être analysé, une clé qui ne correspond pas au certificat, ou un certificat expiré.
+
+## Renouveler les identifiants {#rotate-credentials}
+
+Le renouvellement remplace entièrement l'authentification de la destination : envoyez la nouvelle
+configuration complète ; il n'existe pas de mise à jour partielle :
+
+```sh
+curl -X PUT "https://api.y.uno/v1/pci-proxy/destinations/{id}/authentication" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "authentication": [
+      { "type": "DLOCAL_HMAC", "x_login": "sak_live_new", "x_trans_key": "...", "secret_key": "..." }
+    ]
+  }'
+```
+
+Renvoie `200` avec la destination et le résumé de sa nouvelle authentification. L'écrasement est
+idempotent et prend effet immédiatement : le prochain transfert utilise déjà les nouveaux identifiants.
+Utilisez `certificate_expires_at` dans vos lectures pour planifier le renouvellement du certificat avant son expiration.
+
+## Supprimer l'authentification {#remove-authentication}
+
+```sh
+curl -X DELETE "https://api.y.uno/v1/pci-proxy/destinations/{id}/authentication" \
+  -H "public-api-key: $PUBLIC_API_KEY" \
+  -H "private-secret-key: $PRIVATE_SECRET_KEY"
+```
+
+Renvoie `200`. La destination continue de fonctionner comme une simple entrée de la liste d'autorisation ; les transferts vers elle
+ne sont simplement plus authentifiés par le proxy. Supprimer la destination elle-même supprime aussi son
+authentification.
+
+Chaque modification d'authentification est consignée dans la piste d'audit de la destination sous la forme `AUTH_SET` ou
+`AUTH_REMOVED`.
+
+## Erreurs {#errors}
+
+| Statut | Code | Quand |
+|---|---|---|
+| `400` | `INVALID_PARAMETERS` | Corps mal formé, tableau `authentication` vide sur `PUT`, ou identifiant de destination invalide |
+| `404` | `NOT_FOUND` | La destination n'existe pas ou n'est pas visible dans la portée de votre compte |
+| `422` | `INVALID_AUTHENTICATION` | La configuration d'authentification est invalide (message statique ; la raison précise n'est pas divulguée) |
+| `502` | `DESTINATION_UNREACHABLE` | Lors des transferts : la destination a rejeté la négociation TLS, vérifiez que votre certificat client est celui que la destination attend et qu'il n'a pas expiré |

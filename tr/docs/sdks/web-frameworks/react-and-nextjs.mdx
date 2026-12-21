@@ -1,0 +1,439 @@
+---
+title: "React ve Next.js"
+description: "Yuno Web SDK’yı React, Next.js ve sunucuda render edilen diğer framework’lerde yalnızca istemci tarafında çalışan bir bileşende yükleyin"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Yuno Web SDK bir tarayıcı betiğidir. React’te onu bir kez yüklersiniz, ödeme sayfasını yalnızca tarayıcıda çalışan bir bileşen içinde bağlarsınız ve bileşen kaldırıldığında bağlantısını kesersiniz. Bu sayfa, Seamless SDK, Lite SDK ve Secure Fields için bu kalıbı, ayrıca App Router ve Pages Router için Next.js’e özgü ayrıntıları gösterir.
+
+Buradaki her şey, düz JavaScript için belgelenen metotların aynısını kullanır. Her parametre için [Seamless SDK (Web)](/tr/docs/sdks/seamless-sdk/web-payments), [Lite SDK (Web)](/tr/docs/sdks/lite-web/payment), [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) ve [Web Reference](/tr/docs/sdks/resources/references/web) sayfalarına bakın.
+
+## Entegrasyonu seçin {#pick-the-integration}
+
+| İhtiyacınız | Kullanın | Bağlama yöntemi |
+| :--- | :--- | :--- |
+| Hesabınızda etkin olan tüm ödeme yöntemlerini içeren, Dashboard’dan biçimlendirilen eksiksiz bir ödeme sayfası | [Seamless SDK](/tr/docs/sdks/seamless-sdk/web-payments) | `startSeamlessCheckout` ardından `mountSeamlessCheckout` |
+| Her ödeme yöntemi için, sizin belirlediğiniz yere yerleştirilen bir bileşen | [Lite SDK](/tr/docs/sdks/lite-web/payment) | `startCheckout` ardından `mountCheckoutLite` |
+| Yalnızca kart giriş alanları, sizin sahip olduğunuz bir form içinde | [Secure Fields](/docs/sdks/customization/secure-fields/payment-secure-fields) | `secureFields` ardından `create` ve `render` |
+| Hiç Yuno arayüzü olmadan | [Headless SDK](/tr/docs/sdks/headless-web/payment) | `apiClientPayment` |
+
+## Kurulum {#install}
+
+NPM paketini ve isteğe bağlı olarak TypeScript tanımlarını yükleyin:
+
+```bash
+npm install @yuno-payments/sdk-web
+npm install --save-dev @yuno-payments/sdk-web-types
+```
+
+`loadScript`, SDK betiğini enjekte eder ve `Yuno` nesnesiyle sonuçlanır. Başlatma ikinci bir adımdır: bağlanacağınız örneği almak için herkese açık API anahtarınızla `Yuno.initialize` metodunu çağırın. Tarayıcının betiği yayımlanmış karma değerine göre doğrulaması için `sri: true` ayarlayın ([Subresource Integrity](/tr/docs/sdks/resources/references/web#subresource-integrity-sri) bölümüne bakın).
+
+```javascript
+import { loadScript } from '@yuno-payments/sdk-web';
+
+const Yuno = await loadScript({ sri: true });
+const yuno = await Yuno.initialize('YOUR_PUBLIC_API_KEY');
+```
+
+<Tip>
+  `loadScript()`, SDK’yı yalnızca uygulamanız onu çağırdığında indirmeye başlar; bu da bir React uygulamasında paketiniz çalıştıktan sonra gerçekleşir. İndirmenin sayfa yüklenirken başlaması için HTML `<head>` içine `main.js` için bir preload ve Yuno ana bilgisayarları için preconnect ekleyin. [SDK betiğini önceden yükleme](/tr/docs/sdks/resources/references/web#preload-the-sdk-script) bölümüne bakın.
+</Tip>
+
+Betik etiketini tercih ederseniz bunu HTML’inize ekleyin ve `Yuno.initialize` metodunu tarayıcıdan çağırın:
+
+```html
+<script src="https://sdk-web.y.uno/v1.10/main.js" async defer></script>
+```
+
+<Warning>
+  Her iki seçenek de `window` nesnesine eriştiği için tarayıcıda çalışmalıdır. `@yuno-payments/sdk-web` paketini hiçbir zaman bir sunucu bileşeninden, `getServerSideProps` içinden veya bir sunucu eyleminden içe aktarmayın ve `Yuno.initialize` metodunu oralardan çağırmayın. Aşağıdaki bölümler her çağrıyı nereye koyacağınızı gösterir.
+</Warning>
+
+## Ödeme oturumunu sunucunuzda oluşturun {#create-the-checkout-session-on-your-server}
+
+SDK bir ödeme oturumuna ihtiyaç duyar ve oluşturmak için özel anahtarınız gerekir. Oturumu sunucunuzda oluşturun ve kimliğini bileşene prop olarak iletin. Oturum canlı ortamda 2,5 saat sonra sona erer, bu nedenle sayfa derleme zamanında değil, müşteri ödeme adımına geldiğinde oluşturun.
+
+```javascript
+const response = await fetch('https://api-sandbox.y.uno/v1/checkout/sessions', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Idempotency-Key': crypto.randomUUID(),
+    'public-api-key': process.env.YUNO_PUBLIC_API_KEY,
+    'private-secret-key': process.env.YUNO_PRIVATE_SECRET_KEY,
+  },
+  body: JSON.stringify({
+    account_id: process.env.YUNO_ACCOUNT_ID,
+    merchant_order_id: order.id,
+    payment_description: order.description,
+    country: 'US',
+    customer_id: customer.id,
+    amount: { currency: 'USD', value: order.total },
+  }),
+});
+
+const { checkout_session } = await response.json();
+```
+
+Her alan için [Create Checkout Session](/tr/reference/checkout-sessions/create-checkout-session) sayfasına bakın.
+
+## SDK’yı bir kez yükleyin {#load-the-sdk-once}
+
+Küçük bir hook, sayfa başına tek bir SDK örneği tutar ve bileşenler arasında paylaşır. Geliştirme sırasında efektleri iki kez çalıştıran React StrictMode’un betiği iki kez enjekte etmemesi için promise modül düzeyinde önbelleğe alınır.
+
+```javascript
+import { useEffect, useState } from 'react';
+import { loadScript } from '@yuno-payments/sdk-web';
+
+let sdkPromise;
+
+export function useYuno() {
+  const [yuno, setYuno] = useState(null);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    sdkPromise ??= loadScript({ sri: true })
+      .then((Yuno) => Yuno.initialize(process.env.NEXT_PUBLIC_YUNO_PUBLIC_API_KEY))
+      .catch((loadError) => {
+        sdkPromise = undefined;
+        throw loadError;
+      });
+    let active = true;
+    sdkPromise.then(
+      (instance) => {
+        if (active) setYuno(instance);
+      },
+      (loadError) => {
+        if (active) setError(loadError);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return { yuno, error };
+}
+```
+
+Betik yüklenemezse önbelleğe alınan promise temizlenir, böylece bir sonraki bağlamada hatayı yeniden kullanmak yerine tekrar denenir.
+
+## Bir bileşende Seamless SDK {#seamless-sdk-in-a-component}
+
+`useEffect` içinde bağlayın, yeniden render işleminin formu yeniden bağlamaması için callback’leri bir ref içinde tutun ve temizleme işlevinde `unmountSdk` metodunu çağırın. `elementSelector`, ödeme sayfasının bağlanacağı öğedir ve zorunludur. Ödeme yöntemi ve eylem formlarının da sizin sahip olduğunuz öğelerin içinde render edilmesi için `renderMode.type: 'element'` kullanın.
+
+Seamless SDK ödemeyi ödeme oturumundan kendisi oluşturur, dolayısıyla `createPayment` callback’i yoktur ve sunucunuzdan Create Payment çağrısı yapılmaz. Ayrıca reddedilen kartlar için [ödeme yeniden denemesini](/tr/docs/sdks/resources/references/web#payment-retry) de kendi başına çalıştırır. Sonucu `paymentResult` içinde alırsınız ve sunucunuz sonucu `payment.purchase` webhook’undan alır.
+
+```javascript
+import { useEffect, useRef } from 'react';
+import { useYuno } from './useYuno';
+
+export function YunoCheckout({ checkoutSession, countryCode, onResult }) {
+  const { yuno } = useYuno();
+  const onResultRef = useRef(onResult);
+  onResultRef.current = onResult;
+
+  useEffect(() => {
+    if (!yuno || !checkoutSession) return;
+    let cancelled = false;
+
+    async function mount() {
+      await yuno.startSeamlessCheckout({
+        checkoutSession,
+        countryCode,
+        language: 'en',
+        elementSelector: '#yuno-checkout',
+        renderMode: {
+          type: 'element',
+          elementSelector: {
+            apmForm: '#yuno-apm-form',
+            actionForm: '#yuno-action-form',
+          },
+        },
+        paymentResult(status, subStatus) {
+          onResultRef.current?.(status, subStatus);
+        },
+        error(message, data) {
+          console.error('Yuno error', message, data);
+        },
+      });
+      if (cancelled) return;
+      await yuno.mountSeamlessCheckout();
+      if (cancelled) yuno.unmountSdk();
+    }
+
+    mount();
+
+    return () => {
+      cancelled = true;
+      yuno.unmountSdk();
+    };
+  }, [yuno, checkoutSession, countryCode]);
+
+  return (
+    <>
+      <div id="yuno-checkout" />
+      <div id="yuno-apm-form" />
+      <div id="yuno-action-form" />
+      <button type="button" onClick={() => yuno?.startPayment()}>
+        Pay
+      </button>
+    </>
+  );
+}
+```
+
+Burada üç ayrıntı önemlidir:
+
+* **Bağımlılıklar**: yalnızca `yuno`, `checkoutSession` ve `countryCode` formu yeniden bağlar. Callback’ler bir ref üzerinden geçer, böylece üst bileşenin yeniden render edilmesi ödeme sayfasını yıkmaz.
+* **Temizleme**: `unmountSdk`, SDK’yı DOM’dan kaldırır. Bileşen, `mountSeamlessCheckout` hâlâ çalışırken kaldırılırsa `cancelled` kontrolü işlem biter bitmez bağlantıyı keser, böylece ayrılmış bir öğede form kalmaz.
+* **Formu açma**: `startPayment`, seçilen ödeme yöntemini açar. Gösterildiği gibi ödeme düğmenizden veya `mountSeamlessCheckout` tamamlanır tamamlanmaz çağırın. Hiç çağırmazsanız form açılmaz.
+
+<Tip>
+  Başarısız bir ödemeden sonra müşterinin yeni bir oturuma ihtiyacı olduğunda yeniden bağlamak yerine `yuno.updateCheckoutSession(newSession)` metodunu çağırın. Yeni oturum ödeme yöntemlerini, stili veya ülkeyi değiştiriyorsa `checkoutSession` prop’unu değiştirerek yeniden bağlayın. [updateCheckoutSession](/tr/docs/sdks/resources/references/web#updatecheckoutsession) bölümüne bakın.
+</Tip>
+
+## Bir bileşende Lite SDK {#lite-sdk-in-a-component}
+
+Lite SDK her çağrıda bir ödeme yöntemi render eder. React kalıbı aynıdır, yalnızca Seamless metotları yerine `startCheckout` ve `mountCheckoutLite` kullanılır. Express düğmeleri `mountExternalButtons` ile ayrıca bağlanır.
+
+Seamless’tan farklı olarak Lite, `createPayment` içinde size bir tek kullanımlık token verir ve ödemeyi sunucunuz oluşturur. `/api/payments` rotanız `payment_method.token` ve `checkout.session` ile [Create Payment](/tr/reference/payments/create-payment) çağrısını yapar, ardından callback [ödeme yeniden deneme kurallarını](/tr/docs/sdks/resources/references/web#payment-retry) izler: reddedilen kart için veya `sdk_action_required` değeri `true` olduğunda `continuePayment`, aksi halde `unmountSdk`.
+
+```javascript
+useEffect(() => {
+  if (!yuno || !checkoutSession) return;
+  let cancelled = false;
+
+  async function mount() {
+    await yuno.startCheckout({
+      checkoutSession,
+      countryCode,
+      language: 'en',
+      elementSelector: '#yuno-card',
+      async createPayment(oneTimeToken) {
+        const payment = await fetch('/api/payments', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ oneTimeToken, checkoutSession }),
+        }).then((r) => r.json());
+
+        const isCard = payment.payment_method?.type === 'CARD';
+        const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+
+        if (isCard && failed) {
+          await yuno.continuePayment();
+        } else if (payment.checkout?.sdk_action_required) {
+          await yuno.continuePayment({ showPaymentStatus: true });
+        } else {
+          await yuno.unmountSdk();
+        }
+      },
+      paymentResult(status, subStatus) {
+        onResultRef.current?.(status, subStatus);
+      },
+      error(message, data) {
+        console.error('Yuno error', message, data);
+      },
+    });
+    if (cancelled) return;
+    await yuno.mountCheckoutLite({ paymentMethodType: 'CARD' });
+    await yuno.mountExternalButtons([
+      { paymentMethodType: 'APPLE_PAY', elementSelector: '#apple-pay' },
+      { paymentMethodType: 'GOOGLE_PAY', elementSelector: '#google-pay' },
+    ]);
+    if (cancelled) {
+      yuno.unmountAllExternalButtons();
+      yuno.unmountSdk();
+    }
+  }
+
+  mount();
+
+  return () => {
+    cancelled = true;
+    yuno.unmountAllExternalButtons();
+    yuno.unmountSdk();
+  };
+}, [yuno, checkoutSession, countryCode]);
+```
+
+## Sahip olduğunuz bir formda Secure Fields {#secure-fields-in-a-form-you-own}
+
+Secure Fields, formunuzdaki öğelere render edilen üç PCI uyumlu giriş alanı (`pan`, `expiration`, `cvv`) sunar. `yuno.secureFields` asenkrondur, bu nedenle efekt içinde onu bekleyin, ardından alanları oluşturun ve gönderim sırasında tek kullanımlık token’ı üretin.
+
+Secure Fields, `unmountSdk` ile kaldırılmaz. Her alanı tutun ve temizleme işlevinde `unmountSync` metodunu çağırın, aksi halde kart giriş alanları sayfada kalır ve StrictMode bunları geliştirme sırasında iki kez render eder.
+
+```javascript
+import { useEffect, useRef, useState } from 'react';
+import { useYuno } from './useYuno';
+
+export function CardForm({ checkoutSession, countryCode }) {
+  const { yuno } = useYuno();
+  const secureFieldsRef = useRef(null);
+  const [holderName, setHolderName] = useState('');
+
+  useEffect(() => {
+    if (!yuno || !checkoutSession) return;
+    let cancelled = false;
+    let fields = [];
+
+    async function mount() {
+      const secureFields = await yuno.secureFields({ countryCode, checkoutSession });
+      if (cancelled) return;
+      secureFieldsRef.current = secureFields;
+
+      const pan = secureFields.create({ name: 'pan', options: { placeholder: 'Card number' } });
+      const expiration = secureFields.create({ name: 'expiration', options: { placeholder: 'MM/YY' } });
+      const cvv = secureFields.create({ name: 'cvv', options: { placeholder: 'CVV' } });
+      fields = [pan, expiration, cvv];
+
+      pan.render('#yuno-pan');
+      expiration.render('#yuno-expiration');
+      cvv.render('#yuno-cvv');
+    }
+
+    mount();
+
+    return () => {
+      cancelled = true;
+      secureFieldsRef.current = null;
+      fields.forEach((field) => field.unmountSync());
+    };
+  }, [yuno, checkoutSession, countryCode]);
+
+  async function handleSubmit(event) {
+    event.preventDefault();
+    const oneTimeToken = await secureFieldsRef.current.generateToken({
+      cardHolderName: holderName,
+    });
+    const payment = await fetch('/api/payments', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ oneTimeToken, checkoutSession }),
+    }).then((r) => r.json());
+
+    const failed = payment.status === 'DECLINED' || payment.status === 'ERROR';
+
+    if (failed || payment.checkout?.sdk_action_required) {
+      await yuno.continuePayment();
+    } else {
+      await yuno.mountStatusPayment({
+        checkoutSession,
+        countryCode,
+        language: 'en',
+        paymentResult(data) {
+          console.log(data);
+        },
+      });
+    }
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input
+        value={holderName}
+        onChange={(e) => setHolderName(e.target.value)}
+        placeholder="Name on card"
+      />
+      <div id="yuno-pan" />
+      <div id="yuno-expiration" />
+      <div id="yuno-cvv" />
+      <button type="submit">Pay</button>
+    </form>
+  );
+}
+```
+
+Reddedilen veya başarısız olan bir kart `continuePayment` metoduna gider, böylece [ödeme yeniden denemesi](/tr/docs/sdks/resources/references/web#payment-retry) formu ret bilgisiyle açık tutabilir. Başka bir işlem gerektirmeyen diğer her şey `mountStatusPayment` metoduna gider.
+
+`checkoutSession` değerini `generateTokenWithInformation` üzerinde değil, `secureFields({ ... })` üzerinde ayarlayın; [ödeme yeniden denemesi](/tr/docs/sdks/resources/references/web#payment-retry) mantığı buna bağlıdır.
+
+## Next.js {#nextjs}
+
+### App Router {#app-router}
+
+`app/` altındaki bileşenler varsayılan olarak sunucu bileşenleridir. Her SDK çağrısını `'use client'` ile başlayan bir dosyaya koyun ve oturumu bir sunucu eyleminde veya rota işleyicisinde oluşturun.
+
+```javascript
+// app/checkout/page.jsx  (server component)
+import { createCheckoutSession } from '@/lib/yuno';
+import { YunoCheckout } from './YunoCheckout';
+
+export default async function CheckoutPage() {
+  const checkoutSession = await createCheckoutSession();
+  return <YunoCheckout checkoutSession={checkoutSession} countryCode="US" />;
+}
+```
+
+```javascript
+// app/checkout/YunoCheckout.jsx
+'use client';
+
+export { YunoCheckout } from '@/components/YunoCheckout';
+```
+
+Bileşeni sunucu paketinin tamamen dışında tutmak isterseniz `next/dynamic` ve `ssr: false` ile yükleyin:
+
+```javascript
+'use client';
+import dynamic from 'next/dynamic';
+
+const YunoCheckout = dynamic(
+  () => import('@/components/YunoCheckout').then((m) => m.YunoCheckout),
+  { ssr: false, loading: () => <div className="checkout-placeholder" /> },
+);
+```
+
+### Pages Router {#pages-router}
+
+Oturumu `getServerSideProps` içinde oluşturun ve istemci bileşenini render edin. `useEffect` hook’u yalnızca tarayıcıda çalışır, bu nedenle yukarıdaki bileşen değişiklik yapılmadan çalışır.
+
+```javascript
+export async function getServerSideProps() {
+  const checkoutSession = await createCheckoutSession();
+  return { props: { checkoutSession } };
+}
+```
+
+### Ortam değişkenleri {#environment-variables}
+
+| Değişken | Nerede kullanılır |
+| :--- | :--- |
+| `NEXT_PUBLIC_YUNO_PUBLIC_API_KEY` | Tarayıcı, SDK’yı başlatmak için |
+| `YUNO_PUBLIC_API_KEY` ve `YUNO_PRIVATE_SECRET_KEY` | Yalnızca sunucu, her API çağrısında |
+| `YUNO_ACCOUNT_ID` | Yalnızca sunucu, ödeme oturumu ve ödeme isteklerinde |
+
+Özel gizli anahtarın başına hiçbir zaman `NEXT_PUBLIC_` eklenmemelidir.
+
+## Düzen kaymasını azaltın {#reduce-layout-shift}
+
+Ödeme sayfası, sayfa render edildikten sonra yüklenir. Sayfanın zıplamaması için kaplayacağı alanı ayırın:
+
+* Bağlama öğesine son form yüksekliğine yakın bir `min-height` verin.
+* SDK’nın ödeme yöntemlerinizi alırken kendi yükleme göstergesini göstermesi için `showLoading: true` değerini (varsayılan) koruyun.
+* Mümkünse `loadScript` metodunu ödeme adımından önceki sayfada çağırın, böylece müşteri geldiğinde betik zaten önbellekte olur. Her sayfada aynı dosyayı yükler, dolayısıyla tarayıcı onu bir kez indirir.
+* İndirmenin paketinizi beklememesi için HTML `<head>` içinden `main.js` dosyasını önceden yükleyin ve Yuno ana bilgisayarlarına preconnect yapın. [SDK betiğini önceden yükleme](/tr/docs/sdks/resources/references/web#preload-the-sdk-script) bölümüne bakın.
+
+## Sorun giderme {#troubleshooting}
+
+| Belirti | Neden | Çözüm |
+| :--- | :--- | :--- |
+| Derleme zamanında `window is not defined` veya `document is not defined` | SDK sunucuda render sırasında içe aktarıldı veya başlatıldı | İçe aktarmayı `useEffect` içine taşıyın, dosyayı `'use client'` ile işaretleyin veya bileşeni `next/dynamic({ ssr: false })` ile yükleyin |
+| Geliştirme sırasında iki ödeme formu görünüyor | React StrictMode efektleri iki kez çalıştırır ve ilk bağlama temizlenmemiştir | Efektten `() => yuno.unmountSdk()` döndürün ve `loadScript` promise’ini önbelleğe alın. Secure Fields için bunun yerine her alanda `unmountSync` çağırın |
+| Form her tuş vuruşunda kayboluyor | Bir callback veya nesne prop’u her render’da yeniden oluşturulduğu için bileşen yeniden bağlanıyor | Callback’leri bir `useRef` içinde tutun ve efekt bağımlılıklarını `yuno`, `checkoutSession` ve `countryCode` ile sınırlayın |
+| Ret sonrasında kart formu açık kalıyor | `DECLINED` veya `ERROR` durumundaki bir kart ödemesi için `continuePayment` çağrılmadı | [Ödeme yeniden deneme kurallarını](/tr/docs/sdks/resources/references/web#payment-retry) izleyin: reddedilen veya hata veren bir kartta, müşteri yeniden denemeden önce `yuno.continuePayment()` çağırın |
+| Tarayıcı betiği çalıştırmayı reddediyor | Subresource Integrity betiği reddetti | Karma değer `@yuno-payments/sdk-web` içinde gelir, bu nedenle paketi en son sürüme güncelleyin. `sri: true` ayarını yalnızca sorunu izole ederken kaldırın |
+| Ödeme yöntemleri müşterinin ülkesiyle eşleşmiyor | Oturum bir ülke için oluşturuldu ve bileşen başka bir ülke aldı | Oturumu ve bileşeni aynı `country` değeriyle oluşturun ve bağlayın |
+
+## Sonraki adımlar {#next-steps}
+
+<CardGroup cols={2}>
+  <Card title="Stripe Elements’tan geçiş" href="/tr/docs/sdks/web-frameworks/migrate-from-stripe-elements" icon="arrow-right-arrow-left">
+    Her Elements kavramını Yuno karşılığıyla eşleştirin.
+  </Card>
+  <Card title="Web Reference" href="/tr/docs/sdks/resources/references/web" icon="book">
+    Web SDK’nın her parametresi, callback’i ve yaşam döngüsü metodu.
+  </Card>
+</CardGroup>

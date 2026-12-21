@@ -1,0 +1,186 @@
+---
+title: Fonctionnalités avancées
+sidebarTitle: Fonctionnalités avancées
+description: Optimisation des performances, deep linking et configurations propres à chaque plateforme pour React Native.
+---
+
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+
+## Deep linking / retour depuis un navigateur externe {#deep-linking--external-browser-return}
+
+Certains flux de paiement redirigent les utilisateurs vers un navigateur externe, notamment les challenges d'authentification 3DS, les redirections de virement bancaire, les paiements PIX et d'autres moyens de paiement alternatifs. Gérez leur retour vers votre application avec les étapes suivantes.
+
+### 1. Définir callback_url dans la session de paiement {#1-set-callbackurl-in-checkout-session}
+
+Incluez `callback_url` lors de la création de la session de paiement sur votre backend :
+
+```json
+{
+  "callback_url": "myapp://return"
+}
+```
+
+### 2. Configurer les deep links {#2-configure-deep-links}
+
+**iOS - Info.plist :**
+
+```xml
+<key>CFBundleURLTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeRole</key>
+        <string>Editor</string>
+        <key>CFBundleURLName</key>
+        <string>com.yourapp</string>
+        <key>CFBundleURLSchemes</key>
+        <array>
+            <string>myapp</string>
+        </array>
+    </dict>
+</array>
+```
+
+**Android - AndroidManifest.xml :**
+
+```xml
+<activity android:name=".MainActivity">
+    <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+            android:scheme="myapp"
+            android:host="return" />
+    </intent-filter>
+</activity>
+```
+
+### 3. Gérer les deep links dans react-native {#3-handle-deep-links-in-react-native}
+
+```typescript
+import { YunoSdk } from '@yuno-payments/yuno-sdk-react-native';
+import { Linking } from 'react-native';
+import { useEffect } from 'react';
+
+function App() {
+  useEffect(() => {
+    // Handle initial URL (app opened from closed state)
+    Linking.getInitialURL().then((url) => {
+      if (url) {
+        handleDeepLink(url);
+      }
+    });
+    
+    // Handle URL changes (app is running)
+    const subscription = Linking.addEventListener('url', (event) => {
+      handleDeepLink(event.url);
+    });
+    
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+  
+  const handleDeepLink = async (url: string) => {
+    // Check if it's a payment return URL
+    if (url.startsWith('myapp://return')) {
+      try {
+        await YunoSdk.receiveDeeplink(url);
+      } catch (error) {
+        console.error('Error processing deep link:', error);
+      }
+    }
+  };
+}
+```
+
+### 4. Poursuivre le paiement après le retour {#4-continue-payment-after-return}
+
+Après avoir géré le deep link, poursuivez le flux de paiement :
+
+```typescript
+const handleDeepLink = async (url: string) => {
+  if (url.startsWith('myapp://return')) {
+    try {
+      await YunoSdk.receiveDeeplink(url);
+      
+      // Continue payment flow
+      await YunoSdk.continuePayment(
+        checkoutSessionId,
+        'US',
+        true // show payment status
+      );
+    } catch (error) {
+      console.error('Error:', error);
+    }
+  }
+};
+```
+
+## Performances {#performance}
+
+### Chargement différé {#lazy-loading}
+
+Initialisez le SDK uniquement lorsque l'utilisateur entre dans le flux de paiement afin d'économiser des ressources.
+
+```typescript
+const PaymentScreen = () => {
+  const [yunoLoaded, setYunoLoaded] = useState(false);
+  
+  useEffect(() => {
+    if (!yunoLoaded) {
+      YunoSdk.initialize({
+        apiKey: 'pk_test_key',
+        countryCode: 'US',
+      });
+      setYunoLoaded(true);
+    }
+  }, []);
+};
+```
+
+## Gestion des erreurs {#error-handling}
+
+Écoutez l'événement `onPaymentStatus` pour gérer correctement les échecs.
+
+```typescript
+const subscription = YunoSdk.onPaymentStatus((state) => {
+  if (state.status === 'FAILED') {
+    Alert.alert('Error', 'Payment failed. Please try again.');
+  }
+});
+```
+
+## Configuration propre à chaque plateforme {#platform-specific-configuration}
+
+Gérez les différences entre iOS et Android dans votre application React Native.
+
+### Configuration conditionnelle {#conditional-configuration}
+
+```typescript
+import { Platform } from 'react-native';
+
+await YunoSdk.initialize({
+  apiKey: 'your-api-key',
+  countryCode: 'US',
+  ...(Platform.OS === 'ios' && {
+    iosConfig: { /* iOS settings */ },
+  }),
+  ...(Platform.OS === 'android' && {
+    androidConfig: { /* Android settings */ },
+  }),
+});
+```
+
+### Différences entre plateformes {#platform-differences}
+
+| Fonctionnalité | iOS                 | Android             |
+| ------------- | ------------------- | ------------------- |
+| Scan de carte | Non disponible      | Disponible          |
+| Deep links    | Universal Links     | Intent Filters      |
+| OS minimum    | iOS 15.1+           | API 21 (5.0)+       |

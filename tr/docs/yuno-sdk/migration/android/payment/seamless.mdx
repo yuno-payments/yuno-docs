@@ -1,0 +1,153 @@
+---
+title: "Seamless modu"
+description: "Android Seamless entegrasyonlarını (Activity.startPaymentSeamlessLite) birleşik Transaction API’sine taşıyın."
+---
+
+Seamless, Android’deki en basit eski giriş noktasıydı: launcher’ı `startCheckout(…)` ile kurduktan sonra tek bir `startPaymentSeamlessLite(paymentSelected, …)` çağrısı her şeyi devrediyordu: SDK formu oluşturuyor, tokenizasyon yapıyor, ödemeyi oluşturuyor, 3DS’i çalıştırıyor ve sonucu bir `callbackPaymentState` lambda’sı üzerinden bildiriyordu.
+
+Birleşik API’de aynı akış, `Transaction.start(activity, paymentSelected)` çağrısının **varsayılan davranışıdır**. `onStatus` dışında controller geçersiz kılmaya gerek yoktur. Yapısal değişiklik sonuç iletme modelidir: eskiden start çağrısına geçirilen bir lambda’ydı, şimdi bir `TransactionController` üzerindeki `onStatus` aracılığıyla yapılan bir geri çağrıdır.
+
+## Başlamadan önce {#before-you-start}
+
+- `com.yuno.sdk.*` ve `com.yuno.presentation.*` import’larını `com.yuno.payments.sdk.api.*` karşılıklarıyla değiştirin (yan yana bölümü bunları listeler). Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Seamless’ta şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | Karşılığı yok: Seamless ödemeyi sizin oluşturmanıza hiç izin vermedi | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | Her zaman | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Seamless mode
+import com.yuno.sdk.Yuno
+import com.yuno.sdk.payments.startCheckout
+import com.yuno.sdk.payments.startPaymentSeamlessLite
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        Yuno.initialize(applicationContext, apiKey = "your-public-api-key")
+
+        // 2. Wire up the checkout launcher
+        startCheckout(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+        )
+    }
+
+    // 3. Trigger the payment with a single call; result arrives in the lambda
+    fun pay(paymentSelected: PaymentSelected) {
+        startPaymentSeamlessLite(
+            paymentSelected = paymentSelected,
+            showPaymentStatus = true,
+            callbackPaymentState = { state, subState ->
+                when (state) {
+                    "SUCCEEDED"         -> println("Success")
+                    "REJECT"            -> println("Rejected")
+                    "FAIL"              -> println("Failed")
+                    "PROCESSING"        -> println("Processing")
+                    "INTERNAL_ERROR"    -> println("Internal error")
+                    "CANCELED_BY_USER"  -> println("User cancelled")
+                }
+            },
+        )
+    }
+}
+```
+
+```kotlin After. Unified Transaction
+import com.yuno.payments.sdk.api.SdkPayments
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // 1. Initialize once at app startup
+        SdkPayments.initialize(applicationContext, apiKey = "your-public-api-key")
+    }
+
+    // 2. Implement a minimal controller
+    override fun onStatus(status: TransactionStatus) {
+        when (status.status) {
+            "SUCCEEDED"      -> println("Success")
+            "DECLINED"       -> println("Declined")
+            "REJECTED"       -> println("Rejected")
+            "ERROR"          -> println("Error")
+            "PENDING"        -> println("Pending")
+            "INTERNAL_ERROR" -> println("Internal error")
+            "USER_CANCEL"    -> println("User cancelled")
+        }
+    }
+
+    // 3. Trigger the payment
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            language = "en",
+            controller = this,
+            showStatusScreen = true,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. **Yeni**: eski karşılığı yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Yeniden adlandırıldı | |
+| `Yuno.initialize(context, apiKey)` | `SdkPayments.initialize(context, apiKey)` | Yeniden adlandırıldı | |
+| `startCheckout` içindeki `checkoutSession`, `countryCode` argümanları | `TransactionConfig` üzerindeki aynı alanlar | Taşındı | Aynı değerler; yapılandırma ayrıca `controller` alanını da alır (bkz. Controller). |
+| `startPaymentSeamlessLite` içindeki `showPaymentStatus` argümanı | `TransactionConfig.showStatusScreen` | Taşındı | Aşağıdaki nota bakın. |
+
+<Note>
+**SDK sonuç ekranı artık varsayılan olarak kapalıdır.** Onu korumak için `showStatusScreen = true` ayarlayın.
+</Note>
+
+### Controller {#controller}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| *(controller yok: start çağrısına geçirilen bir lambda)* | `TransactionController` | Yeni | En basit durum bile bir controller örneği gerektirir: yalnızca `onStatus` ile `TransactionController` uygulayın ve `TransactionConfig.controller` olarak geçirin. SDK onu tutmaz: işlem boyunca canlı tutun. |
+| `callbackPaymentState: (state, subState) -> Unit` | `onStatus(status: TransactionStatus)` | Taşındı | Sonuç artık start çağrısına geçirilen bir lambda yerine controller üzerinden gelir. Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez çalışır ve SDK kendi sonuç ekranını gösterdiğinde de çağrılır. Ham `(state, subState)` çifti bir `TransactionStatus` nesnesine dönüşür: `status` ve `substatus` backend’den, backend’in döndürdüğü haliyle gelir. Eski `REJECT`, `FAIL` ve `PROCESSING` dizeleri artık üretilmez: bunların yerine `DECLINED`, `REJECTED`, `ERROR` ve `PENDING` değerlerini işleyin. `CANCELED_BY_USER` artık `USER_CANCEL` olarak gelir. SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` üretir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+
+### Giriş noktaları {#entry-points}
+
+| Seamless | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `startCheckout(…)` + `startPaymentSeamlessLite(paymentSelected, showPaymentStatus, callbackPaymentState)` | `Transaction(config).start(activity, paymentSelected)` | Yeniden adlandırıldı | Yapılandırmayı oluşturun, ardından `start` çağırın: tek giriş noktası ve sonuç `onStatus` içinde gelir. Yöntemi yine siz seçip geçirirsiniz. `Activity` uzantı fonksiyonları, oluşturulması için `Activity` gerektirmeyen sıradan bir `Transaction` örneği üzerinde tek bir çağrıya dönüşür. |
+| `PaymentSelected` | `PaymentMethodSelected` | Yeniden adlandırıldı | Aynı rol: `start` çağrısına geçirdiğiniz değer. |
+
+## İlgili {#related}
+
+- [Başlarken](/tr/docs/yuno-sdk/get-started). Birleşik API adım adım anlatımı; yeni “Seamless karşılığı” artık varsayılan yoldur.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). Nihai durumu ileten controller.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan başvurusu.
+- [Geçiş / Lite](/tr/docs/yuno-sdk/migration/android/payment/lite). Neredeyse aynı geçiş; birleşik API’de Seamless ve Lite aynı varsayılan yolda birleşir.

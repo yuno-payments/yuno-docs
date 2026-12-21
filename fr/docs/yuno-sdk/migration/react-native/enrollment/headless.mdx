@@ -1,0 +1,109 @@
+---
+title: "Inscription Headless"
+description: "Migrez l'inscription Headless React Native (YunoSdk.continueEnrollment) vers l'API Transaction unifiée."
+---
+
+L'inscription Headless était un simple appel de tokenisation : vous collectiez les données dans votre propre interface, appeliez `YunoSdk.continueEnrollment(collectedData, customerSession, countryCode)` et obteniez en retour `{ vaultedToken }`. Dans l'API unifiée, c'est la même `Transaction` d'inscription, avec `transactionData` défini sur le `PaymentMethodSelected`. Le SDK ignore son formulaire, exécute l'inscription et signale la fin via `onStatus`.
+
+## Avant de commencer {#before-you-start}
+
+- Mettez à jour `@yuno-payments/yuno-sdk-react-native` vers la version 2.0.0 et exécutez `pod install`. Votre clé d'API publique et les sessions de client que votre backend crée ne changent pas ([Inscription : avant de commencer](/fr/docs/yuno-sdk/features/enrollment#before-you-start)).
+- Sur Android, `minSdkVersion` est désormais 23. Si votre `android/build.gradle` applique le plugin du compilateur Compose au module Yuno (un contournement de la version 1.x), supprimez ce bloc : avec la version 2.0.0, la compilation échoue avec « The Compose Compiler requires the Compose Runtime to be on the class path ».
+- Il n'y a aucun paiement à créer : `createPayment` n'est pas appelé pendant l'inscription.
+
+## Côte à côte {#side-by-side}
+
+<CodeGroup>
+
+```tsx Before. Headless enrollment
+import { YunoSdk, CardType } from '@yuno-payments/yuno-sdk-react-native';
+
+const { vaultedToken } = await YunoSdk.continueEnrollment(
+  {
+    customerSession,
+    paymentMethod: {
+      type: 'CARD',
+      card: {
+        save: true,
+        detail: {
+          number: cardNumber,
+          securityCode: cvv,
+          expirationMonth: 12,
+          expirationYear: 28,
+          holderName: holder,
+          type: CardType.CREDIT,
+        },
+      },
+    },
+  },
+  customerSession,
+  'CO'
+);
+```
+
+```tsx After. Unified Transaction
+import { Transaction } from '@yuno-payments/yuno-sdk-react-native';
+
+const enrollment = new Transaction({
+  customerSession,
+  countryCode: 'CO',
+  controller: {
+    onStatus: (status) => {
+      console.log('Enrollment status:', status.status);
+    },
+  },
+});
+
+await enrollment.start({
+  type: 'CARD',
+  transactionData: {
+    card: {
+      number: cardNumber,
+      securityCode: cvv,
+      expirationMonth: 12,
+      expirationYear: 28,
+      holderName: holder,
+      type: 'CREDIT',
+    },
+  },
+});
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. **Nouveau** : aucun équivalent dans l'ancienne version. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Headless | Unifié | Changement | Que faire |
+|---|---|---|---|
+| `YunoSdk.initialize({ apiKey, countryCode, yunoConfig })` | `SdkPayments.initialize(apiKey)` | Renommé | Elle ne prend plus que la clé. `countryCode` et `language` passent dans `TransactionConfig`. |
+| `EnrollmentCollectedData` / `EnrollmentMethod` | `PaymentMethodSelected` + `TransactionData` | Renommé | L'objet englobant se scinde en deux : le moyen de paiement va dans `PaymentMethodSelected`, les données collectées sous son `transactionData` (lignes suivantes). |
+| `EnrollmentCollectedData.customerSession` et l'argument `customerSession` de `continueEnrollment` | `TransactionConfig.customerSession` | Déplacé | Transmettez-le une seule fois, dans la configuration. |
+| Argument `countryCode` de `continueEnrollment` | `TransactionConfig.countryCode` | Déplacé | |
+| `paymentMethod.type` | `PaymentMethodSelected.type` | Déplacé | Passe dans l'objet parent. |
+| `paymentMethod.card.detail` | `transactionData.card` | Déplacé | Mêmes champs, placés sous `transactionData` et à plat : plus d'objet `detail`. `CardType.CREDIT` et `CardType.DEBIT` deviennent les chaînes `'CREDIT'` et `'DEBIT'`. Voir [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). |
+| `paymentMethod.card.save` | *(supprimé)* | Supprimé | Supprimez-le : une inscription enregistre toujours le moyen de paiement. |
+| `paymentMethod.customer` | `transactionData.customer` | Déplacé | Placé sous `transactionData`. |
+
+### Contrôleur {#controller}
+
+| Headless | Unifié | Changement | Que faire |
+|---|---|---|---|
+| *(aucun)* | `TransactionConfig.controller` | Nouveau | Un objet simple avec `onStatus`, transmis dans la configuration. |
+| `{ vaultedToken, error }` renvoyé par `continueEnrollment` | `onStatus(status)` | Déplacé | C'est désormais l'unique callback de résultat, appelé une fois par transaction. `status` et `substatus` proviennent du backend : une inscription réussie renvoie `ENROLLED`. Le SDK lui-même n'émet que `INTERNAL_ERROR` et `USER_CANCEL`. **Le jeton enregistré n'est plus renvoyé à l'application** : récupérez-le depuis votre backend via l'endpoint de liste des moyens de paiement du client une fois le statut de réussite reçu. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+
+### Points d'entrée {#entry-points}
+
+| Headless | Unifié | Changement | Que faire |
+|---|---|---|---|
+| `YunoSdk.continueEnrollment(data, customerSession, countryCode)` | `new Transaction(config).start(paymentSelected)` | Renommé | Transmettez les données collectées comme `transactionData` sur `PaymentMethodSelected`. L'appel ne renvoie plus de résultat : le SDK exécute l'inscription et signale la fin via `onStatus`. |
+
+## Voir aussi {#related}
+
+- [Inscription](/fr/docs/yuno-sdk/features/enrollment). Guide pas à pas de l'inscription avec l'API unifiée.
+- [Inscription Lite](/fr/docs/yuno-sdk/migration/react-native/enrollment/lite). Le SDK affiche le formulaire pour vous.
+- [Paiement Headless](/fr/docs/yuno-sdk/migration/react-native/payment/headless). L'équivalent pour le paiement.
+- [`TransactionData`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-data). Structure des données collectées au préalable.

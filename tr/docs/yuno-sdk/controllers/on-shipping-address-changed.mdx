@@ -1,0 +1,122 @@
+---
+title: "onShippingAddressChanged"
+sidebarTitle: "Teslimat adresi (onShippingAddressChanged)"
+description: "Müşteri bir cüzdan ödeme sayfasında teslimat adresini seçtiğinde veya değiştirdiğinde çağrılır."
+---
+
+`onShippingAddressChanged`, müşteri cüzdanın ödeme sayfasında teslimat adresini her seçtiğinde veya değiştirdiğinde çağrılır; sayfa açıldığında cüzdanın varsayılan adresi de buna dahildir. SDK, gizlenmiş adresi iletir ve döndürdüğünüz şeyi sayfaya anında uygular: yeni toplamlar, teslimat seçenekleri veya müşteri başka bir adres seçene kadar ödemeyi engelleyen bir hata. Geçersiz kılmak isteğe bağlıdır. Geçersiz kılmazsanız cüzdan akışı, callback olmadan olduğu gibi davranır.
+
+## Desteklenen cüzdanlar {#supported-wallets}
+
+| Platform | Cüzdan | `paymentMethodType` |
+|---|---|---|
+| Web | Apple Pay, Google Pay | `APPLE_PAY`, `GOOGLE_PAY` |
+| iOS | Apple Pay | `APPLE_PAY` |
+| Android | Google Pay | `GOOGLE_PAY` |
+| React Native | iOS’ta Apple Pay, Android’de Google Pay | `APPLE_PAY`, `GOOGLE_PAY` |
+
+Yalnızca ödeme akışları. Callback kartlar veya başka bir ödeme yöntemi için tetiklenmez.
+
+## Aldığınız veriler {#what-you-receive}
+
+| Alan | Tür | Açıklama |
+|---|---|---|
+| `paymentMethodType` | String | Callback’i tetikleyen cüzdan, [Desteklenen cüzdanlar](#supported-wallets) bölümünde listelendiği gibi. |
+| `shippingInfo.shippingAddress.city` | String? | Seçilen adresin şehri. |
+| `shippingInfo.shippingAddress.state` | String? | Eyalet veya bölge. |
+| `shippingInfo.shippingAddress.postalCode` | String? | Posta kodu. |
+| `shippingInfo.shippingAddress.countryCode` | String? | Ülke kodu. |
+
+Cüzdanlar ödeme yetkilendirilene kadar adresi gizler, bu nedenle adres alanlarından herhangi biri eksik olabilir.
+
+## Döndürdükleriniz {#what-you-return}
+
+Bir `ShippingUpdate` veya sayfanın zaten gösterdiğini korumak için `null` (iOS’ta `nil`). Güncellemenin her alanı isteğe bağlıdır: mevcut değerini korumak için bir alanı dışarıda bırakın.
+
+| Alan | Tür | Açıklama |
+|---|---|---|
+| `errors` | [ShippingError]? | Seçimin karşılanamama nedenleri, her biri bir `code` ve bir `message` ile. Bir tane döndürmek sayfayı açık tutar ve müşteri başka bir adres seçene kadar ödemeyi engeller. |
+| `summaryItems` | [SummaryItem]? | Sayfa dökümü: satır başına `id`, `label` ve `amount`. Son satır genel toplam olarak, etiketi ise alıcı satırı olarak gösterilir. Etiketler sayfaya olduğu gibi ulaşır. |
+| `shippingMethods` | [ShippingMethod]? | Teslimat seçenekleri: `id`, `label`, isteğe bağlı `detail`, `amount`, isteğe bağlı `deliveryEstimate` ve seçenek seçildiğinde geçerli olan `summaryItems`. Bunları göndermek ilkini önceden seçer. SDK, seçenek değişikliklerini sizi tekrar çağırmadan her seçeneğin kendi dökümünden yanıtlar, bu nedenle dökümü olmayan bir seçenek sayfanın fiyatını yeniden hesaplayamaz. |
+
+Tutarlar `ShippingAmount` değerleridir (Android ve React Native’de `SummaryAmount`): `value`, `currency` biriminin ana birimindedir (USD 12.34 için `12.34`). `currency`, ödeme oturumunun para birimiyle eşleşmelidir; uyumsuzluk tüm güncellemeyi geçersiz kılar. `deliveryEstimate`, `YYYY-MM-DD` tarihlerinden oluşan bir `from` ve `to` çiftidir ve iOS 15 ve sonrasında seçeneğin yanında gösterilir.
+
+## Zamanlama {#timing}
+
+iOS’ta SDK kendi son süresini belirlemez, bu nedenle tek zaman sınırı cüzdanınkidir: siz yanıt verirken sayfa açık kalır. Hiç yanıt vermezseniz cüzdanın kendi son süresi geçerli olur, sayfa kapatılır ve işlem iptal edilmiş olarak sona erer.
+
+## İmza {#signature}
+
+<Tabs>
+  <Tab title="Web">
+
+Web’de işlem yapılandırmasındaki `externalButtons` içinde bağlanır. SDK, [`getPaymentMethodsViews()`](/tr/docs/yuno-sdk/features/payment-methods-list) ile taktıklarınız dahil oluşturduğu her Apple Pay ve Google Pay butonundan bunu çağırır. Güncellemeyi veya sayfanın gösterdiğini korumak için `null` döndürün. Hata fırlatan bir işleyici de mevcut değerleri korur.
+
+```typescript
+const transaction = sdkPayments.transaction({
+  checkoutSession,
+  countryCode: 'CO',
+  onStatus: (result) => console.log(result.status),
+  externalButtons: {
+    onShippingAddressChanged: async ({ paymentMethodType, shippingInfo }) => {
+      const quote = await backend.quoteShipping(shippingInfo.shippingAddress)
+      return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods }
+    },
+  },
+})
+```
+
+  </Tab>
+  <Tab title="iOS">
+
+`controller` olarak ilettiğiniz nesneyi, `TransactionController` protokolünden miras alan `ShippingAddressHandling` protokolüne uyumlu hale getirin. SDK, controller’ın bunu benimseyip benimsemediğini kontrol eder; benimsemeyen bir controller teslimat callback’lerini almaz.
+
+```swift
+final class Checkout: ShippingAddressHandling {
+
+    func onStatus(status: TransactionStatus) { /* ... */ }
+
+    func onShippingAddressChanged(
+        _ paymentMethodType: String,
+        shippingInfo: ShippingInfo
+    ) async -> ShippingUpdate? {
+        let quote = await backend.quoteShipping(to: shippingInfo.shippingAddress)
+        return ShippingUpdate(
+            summaryItems: quote.summaryItems,
+            shippingMethods: quote.shippingMethods
+        )
+    }
+}
+```
+
+  </Tab>
+  <Tab title="Android">
+
+Android’de, [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config) ödeme yapıcısında bir alan olarak bağlanır; türü `(suspend (String, ShippingInfo) -> ShippingUpdate?)?` olup varsayılan değeri `null` olur. Kayıt yapıcısı bunu almaz.
+
+```kotlin
+onShippingAddressChanged = { paymentMethodType, shippingInfo ->
+    backend.quoteShipping(shippingInfo.shippingAddress)
+}
+```
+
+  </Tab>
+  <Tab title="React Native">
+
+Controller içinde uygulayın. Güncellemeyi veya sayfanın gösterdiğini korumak için `null` döndürün. Reddedilen bir Promise de mevcut değerleri korur.
+
+```tsx
+onShippingAddressChanged: async (paymentMethodType, shippingInfo) => {
+  const quote = await backend.quoteShipping(shippingInfo.shippingAddress);
+  return { summaryItems: quote.summaryItems, shippingMethods: quote.shippingMethods };
+},
+```
+
+  </Tab>
+</Tabs>
+
+## İlgili {#related}
+
+- [Olayları dinleme](/docs/yuno-sdk/controllers/listen-to-events). Diğer bilgilendirici controller’lar.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). İşlemin nihai sonucu.
+- [Controller’lara genel bakış](/tr/docs/yuno-sdk/controllers/overview). Controller’ların platforma göre nasıl bağlandığı.

@@ -1,0 +1,88 @@
+---
+title: "Récupérer la consommation d'un abonnement"
+openapi: "/openapi/fr/subscriptions/retrieve-subscription-usage.json GET /subscriptions/{subscription_id}/usage"
+description: "Lit la consommation mesurée qu'un abonnement a cumulée au cours de sa période de facturation en cours, valorisée par les compteurs de son plan."
+hidden: true
+---
+
+Renvoie la consommation mesurée qu'un abonnement a cumulée au cours de sa **période de facturation en cours**, valorisée par
+les compteurs rattachés à son plan : un élément par compteur, avec la quantité agrégée, la quantité
+réellement facturable une fois les crédits inclus consommés, le prix unitaire et le montant
+qui en résulte, plus un total pour la période. Il s'agit d'une lecture : elle ne déclenche pas la facturation elle-même.
+Consultez [Usage-Based Billing](/fr/docs/payment-features/subscriptions/usage-based-billing) pour savoir comment un
+abonnement cumule d'abord les compteurs, les crédits et la tarification.
+
+## Lecture de la réponse {#reading-the-response}
+
+| Champ | Signification |
+| --- | --- |
+| `subscription_code` | L'abonnement auquel appartient la consommation : le `id` que vous avez passé dans le chemin. |
+| `currency` | La devise de l'abonnement : celle dans laquelle sont exprimés tous les `unit_price`, `amount` et `total` de cette page. |
+| `period.start` / `period.end` | La période de facturation en cours de l'abonnement : la fenêtre sur laquelle `items` est agrégé. |
+| `items[].meter_code` | Le compteur que cet élément agrège. |
+| `items[].event_name` | Le `event_name` du compteur : ce sur quoi portent vos événements de consommation. |
+| `items[].aggregation` | `SUM`, `COUNT` ou `LAST` : consultez [Choosing an aggregation](/fr/docs/payment-features/subscriptions/usage-based-billing#choosing-an-aggregation). |
+| `items[].quantity` | La quantité agrégée signalée pour ce compteur sur la période. |
+| `items[].credits` | La part des crédits inclus du compteur que la quantité de cet élément a consommée. |
+| `items[].billable_quantity` | La quantité réellement facturable une fois les `credits` consommés. |
+| `items[].remaining_credits` | Les crédits inclus restés inutilisés pour ce compteur sur la période. |
+| `items[].unit_price` | Le prix d'une unité facturable. |
+| `items[].amount` | `billable_quantity` valorisée au `unit_price`. |
+| `items[].events_count` | Le nombre d'événements de consommation signalés pour ce compteur sur la période. |
+| `items[].last_event_at` | Le moment où le plus récent de ces événements a été signalé. |
+| `total` | La somme du `amount` de chaque élément pour la période. Zéro lorsque `items` est vide. |
+
+Chaque quantité et chaque montant est un nombre JSON.
+
+```json A subscription with one metered item
+{
+  "subscription_code": "c2094820-df10-4bd4-b7ef-dbe0d28db857",
+  "period": {
+    "start": "2026-09-15T15:54:32.436443Z",
+    "end": "2026-10-15T15:54:32.272111Z"
+  },
+  "currency": "COP",
+  "items": [
+    {
+      "meter_code": "b7cb6aad-0fcc-4898-ae8b-f500ee6dfbb3",
+      "event_name": "lifecycle_1789487669444",
+      "aggregation": "SUM",
+      "quantity": 20,
+      "credits": 0,
+      "billable_quantity": 20,
+      "remaining_credits": 0,
+      "unit_price": { "currency": "COP", "value": 500 },
+      "amount": { "currency": "COP", "value": 10000 },
+      "events_count": 2,
+      "last_event_at": "2026-09-15T15:54:46.620383Z"
+    }
+  ],
+  "total": { "currency": "COP", "value": 10000 }
+}
+```
+
+## Lorsqu'il n'y a rien à facturer {#when-there-is-nothing-to-bill}
+
+Un abonnement dont le plan n'a aucun compteur, ou qui n'a aucun plan, renvoie `items: []` et un
+`total` à zéro plutôt qu'une erreur.
+
+<Note>
+**Le signalement est asynchrone**
+
+`POST /subscriptions/meters/events` répond `202` une fois l'événement validé, avant qu'il ne soit
+stocké. Une lecture de la consommation effectuée peu après le signalement d'un événement peut encore afficher le total
+d'avant cet événement : les `items` d'un abonnement sont restés à la même `quantity` et au même `events_count` lors
+d'une lecture faite juste après le signalement d'un nouvel événement sur stg. Prévoyez un court délai avant
+de vous fier à une lecture pour refléter le tout dernier signalement.
+</Note>
+
+## Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `401` | `INVALID_CREDENTIALS` | La paire `public-api-key` / `private-secret-key` est absente ou invalide. |
+| `404` | `NOT_FOUND` | L'abonnement n'existe pas : `"Subscription not found."` |
+
+</div>

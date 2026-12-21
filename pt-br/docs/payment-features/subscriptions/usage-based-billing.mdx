@@ -1,0 +1,328 @@
+---
+title: "Cobrança baseada em uso"
+description: "Meça qualquer ação que o seu produto executa, defina o preço em um plano com créditos incluídos e um excedente por unidade, e deixe a Yuno cobrar o uso na renovação de cada assinatura"
+hidden: true
+---
+
+<Note>
+**Ativado por organização**
+
+A cobrança baseada em uso precisa estar ativada para a sua organização antes que estes endpoints aceitem requisições. Entre em contato com o seu gerente de conta da Yuno para ativá-la. As requisições de uma organização em que ela não está ativada retornam `403 PRODUCT_NOT_ENABLED`.
+</Note>
+
+As assinaturas cobram um preço fixo em uma cadência fixa. A cobrança baseada em uso adiciona uma parte variável por cima: você diz à Yuno *o que* contar (um **medidor**), *quanto disso* um plano inclui e quanto custam as unidades extras (um **preço medido**), e depois informa *quanto cada assinante consumiu* (**eventos de uso**). A Yuno agrega o uso por assinatura e por ciclo de cobrança e cobra o que exceder a franquia incluída junto com a cobrança de renovação regular da assinatura.
+
+Usos típicos: um produto de IA que inclui 10.000 tokens por mês e cobra o restante por token, uma API que inclui 1.000 requisições e cobra por chamada extra, um produto de armazenamento cobrado por gigabyte mantido.
+
+## Como as peças se encaixam {#how-the-pieces-fit}
+
+1. **Medidor**: uma ação nomeada e contável: `ai_tokens`, `api_request`, `storage_gb`. Ele define o `event_name` que os seus sistemas enviam e a agregação (`SUM`, `COUNT` ou `LAST`). Um medidor não tem preço próprio, no máximo um `default_price` em USD que os planos podem herdar. Consulte [O objeto de medidor](/reference/meters/the-meter-object).
+2. **Preço medido**: o medidor vinculado a um [plano](/pt-br/docs/payment-features/subscriptions/plans): quantas unidades estão incluídas por ciclo (`credits`) e quanto custa cada unidade além disso (`price_per_credit`, opcionalmente por país). Um plano pode ter qualquer número de preços medidos ao lado do seu preço fixo. Consulte [O objeto de preço medido](/reference/meters/the-metered-price-object).
+3. **Assinatura**: criada nesse plano como de costume. Ela herda todos os preços medidos; nada muda em [Criar assinatura](/pt-br/reference/subscriptions/create-subscription).
+4. **Eventos de uso**: uma chamada por unidade de trabalho, com o `event_name`, o `subscription_id`, um `value` e o seu próprio `event_id` para idempotência. Consulte [Reportar evento de uso](/reference/meters/report-usage-event).
+5. **Renovação**: no fim do ciclo de cobrança, a Yuno calcula a quantidade cobrável (`max(0, usage − credits)`) e adiciona `billable × price_per_credit` à cobrança de renovação da assinatura.
+
+<Note>
+**Os medidores são genéricos**
+
+Nada aqui é específico de IA. Um medidor pode contar entregas, minutos, mensagens, licenças ou gigabytes tão bem quanto tokens: o `unit_label` / `plural_unit_label` do medidor é a unidade em que o uso é exibido.
+</Note>
+
+## Início rápido {#quick-start}
+
+O exemplo cria um plano "Max" de \$200/mês que inclui 10.000 tokens de IA e cobra \$0.002 por token além disso. As requisições usam os cabeçalhos padrão `public-api-key` / `private-secret-key`. `X-Idempotency-Key` é aceita em todas as requisições, como no restante da API da Yuno, mas os eventos de uso têm a sua própria chave de deduplicação dedicada: consulte [Idempotência e timestamps](#idempotency-and-timestamps).
+
+<Steps>
+  <Step title="Crie o medidor">
+    Escolha um `event_name` que os seus sistemas vão enviar (minúsculas, `_` e `.` permitidos) e a agregação. `default_price` é opcional e deve ser em USD; ele evita que você repita o preço unitário em cada plano em USD.
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 5f1c2c1e-1a2b-4c3d-9e8f-0a1b2c3d4e5f' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "AI tokens",
+        "description": "LLM tokens consumed by model responses, reported once per response",
+        "event_name": "ai_tokens",
+        "aggregation": "SUM",
+        "unit_label": "token",
+        "plural_unit_label": "tokens",
+        "default_price": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+
+    A resposta é `201` com o medidor, sempre `ACTIVE`. Guarde o `id` dele: você precisa dele para vincular o medidor a um plano.
+  </Step>
+
+  <Step title="Vincule-o a um plano">
+    Crie o plano com o medidor incluído, ou vincule-o a um plano que já existe. Ambos usam o mesmo corpo de preço medido: `meter_id`, `credits` (unidades incluídas por ciclo), `pricing_strategy` e, a menos que seja herdado, `price_per_credit`.
+
+    <CodeGroup>
+    ```bash New plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 8d5c9a3e-4b7f-4a2c-b1d0-2e3f4a5b6c7d' \
+      -d '{
+        "account_id": "00000000-0000-4000-8000-000000000002",
+        "name": "Max",
+        "base_amount": { "currency": "USD", "value": 200.0 },
+        "frequency": { "type": "MONTH", "value": 1 },
+        "meters": [
+          {
+            "meter_id": "55555555-5555-5555-5555-555555555555",
+            "credits": 10000,
+            "pricing_strategy": "PER_UNIT"
+          }
+        ]
+      }'
+    ```
+
+    ```bash Existing plan
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/plans/00000000-0000-4000-8000-000000000001/meters \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 9e6d0b4f-5c8a-4b3d-a2e1-3f4a5b6c7d8e' \
+      -d '{
+        "meter_id": "55555555-5555-5555-5555-555555555555",
+        "credits": 10000,
+        "pricing_strategy": "PER_UNIT",
+        "price_per_credit": { "currency": "USD", "value": 0.002 }
+      }'
+    ```
+    </CodeGroup>
+
+    No exemplo "New plan", `price_per_credit` é omitido: o plano é em USD e o medidor tem um `default_price`, então \$0.002 se aplica e o preço medido volta com `price_per_credit: null`. A resposta do plano e [Consultar plano](/pt-br/reference/plans/retrieve-plan) agora trazem o preço medido em `meters[]` (um array vazio em planos sem medidores).
+
+    <Note>
+    Vincular um medidor a um plano ativo não altera o preço fixo do plano nem o valor base de nenhum assinante existente: apenas adiciona uma linha variável para o uso além de `credits`. Enviar `{ "meters": [ ... ] }` para `PATCH /subscriptions/plans/{plan_id}` faz o mesmo para vários medidores de uma só vez, de forma atômica (com uma entrada inválida, nada é vinculado), e ignora todos os outros campos do plano.
+    </Note>
+  </Step>
+
+  <Step title="Inscreva os clientes no plano">
+    Nada de novo aqui: chame [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) com o `plan_id`. A assinatura herda os preços medidos do plano. Guarde o `id` da assinatura: todo evento de uso faz referência a ele.
+  </Step>
+
+  <Step title="Reporte o uso conforme ele acontece">
+    Envie um evento por unidade de trabalho. `event_id` é a sua chave de idempotência; `value` é obrigatório para medidores `SUM` e `LAST` e tem o padrão 1 para `COUNT`. A assinatura deve estar `ACTIVE`, `TRIALING` ou `PAST_DUE`.
+
+    ```bash
+    curl -X POST https://api-sandbox.y.uno/v1/subscriptions/meters/events \
+      -H 'Content-Type: application/json' \
+      -H 'public-api-key: <Your public-api-key>' \
+      -H 'private-secret-key: <Your private-secret-key>' \
+      -H 'X-Idempotency-Key: 3c7e8f10-2b4d-4e6a-9c1f-5a7b9d2e4f60' \
+      -d '{
+        "event_id": "11111111-1111-1111-1111-111111111111",
+        "event_name": "ai_tokens",
+        "subscription_id": "33333333-3333-3333-3333-333333333333",
+        "value": 1500,
+        "occurred_at": "2026-08-18T09:00:04Z",
+        "metadata": [{ "key": "model", "value": "llm-large" }]
+      }'
+    ```
+
+    Um `201` confirma que o evento foi validado e armazenado:
+
+    ```json
+    {
+      "id": "22222222-2222-2222-2222-222222222222",
+      "event_id": "11111111-1111-1111-1111-111111111111",
+      "event_name": "ai_tokens",
+      "meter_id": "55555555-5555-5555-5555-555555555555",
+      "subscription_id": "33333333-3333-3333-3333-333333333333",
+      "value": 1500,
+      "received_at": "2026-08-18T09:00:04.000000Z"
+    }
+    ```
+
+    Repetir a mesma requisição (mesmo `event_id`) retorna esta mesma resposta e nunca conta os 1.500 tokens duas vezes: mesmo que a nova tentativa leve um `value` diferente, o original é mantido.
+  </Step>
+</Steps>
+
+## Escolhendo uma agregação {#choosing-an-aggregation}
+
+A agregação é definida quando você cria o medidor e determina o que significa a quantidade de um ciclo:
+
+<Tabs>
+  <Tab title="SUM: consumo">
+    Soma o `value` de cada evento. Reporte a quantidade consumida por cada unidade de trabalho.
+
+    ```json
+    { "event_id": "resp_8f3k2", "event_name": "ai_tokens", "subscription_id": "3333…", "value": 1280 }
+    ```
+
+    Três eventos de 1.280 / 640 / 2.100 tokens → quantidade do ciclo de 4.020 tokens. Use para tokens, minutos transcritos, mensagens enviadas, entregas concluídas.
+  </Tab>
+  <Tab title="COUNT: por chamada">
+    Conta eventos; `value` é ignorado (cada evento conta como 1, então você pode omiti-lo).
+
+    ```json
+    { "event_id": "req_01J5Y3Q9K8ZC5G6E4Y2W7X8N9M", "event_name": "api_request", "subscription_id": "3333…" }
+    ```
+
+    1.432 eventos → quantidade do ciclo de 1.432 requisições. Use para chamadas de API, jobs, exportações.
+  </Tab>
+  <Tab title="LAST: nível atual">
+    Mantém o `value` mais recente do ciclo por `occurred_at`. Reporte o nível atual, não a variação.
+
+    ```json
+    { "event_id": "storage-2026-08-18T09:00-sub-3333", "event_name": "storage_gb", "subscription_id": "3333…", "value": 128.4, "occurred_at": "2026-08-18T09:00:00Z" }
+    ```
+
+    Reportes de 96.0 → 110.2 → 128.4 GB → quantidade do ciclo de 128.4 GB. Use para armazenamento mantido, licenças em uso, dispositivos ativos.
+  </Tab>
+</Tabs>
+
+## Definindo o preço de um medidor em um plano {#pricing-a-meter-on-a-plan}
+
+Um preço medido tem três parâmetros de preço:
+
+- **`credits`**: as unidades incluídas no plano em cada ciclo de cobrança. Pense em "franquia": as primeiras `credits` unidades são cobertas pelo preço fixo do plano. `0` cobra todas as unidades. `credits` é medido na unidade do medidor (tokens, requisições, GB) e é zerado a cada ciclo: **não** é um saldo pré-pago nem uma carteira.
+- **`price_per_credit`**: o preço de cada unidade além de `credits`, na moeda base do plano. Em um plano em USD, você pode omiti-lo se o medidor tiver um `default_price`; o padrão do medidor então se aplica e o preço medido é retornado com `price_per_credit: null`. Em um plano que não seja em USD, ou quando o medidor não tem padrão, ele é obrigatório. A moeda deve sempre corresponder à moeda de `base_amount` do plano.
+- **`country_prices`**: preços opcionais por unidade por país do assinante (uma entrada por país), no mesmo formato dos `country_prices` do próprio plano. Um assinante cujo país não está listado paga `price_per_credit`. O país do assinante vem da assinatura (os eventos de uso não levam `country` nem `account_id`), então `country_prices` são resolvidos automaticamente por assinante.
+
+`pricing_strategy` seleciona como o excedente é tarifado, e cada estratégia traz os seus próprios campos de configuração no momento da vinculação:
+
+<Tabs>
+  <Tab title="PER_UNIT: tarifa fixa">
+    Unidades cobráveis × `price_per_credit` (ou a entrada de `country_prices` do assinante). A escolha padrão para tokens, requisições, minutos.
+
+    ```json
+    { "pricing_strategy": "PER_UNIT", "credits": 10000, "price_per_credit": { "currency": "USD", "value": 0.002 } }
+    ```
+  </Tab>
+  <Tab title="PACKAGE: pacotes">
+    As unidades cobráveis são arredondadas **para cima** até o `package_size` inteiro mais próximo e cobradas a `package_price` por pacote: um pacote parcial é cobrado como um pacote completo. `package_size` aceita decimais, incluindo notação científica (`1e3` → `1000`); o valor armazenado é arredondado para 4 casas decimais.
+
+    ```json
+    {
+      "pricing_strategy": "PACKAGE",
+      "credits": 10000,
+      "package_size": 1000,
+      "package_price": { "currency": "USD", "value": 1.50 },
+      "package_country_prices": [{ "country": "BR", "amount": { "currency": "BRL", "value": 7.50 } }]
+    }
+    ```
+
+    Exemplo: 10.000 incluídos + pacote de 1.000 a \$1.50 → um assinante com 13.200 tokens tem 3.200 unidades cobráveis → `ceil(3200 / 1000) = 4` pacotes → \$6.00 de uso.
+  </Tab>
+  <Tab title="TIERED: escalonado">
+    As unidades cobráveis são divididas em faixas ascendentes (`tiers[]`), cada uma com o seu próprio `rate`: o uso é cobrado à tarifa da faixa em que se enquadra, de forma marginal (as unidades da primeira faixa à tarifa da primeira faixa, as unidades da faixa seguinte à tarifa seguinte, e assim por diante), e não a uma única tarifa combinada. Toda faixa, exceto a última, precisa de um limite superior `up_to` (**exclusivo em relação à faixa anterior, inclusivo em relação a ela mesma**, estritamente ascendente); o `up_to` da última faixa deve ser `null` (sem limite). Todas as faixas de um mesmo preço medido devem ter preço na mesma moeda (ou no mesmo conjunto de países, para `country_rates`).
+
+    ```json
+    {
+      "pricing_strategy": "TIERED",
+      "credits": 0,
+      "tiers": [
+        { "up_to": 1000, "rate": { "currency": "USD", "value": 0.01 } },
+        { "up_to": 5000, "rate": { "currency": "USD", "value": 0.008 } },
+        { "up_to": null, "rate": { "currency": "USD", "value": 0.005 } }
+      ]
+    }
+    ```
+
+    Exemplo: 6.000 unidades cobráveis → 1.000 a \$0.01 + 4.000 a \$0.008 + 1.000 a \$0.005 = \$47.00.
+  </Tab>
+</Tabs>
+
+Para estratégias que não sejam `PER_UNIT`, o medidor deve ter preço em todas as moedas que o plano aceita: um plano com `country_prices` em moedas que o preço medido não cobre é rejeitado (`PLAN_METER_MISSING_CURRENCY`), e toda moeda com preço deve corresponder a uma que o plano realmente usa (`PLAN_METER_BASE_CURRENCY_MISMATCH`). Todos os valores de uso calculados (em qualquer estratégia) são arredondados com half-up para 4 casas decimais.
+
+<Warning>
+**A configuração de preço é definida uma única vez, no momento da vinculação.** `credits`, `price_per_credit` e `country_prices` podem ser atualizados em um preço medido `PER_UNIT` ativo com [Atualizar medidor do plano](/reference/meters/update-plan-meter): os novos valores se aplicam ao uso tarifado a partir do próximo ciclo de cobrança. `package_size`, `package_price`, `package_country_prices` e `tiers` não podem ser alterados após a vinculação: trocar o `pricing_strategy` de um preço medido valida que a requisição traga a configuração obrigatória da estratégia de destino e limpa os campos agora inaplicáveis da estratégia anterior; uma troca sem configuração, ou com a configuração da estratégia errada, é rejeitada. Não há endpoint de desvinculação, então, para corrigir uma configuração `PACKAGE`/`TIERED`, você não pode vincular o mesmo medidor de novo: crie um novo medidor com um novo `event_name`, vincule-o com a configuração corrigida, aponte a sua integração para o novo `event_name` e arquive o medidor antigo. O preço fixo do plano continua [imutável](/pt-br/docs/payment-features/subscriptions/plans) como antes.
+</Warning>
+
+## O que acontece na renovação {#what-happens-at-renewal}
+
+<Note>
+O uso é cobrado na cobrança de renovação da assinatura, junto com o preço fixo do plano: não há fatura de uso separada.
+</Note>
+
+Para cada assinatura e cada preço medido no plano dela, no fim do ciclo de cobrança:
+
+1. **Quantidade**: os eventos cujo `occurred_at` cai no ciclo são agregados com a `aggregation` do medidor (SUM / COUNT / LAST).
+2. **Unidades cobráveis**: `max(0, quantity − credits)`. Os créditos não utilizados não são acumulados para o ciclo seguinte.
+3. **Valor**: `billable × price_per_credit` (ou a entrada de `country_prices` do assinante).
+4. **Cobrança**: o valor é adicionado à cobrança de renovação da assinatura, junto com o preço fixo do plano. Uma cobrança, um pagamento, como hoje. Uma assinatura com uso abaixo dos seus créditos paga apenas o preço fixo.
+
+Exemplo, no plano Max (10.000 tokens incluídos, \$0.002 por token extra): um assinante consome 13.500 tokens em agosto → 3.500 cobráveis → \$7.00 de uso, então a renovação cobra \$207.00. Outro assinante consome 8.000 → \$200.00.
+
+## Idempotência e timestamps {#idempotency-and-timestamps}
+
+- **`event_id` é obrigatório e é a sua chave de idempotência.** Torne-o único por evento (um UUID, ou o ID da requisição/resposta/job de onde ele veio) e reutilize-o em cada nova tentativa. A Yuno armazena o primeiro evento com esse ID e responde a toda repetição com a mesma resposta, incluindo o `value` original (um `value` diferente na nova tentativa é descartado). O uso nunca é contado em duplicidade, por mais vezes que você tente novamente. Uma requisição sem `event_id` é rejeitada com `400`.
+- **Reporte o mais próximo possível do tempo real**, mas você pode usar datas retroativas. `occurred_at` tem como padrão o horário de recebimento (retornado como `received_at`) e pode estar até **35 dias** no passado; eventos mais antigos são rejeitados com `400`. O `occurred_at` (e não o horário de recebimento) decide em qual ciclo de cobrança o evento cai.
+- **`X-Idempotency-Key`** é aceita, como no restante da API da Yuno (mesma chave + mesmo corpo → mesma resposta), mas aqui é opcional e não é ela que elimina a duplicidade do uso: `event_id` é o mecanismo que protege a cobrança, e é o que é obrigatório.
+- **Um evento por requisição.** Agregue do seu lado se você produz muitos eventos pequenos (por exemplo, some os tokens por resposta em vez de por token): um medidor `SUM` foi projetado para isso.
+- **A assinatura deve estar ativa.** As assinaturas `ACTIVE`, `TRIALING` e `PAST_DUE` aceitam uso (uma assinatura em novas tentativas de pagamento continua medindo); os eventos de uma assinatura `PAUSED`, `CANCELED` ou `COMPLETED` são rejeitados com `400 SUBSCRIPTION_NOT_ACTIVE` e nada é contado.
+
+## Tratamento de erros {#error-handling}
+
+A validação é síncrona: um evento rejeitado retorna `400` imediatamente (as falhas de consulta também são `400`, nunca `404`) e nunca é contado, então trate as respostas diferentes de `201` como "não registrado" e tente novamente com o mesmo `event_id` depois de corrigir a requisição. Os códigos que você encontrará com mais frequência:
+
+| Situação | Resposta |
+| --- | --- |
+| `event_name` não corresponde a um medidor `ACTIVE` da sua conta | `400 METER_NOT_FOUND` |
+| `subscription_id` desconhecido | `400 SUBSCRIPTION_NOT_FOUND` |
+| A assinatura está `PAUSED`, `CANCELED`, `COMPLETED` ou, de outra forma, não está ativa | `400 SUBSCRIPTION_NOT_ACTIVE`: "The subscription is not active" |
+| Cobrança baseada em uso não ativada para a sua organização | `403 PRODUCT_NOT_ENABLED` |
+| `value` ausente em um medidor `SUM`/`LAST` | `400 INVALID_PARAMETERS`: "The value is required for a SUM meter" / "…for a LAST meter" |
+| `occurred_at` com mais de 35 dias | `400 INVALID_PARAMETERS` |
+| Segundo medidor com o mesmo `event_name` (mesmo que o primeiro esteja arquivado) | `409 METER_EVENT_NAME_CONFLICT` |
+| O mesmo medidor vinculado a um plano duas vezes | `409 PLAN_METER_ALREADY_ASSIGNED` |
+| Vincular um medidor arquivado (`INACTIVE`) | `400 METER_NOT_FOUND` |
+| `price_per_credit` na moeda errada / ausente em um plano que não seja em USD | `400 INVALID_PARAMETERS` |
+| `package_size`/`package_price`/`package_country_prices`/`tiers` enviados para o `pricing_strategy` errado (ou em Atualizar medidor do plano, hoje, em qualquer caso) | `400 PLAN_METER_PRICING_CONFIG_UNSUPPORTED`: "Package and tier pricing configuration is not supported for this meter's pricing strategy." |
+| Limites de `tiers[]` não estritamente ascendentes, `up_to` da última faixa diferente de `null`, ou `up_to` de uma faixa anterior ausente | `400 INVALID_PARAMETERS` |
+| Uma moeda que o plano aceita não tem entrada correspondente em `country_prices`/`package_country_prices`/`country_rates` em um preço medido que não seja `PER_UNIT` | `400 PLAN_METER_MISSING_CURRENCY` |
+| A moeda de `package_price`/`rate` da faixa não corresponde à moeda base do plano | `400 PLAN_METER_BASE_CURRENCY_MISMATCH` |
+
+A lista completa, com todas as mensagens, está em [Códigos de erro de medidores](/reference/meters/meter-error-codes).
+
+## Perguntas frequentes {#faq}
+
+<AccordionGroup>
+  <Accordion title="Preciso de um novo plano para adicionar preço por uso a um plano existente?">
+    Não. Vincule o medidor ao plano ativo com [Associar medidor a um plano](/reference/meters/attach-meter-to-plan) (ou com o `PATCH /subscriptions/plans/{plan_id}` somente de vinculação, com `meters[]`). O preço fixo e o valor base dos assinantes existentes não mudam; o uso além de `credits` começa a ser cobrado na próxima renovação deles.
+  </Accordion>
+  <Accordion title="Um plano pode ter vários medidores?">
+    Sim, qualquer número: por exemplo tokens (`SUM`) mais requisições de API (`COUNT`) mais armazenamento (`LAST`), cada um com os seus próprios `credits` e preço unitário. Cada medidor pode ser vinculado a um determinado plano uma única vez.
+  </Accordion>
+  <Accordion title="Os créditos são compartilhados entre assinaturas ou entre medidores?">
+    Nenhum dos dois. `credits` se aplicam por assinatura, por medidor, por ciclo de cobrança. Dois assinantes do mesmo plano recebem, cada um, a franquia completa; os créditos não utilizados não são acumulados.
+  </Accordion>
+  <Accordion title="O que acontece se eu reportar uso de uma assinatura que não está em um plano com esse medidor?">
+    O evento é validado apenas em relação ao medidor e à assinatura, então é aceito e armazenado, mas somente o uso em um preço medido do plano da assinatura é tarifado e cobrado. Verifique `meters[]` do plano se o uso não aparecer na renovação.
+  </Accordion>
+  <Accordion title="Posso alterar o event_name ou a agregação de um medidor?">
+    Não: ambos são imutáveis porque os seus sistemas e os eventos passados dependem deles; um PATCH que os inclua é ignorado silenciosamente. Crie um novo medidor (com um novo `event_name`: os nomes continuam reservados mesmo depois de arquivados) e arquive o antigo com [Atualizar medidor](/reference/meters/update-meter) (`status: INACTIVE`). Os medidores arquivados rejeitam novos eventos com `400 METER_NOT_FOUND`, não podem ser vinculados a planos, e os preços medidos existentes deles ficam congelados; você pode reativar um a qualquer momento com `status: ACTIVE`.
+  </Accordion>
+  <Accordion title="Posso remover um preço medido de um plano?">
+    Não há endpoint de desvinculação. Arquive o medidor para interromper a ingestão, ou aumente `credits` para que nenhum excedente seja cobrado.
+  </Accordion>
+  <Accordion title="Posso definir o preço do medidor em uma moeda diferente do USD?">
+    Sim, por plano. O `default_price` do medidor é apenas em USD, mas um preço medido em um plano em BRL recebe `price_per_credit` em BRL (obrigatório: nada é herdado em planos que não sejam em USD), e `country_prices` permite definir preços unitários por país na moeda de cada país.
+  </Accordion>
+  <Accordion title="O que acontece se eu reportar uso de uma assinatura pausada ou cancelada?">
+    O evento é rejeitado com `400 SUBSCRIPTION_NOT_ACTIVE` e nada é contado: somente as assinaturas `ACTIVE`, `TRIALING` e `PAST_DUE` aceitam uso. Retome a assinatura primeiro ([Retomar assinatura](/pt-br/reference/subscriptions/resume-subscription)) e depois reporte o uso; você pode usar uma data retroativa em `occurred_at` de até 35 dias.
+  </Accordion>
+  <Accordion title="Posso medir o uso sem uma assinatura?">
+    Não. Todo evento precisa de um `subscription_id`; o uso é cobrado na renovação dessa assinatura.
+  </Accordion>
+</AccordionGroup>
+
+## Consultando o uso {#reading-usage-back}
+
+Chame [Consultar uso da assinatura](/reference/subscriptions/retrieve-subscription-usage) para ler o que uma assinatura acumulou no período de cobrança atual antes que a renovação defina o preço dele: um item por medidor, com a quantidade cobrável, o preço unitário e o valor resultante, mais um total do período. Uma assinatura cujo plano não tem medidores retorna um array `items` vazio e um total zero. O reporte de uso é assíncrono, então uma leitura feita instantes depois de reportar um evento ainda pode estar atrasada em relação a ele.
+
+## Referência {#reference}
+
+- [O objeto de medidor](/reference/meters/the-meter-object) · [Criar](/reference/meters/create-meter) · [Listar](/reference/meters/list-meters) · [Consultar](/reference/meters/retrieve-meter) · [Atualizar](/reference/meters/update-meter)
+- [Reportar evento de uso](/reference/meters/report-usage-event)
+- [O objeto de preço medido](/reference/meters/the-metered-price-object) · [Associar medidor a um plano](/reference/meters/attach-meter-to-plan) · [Listar medidores do plano](/reference/meters/list-plan-meters) · [Atualizar medidor do plano](/reference/meters/update-plan-meter)
+- [Códigos de erro de medidores](/reference/meters/meter-error-codes)
+- [Planos](/pt-br/docs/payment-features/subscriptions/plans) · [O objeto do plano](/pt-br/reference/plans/the-plan-object)

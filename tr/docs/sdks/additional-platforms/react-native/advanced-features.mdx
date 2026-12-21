@@ -1,0 +1,186 @@
+---
+title: Gelişmiş özellikler
+sidebarTitle: Gelişmiş özellikler
+description: React Native için performans optimizasyonu, deep linking ve platforma özgü yapılandırmalar.
+---
+
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+
+## Deep linking / harici tarayıcıdan dönüş {#deep-linking--external-browser-return}
+
+Bazı ödeme akışları, 3DS kimlik doğrulama adımları, banka havalesi yeniden yönlendirmeleri, PIX ödemeleri ve diğer alternatif ödeme yöntemleri dahil olmak üzere kullanıcıları harici bir tarayıcıya yeniden yönlendirir. Kullanıcıların uygulamanıza dönüşünü aşağıdaki adımlarla yönetin.
+
+### 1. Ödeme oturumunda callback_url ayarlayın {#1-set-callbackurl-in-checkout-session}
+
+Ödeme oturumunu backend’inizde oluştururken `callback_url` değerini ekleyin:
+
+```json
+{
+  "callback_url": "myapp://return"
+}
+```
+
+### 2. Deep link’leri yapılandırın {#2-configure-deep-links}
+
+**iOS - Info.plist:**
+
+```xml
+<key>CFBundleURLTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeRole</key>
+        <string>Editor</string>
+        <key>CFBundleURLName</key>
+        <string>com.yourapp</string>
+        <key>CFBundleURLSchemes</key>
+        <array>
+            <string>myapp</string>
+        </array>
+    </dict>
+</array>
+```
+
+**Android - AndroidManifest.xml:**
+
+```xml
+<activity android:name=".MainActivity">
+    <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+            android:scheme="myapp"
+            android:host="return" />
+    </intent-filter>
+</activity>
+```
+
+### 3. react-native’de deep link’leri yönetin {#3-handle-deep-links-in-react-native}
+
+```typescript
+import { YunoSdk } from '@yuno-payments/yuno-sdk-react-native';
+import { Linking } from 'react-native';
+import { useEffect } from 'react';
+
+function App() {
+  useEffect(() => {
+    // Handle initial URL (app opened from closed state)
+    Linking.getInitialURL().then((url) => {
+      if (url) {
+        handleDeepLink(url);
+      }
+    });
+    
+    // Handle URL changes (app is running)
+    const subscription = Linking.addEventListener('url', (event) => {
+      handleDeepLink(event.url);
+    });
+    
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+  
+  const handleDeepLink = async (url: string) => {
+    // Check if it's a payment return URL
+    if (url.startsWith('myapp://return')) {
+      try {
+        await YunoSdk.receiveDeeplink(url);
+      } catch (error) {
+        console.error('Error processing deep link:', error);
+      }
+    }
+  };
+}
+```
+
+### 4. Dönüşten sonra ödemeye devam edin {#4-continue-payment-after-return}
+
+Deep link’i yönettikten sonra ödeme akışına devam edin:
+
+```typescript
+const handleDeepLink = async (url: string) => {
+  if (url.startsWith('myapp://return')) {
+    try {
+      await YunoSdk.receiveDeeplink(url);
+      
+      // Continue payment flow
+      await YunoSdk.continuePayment(
+        checkoutSessionId,
+        'US',
+        true // show payment status
+      );
+    } catch (error) {
+      console.error('Error:', error);
+    }
+  }
+};
+```
+
+## Performans {#performance}
+
+### Tembel yükleme {#lazy-loading}
+
+Kaynak tasarrufu için SDK’yı yalnızca kullanıcı ödeme akışına girdiğinde başlatın.
+
+```typescript
+const PaymentScreen = () => {
+  const [yunoLoaded, setYunoLoaded] = useState(false);
+  
+  useEffect(() => {
+    if (!yunoLoaded) {
+      YunoSdk.initialize({
+        apiKey: 'pk_test_key',
+        countryCode: 'US',
+      });
+      setYunoLoaded(true);
+    }
+  }, []);
+};
+```
+
+## Hata yönetimi {#error-handling}
+
+Hataları düzgün şekilde yönetmek için `onPaymentStatus` olayını dinleyin.
+
+```typescript
+const subscription = YunoSdk.onPaymentStatus((state) => {
+  if (state.status === 'FAILED') {
+    Alert.alert('Error', 'Payment failed. Please try again.');
+  }
+});
+```
+
+## Platforma özgü yapılandırma {#platform-specific-configuration}
+
+React Native uygulamanızda iOS ile Android arasındaki farkları yönetin.
+
+### Koşullu yapılandırma {#conditional-configuration}
+
+```typescript
+import { Platform } from 'react-native';
+
+await YunoSdk.initialize({
+  apiKey: 'your-api-key',
+  countryCode: 'US',
+  ...(Platform.OS === 'ios' && {
+    iosConfig: { /* iOS settings */ },
+  }),
+  ...(Platform.OS === 'android' && {
+    androidConfig: { /* Android settings */ },
+  }),
+});
+```
+
+### Platform farkları {#platform-differences}
+
+| Özellik       | iOS                 | Android             |
+| ------------- | ------------------- | ------------------- |
+| Kart tarama | Kullanılamaz       | Kullanılabilir           |
+| Deep link’ler    | Universal Links     | Intent Filters      |
+| Minimum işletim sistemi    | iOS 15.1+           | API 21 (5.0)+       |

@@ -1,0 +1,172 @@
+---
+title: "Render modu"
+description: "Android Render entegrasyonlarını (Activity.startPaymentRender + YunoPaymentRenderListener) birleşik Transaction API’sine taşıyın."
+---
+
+Render modu, SDK’nın ödeme formunu kendi düzeninize yerleştirmenize izin verir: `startPaymentRender(…)` çağırıyor ve bir `YunoPaymentFragmentController` ile SDK’nın `Fragment` nesnesini ileten bir `YunoPaymentRenderListener.showView(fragment)` geri çağrısı alıyordunuz. Onu düzeninize yerleştiriyor ve kendi butonunuzdan `controller.submitForm()` (veya 3DS adımı için `controller.continuePayment()`) çağırıyordunuz.
+
+Birleşik API’de aynı desen, [`showView`](/tr/docs/yuno-sdk/controllers/show-view) geçersiz kılınarak ifade edilir. SDK size hâlâ bir `Fragment` verir; siz onu, `onSubmit()` ve `onClose()` sunan bir `TransactionProcess` kontrol nesnesiyle birlikte alırsınız. Devam etme (3DS / yeniden yönlendirme) artık ayrı bir çağrı değildir. SDK gerektiğinde `step = ACTION` ile ikinci bir `showView` iletir.
+
+## Başlamadan önce {#before-you-start}
+
+- `com.yuno.sdk.*`, `com.yuno.payments.features.*` ve `com.yuno.presentation.*` import’larını `com.yuno.payments.sdk.api.*` karşılıklarıyla değiştirin (yan yana bölümü bunları listeler). Public API anahtarınız ve backend’inizin oluşturduğu ödeme oturumları değişmez ([Başlamadan önce](/tr/docs/yuno-sdk/get-started#before-you-begin)).
+- Ödemeyi kimin oluşturacağına karar verin. Ödeme oturumunun `workflow` değeri bu karara uymalıdır:
+
+| Ödemeyi kim oluşturur | Render modunda şunu yapıyordunuz | Birleşik API’de | Oturum `workflow` |
+|---|---|---|---|
+| Backend’iniz | `returnOneTimeToken` uygulanmıştı (headless-render varyantı) | `createPayment` geçersiz kılın | Varsayılan (`SDK_CHECKOUT`) |
+| SDK | `returnOneTimeToken` yok | Geçersiz kılma yok | `SDK_SEAMLESS` |
+
+<Warning>
+`createPayment` geçersiz kılınmayan varsayılan workflow’lu bir oturum `INTERNAL_ERROR` ile sonuçlanır: backend, SDK’nın ödeme oluşturmasını reddeder. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) sayfasına bakın.
+</Warning>
+
+## Yan yana {#side-by-side}
+
+<CodeGroup>
+
+```kotlin Before. Render mode
+import androidx.fragment.app.Fragment
+import com.yuno.sdk.payments.render.startPaymentRender
+import com.yuno.sdk.payments.render.YunoPaymentFragmentController
+import com.yuno.sdk.payments.render.YunoPaymentRenderListener
+import com.yuno.payments.features.payment.models.OneTimeTokenModel
+import com.yuno.presentation.core.components.PaymentSelected
+
+class CheckoutActivity : ComponentActivity(), YunoPaymentRenderListener {
+
+    private var controller: YunoPaymentFragmentController? = null
+
+    fun pay(paymentSelected: PaymentSelected) {
+        controller = startPaymentRender(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            submitButton = false,
+            showPaymentStatus = false,
+            coroutineScope = lifecycleScope,
+            paymentSelected = paymentSelected,
+            controller = this,
+        )
+    }
+
+    override fun showView(fragment: Fragment) {
+        // Embed in your layout
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, fragment)
+            .commit()
+    }
+
+    override fun loadingListener(isLoading: Boolean) { /* show your own loader */ }
+
+    override fun returnStatus(resultCode: Int, paymentStatus: String, paymentSubStatus: String?) {
+        // resultCode + paymentStatus
+    }
+
+    override fun returnOneTimeToken(oneTimeToken: String, additionalData: OneTimeTokenModel?) {
+        // (only fires in the headless-render variant)
+    }
+
+    fun onPayButton() {
+        controller?.submitForm()
+    }
+
+    // Called after the merchant's backend returns from 3DS / redirect
+    fun onContinuePayment() {
+        controller?.continuePayment()
+    }
+}
+```
+
+```kotlin After. showView override
+import androidx.fragment.app.Fragment
+import com.yuno.payments.sdk.api.Transaction
+import com.yuno.payments.sdk.api.TransactionConfig
+import com.yuno.payments.sdk.api.TransactionController
+import com.yuno.payments.sdk.api.models.TransactionProcess
+import com.yuno.payments.sdk.api.models.TransactionViewStep
+import com.yuno.payments.sdk.api.models.PaymentMethodSelected
+import com.yuno.payments.sdk.api.models.TransactionStatus
+
+class CheckoutActivity : ComponentActivity(), TransactionController {
+
+    private var process: TransactionProcess? = null
+
+    fun pay(paymentSelected: PaymentMethodSelected) {
+        val config = TransactionConfig(
+            checkoutSession = "session-from-backend",
+            countryCode = "CO",
+            controller = this,
+        )
+
+        Transaction(config = config)
+            .start(activity = this, paymentSelected = paymentSelected)
+    }
+
+    // 1. Embed the delivered fragment (called once per step: FORM, then ACTION for 3DS if applicable)
+    override fun showView(view: Fragment, process: TransactionProcess, step: TransactionViewStep) {
+        this.process = process
+        supportFragmentManager.beginTransaction()
+            .replace(R.id.yuno_form_container, view)
+            .commit()
+    }
+
+    // 2. Override showLoading if you want to render your own loader
+    override fun showLoading(isLoading: Boolean) { /* show your own loader */ }
+
+    // 3. Final status arrives through onStatus
+    override fun onStatus(status: TransactionStatus) {
+        // status.status: "SUCCEEDED" / "REJECTED" / ...
+    }
+
+    fun onPayButton() {
+        process?.onSubmit()
+    }
+}
+```
+
+</CodeGroup>
+
+## Neler değişiyor {#what-changes}
+
+Kodu düzenlediğiniz sırayla gruplandırılmıştır. **Yeniden adlandırıldı**: aynı rol, yeni ad. **Taşındı**: aynı değer, yeni sahip. **Kaldırıldı**: çağrılacak bir şey yok. Son sütun, yeniden adlandırmanın ötesinde yapmanız gereken tek şeydir.
+
+### Başlatma ve yapılandırma {#initialization-and-config}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `import com.yuno.sdk.*` | `import com.yuno.payments.sdk.api.*` | Yeniden adlandırıldı | |
+| `startPaymentRender` çağrısının `checkoutSession`, `countryCode` argümanları | `TransactionConfig` üzerindeki aynı alanlar | Taşındı | Çağrının argümanları yapılandırma alanları olur. |
+| `startPaymentRender` çağrısının `submitButton` argümanı | *(kaldırıldı)* | Kaldırıldı | Silin: gönder butonu birleşik API’de tamamen size aittir. `showView` geçersiz kılındığında SDK hiçbir zaman bir tane oluşturmaz; onu düzeninizde oluşturun ve dokunulduğunda `process.onSubmit()` çağırın (bkz. Görünümler). |
+| `startPaymentRender` çağrısının `showPaymentStatus` argümanı | `TransactionConfig.showStatusScreen` | Taşındı | Aynı rol. |
+| `startPaymentRender` çağrısının `coroutineScope` argümanı | *(kaldırıldı)* | Kaldırıldı | Silin: SDK kendi kapsamını yönetir. |
+
+### Controller {#controller}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoPaymentRenderListener` | `TransactionController` | Yeniden adlandırıldı | Aynı sınıfı uygulayın ve `TransactionConfig.controller` olarak iletin (eskiden `startPaymentRender` çağrısının `controller` argümanıydı). SDK onu tutmaz: işlemin tamamı boyunca canlı tutun. |
+| `returnStatus(resultCode, paymentStatus, paymentSubStatus)` | `onStatus(status: TransactionStatus)` | Yeniden adlandırıldı | Hâlâ tek sonuç geri çağrısıdır, işlem başına bir kez, SDK sonuç ekranını gösterdiğinde de. `resultCode` (`PAYMENT_RESULT_*` int değerleri) kaldırıldı: bunun yerine `status.status` üzerinde dallanın. Durum string’i artık, `status` ve `substatus` değerleri backend’den, backend’in döndürdüğü haliyle gelen bir `TransactionStatus` nesnesine sarılır. Eski `REJECT`, `FAIL` ve `PROCESSING` string’leri artık iletilmez: bunların yerine `DECLINED`, `REJECTED`, `ERROR` ve `PENDING` değerlerini ele alın. `CANCELED_BY_USER` artık `USER_CANCEL`; SDK’nın kendisi yalnızca `INTERNAL_ERROR` ve `USER_CANCEL` iletir. [`Status`](/tr/docs/yuno-sdk/reference/objects-you-receive#status) sayfasına bakın. |
+| `returnOneTimeToken(oneTimeToken, additionalData)` | `createPayment(token: Map<String, Any>)` | Yeniden adlandırıldı | İsteğe bağlı. Yalnızca headless-render varyantında tetikleniyordu, bu nedenle yalnızca seamless olmayan headless yolu için geçerlidir. Kullandıysanız `createPayment` geçersiz kılın: `token`, map olarak tam tek kullanımlık token’dır. Ödemeyi oluşturup dönün. İşleyici hata fırlatırsa akış durur ve `onStatus` çağrılmaz, bu nedenle hatayı kendiniz gösterin. [`createPayment`](/tr/docs/yuno-sdk/controllers/create-payment) ve [Headless geçişi](/tr/docs/yuno-sdk/migration/android/payment/headless) sayfalarına bakın. |
+| `loadingListener(isLoading)` | `showLoading(isLoading)` | Yeniden adlandırıldı | Aynı anlam. Render, yükleyici geri çağrısının gerçekten çağrıldığı eski moddur, bu nedenle mevcut Render entegrasyonlarının büyük olasılıkla bunu taşıması gerekir. Geçersiz kılındığında SDK kendi yükleyicisini gizler ve durumu size bildirir. [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading) sayfasına bakın. |
+
+### Görünümler {#views}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoPaymentRenderListener.showView(fragment)` | `showView(view, process, step)` | Yeniden adlandırıldı | Çekmek yerine itme: fragment’i almak için artık hiçbir şey çağırmazsınız, hazır olduğunda SDK onu işleyicinize iletir. `process`, `YunoPaymentFragmentController` yerine geçer. `showView` işlem başına birden fazla kez çağrılabilir ve `step`, hangi adımı aldığınızı söyler: veri toplama formu için `FORM`, 3DS doğrulaması veya harici yeniden yönlendirme için `ACTION`. Her birini düzeninize nasıl yerleştireceğinize karar verin. [`showView`](/tr/docs/yuno-sdk/controllers/show-view) sayfasına bakın. |
+| `controller.submitForm()` | `process.onSubmit()` | Yeniden adlandırıldı | Aynı rol. `showView` içinde aldığınız `TransactionProcess` üzerinde çağırın. |
+| `controller.continuePayment()` | *(kaldırıldı)* | Kaldırıldı | Çağrıyı silin. 3DS’i SDK yönetir: bir 3DS doğrulaması veya yeniden yönlendirme gerektiğinde ikinci bir `showView(view, process, step = ACTION)` çağrısını kendisi tetikler ve onu düzeninizin içine yerleştirmeye devam edebilirsiniz. Hiçbir şey çağırmanız gerekmez. |
+
+### Giriş noktaları {#entry-points}
+
+| Render | Birleşik | Değişiklik | Ne yapmalı |
+|---|---|---|---|
+| `YunoPaymentFragmentController` döndüren `startPaymentRender(checkoutSession, countryCode, …, paymentSelected, controller)` | `Transaction(config).start(activity, paymentSelected)` | Yeniden adlandırıldı | Yapılandırmayı oluşturun, ardından `start` çağırın: `Transaction` tek giriş noktasıdır ve seçim `start` çağrısına gider. Formu düzeninizin içinde tutmak için `showView` geçersiz kılın (bkz. Görünümler). |
+| `PaymentSelected` | `PaymentMethodSelected` | Yeniden adlandırıldı | Aynı rol: `start` çağrısına ilettiğiniz değer. |
+
+## İlgili {#related}
+
+- [`showView`](/tr/docs/yuno-sdk/controllers/show-view). Controller ve `TransactionProcess` için tam referans.
+- [`showLoading`](/tr/docs/yuno-sdk/controllers/show-loading). Yükleme durumu controller’ı.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam alan referansı.
+- [Geçiş / Lite](/tr/docs/yuno-sdk/migration/android/payment/lite). Formu kendiniz yerleştirmeniz gerekmediğinde.

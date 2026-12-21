@@ -1,0 +1,111 @@
+---
+title: "Antifraude Signifyd (iOS)"
+sidebarTitle: "Antifraude Signifyd (iOS)"
+description: "Ajoutez le profilage d'appareil Signifyd aux checkouts du SDK Yuno iOS avec le module SdkAntifraudSignifyd."
+robots: index
+---
+Le module `SdkAntifraudSignifyd` ajoute le **profilage d'appareil Signifyd** au SDK Yuno pour iOS (`SdkPayments`). Lorsque Signifyd est un prestataire de détection de fraude dans votre route de paiement Yuno, le SDK Yuno établit le profil de l'appareil pendant le checkout avec le SDK de profilage de Signifyd et envoie l'ID de session avec le paiement. Yuno le transmet ensuite à Signifyd avec la commande.
+
+<Note>
+  Le module est **facultatif** : ajoutez-le uniquement si votre compte Yuno utilise Signifyd pour la détection de fraude. L'installer ne modifie pas votre code de paiement ni d'inscription.
+</Note>
+
+Contrairement aux autres [modules natifs](/fr/docs/yuno-sdk/features/native-modules), Signifyd est fourni dans **son propre package Swift Package Manager**, et le SDK de profilage de Signifyd est téléchargé depuis le dépôt privé de Signifyd avec **votre propre jeton Signifyd**. Yuno n'intègre ni ne redistribue le SDK de Signifyd.
+
+## Prérequis {#requirements}
+
+- iOS **14.0** ou supérieur.
+- Xcode **26.2** ou supérieur.
+- **`SdkPayments` ou `SdkPayments-Static` 3.2.0 ou supérieur**, installé via **Swift Package Manager**.
+- Un **jeton de téléchargement du SDK Signifyd**, délivré par votre ingénieur solutions Signifyd.
+- Signifyd activé comme **prestataire de détection de fraude** dans votre route de paiement Yuno.
+
+<Warning>
+  Le module est disponible via **Swift Package Manager uniquement**. Il n'existe pas de pod CocoaPods. Le SDK Yuno doit lui aussi provenir de Swift Package Manager : si votre application installe `SdkPayments` avec CocoaPods et ce module avec Swift Package Manager, l'application charge deux copies du SDK Yuno et le checkout n'utilise pas Signifyd.
+</Warning>
+
+## Installation {#installation}
+
+<Steps>
+  <Step title="Ajoutez votre jeton Signifyd">
+    Le jeton permet à Swift Package Manager de télécharger le SDK de profilage de Signifyd depuis le dépôt privé de Signifyd. Il n'est utilisé que lorsque votre build résout les packages, jamais à l'exécution.
+
+    - **Xcode 26 :** allez dans **Xcode > Settings > Source Control**, cliquez sur **+**, choisissez **GitHub**, puis saisissez le compte GitHub et le jeton fournis par Signifyd. Sur les versions antérieures de Xcode, la même option se trouve sous **Settings > Accounts**.
+    - **CI :** écrivez le jeton dans `~/.netrc` avant le build, et supprimez le fichier à la fin du build :
+
+      ```
+      machine github.com
+        login x-access-token
+        password <your-signifyd-token>
+      ```
+  </Step>
+
+  <Step title="Ajoutez le package">
+    Dans Xcode, allez dans **File > Add Package Dependencies...**, puis ajoutez :
+
+    ```
+    https://github.com/yuno-payments/yuno-sdk-ios-signifyd
+    ```
+
+    choisissez **Up to Next Major Version** à partir de `2.0.0`, et ajoutez le produit `SdkAntifraudSignifyd` à la cible de votre application, à côté du produit `SdkPayments` ou `SdkPayments-Static` que vous utilisez déjà. Xcode télécharge automatiquement le SDK de profilage de Signifyd.
+
+    Si votre application utilise un `Package.swift`, ajoutez plutôt la dépendance à cet endroit :
+
+    ```swift
+    dependencies: [
+        .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", from: "3.2.0"),
+        .package(url: "https://github.com/yuno-payments/yuno-sdk-ios-signifyd.git", from: "2.0.0")
+    ],
+    targets: [
+        .target(
+            name: "YourApp",
+            dependencies: [
+                .product(name: "SdkPayments", package: "yuno-sdk-ios"),
+                .product(name: "SdkAntifraudSignifyd", package: "yuno-sdk-ios-signifyd")
+            ]
+        )
+    ]
+    ```
+  </Step>
+
+  <Step title="Activez Signifyd dans Yuno">
+    Demandez à votre équipe de compte Yuno d'ajouter Signifyd comme prestataire de détection de fraude dans votre route de paiement. Sans cela, le module est installé mais le SDK Yuno ne l'exécute jamais.
+  </Step>
+</Steps>
+
+## Activation du module {#activating-the-module}
+
+Le module **s'enregistre lui-même** au lancement de l'application, avec `SdkPayments` ou `SdkPayments-Static`. Aucun code n'est nécessaire au-delà de l'ajout du produit `SdkAntifraudSignifyd` à la cible de votre application.
+
+<Tip>
+  Une fois le module installé et Signifyd présent dans votre route de paiement, le SDK Yuno l'utilise automatiquement à chaque checkout. Vous n'avez à modifier aucun code de paiement ni d'inscription.
+</Tip>
+
+## Fonctionnement {#how-it-works}
+
+1. Au lancement de l'application, le module enregistre le prestataire Signifyd auprès du SDK Yuno.
+2. Pendant le checkout, si Signifyd est un prestataire de détection de fraude pour la transaction, le SDK Yuno exécute le module.
+3. Le module établit le profil de l'appareil avec le SDK de profilage de Signifyd et renvoie l'ID de session sous lequel il a effectué le profilage.
+4. Le SDK Yuno envoie cet ID de session avec le paiement, et Yuno le transmet à Signifyd avec la commande.
+
+Si le profilage échoue ou dure plus longtemps que ce que le checkout autorise, le paiement se poursuit sans le fingerprint Signifyd.
+
+## Dépannage {#troubleshooting}
+
+<AccordionGroup>
+  <Accordion title="La résolution des packages échoue pour ios-sdk-dist (401 ou dépôt introuvable)">
+    Swift Package Manager n'a pas pu télécharger le SDK de profilage de Signifyd. Vérifiez que votre jeton Signifyd est ajouté dans **Xcode > Settings > Source Control** (ou dans `~/.netrc` en CI) et qu'il est toujours valide. Si le jeton a expiré ou a été révoqué, demandez-en un nouveau à votre ingénieur solutions Signifyd. Les applications déjà publiées continuent de fonctionner, car le jeton n'est utilisé qu'au moment du build.
+  </Accordion>
+  <Accordion title="Le module est installé mais les paiements ne portent aucun fingerprint Signifyd">
+    Vérifiez que le produit `SdkAntifraudSignifyd` est ajouté à la **cible de votre application**, et pas seulement au projet, et que Signifyd est un prestataire de détection de fraude dans votre route de paiement Yuno.
+  </Accordion>
+  <Accordion title="La résolution des packages échoue avec un conflit de version sur yuno-sdk-ios">
+    Les versions 2.x de ce package exigent `yuno-sdk-ios` 3.2.0 ou supérieur. Les versions 1.x sont destinées au SDK Legacy (`YunoSDK` 2.x), consultez [Antifraude Signifyd (iOS Legacy)](/fr/docs/sdks/external-native-modules/signifyd-ios).
+  </Accordion>
+  <Accordion title="Mon application installe SdkPayments avec CocoaPods">
+    Le module dépend du SDK Yuno provenant de Swift Package Manager. Retirez le pod et ajoutez `SdkPayments-Static` (la même liaison statique que vous aviez avec CocoaPods) depuis Swift Package Manager avant d'ajouter ce module.
+  </Accordion>
+  <Accordion title="Framework SignifydProfilingSdk en double">
+    Le package `SdkAntifraudSignifyd` apporte déjà le SDK de profilage de Signifyd. Si votre application intègre aussi `SignifydProfilingSdk.xcframework` manuellement, retirez-le et conservez uniquement la dépendance du package.
+  </Accordion>
+</AccordionGroup>

@@ -1,0 +1,155 @@
+---
+title: "Visão geral dos provedores white-label"
+description: "Referência para o lojista sobre a superfície da API pública que controla quais provedores de pagamento o seu dashboard white-label oferece, e os textos, links e logos que ele mostra para cada um."
+---
+
+Se você incorpora o Dashboard da Yuno com a sua própria marca, seus usuários veem uma aba **Providers** quando adicionam uma conexão. Estes endpoints controlam o que essa aba mostra: quais provedores você oferece e o nome, as instruções de conexão, o link de documentação e o logo exibidos para cada um.
+
+O que você armazena aqui é uma **camada sobre o catálogo de provedores da Yuno**, não o catálogo em si. A Yuno publica cerca de 260 provedores; a sua camada diz quais deles o seu dashboard oferece e onde os seus textos substituem os da Yuno. Leia o catálogo separadamente e combine esta camada por cima.
+
+<Note>
+Esta superfície filtra um seletor. Ela **não é autorização**: ocultar um provedor impede que ele apareça na aba Providers, mas não bloqueia a criação de uma conexão com ele por outros meios.
+</Note>
+
+## Contrato comum {#common-contract}
+
+### URLs base {#base-urls}
+
+| Ambiente | Modo do Dashboard | URL base |
+| --- | --- | --- |
+| Sandbox | Test Mode | `https://api-sandbox.y.uno` |
+| Produção | Live Mode | `https://api.y.uno` |
+
+Todos os caminhos abaixo são relativos a `/v1`.
+
+### Autenticação e cabeçalhos {#authentication--headers}
+
+| Cabeçalho | Obrigatório | Observações |
+| --- | --- | --- |
+| `public-api-key` | sim | Sua chave de API pública. |
+| `private-secret-key` | sim | Sua chave secreta privada. Apenas no servidor. |
+| `Content-Type: application/json` | em `PATCH` e `PUT` | |
+
+A **organização dona das chaves de API** é o escopo de toda chamada. Não existe `account_id` em nenhum lugar desta superfície: a camada pertence à organização, não a uma de suas contas. As chaves de sandbox leem e gravam a camada do Test Mode, as chaves de produção a do Live Mode, e as duas são totalmente separadas.
+
+### Formatos de erro {#error-formats}
+
+Dois envelopes chegam até você, e qual deles você recebe depende de onde a requisição falhou.
+
+Erros de validação e de autenticação da API pública:
+
+```json
+{
+  "code": "VALIDATION_ERROR",
+  "messages": ["provider_id is invalid"]
+}
+```
+
+Rejeições do serviço upstream, repassadas como `application/problem+json`:
+
+```json
+{
+  "title": "Invalid provider instructions",
+  "status": 400,
+  "detail": "The instruction override was rejected",
+  "violations": [
+    "name: only Yuno's own providers can be renamed; 'STRIPE' cannot"
+  ]
+}
+```
+
+`violations` está presente nas rejeições que validam um documento inteiro ou um logo, e lista **todos** os problemas de uma vez, em vez de um por chamada. Corrija todos juntos em vez de reenviar para descobrir o próximo.
+
+## O que você precisa saber antes de gravar {#what-you-need-to-know-before-writing}
+
+### A allowlist é opt-in {#the-allowlist-is-opt-in}
+
+Um provedor só é oferecido quando uma entrada da allowlist o indica. `filtered` informa se a sua organização tem pelo menos uma entrada:
+
+- `filtered: false`: você não tem nenhuma entrada na allowlist. Para uma organização white-label, isso significa que **nenhum provedor é oferecido** no Dashboard até você habilitar alguns; não é um estado de "mostrar tudo". (A camada só filtra organizações white-label; uma organização padrão sempre vê o catálogo inteiro.)
+- `filtered: true`: você tem uma allowlist, e `allowed` em cada provedor indica se ele está nela.
+
+Decida com base em `filtered`, **nunca** no tamanho de `providers`. A lista também não fica vazia quando suas únicas entradas são personalizações de instruções ou de logo, e um provedor que tem textos ou logo personalizados sem ser oferecido aparece nela com `allowed: false`.
+
+<Warning>
+`DELETE /v1/whitelabel/providers` e `PUT /v1/whitelabel/providers` com um `provider_ids` vazio chegam ao mesmo estado: zero entradas na allowlist, `filtered: false`. Pela regra opt-in, isso **não** é uma chave de "mostrar tudo". Trate os dois como "remover todas as entradas" e reconstrua a lista com `PUT` em vez de limpá-la para ampliar o que você oferece.
+</Warning>
+
+### Personalizações substituem, nunca mesclam {#overrides-replace-they-never-merge}
+
+Uma personalização de instruções é um **documento inteiro**. `PUT` armazena o que você envia e limpa o que você omite, então um campo que você deixa de fora volta ao valor do catálogo da Yuno. A edição segura é ler com `GET`, alterar o campo desejado e devolver o documento inteiro.
+
+A mesma regra vale campo a campo na leitura: um campo **ausente** significa "manter o valor do catálogo"; um campo presente, mas vazio, significa "substituir por nada".
+
+### A identidade pertence aos provedores da própria Yuno {#identity-belongs-to-yunos-own-providers}
+
+Os textos de um provedor são seus para alterar. A **identidade** dele não:
+
+- `name` e um logo personalizado são aceitos **apenas para provedores da Yuno**, ou seja, um id de catálogo que contém `YUNO`, como `YUNO_3DS` ou `YUNO_FRAUD_SCREENING`.
+- Qualquer outro provedor é rejeitado com `400` e uma entrada em `violations` que indica o id.
+
+Você ainda pode substituir instruções, etapas de configuração e `more_info_url` em qualquer provedor.
+
+### Os links devem ser https {#links-must-be-https}
+
+`more_info_url` e todo `link` dentro de uma etapa de instrução devem ser uma URL https, porque o dashboard os renderiza como hrefs. Qualquer outra coisa é recusada.
+
+### Logos são separados das instruções, e `logo_url` é efêmero {#logos-are-separate-from-instructions-and-logourl-is-ephemeral}
+
+Instruções e logos são recursos independentes: excluir um não afeta o outro, e nenhum dos dois adiciona o provedor à sua allowlist.
+
+<Warning>
+`logo_url` é **pré-assinado a cada leitura e tem vida curta**. Ele nunca é armazenado e nunca se repete. Renderize-o imediatamente e leia o provedor de novo para obter um novo; nunca o persista, armazene em cache ou cole em outro sistema.
+</Warning>
+
+Os uploads de logo trafegam em base64 dentro do JSON, não em multipart. A imagem deve ser PNG ou JPEG (definido pelos bytes do próprio arquivo, então um SVG renomeado para `.png` é recusado), quadrada, com no mínimo 200x200 pixels e no máximo 64 KB decodificada. Corpos de requisição acima de 256 KB são rejeitados com `413`.
+
+### As gravações são atribuídas à API {#writes-are-attributed-to-the-api}
+
+Uma gravação feita por estes endpoints mostra `created_by` e `updated_by` como o sentinela todo em zeros `00000000-0000-0000-0000-000000000000`, ou seja, "gravado pela API" em vez de por uma pessoa no dashboard. As gravações feitas por um usuário no Dashboard trazem o id desse usuário.
+
+### O Dashboard e a API usam os mesmos dados {#the-dashboard-and-the-api-are-the-same-data}
+
+As alterações feitas aqui aparecem imediatamente na aba white-label **Providers** do Dashboard, e as alterações feitas lá são retornadas por estes endpoints. Não há etapa de sincronização nem uma segunda fonte da verdade.
+
+## Um roteiro típico {#a-typical-script}
+
+<Steps>
+  <Step title="Leia o que você tem">
+    Chame [Listar a camada white-label de provedores](/pt-br/reference/organizations/whitelabel/list-providers). Verifique `filtered` para saber se você tem uma allowlist e leia `allowed` de cada provedor. Combine o resultado com o catálogo de provedores da Yuno para renderizar um seletor completo.
+  </Step>
+
+  <Step title="Defina o que você oferece">
+    Use [Atualizar a visibilidade de vários provedores](/pt-br/reference/organizations/whitelabel/update-providers-visibility) para ativar ou desativar alguns provedores sem repetir os demais, ou [Substituir a allowlist de provedores](/pt-br/reference/organizations/whitelabel/replace-provider-allowlist) quando a sua tela salva o conjunto completo. Desativar um provedor mantém as instruções personalizadas dele, então os seus textos sobrevivem à alternância.
+  </Step>
+
+  <Step title="Escreva os seus textos, um provedor por vez">
+    Para cada provedor que você personaliza, leia o documento atual com [Consultar as instruções personalizadas de um provedor](/pt-br/reference/organizations/whitelabel/retrieve-provider-instructions), edite-o e envie o documento inteiro de volta com [Substituir as instruções personalizadas de um provedor](/pt-br/reference/organizations/whitelabel/replace-provider-instructions). Lembre-se de que os campos omitidos voltam ao catálogo.
+  </Step>
+
+  <Step title="Adicione logos onde for permitido">
+    Apenas para provedores da Yuno, envie um PNG ou JPEG quadrado com [Enviar o logo de um provedor](/pt-br/reference/organizations/whitelabel/upload-provider-logo).
+  </Step>
+
+  <Step title="Replique o Test Mode no Live Mode">
+    Os dois modos têm camadas separadas. Leia a camada inteira com as suas chaves de **sandbox** e depois repita as mesmas gravações em `https://api.y.uno` com as suas chaves de **produção**. Como `PUT` substitui o documento inteiro e o `PUT` da allowlist substitui o conjunto inteiro, repetir uma leitura basta para que o Live Mode fique igual ao Test Mode, sem precisar comparar diferenças.
+  </Step>
+</Steps>
+
+## Endpoints {#endpoints}
+
+| Endpoint | Método e caminho |
+| --- | --- |
+| [Listar a camada white-label de provedores](/pt-br/reference/organizations/whitelabel/list-providers) | `GET /v1/whitelabel/providers` |
+| [Consultar a camada de um provedor](/pt-br/reference/organizations/whitelabel/retrieve-provider) | `GET /v1/whitelabel/providers/{provider_id}` |
+| [Atualizar a visibilidade de um provedor](/pt-br/reference/organizations/whitelabel/update-provider-visibility) | `PATCH /v1/whitelabel/providers/{provider_id}` |
+| [Atualizar a visibilidade de vários provedores](/pt-br/reference/organizations/whitelabel/update-providers-visibility) | `PATCH /v1/whitelabel/providers` |
+| [Substituir a allowlist de provedores](/pt-br/reference/organizations/whitelabel/replace-provider-allowlist) | `PUT /v1/whitelabel/providers` |
+| [Limpar a allowlist de provedores](/pt-br/reference/organizations/whitelabel/clear-provider-allowlist) | `DELETE /v1/whitelabel/providers` |
+| [Consultar as instruções personalizadas de um provedor](/pt-br/reference/organizations/whitelabel/retrieve-provider-instructions) | `GET /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Substituir as instruções personalizadas de um provedor](/pt-br/reference/organizations/whitelabel/replace-provider-instructions) | `PUT /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Excluir as instruções personalizadas de um provedor](/pt-br/reference/organizations/whitelabel/delete-provider-instructions) | `DELETE /v1/whitelabel/providers/{provider_id}/instructions` |
+| [Enviar o logo de um provedor](/pt-br/reference/organizations/whitelabel/upload-provider-logo) | `PUT /v1/whitelabel/providers/{provider_id}/logo` |
+| [Excluir o logo de um provedor](/pt-br/reference/organizations/whitelabel/delete-provider-logo) | `DELETE /v1/whitelabel/providers/{provider_id}/logo` |
+
+A configuração das organizações, contas e usuários por trás de uma implantação white-label é abordada em [Gerenciamento de organizações B2B](/pt-br/docs/using-yuno/b2b-organization-management).

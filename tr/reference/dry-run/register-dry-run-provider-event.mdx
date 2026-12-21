@@ -1,0 +1,50 @@
+---
+title: "Dry-run sağlayıcı olayını kaydedin"
+description: "Üretim öncesi doğrulama için sağlayıcı istek, yanıt veya webhook payload’larını kaydedin."
+openapi: "/openapi/tr/dry-run/register-dry-run-provider-event.json POST /dry-run/provider-events"
+---
+
+Dry-run, canlı ortam öncesi bir doğrulama yüzeyidir. Entegrasyonunuzun bir ödeme sağlayıcısına gönderdiği API çağrılarını (istek, yanıt ve webhook payload’ları) alır. Bunları, `X-Dry-Run: true` başlığı ayarlanmış olarak **paralel** yaptığınız eşdeğer Yuno public API çağrısıyla ilişkilendirir.
+
+Ardından Yuno, public API isteğinin kalitesini sağlayıcı payload’ına göre derecelendiren otomatik bir doğrulama hattı çalıştırır: eksik alanlar, şekil uyumsuzlukları, yanlış enum değerleri, eşlenmemiş metadata ve gerçek ödemenin canlıya geçtiğinizde başarısız olmasına veya farklı davranmasına yol açacak diğer tüm tutarsızlıklar.
+
+### Çift nasıl çalışır {#how-the-pair-works}
+
+1. Entegrasyonunuz sağlayıcıya olağan çağrısını yapar (örneğin Stripe, Adyen, dlocal).
+2. Entegrasyonunuz ayrıca ilgili Yuno public API endpoint’ini (örneğin `POST /v1/payments`) **`X-Dry-Run: true`** başlığıyla çağırır. Yuno isteği kabul eder, herhangi bir sağlayıcıya yönlendirmez ve karşılaştırma için saklar.
+3. Entegrasyonunuz, az önce gerçekleştirdiği ham sağlayıcı alışverişiyle (istek, yanıt, webhook) birlikte, aynı `merchant_reference` değerine bağlı olarak `POST /v1/dry-run/provider-events` çağrısını yapar.
+4. Yuno iki kaydı `merchant_reference` + `account_id` ile eşleştirir ve doğrulama hattını çalıştırır. Sonuçlar Dashboard üzerinden ve `GET /v1/dry-run/provider-events/{id}` ile (okuma API’si, ayrı referans) alınabilir.
+
+Sonuç, bugün geliştirmekte olduğunuz public API isteğinin, Yuno trafiği yönlendirmeye başladığında aynı sağlayıcı davranışını üretip üretmeyeceğini söyler; bunun için canlı ortamdaki paraya dokunulmaz veya Yuno üzerinden sağlayıcıya canlı bir işlem gönderilmez.
+
+### Ne zaman kullanılır {#when-to-use-it}
+
+- **Yayın öncesi**: public API entegrasyonunuzu, hâlihazırda çalışan sağlayıcı davranışına karşı sertifikalandırın.
+- **Sağlayıcı geçişleri**: trafiği değiştirmeden önce yeni bir sağlayıcının Yuno’nun ilettiği alanları kabul ettiğini doğrulayın.
+- **Regresyon kontrolleri**: entegrasyonunuz veya sağlayıcının sözleşmesi değiştiğinde sapmayı yakalamak için dry-run’ları CI’da yeniden çalıştırın.
+
+<Note>
+Tek bir çağrı, hepsi `merchant_reference` aracılığıyla aynı ödemeye bağlı olmak üzere en fazla **10** olay girdisi (REQUEST, RESPONSE ve/veya WEBHOOK) taşıyabilir. [Korelasyon kuralları](#correlation) bölümüne bakın.
+</Note>
+
+<Note>
+Bu endpoint’in bir eşi vardır: `POST /v1/payments`, Yuno’ya isteği yönlendirmek yerine doğrulamasını söyleyen bir `X-Dry-Run: true` istek başlığını kabul eder. Doğrulamanın ikisini eşleştirebilmesi için her iki ayağın da aynı `merchant_reference` değerini paylaşması gerekir.
+</Note>
+
+<Note>
+Güvenli yeniden denemeler için `X-Idempotency-Key` kullanın. Aynı anahtar ve aynı payload özgün yanıtı döndürür; aynı anahtar ve farklı payload `409` döndürür.
+</Note>
+
+<Warning>
+**PCI sınırı**
+
+`headers` ve `body` **base64 kodlu** gönderilir. Yuno alım sırasında base64 çözümü yapar, deterministik PAN/CVV/yetkilendirme token’ı maskelemesi uygular ve yalnızca maskelenmiş biçimi saklar. [PCI Uyumluluğu](/tr/docs/security-and-compliance/pci-compliance) bölümüne bakın.
+</Warning>
+
+---
+
+## Korelasyon {#correlation}
+
+- `merchant_reference` her zaman zorunludur ve siparişi sizin tarafınızda benzersiz biçimde tanımlar. `payment_id` sağlanmadığında Yuno, olayı bir ödemeye eşzamansız olarak çözümlemek için bunu kullanır.
+- `payment_id` sağlanırsa hemen çözümlenir. Kimlik hesabınız için bilinmiyorsa istek `404 PAYMENT_NOT_FOUND` döndürür.
+- `provider_id` + `payment_method_type`, dry-run’ın hangi entegrasyon yüzeyini denediğini isteğe bağlı olarak belirtir (örneğin `stripe` + `CREDIT_CARD`). Atlanırsa Yuno, ilişkili ödemedeki bilgileri kullanır.

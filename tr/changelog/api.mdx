@@ -1,0 +1,1019 @@
+---
+title: "API Changelog"
+description: "Yuno Payments API ve platform özellikleri için son güncellemeler"
+---
+
+import { ChangelogBadge } from '/snippets/ChangelogBadge.jsx';
+
+## v2026-12
+*3 Aralık 2026*
+
+**Ödeme yöntemleri**
+
+- <ChangelogBadge type="added" /> **Kimliğe göre ödeme yöntemi alma yanıtında sahip müşteri**  
+  `GET /v1/payment-methods/{payment_method_id}` artık yeni bir üst düzey `customer_id` döndürüyor: ödeme yönteminin şu anda sahibi olan Yuno müşterisinin kimliği; bu, ödeme yöntemi başka bir müşteriye yeniden atandıktan sonra da geçerlidir. Bu ödeme yönteminin `vaulted_token` değeriyle ödeme yaptığınızda bunu `POST /v1/payments` isteğinde `customer_payer.id` olarak gönderin. Bu değer `merchant_customer_id` değeriniz değildir ve `verify.external_subscription.customer_id` değeri de değildir; `customer_payer` kayıt sırasında alınan ödeyen verilerini korur. Diğer tüm alanlar ve diğer ödeme yöntemi endpoint’lerinin yanıtları değişmedi.
+  *Ayrıca bkz.: [Kimliğe göre ödeme yöntemini alın](/tr/reference/payment-methods-checkout/retrieve-payment-method-by-id-checkout)*
+
+*1 Aralık 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Tek kullanımlık token veya vault’ta saklanan token ile hesap sahibi adı**  
+  `POST /v1/payments`, ödeme `payment_method.token` (SDK’dan alınan tek kullanımlık token) veya `payment_method.vaulted_token` kullandığında `number` olmadan `payment_method.detail.card.card_data.holder_name` değerini (2 ila 255 karakter) kabul eder. Yalnızca token veya kaydedilmiş kartta hesap sahibi adı yoksa kullanılır; token veya kaydedilmiş kartta zaten bulunan bir ad her zaman önceliklidir. Yuno bunu yalnızca o ödeme için sağlayıcıya gönderir ve kayıtlı karta (`vault_on_success`) veya müşteriye kaydetmez. Tek kullanımlık token ile `number` olmadan gönderilen diğer tüm `card_data` alanları yine `400 INVALID_PARAMETERS` ile reddedilir. Alanı içermeyen istekler öncekiyle tamamen aynı şekilde davranır.
+  *Ayrıca bkz.: [Ödeme oluşturun](/tr/reference/payments/create-payment)*
+
+## v2026-11
+*19 Kasım 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Yönlendirme API’sinde ISO 8583 kod grupları**  
+  Yönlendirme çıktıları artık `ISO_CODE_GROUP` değerini kabul ediyor; bu değer, bağlantının hangi alt duruma eşlediğinden bağımsız olarak, kartı çıkaran bankanın ISO 8583 yanıt koduna (örneğin `51` veya `9G`) göre bir kart ret durumunu eşleştirir. Bir `ISO_CODE_GROUP` çıktısı, kaydedilmiş bir ISO kod grubuna `group_id` ile başvurur ya da `auto_` grubu almak için kodlarını `decline_types` içinde taşır ve `DECLINE_GROUP` gibi `retry: true` değerini kabul eder. Bir kod, kırpıldıktan sonra 1 ila 30 karakterdir ve büyük/küçük harf ayrımı yapılmadan karşılaştırılır; her türdeki grup çıktıları `output[]` sırasına göre karşılaştırılır. List Decline Groups, ISO kod gruplarını `type: "ISO_CODE_GROUP"` ile döndürür; kaydedilmiş ISO kod grupları Dashboard’da oluşturulur. Smart Routing adımları, `no_retry_decline_group_ids` içinde ISO kod gruplarını kabul eder. Yalnızca kartlı ödemeler için geçerlidir; `ISO_CODE_GROUP` çıktısı içermeyen yönlendirmeler öncekiyle aynı şekilde davranır.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape#iso-code-groups) · [Ret gruplarını listeleyin](/tr/reference/organizations/routing/list-decline-groups)*
+
+- <ChangelogBadge type="added" /> **3DS yönlendirme adımlarında liability shift çıktıları**  
+  Bir yönlendirmenin 3DS sağlayıcı adımı, `APPROVED` sonucunu kimlik doğrulamanın liability shift durumuna göre ayrıştıran üç çıktıyı kabul eder: `LIABILITY_SHIFTED` (`true`), `LIABILITY_NOT_SHIFTED` (`false`) ve `LIABILITY_NOT_REPORTED` (değer yok). Herhangi bir alt küme geçerlidir; ilgili çıktı adımda yoksa yönlendirme `APPROVED` sonucunu izler ve `next` içermeyen bir çıktı yönlendirmeyi sonlandırır. Bunlar, başka türdeki herhangi bir adımda ve `group_id`, `decline_types` veya `retry: true` ile birlikte `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. Bunları kullanmayan yönlendirmeler öncekiyle aynı şekilde davranır.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape#liability-shift-outputs)*
+
+*10 Kasım 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Kartlı ödemelerde kısmi onaylar**  
+  Create Payment, kart satın alma ve yetkilendirme işlemlerinde yeni bir isteğe bağlı `payment_method.detail.card.partial_approval` alanını (varsayılan `false`) kabul eder; verify işleminde yok sayılır. `true` ile ödeme, `amount.value` tutarından daha düşük bir tutarla onaylanabilir. Ödeme nesnesinde, işlem yanıtlarında ve ödeme webhook’larında yeni bir `amount.authorized` alanı, sağlayıcının onayladığı tutarı döndürür; bu tutar Yuno promosyonları düşüldükten ve onaylanan artımlı yetkilendirmelerle artırıldıktan sonraki tutardır. Kısmi onaydan sonra ödeme tam onayın durumunu korur; dolayısıyla `amount.authorized`, `amount.value` eksi `discount_amount` değerinden düşükse (promosyon yoksa `amount.value` değerinden düşükse) ödeme kısmen onaylanmıştır. Kısmen onaylanmış bir ödemede, `amount` içermeyen bir tahsilat işlemi `amount.authorized` tutarını tahsil eder, bu tutarın üzerindeki bir tahsilat işlemi `400 INVALID_PARAMETERS` ile reddedilir ve iadeler bu tutarla sınırlıdır. Alan olmadan gönderilen veya kısmi onayları desteklemeyen bir sağlayıcı tarafından işlenen ödemeler öncekiyle tamamen aynı şekilde davranır.
+  *Ayrıca bkz.: [Ödeme nesnesi](/tr/reference/payments/the-payment-object), [Ödeme oluşturun](/tr/reference/payments/create-payment), [Yetkilendirmeyi tahsil edin](/tr/reference/payments/capture-authorization)*
+
+*5 Kasım 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="changed" /> **Bazı sağlayıcılar ve ülkeler için maskelenmiş ödeyen telefon numarası**  
+  Bir sağlayıcı ve ülke için maskeleme etkinse (yerel veri koruma kuralları nedeniyle), ödeme yanıtındaki `customer_payer.phone.number` yalnızca son dört haneyi gösterecek şekilde maskelenmiş olarak döndürülebilir (örneğin `*****3456`). Diğer tüm durumlarda tam numara öncekiyle aynı şekilde döndürülür. Maskelenmiş bir değer geçerli bir telefon numarası değildir: bunu sonraki isteklerde (iadeler, iptaller veya yeni ödemeler) geri göndermeyin.
+  *Ayrıca bkz.: [Ödeme nesnesi](/tr/reference/payments/the-payment-object), [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id-v2)*
+
+## v2026-10
+*19 Ekim 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **NOT_EQUAL, ONE_OF ve NOT_ONE_OF ile para birimi yönlendirme koşulları**  
+  Yönlendirme koşulları, `CURRENCY` değerini `EQUAL`, `NOT_EQUAL`, `ONE_OF` veya `NOT_ONE_OF` ile ve `values` içinde para birimleriyle (büyük harfli ISO 4217, `currency` alanı yok) kabul eder; böylece bir yönlendirme, API üzerinden “para birimi USD değil” veya “para birimi EUR veya GBP” koşulunu eşleştirebilir. Retrieve a Routing ve List Routings, `NOT_EQUAL`, `ONE_OF` ve `NOT_ONE_OF` değerlerini gönderildiği gibi döndürür; `EQUAL` ile `CURRENCY` ise yalnızca para birimi içeren `AMOUNT` koşulu olarak döner. Tutar olmadan Dashboard’da oluşturulan para birimi koşulları artık API üzerinden güncellenebilir.
+  *Ayrıca bkz.: [Yönlendirme koşulları](/tr/reference/organizations/routing/routing-conditions)*
+
+- <ChangelogBadge type="fixed" /> **Yönlendirme API’sinde `DECLINE_GROUP` olarak geri gönderilen Merchant Advice Code grupları**  
+  Update a Routing ve Create a Routing, Dashboard’un kaydettiği ve Retrieve a Routing’in döndürdüğü yapıda, bir Merchant Advice Code grubuna başvuran bir `DECLINE_GROUP` çıktısını kabul eder; böylece bu yönlendirmelerin alma → güncelleme gidiş dönüşü artık `400 INVALID_ROUTE_CONFIGURATION` ile başarısız olmaz. Durum gönderildiği gibi korunur ve `DECLINE_GROUP` ile `MAC_CODE_GROUP` ret durumlarını farklı şekilde eşleştirir. Böyle bir kayıtta `retry: true` yalnızca saklanan yönlendirme o grubu zaten yeniden deniyorsa kabul edilir.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape#outcome-groups)*
+
+- <ChangelogBadge type="added" /> **Doğrudan cüzdan ödemelerinde sağlayıcı nonce’ı**  
+  `POST /v1/payments`, `DIRECT` iş akışında yeni bir isteğe bağlı `payment_method.detail.wallet.provider_payment_token` alanını kabul eder: sağlayıcının istemci SDK’sından alınan, Braintree PayPal nonce’ı gibi tek kullanımlık bir nonce. Yuno bunu sağlayıcı bağlantısına iletir ve saklamaz. `vault_on_success` ile birlikte kullanıldığında ödeme bir `vaulted_token` döndürür; oluşturma ve Retrieve Payment yanıtları ise sağlayıcının vault kimliğini `payment_method.payment_method_detail.wallet.provider_token` içinde döndürür (Retrieve Payment Method yanıtında da `provider.token` olarak). `wallet.provider_token`, Braintree hesabı vault’a kaydettiğinde `PAYPAL_BRAINTREE` ödemeleri için döndürülür, aksi hâlde yer almaz. Alan, diğer iş akışlarında, boş olduğunda veya başka bir cüzdan ya da ödeme yöntemi token’ıyla birlikte gönderildiğinde `400 INVALID_REQUEST` ile reddedilir. Bu alan olmadan gönderilen istekler öncekiyle tamamen aynı şekilde davranır.
+  *Ayrıca bkz.: [PayPal ve Venmo](/tr/docs/wallets/paypal#direct-integration-with-a-braintree-nonce), [Ödeme oluşturun](/tr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Yönlendirme API’sinde sonuç grupları, yeniden deneme ve eylem adımları**  
+  Yönlendirme çıktıları `DECLINE_GROUP` yanında `MAC_CODE_GROUP` ve `SUCCEEDED_GROUP` değerlerini kabul eder, hesabın gruplarına `group_id` ile başvurur ve yedek sağlayıcıya geçmeden önce aynı sağlayıcıyı bir kez daha denemek için `retry` taşır. Adımlar, `APPROVED` veya `SUCCEEDED_GROUP` çıktısından sonra `CANCEL` yanında `CAPTURE` (`action_delay` ile) ve `HOLD_FOR_REVIEW` değerlerine sahip bir `action` kabul eder. `GET /v1/routing/decline-groups` ve `GET /v1/routing/succeeded-groups` adlı iki salt okunur endpoint, bir hesabın gruplarını listeler. Retrieve a Routing, `retry`, `group_id`, `group_name`, `action` ve `action_delay` değerlerini döndürür; böylece alma → güncelleme gidiş dönüşü yönlendirmeyi Dashboard’da yapılandırıldığı şekliyle korur.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape), [Ret gruplarını listeleyin](/tr/reference/organizations/routing/list-decline-groups), [Başarılı grupları listeleyin](/tr/reference/organizations/routing/list-succeeded-groups)*
+
+- <ChangelogBadge type="added" /> **Yönlendirme API’sinde dolandırıcılık, 3DS ve Smart Routing adımları**  
+  Bir sağlayıcı adımı artık `provider_type` değerini bildirir; dolandırıcılık adımları yapılandırmalarını (`fraud`: kurallar, engelleme listeleri, izin listeleri, inceleme listeleri, ön ayar, `report_only`) ve dolandırıcılık, 3DS ve kimlik doğrulama adımlarının dallanabildiği `PENDING` çıktısını taşır; `REVERT`, ödeme sonrası dolandırıcılık taramasından sonra bir bitiş eylemidir; ve bir Smart Routing adımı (`provider_id: "SMART_ROUTING"` ile `smart_routing`) kart yönlendirmelerinde oluşturulabilir, güncellenebilir ve okunabilir. Önceki girişlerle birlikte, Dashboard’da oluşturulan bir yönlendirme API üzerinden kayıpsız okunabilir ve geri yazılabilir.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape)*
+
+- <ChangelogBadge type="added" /> **Yönlendirme adımı başına network token ve 3DS muafiyetleri**  
+  Bir yönlendirmenin sağlayıcı adımları, `CARD` yönlendirmesinin ödeme sağlayıcılarında `network_token_on` değerini ve 3DS sağlayıcılarında `three_d_secure_exemptions` değerini kabul eder; bunlar Dashboard’un zaten sakladığı adım başına ayarlardır. Retrieve a Routing, bunları her sağlayıcı adımının salt okunur `timeout` ve `network_token_enable` değerleriyle birlikte döndürür. Güncellemede bu alanlardan biri olmadan gönderilen bir adım saklanan değeri korur; `network_token_on: false` ve `three_d_secure_exemptions: []` değeri temizler.
+  *Ayrıca bkz.: [Yönlendirme kaynağının yapısı](/tr/reference/organizations/routing/routing-resource-shape), [SCA muafiyetleri](/tr/docs/payment-features/sca-exemptions)*
+
+- <ChangelogBadge type="added" /> **Yönlendirmede zamanlamalar, hacim limitleri, ek alanlar ve yalnızca para birimi koşulları**  
+  Yönlendirme koşulları `TIME_PERIOD` (yineleme, hafta içi günler ve zaman aralığı içeren tarih aralığı), `VOLUME_PAYMENTS_LIMIT` (`limit_by` ve `payments_count` ile günlük, aylık veya üç aylık ödeme sayısı veya hacim limiti) ve `ADDITIONAL_FIELD` (`key` ile müşteri, adres, sipariş, havayolu ve kart alanları) değerlerini destekler. `currency` içeren ve `values` listesi boş olan bir `AMOUNT` koşulu, o para birimindeki herhangi bir tutarla eşleşir. Zamanlama ve limit alanları alma işleminde döndürülür ve güncellemede korunur.
+  *Ayrıca bkz.: [Yönlendirme koşulları](/tr/reference/organizations/routing/routing-conditions)*
+
+- <ChangelogBadge type="added" /> **Bildirilen işlemlerde öneri kimliği**  
+  `POST /v1/reporting/transactions`, her olayda yeni bir isteğe bağlı `recommendation_id` alanını kabul eder: o ödeme için `POST /v1/routing/recommendations` tarafından döndürülen değer, küçük harfli bir UUID v4 olarak. Yuno bunu, bildirilen sonucu o öneriye atfetmek için saklar; mevcut önerilere karşı doğrulanmaz. Bu alan olmayan olaylar öncekiyle tamamen aynı şekilde davranır; başka herhangi bir değer olay başına `INVALID_EVENT` ve "The field 'recommendation_id' must be a UUID." mesajıyla reddedilir.
+  *Ayrıca bkz.: [Yuno dışı işlemleri bildirin](/tr/reference/reporting/report-transactions)*
+
+## v2026-09
+*14 Eylül 2026*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Bildirilen işlemlerde CIT/MIT başlatma**  
+  `POST /v1/reporting/transactions`, her olayda yeni bir isteğe bağlı `initiation` alanını kabul eder: `CIT` (kart sahibi tarafından başlatılan) veya `MIT` (satıcı tarafından başlatılan). Yuno bunu bildirilen ödemede saklar ve başlatma düzeyinde istatistikler oluşturmak için kullanır. Bu alan olmayan olaylar öncekiyle tamamen aynı şekilde davranır; başka herhangi bir değer olay başına `INVALID_EVENT` ve "The field 'initiation' must be CIT or MIT." mesajıyla reddedilir.
+  *Ayrıca bkz.: [Yuno dışı işlemleri bildirin](/tr/reference/reporting/report-transactions)*
+
+- <ChangelogBadge type="changed" /> **Başlatma düzeyinde yönlendirme önerileri**  
+  `POST /v1/routing/recommendations`, `payment.initiation` bildirilen geçmişle eşleştiğinde adayları artık aynı başlatma segmentinde sıralıyor; her düzeyde önce başlatmaya özgü geçmişi dener, aksi hâlde tüm düzeye geri döner; dolayısıyla `payment.initiation` içermeyen bir istek öncekiyle aynı sıralamayı döndürür.
+  *Ayrıca bkz.: [Yönlendirme önerisi alın](/tr/reference/organizations/routing/get-routing-recommendations)*
+
+## v2026-08
+*31 Ağustos 2026*
+
+**Güvenlik**
+
+- <ChangelogBadge type="added" /> **Network Token Cryptogram API için yalnızca kriptogram modu**  
+  `POST /v1/network-tokens/cryptograms` için yeni bir isteğe bağlı `include_network_token` alanı (varsayılan `true`) kullanılabilir. `false` ile yanıt, PAN eşdeğeri olmayan metadata’yı korurken `network_token.number` (DPAN) ve `network_token.token_data` alanlarını içermez; böylece PCI sertifikasına sahip olmayan satıcılar, DPAN’ı iletme sırasında çözen PCI Proxy ile kriptogramı eşleştirerek network token ödemeleri yapabilir.
+  *Ayrıca bkz.: [Network token kriptogramı oluşturun](/tr/reference/network-tokens/generate-network-token-cryptogram)*
+
+- <ChangelogBadge type="changed" /> **Network token isteyen PCI olmayan kuruluşlar için açık hata**  
+  `POST /v1/network-tokens/cryptograms` üzerinde, PCI sertifikasına sahip olmayan bir kuruluş tam network token isteğinde bulunduğunda (`include_network_token` değeri `true` ise veya belirtilmemişse) artık genel `PCI_MERCHANT_REQUIRED` yerine, yalnızca kriptogram modunu kullanma yönlendirmesiyle birlikte `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED` yanıtını alır.
+  *Ayrıca bkz.: [Network token kriptogramı oluşturun](/tr/reference/network-tokens/generate-network-token-cryptogram)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Bildirilen işlemlerde kart BIN’i**  
+  `POST /v1/reporting/transactions`, `CARD` olaylarında yeni bir isteğe bağlı `payment_method_details.card.bin` alanını kabul eder: kartın BIN’i, tam olarak 6 veya 8 hane. Yuno bunu bildirilen ödemede saklar ve BIN düzeyinde istatistikler oluşturmak için kullanır. Bu alan olmayan olaylar öncekiyle tamamen aynı şekilde davranır; 6 veya 8 hane olmayan bir değer olay başına `INVALID_EVENT` ile reddedilir.
+  *Ayrıca bkz.: [Yuno dışı işlemleri bildirin](/tr/reference/reporting/report-transactions)*
+
+- <ChangelogBadge type="changed" /> **BIN düzeyinde yönlendirme önerileri**  
+  `POST /v1/routing/recommendations`, `payment.payment_method.details.card.bin` bildirilen geçmişle eşleştiğinde adayları artık BIN segmentinde sıralıyor: önce 8 haneli BIN, sonra 6 haneli; aksi hâlde ülke ve ödeme yöntemi segmentlerine geri dönüyor; dolayısıyla geçmişi olmayan bir BIN öncekiyle aynı sıralamayı döndürür.
+  *Ayrıca bkz.: [Yönlendirme önerisi alın](/tr/reference/organizations/routing/get-routing-recommendations)*
+
+## v2026-07
+*11 Temmuz 2026*
+
+**Güvenlik**
+
+- <ChangelogBadge type="added" /> **PCI Proxy**  
+  Artık kayıtlı kart verilerini, sistemlerinizi PCI kapsamına almadan, yeni `/v1/pci-proxy/forward` endpoint’i aracılığıyla Yuno’nun PCI DSS Level 1 ortamından herhangi bir üçüncü taraf API’ye gönderebilirsiniz.
+  *Ayrıca bkz.: [PCI Proxy genel bakış](/tr/docs/security-and-compliance/pci-proxy/overview)*
+
+## v2025-06
+*30 Haziran 2025*
+
+- <ChangelogBadge type="changed" /> **Müşteriler için isteğe bağlı ad ve soyad**  
+  API üzerinden müşteri oluşturulurken `first_name` ve `last_name` alanları artık isteğe bağlıdır. Bir ödeme sağlayıcısı bunları gerektiriyorsa SDK formu kullanıcıdan isteyecektir. Yuno SDK’sını kullanmıyorsanız, sağlayıcı gerektirdiğinde bu alanların ödeme oluşturma sırasında sağlandığından emin olun.
+  *Ayrıca bkz.: [Müşteri oluşturma referansı](/tr/reference/customers/create-customer)*
+
+**Güvenlik**
+
+- <ChangelogBadge type="added" /> **3DS SCA muafiyeti desteği**  
+  `payment_method.detail.card.three_d_secure` altında yeni bir isteğe bağlı `strong_customer_authentication_exemptions` alanı kullanılabilir. Yuno ayrıca dolandırıcılık sağlayıcınızdan gelen muafiyet önerilerini tüm ödeme yönlendirmesi boyunca 3DS gateway’ine iletir ve muafiyet türü ödeme yanıtında, GET API’de ve webhook’larda görünür.
+  *Ayrıca bkz.: [SCA muafiyetleri kılavuzu](/tr/docs/payment-features/sca-exemptions)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Havayolu seyahat türü alanı**  
+  Seyahat türünü belirtmek için `additional_data.airline` içine yeni bir `type` enum alanı eklendi: `ONE_WAY`, `ROUNDTRIP` veya `MULTIPLE_DESTINATIONS`. Havayolu verisi kullanmıyorsanız entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Havayolu bacağı sıralama alanları**  
+  Bir rota içindeki ve rotalar arasındaki bacakların sırasını sırasıyla tanımlamak için `additional_data.airline.legs` içine `order` ve `route_order` adlı iki yeni tamsayı alanı eklendi. Havayolu bacağı verisi kullanmıyorsanız entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+- <ChangelogBadge type="added" /> **Ulaşım verisi yapısı**  
+  Otobüs, tren, gemi, tramvay ve araba gibi havayolu dışı seyahat rezervasyonları için `additional_data` içinde yeni bir `transportations` nesne dizisi kullanılabilir. Her kayıt, kalkış/varış ayrıntılarını içeren legs, passengers ve tickets alt nesnelerini destekler.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+## v2025-05
+*31 Mayıs 2025*
+
+**Güvenlik**
+
+- <ChangelogBadge type="changed" /> **Vault’ta saklanan kartlar için network token kaydı**  
+  Network token özelliği etkin olduğunda Yuno artık Vault’a kaydedilen ve saklanan tüm kartlar için network token üretiyor. Tek kullanımlık kartlar hariç tutulur. Bu, Visa ve Mastercard network tokenizasyon standartlarıyla uyumludur ve yinelenen ödemelerin güvenliğini ve güvenilirliğini artırır.
+  *Ayrıca bkz.: [Network token kılavuzu](/tr/docs/security-and-compliance/network-tokens)*
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelik faturalama tarihi kontrolü**  
+  Abonelik oluşturulurken yeni bir `billing_date` yapısı kullanılabilir; bu yapı faturalama zamanlamasını `PREPAID`, `POSTDATE` veya ayın belirli bir `DAY` değeri olarak tanımlamanıza olanak tanır. Bu alan `frequency` nesnesiyle birlikte kullanılamaz.
+  *Ayrıca bkz.: [Abonelikler kılavuzu](/tr/docs/payment-features/subscriptions)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Ödeme yöntemi son kullanma tarihi alanı**  
+  Bunu destekleyen asenkron ödeme yöntemleri için `payment_method_detail.wallet` içinde artık yeni bir `expirates_at` zaman damgası alanı döndürülür. Kullanılabilirlik sağlayıcı desteğine bağlıdır.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+<Accordion title="wallet yanıtında expirates_at">
+
+```json
+"payment_method": {
+  "type": "NU_PAY",
+  "payment_method_detail": {
+    "wallet": {
+      "expirates_at": "2025-05-14T15:06:48.383418Z"
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Ödemelerde müşteri konumu**  
+  Ödeme oluşturulurken `customer_payer` içinde artık `latitude` ve `longitude` alanlarına sahip yeni bir `geolocation` nesnesi kullanılabilir.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+<Accordion title="customer_payer içinde geolocation">
+
+```json
+"customer_payer": {
+  "id": "b080db73-b12d-4710-a604-d659bce26f01",
+  "geolocation": {
+    "latitude": "-34.4720",
+    "longitude": "-58.5300"
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **PENDING APM ödemelerini iptal etme**  
+  Alternatif ödeme yöntemi (APM) ile oluşturulan `PENDING` durumundaki bir ödemeyi artık iptal endpoint’i üzerinden iptal edebilirsiniz. Daha önce bu yalnızca kart işlemleriyle sınırlıydı. Özelliğin kullanılabilirliği sağlayıcı desteğine bağlıdır.
+  *Ayrıca bkz.: [Ödeme iptali referansı](/tr/reference/payments/cancel-payment)*
+
+**Webhook’lar**
+
+- <ChangelogBadge type="added" /> **Abonelik webhook URL’si desteği**  
+  Abonelik yaşam döngüsü olaylarını almak için Dashboard’un Developers bölümünde artık bir `webhook_url` tanımlayabilirsiniz. Farklı olay türleri farklı webhook payload’ları üretir.
+  *Ayrıca bkz.: [Webhook dokümantasyonu](/tr/docs/webhooks/configure-webhooks)*
+
+## v2025-04
+*30 Nisan 2025*
+
+**Güvenlik**
+
+- <ChangelogBadge type="changed" /> **3DS kurulum hizmeti kaldırıldı**  
+  3DS doğrudan entegrasyonu için ayrı kurulum hizmeti çağrısı artık gerekli değil. Veri toplama ve kurulum artık ödeme oluşturma içinde otomatik olarak işleniyor; bu da entegrasyon akışını basitleştiriyor.
+  *Ayrıca bkz.: [3D Secure kılavuzu](/tr/docs/security-and-compliance/3d-secure)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Genişletilmiş havayolu bacağı alanları**  
+  `additional_data.airline.legs` içine yeni alanlar eklendi: `arrival_airport_country`, `arrival_airport_city`, `departure_airport_country` ve `departure_airport_city`. Ayrıca `airline.tickets[].issue` içinde artık bir `booking_system_code` ve `booking_system_name` kullanılabilir. Havayolu verisi kullanmıyorsanız entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme oluşturma referansı](/tr/reference/payments/create-payment)*
+
+<Accordion title="Yeni alanlara sahip havayolu bacakları">
+
+```json
+"additional_data": {
+  "airline": {
+    "legs": [
+      {
+        "arrival_airport": "AMS",
+        "arrival_airport_country": "AR",
+        "arrival_airport_city": "BUE",
+        "departure_airport": "EZE",
+        "departure_airport_country": "AR",
+        "departure_airport_city": "BUE"
+      }
+    ],
+    "tickets": [
+      {
+        "issue": {
+          "booking_system_code": "TT01",
+          "booking_system_name": "booking system"
+        }
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+## v2025-03
+*31 Mart 2025*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Sipariş verisinde indirim dizisi**  
+  `additional_data.order` içinde yeni bir `discounts` nesne dizisi kullanılabilir. Her indirim kaydı `id`, `name` ve `unit_amount` alanlarını destekler.
+  *Ayrıca bkz.: [Ödeme tutarı ayrıntıları kılavuzu](/tr/docs/payment-features/payment-amount-details#discounts)*
+
+<Accordion title="additional_data.order içinde discounts">
+
+```json
+"additional_data": {
+  "order": {
+    "discounts": [
+      {
+        "id": "XYZ",
+        "name": "Offer",
+        "unit_amount": "100"
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Yönlendirme kurallarında monitors bayrağı**  
+  Bir işlemin Monitors özelliği üzerinden işlenip işlenmediğini belirten yeni bir boolean `monitors` alanı, ödeme yanıtındaki `routing_rules` nesnesine eklendi. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="routing_rules yanıtında monitors">
+
+```json
+"routing_rules": {
+  "smart_routing": false,
+  "monitors": true,
+  "condition": {
+    "id": 133892,
+    "name": null,
+    "description": null
+  }
+}
+```
+
+</Accordion>
+
+**İadeler**
+
+- <ChangelogBadge type="added" /> **İade isteklerinde müşteri bilgisi**  
+  İade isteklerinde artık yeni bir `customer_payer` nesnesi kabul ediliyor; bu, ek müşteri verilerini (örneğin `document`) bunu gerektiren sağlayıcılara iletmenize olanak tanır.
+  *Ayrıca bkz.: [Ödeme iadesi referansı](/tr/reference/payments/refund-payment)*
+
+<Accordion title="İade isteğinde customer_payer">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "customer_payer": {
+    "document": {
+      "document_type": "DNI",
+      "document_number": "38919283"
+    }
+  }
+}
+```
+
+</Accordion>
+
+## v2025-02
+*28 Şubat 2025*
+
+**Webhook’lar**
+
+- <ChangelogBadge type="added" /> **Webhook’lar için OAuth2 kimlik doğrulaması**  
+  Webhook’lar artık OAuth2 kimlik doğrulamasını destekliyor. Yuno’nun güvenli webhook iletimi için token alabilmesi amacıyla Dashboard’un Developers/Webhooks bölümünde `authentication_url`, `client_secret_key`, `client_id` ve `grant_type` alanlarını yapılandırın.
+  *Ayrıca bkz.: [Webhook yapılandırma kılavuzu](/tr/docs/webhooks/configure-webhooks)*
+
+- <ChangelogBadge type="added" /> **Ters ibraz webhook’ları için özel URL**  
+  Artık yalnızca ters ibraz olayları için özel bir webhook URL’si yapılandırabilirsiniz. Daha önce ters ibraz olayları Purchase tetikleyicisiyle birlikte gönderiliyordu. Yeni özel ters ibraz URL’sini kullanmak için Dashboard’daki webhook yapılandırmanızı güncelleyin.
+  *Ayrıca bkz.: [Webhook yapılandırma kılavuzu](/tr/docs/webhooks/configure-webhooks)*
+
+## v2025-01
+*31 Ocak 2025*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Ödeme siparişlerinde bilet verisi**  
+  `additional_data.order` içinde yeni bir `tickets` nesne dizisi kullanılabilir; `id`, `name`, `description`, `type`, `amount` gibi alanları ve adres ayrıntılarını içeren iç içe bir `event` nesnesini destekler.
+  *Ayrıca bkz.: [Ödeme API referansı](/tr/reference/payments/status-and-response-codes/payment)*
+
+<Accordion title="additional_data.order içinde tickets">
+
+```json
+"additional_data": {
+  "order": {
+    "tickets": [
+      {
+        "id": "XYZ",
+        "name": "Music",
+        "type": "VIRTUAL",
+        "amount": {
+          "currency": "COP",
+          "value": 5000
+        },
+        "event": {
+          "id": "ADMKASLMD",
+          "name": "Music festival",
+          "type": "FESTIVAL",
+          "date": "1990-02-28"
+        }
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelik ilk ödeme doğrulaması**  
+  Abonelik oluşturulurken yeni bir boolean `initial_payment_validation` alanı kullanılabilir. Aboneliğin yalnızca ilk ödeme başarılı olduktan sonra devam etmesi için `true`, ilk ödemenin sonucundan bağımsız olarak devam etmesi için `false` ayarlayın.
+  *Ayrıca bkz.: [Abonelik oluşturma referansı](/tr/reference/subscriptions/create-subscription)*
+
+<Accordion title="Abonelikte initial_payment_validation">
+
+```json
+{
+  "initial_payment_validation": true
+}
+```
+
+</Accordion>
+
+## v2024-12
+*31 Aralık 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Vault’ta saklanan token’lar için kart türü seçimi**  
+  Ödeme için vault’ta saklanan bir token kullanırken artık `payment_method.detail.card` içinde `card_data.type` değerini `CREDIT` veya `DEBIT` olarak belirtebilirsiniz. Aynı kartın her iki işlem türü için de kullanılabildiği Brezilya gibi pazarlarda kullanışlıdır.
+  *Ayrıca bkz.: [Ödeme API referansı](/tr/reference/payments/create-payment)*
+
+<Accordion title="Vault’ta saklanan token için DEBIT veya CREDIT belirtme">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "e2961d37-9898-4bac-8408-cc9f02c11cc2",
+  "detail": {
+    "card": {
+      "card_data": {
+        "type": "DEBIT"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Hesap fonlama işlemi ayrıntıları**  
+  `additional_data` içinde yeni bir `account_funding` nesnesi kullanılabilir; Account Funding Transactions (AFT) için gereken ad, email ve belge alanlarını içeren `sender` ve `beneficiary` alt nesnelerini destekler.
+  *Ayrıca bkz.: [AFT kılavuzu](/tr/docs/payment-features/account-funding-transactions-afts)*
+
+<Accordion title="additional_data içinde account_funding">
+
+```json
+"additional_data": {
+  "account_funding": {
+    "sender": {
+      "first_name": "John",
+      "last_name": "Doe",
+      "email": "john.doe@mail.com"
+    },
+    "beneficiary": {
+      "first_name": "Chris",
+      "last_name": "Martin",
+      "document": {
+        "document_number": "38192019",
+        "document_type": "CC"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Saklanan kimlik bilgileri için network işlem kimliği**  
+  `payment_method.detail.card.stored_credentials` içinde yeni bir `network_transaction_id` alanı kullanılabilir. Ödeme yaşam döngüsü boyunca izlenebilirliği sağlamak için kayıtlı kartlı abonelik ödemelerinde önerilir.
+  *Ayrıca bkz.: [Saklanan kimlik bilgileri kılavuzu](/tr/docs/payment-features/stored-credentials)*
+
+<Accordion title="stored_credentials içinde network_transaction_id">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "eb8caa17-6407-457b-960e-125d8d7a90c1",
+  "detail": {
+    "card": {
+      "stored_credentials": {
+        "reason": "CARD_ON_FILE",
+        "usage": "USED",
+        "network_transaction_id": "583103536844189"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Ödeme yanıtında Smart Routing bayrağı**  
+  İşlemin Smart Routing özelliği üzerinden işlenip işlenmediğini belirten yeni bir boolean `smart_routing` alanı, ödeme yanıtındaki `routing_rules` nesnesine eklendi. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme API referansı](/tr/reference/payments/create-payment)*
+
+<Accordion title="routing_rules yanıtında smart_routing">
+
+```json
+"routing_rules": {
+  "smart_routing": false,
+  "condition": {
+    "id": 133892,
+    "name": null,
+    "description": null
+  }
+}
+```
+
+</Accordion>
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelikler için deneme süresi**  
+  Abonelik oluşturulurken yeni bir `trial_period` nesnesi kullanılabilir. Tam faturalama başlamadan önce kısmi veya tam (ücretsiz) deneme süreleri sunmak için `billing_cycles` ve indirimli bir `amount` tanımlayın.
+  *Ayrıca bkz.: [Abonelik oluşturma referansı](/tr/reference/subscriptions/create-subscription)*
+
+<Accordion title="Abonelik isteğinde trial_period">
+
+```json
+"trial_period": {
+  "billing_cycles": "1",
+  "amount": {
+    "currency": "COP",
+    "value": 2500
+  }
+}
+```
+
+</Accordion>
+
+## v2024-11
+*30 Kasım 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **İşlem yanıtında kart son kullanma alanları**  
+  Ödeme yanıtındaki `transactions.card_data` içinde artık `expiration_month` ve `expiration_year` adlı iki yeni alan döndürülüyor. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="card_data içinde expiration_month ve expiration_year">
+
+```json
+"card_data": {
+  "holder_name": "Paco",
+  "iin": "48710499",
+  "brand": "VISA",
+  "fingerprint": "71000db4-f8e7-4ea0-a2cc-9d9ebb76a955",
+  "expiration_month": 3,
+  "expiration_year": 30
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Bölünmüş marketplace ödemeleri için alıcılar**  
+  Yeni bir Recipients API, bölünmüş ödemeleri göndermeden önce birden fazla sağlayıcı eşlemesine sahip alıcıları kaydetmenize olanak tanır. Birden fazla sağlayıcı söz konusu olduğunda sağlayıcıya özgü kimlikler yerine `split_marketplace` dizisinde `recipient_id` kullanın.
+  *Ayrıca bkz.: [Bölünmüş ödemeler marketplace kılavuzu](/tr/docs/payment-features/split-payments-marketplace)*
+
+<Accordion title="split_marketplace içinde recipient_id kullanma">
+
+```json
+"split_marketplace": [
+  {
+    "amount": { "currency": "BRL", "value": 500 },
+    "recipient_id": "09d8bad7-4efe-47e2-b9ee-f4028460bab1",
+    "type": "PURCHASE"
+  },
+  {
+    "amount": { "currency": "BRL", "value": 500 },
+    "recipient_id": "d94e02c1-cc47-4e60-a20a-2b17fe58992d",
+    "type": "PURCHASE"
+  }
+]
+```
+
+</Accordion>
+
+**İadeler**
+
+- <ChangelogBadge type="added" /> **İade işlemleri için makbuz desteği**  
+  İade istekleri artık bir `response_additional_data.receipt` boolean değerini ve isteğe bağlı bir `receipt_language` alanını kabul ediyor. Ayarlandığında, iade işlendikten sonra `payment.transaction.receipt_url` içinde bir makbuz URL’si döndürülür.
+  *Ayrıca bkz.: [Ödeme iadesi referansı](/tr/reference/payments/refund-payment)*
+
+<Accordion title="İadede makbuz isteme">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "response_additional_data": {
+    "receipt": true,
+    "receipt_language": "ES"
+  }
+}
+```
+
+</Accordion>
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelikler için ürün verisi**  
+  Abonelik oluşturulurken artık yeni bir `additional_data.order.items` dizisi kullanılabilir; bu, ürün düzeyindeki ayrıntıları (category, id, name, quantity, unit_amount) sağlayıcılara iletmenize olanak tanır.
+  *Ayrıca bkz.: [Abonelik oluşturma referansı](/tr/reference/subscriptions/create-subscription)*
+
+<Accordion title="Abonelik additional_data içinde items">
+
+```json
+"additional_data": {
+  "order": {
+    "items": [
+      {
+        "category": "art",
+        "id": "AA01",
+        "name": "Test item",
+        "quantity": 1,
+        "unit_amount": 10
+      }
+    ]
+  }
+}
+```
+
+</Accordion>
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **Vault’ta saklanan token’lara payout**  
+  Payouts API artık `withdrawal_method` içinde bir `vaulted_token` kullanarak payout’ları doğrudan kayıtlı kredi veya banka kartlarına göndermeyi destekliyor. Sağlayıcı desteği gereklidir.
+  *Ayrıca bkz.: [Payout oluşturma referansı](/tr/reference/payouts/create-payout)*
+
+<Accordion title="Kayıtlı karta payout">
+
+```json
+"withdrawal_method": {
+  "type": "CARD",
+  "provider_id": "UNLIMINT",
+  "vaulted_token": "your-vaulted-token"
+}
+```
+
+</Accordion>
+
+## v2024-10
+*31 Ekim 2024*
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelikler için akıllı yeniden deneme şeması**  
+  Reddedilen abonelik işlemleri artık en uygun yeniden deneme zamanını belirlemek için makine öğrenmesi kullanan Smart Retries özelliğini destekliyor. Yeniden deneme takvimi 96 saat içinde yedi deneme izler. Dashboard’daki Subscriptions bölümünden yapılandırın.
+  *Ayrıca bkz.: [İşlem yeniden denemeleri kılavuzu](/tr/docs/payment-features/transaction-retries)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Üst ödeme yöntemi türü alanı**  
+  Doğrudan cüzdan entegrasyonunda kullanılan cüzdan sağlayıcısını (`APPLE_PAY`, `GOOGLE_PAY` veya `CLICK_TO_PAY`) belirten yeni bir `parent_payment_method_type` alanı `transactions.payment_method` içinde döndürülür. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="İşlemde parent_payment_method_type">
+
+```json
+"transactions": {
+  "payment_method": {
+    "vaulted_token": "29b44e45-57fe-41b0-81c8-586deeb699b2",
+    "type": "CARD",
+    "parent_payment_method_type": "CLICK_TO_PAY"
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **İşlem verisinde bağlantı kimliği**  
+  Her işlem nesnesinin içinde, işlemi gerçekleştirmek için kullanılan ödeme bağlantısının benzersiz tanımlayıcısını sağlayan yeni bir `connection_data.id` alanı döndürülür. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="İşlemde connection_data.id">
+
+```json
+"connection_data": {
+  "id": "88292fd3-bf5b-4b23-bb95-7186ba4e7f88"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **İptal işlemleri için makbuz desteği**  
+  İptal istekleri artık bir `response_additional_data.receipt` boolean değerini kabul ediyor. Ayarlandığında, iptal işlendikten sonra `payment.transaction.receipt_url` içinde bir makbuz URL’si döndürülür.
+  *Ayrıca bkz.: [Ödeme iptali referansı](/tr/reference/payments/cancel-payment)*
+
+<Accordion title="İptalde makbuz isteme">
+
+```json
+{
+  "description": "Duplicate",
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AAB01-432245",
+  "response_additional_data": {
+    "receipt": true
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Ödeme isteğinde shipping nesnesi**  
+  Ödeme oluşturulurken, teslimat ayrıntılarını belirtmek için `type`, `description`, `carrier` ve `deliver_at` alanlarını destekleyen yeni bir `shipping` nesnesi kullanılabilir.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="Ödeme isteğinde shipping">
+
+```json
+"shipping": {
+  "type": "STANDARD",
+  "description": "Test shipment",
+  "carrier": "UPS",
+  "deliver_at": "2024-09-17T20:43:54.786342Z"
+}
+```
+
+</Accordion>
+
+## v2024-09
+*30 Eylül 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Ödeme bağlantısı kayıt akışı**  
+  Ödeme bağlantıları artık başarılı ödemede kart kaydını destekliyor. Ödeme başarılı olduğunda müşteri için yeni bir `vaulted_token` oluşturmak üzere ödeme bağlantısı oluştururken `one_time_use=true` ve `vault_on_success=true` ayarlayın.
+  *Ayrıca bkz.: [Ödeme bağlantılarıyla kart kaydı kılavuzu](/tr/docs/payment-features/enrollment/enroll-cards-with-payment-link)*
+
+- <ChangelogBadge type="added" /> **Bölünmüş marketplace ödemeleri**  
+  Ödeme isteğinde artık yeni bir `split_marketplace` dizisi kullanılabilir; bu, satıcıların bir ödemeyi yapılandırılabilir tutarlar, türler (`PURCHASE`, `COMMISSION`) ve sorumluluk ayarlarıyla birden fazla alıcı arasında bölmesine olanak tanır. Sağlayıcı desteği gereklidir.
+  *Ayrıca bkz.: [Bölünmüş marketplace kılavuzu](/tr/docs/payment-features/split-payments-marketplace)*
+
+<Accordion title="Ödeme isteğinde split_marketplace">
+
+```json
+"split_marketplace": [
+  {
+    "provider_recipient_id": "recipient_123",
+    "type": "PURCHASE",
+    "amount": { "value": 7500, "currency": "COP" },
+    "liability": {
+      "processing_fee": "MERCHANT",
+      "chargebacks": false
+    }
+  },
+  {
+    "provider_recipient_id": "recipient_456",
+    "type": "COMMISSION",
+    "amount": { "percentage": 30, "currency": "COP" },
+    "liability": {
+      "processing_fee": "RECIPIENT",
+      "chargebacks": true
+    }
+  }
+]
+```
+
+</Accordion>
+
+## v2024-08
+*31 Ağustos 2024*
+
+**Abonelikler**
+
+- <ChangelogBadge type="added" /> **Abonelik sözleşmesi kimliği alanı**  
+  `payment_method.detail.card.stored_credentials` içinde yeni bir `subscription_agreement_id` alanı kullanılabilir; bazı pazarlar ve işlemciler (örneğin Meksika) tarafından abonelikle ilgili ödemelerde müşteriyle birlikte sözleşme kimliğinin gönderilmesi için gereklidir.
+  *Ayrıca bkz.: [Saklanan kimlik bilgileri kılavuzu](/tr/docs/payment-features/stored-credentials#subscription-agreement)*
+
+<Accordion title="stored_credentials içinde subscription_agreement_id">
+
+```json
+"payment_method": {
+  "type": "CARD",
+  "vaulted_token": "eb8caa17-6407-457b-960e-125d8d7a90c1",
+  "detail": {
+    "card": {
+      "stored_credentials": {
+        "reason": "CARD_ON_FILE",
+        "usage": "USED",
+        "subscription_agreement_id": "AA0001"
+      }
+    }
+  }
+}
+```
+
+</Accordion>
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **İşlemlerden referanslı payout’lar**  
+  Kart ödeme yöntemlerine yapılan payout’lar artık `withdrawal_method` içinde bir `original_transaction_id` alanını destekliyor; bu, satıcıların PCI uyumluluğuna ihtiyaç duymadan önceki bir işlemin kart verilerini kullanarak payout başlatmasını sağlar.
+  *Ayrıca bkz.: [Payout kılavuzu](/tr/docs/payouts-and-disputes/payouts)*
+
+<Accordion title="Orijinal işleme başvuran payout">
+
+```json
+"withdrawal_method": {
+  "type": "STP_PAYOUT",
+  "provider_id": "STP",
+  "original_transaction_id": "9104911d-5df9-429e-8488-ad41abea1a4b"
+}
+```
+
+</Accordion>
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Ödemelerde para birimi dönüşümü**  
+  `amount` yapısı içinde yeni bir `currency_conversion` nesnesi kullanılabilir; çift para birimli takas için `provider_currency_conversion_id`, `cardholder_currency` ve `cardholder_amount` değerlerini iletmenize olanak tanır. Etkinleştirmek için Technical Account Manager’ınızla iletişime geçin.
+  *Ayrıca bkz.: [Para birimi dönüşümü kılavuzu](/tr/docs/additional-services/currency-conversion)*
+
+<Accordion title="amount içinde currency_conversion">
+
+```json
+"amount": {
+  "currency": "COP",
+  "value": 5000,
+  "currency_conversion": {
+    "provider_currency_conversion_id": "AAA01SADOIAJSDLAKSJM",
+    "cardholder_currency": "ARS",
+    "cardholder_amount": 1146.55
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **ISO 8583 yanıt kodu ve mesajı**  
+  `transactions.provider_data` içinde artık `iso8583_response_code` ve `iso8583_response_message` adlı iki yeni alan döndürülüyor; bunlar sağlayıcının doğrudan ISO 8583 yanıtını sağlar. Brezilyalı sağlayıcılar için ABECS kodları da bu alanlarda gösterilir.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="provider_data içinde iso8583 alanları">
+
+```json
+"provider_data": {
+  "id": "ADYEN",
+  "transaction_id": "FLX4WSXF7SFZDV65",
+  "iso8583_response_code": "05",
+  "iso8583_response_message": "Approved or completed successfully"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Ödemeyi ödeme kimliğine göre iptal etme veya iade etme**  
+  Yeni bir endpoint, `transaction_id` gerekmeden yalnızca `payment_id` sağlayarak bir ödemeyi iptal etmenize veya iade etmenize olanak tanır. Mevcut işlem düzeyindeki endpoint kullanılabilir durumda kalır.
+  *Ayrıca bkz.: [Ödemeyi iptal etme veya iade etme referansı](/tr/reference/payments/cancel-or-refund-a-payment)*
+
+- <ChangelogBadge type="changed" /> **İşlem geçmişi isteğe bağlı hale geliyor**  
+  Ödeme nesnesindeki `transactions_history` dizisi artık yalnızca ödeme `response_additional_data.transactions_history: true` ile oluşturulduğunda doldurulur. Bayrak gönderilmediğinde, payload boyutlarını küçük tutmak için ödeme webhook’ları ve yanıtları `transactions_history` değerini boş bir dizi `[]` olarak iletir. Ters ibraz olayları tam geçmişi otomatik olarak içermeye devam eder.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object) · [Webhook nesnesi ve örnekler](/tr/docs/webhooks/object-and-examples)*
+
+## v2024-07
+*31 Temmuz 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Yerel ödeme için cüzdan kriptogramı**  
+  Bir ödeme oluşturulurken `payment_method.detail.wallet` içinde yeni bir `cryptogram` alanı kullanılabilir; bu, Yuno SDK’sını kullanmadan doğrudan Apple Pay ve Google Pay API entegrasyonlarını mümkün kılar.
+  *Ayrıca bkz.: [Apple Pay doğrudan entegrasyon kılavuzu](/tr/docs/wallets/apple-pay/apple-pay-direct-integration)*
+
+- <ChangelogBadge type="added" /> **Sipariş verilerinde vergi dizisi**  
+  Ödeme başına birden fazla vergi satırını desteklemek için `additional_data.order` içinde yeni bir `taxes` nesne dizisi kullanılabilir. Önceki üst düzey `tax` nesnesi desteklenmeye devam eder, ancak daha iyi vergi yönetimi için yeni dizi önerilir.
+  *Ayrıca bkz.: [Ödeme tutarı ayrıntıları kılavuzu](/tr/docs/payment-features/payment-amount-details#taxes)*
+
+**İadeler**
+
+- <ChangelogBadge type="added" /> **İade yeniden denemeleri için basitleştirilmiş mod**  
+  `simplified_mode: true` bayrağı artık iade isteklerinde desteklenir. Yuno `DECLINED` durumunu döndürür ve iadeyi 24 saat içinde en fazla beş kez otomatik olarak yeniden dener; bu sürede ödeme `PENDING`/`RETRY_IN_PROCESS` durumunda kalır.
+  *Ayrıca bkz.: [İşlem yeniden denemeleri kılavuzu](/tr/docs/payment-features/transaction-retries)*
+
+<Accordion title="İade isteğinde simplified_mode">
+
+```json
+{
+  "simplified_mode": true,
+  "reason": "REQUESTED_BY_CUSTOMER",
+  "merchant_reference": "AA01"
+}
+```
+
+</Accordion>
+
+## v2024-06
+*30 Haziran 2024*
+
+**Payouts**
+
+- <ChangelogBadge type="added" /> **Payouts ürün lansmanı**  
+  Yuno Payouts, birden fazla sağlayıcı üzerinden banka, kart ve cüzdanlar aracılığıyla lehtarlara (kullanıcılar, satıcılar, sağlayıcılar, müşteriler) fon göndermek için yeni bir API ürünü olarak artık kullanılabilir. Başlamak için payouts dokümantasyonuna bakın.
+  *Ayrıca bkz.: [Payout kılavuzu](/tr/docs/payouts-and-disputes/payouts)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Ödeme yöntemi fingerprint alanı**  
+  Kart işlemleri için ödeme yöntemi nesnesinde ve ödeme yanıtında yeni bir `fingerprint` alanı döndürülür. Bu alan, kuruluşunuz içinde birden fazla `vaulted_tokens` değeri genelinde bir kartı benzersiz olarak tanımlar.
+  *Ayrıca bkz.: [Ödeme yöntemlerini kaydetme kılavuzu](/tr/docs/payment-features/enrollment/enroll-payment-methods#step-5-retrieve-payment-methods)*
+
+## v2024-05
+*31 Mayıs 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Tahsilat yeniden denemeleri için basitleştirilmiş mod**  
+  Tahsilat isteklerinde yeni bir `simplified_mode` boolean değeri kullanılabilir. `true` olarak ayarlandığında Yuno hemen `SUCCEEDED` durumunu döndürür ve başarısız işlemleri 24 saatlik bir süre içinde en fazla beş kez otomatik olarak yeniden dener.
+  *Ayrıca bkz.: [İşlem yeniden denemeleri kılavuzu](/tr/docs/payment-features/transaction-retries)*
+
+<Accordion title="Tahsilat isteğinde simplified_mode">
+
+```json
+{
+  "amount": { "currency": "COP", "value": "5000" },
+  "simplified_mode": true,
+  "reason": "PRODUCT_CONFIRMED",
+  "merchant_reference": "AA01"
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Pluxee ödemeleri için yan hak türü alanı**  
+  Şili’deki Pluxee ödeme yöntemi için ödeme nesnesine yeni bir `benefity_type` alanı eklendi. `DIRECT` iş akışı kullanılırken zorunludur.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+## v2024-04
+*30 Nisan 2024*
+
+- <ChangelogBadge type="added" /> **Ödeme yanıtında yönlendirme kuralları**  
+  Ödeme yanıtında artık yeni bir `routing_rules` nesnesi döndürülür. Bu nesne, ödeme oluşturma sırasında uygulanan yönlendirme kuralının `id`, `name` ve `description` değerlerini içeren bir `condition` alt nesnesi barındırır. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="Ödeme yanıtında routing_rules">
+
+```json
+"routing_rules": {
+  "condition": {
+    "id": 76152,
+    "name": "PAYMENTS_COLOMBIA",
+    "description": "This condition is set for payments made only in Colombia"
+  }
+}
+```
+
+</Accordion>
+
+## v2024-03
+*31 Mart 2024*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **Satıcı müşteri oluşturma tarihi alanı**  
+  Customer ve `customer_payer` nesnelerinde, müşterinin satıcı platformuna kaydolduğu tarihi gösteren yeni bir `merchant_customer_created_at` alanı (ISO 8601 biçimi) kullanılabilir.
+  *Ayrıca bkz.: [Customer nesnesi referansı](/tr/reference/customers/the-customer-object)*
+
+- <ChangelogBadge type="added" /> **Ödeme oturumunda taksit planı**  
+  Ödeme oturumu nesnesinde yeni bir `installments.plan` dizisi ve `installments.plan_id` alanı kullanılabilir. Bu sayede her oturum için özel bir taksit planı belirtebilirsiniz. Belirtilmezse hesap düzeyindeki plan kullanılır.
+  *Ayrıca bkz.: [Ödeme oturumu oluşturma referansı](/tr/reference/checkout-sessions/create-checkout-session)*
+
+- <ChangelogBadge type="added" /> **Ödeme bağlantıları için callback URL’si**  
+  Ödeme bağlantısı oluştururken, müşterinin ödemeyi tamamladıktan sonra yönlendirileceği URL’yi belirten yeni bir `callback_url` alanı kullanılabilir.
+  *Ayrıca bkz.: [Ödeme bağlantısı nesnesi referansı](/tr/reference/payment-links/the-payment-link-object)*
+
+## v2024-02
+*29 Şubat 2024*
+
+- <ChangelogBadge type="added" /> **Adres nesnelerinde mahalle alanı**  
+  Customer nesnesindeki `shipping_address` ve `billing_address` alanlarına yeni bir `neighborhood` alanı (3 ila 255 karakter) eklendi.
+  *Ayrıca bkz.: [Customer nesnesi referansı](/tr/reference/customers/the-customer-object)*
+
+**Ödemeler**
+
+- <ChangelogBadge type="added" /> **İşlem geçmişi dizisi**  
+  Ödeme nesnesinde artık yeni bir `transactions_history` dizisi döndürülür. Bu dizi, birden fazla sağlayıcı yönlendirmesi üzerindekiler dahil, bir ödemeyle ilişkili tüm işlemleri listeler.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+- <ChangelogBadge type="added" /> **Sipariş verilerinde bahşiş tutarı alanı**  
+  `additional_data.order` içinde yeni bir `tip_amount` alanı kullanılabilir. Bu alan yalnızca bilgilendirme amaçlıdır: bahşiş tutarı toplam işlem değerine zaten dahildir ve ayrıca eklenmez.
+  *Ayrıca bkz.: [Ödeme tutarı ayrıntıları kılavuzu](/tr/docs/payment-features/payment-amount-details)*
+
+<Accordion title="additional_data.order içinde tip_amount">
+
+```json
+"additional_data": {
+  "order": {
+    "tip_amount": 50.00
+  }
+}
+```
+
+</Accordion>
+
+- <ChangelogBadge type="added" /> **Devam eden tahsilat hata mesajı**  
+  API artık, başka bir tahsilat zaten devam ederken tahsilat denendiğinde belirli bir hata yanıtı döndürür: “Invalid transaction status. Transaction already in progress” mesajıyla `INVALID_STATUS`. Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+<Accordion title="INVALID_STATUS hata yanıtı">
+
+```json
+{
+  "code": "INVALID_STATUS",
+  "messages": [
+    "Invalid transaction status. Transaction already in progress"
+  ]
+}
+```
+
+</Accordion>
+
+## v2024-01
+*31 Ocak 2024*
+
+- <ChangelogBadge type="added" /> **İşlemde sağlayıcı verisi alanları**  
+  `transactions.provider_data` içinde artık üç yeni alan döndürülür: `response_code` (sağlayıcı sonuç kodu), `third_party_account_id` (işlemci hesap kimliği) ve `third_party_transaction_id` (işlemci işlem kimliği). Entegrasyonda değişiklik gerekmez.
+  *Ayrıca bkz.: [Ödeme nesnesi referansı](/tr/reference/payments/the-payment-object)*
+
+**Güvenlik**
+
+- <ChangelogBadge type="added" /> **Saklanan kimlik bilgileri desteği**  
+  Yuno artık Visa ve Mastercard saklanan kimlik bilgileri kurallarını destekler. Böylece satıcılar, `payment_method.detail.card` içindeki `stored_credentials` yapısı aracılığıyla ödemeleri Customer Initiated Transactions (CIT) veya Merchant Initiated Transactions (MIT) olarak işaretleyebilir.
+  *Ayrıca bkz.: [Saklanan kimlik bilgileri kılavuzu](/tr/docs/payment-features/stored-credentials)*

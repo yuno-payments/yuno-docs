@@ -1,0 +1,153 @@
+---
+title: "Inscription"
+description: "Migrez les intégrations d'inscription Web (yuno.mountEnrollmentLite + yuno.apiClientEnroll) vers l'API Transaction unifiée."
+---
+
+L'inscription avait deux sous-modes parallèles aux modes de paiement : un flux piloté par l'interface (`mountEnrollmentLite`) et un flux headless (`apiClientEnroll`). Les deux se fondent dans la même classe `Transaction` de l'API unifiée. Ce qui change, c'est la **session que vous passez** (`customerSession` au lieu de `checkoutSession`) et **si vous fournissez des données déjà collectées** dans `paymentMethod.data`.
+
+## Avant de commencer {#before-you-start}
+
+- Chargez le bundle du SDK unifié à la place de l'ancien et initialisez-le comme le montre la comparaison côte à côte : `window.Yuno.initialize(...)` devient `SdkPayments.initialize(...)`. Votre clé d'API publique et les sessions client que crée votre backend ne changent pas ([Avant de commencer](/fr/docs/yuno-sdk/get-started#before-you-begin)).
+- Il n'y a aucun paiement à créer. Une configuration d'inscription n'accepte pas `createPayment`, `showPayButton` ni les autres champs réservés au paiement. Supprimez-les.
+
+## Comparaison côte à côte {#side-by-side}
+
+### Enrollment Lite (interface) {#enrollment-lite-ui}
+
+<CodeGroup>
+
+```typescript Before. Enrollment Lite
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+await yuno.mountEnrollmentLite({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    showPaymentStatus: true,
+    yunoEnrollmentStatus: ({ status, vaultedToken }) => {
+        if (status === 'CREATED' && vaultedToken) {
+            // Store against customer
+            console.log('vault token:', vaultedToken)
+        }
+    },
+})
+```
+
+```typescript After. Unified Transaction (enrollment)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    language: 'en',
+    elementSelector: '#root',
+    onStatus: (result) => {
+        // Same payload shape as payment flows: status / substatus / message.
+        if (result.status === 'ENROLLED') {
+            // Enrollment succeeded. Retrieve the vaulted token from your
+            // backend's list-customer-payment-methods endpoint.
+        }
+    },
+})
+
+await transaction.start()
+```
+
+</CodeGroup>
+
+### Enrollment Headless {#enrollment-headless}
+
+<CodeGroup>
+
+```typescript Before. Enrollment headless
+const yuno = await window.Yuno.initialize('your-public-api-key')
+
+const apiClientEnroll = await yuno.apiClientEnroll({
+    customer_session: 'session-from-backend',
+    country_code: 'CO',
+})
+
+const enrollment = await apiClientEnroll.continueEnrollment({
+    payment_method: {
+        type: 'CARD',
+        card: {
+            detail: {
+                holder_name: 'John Doe',
+                number: '4111111111111111',
+                security_code: '123',
+                expiration_month: 12,
+                expiration_year: 28,
+            },
+        },
+    },
+})
+
+console.log('vault token:', enrollment.vaulted_token)
+```
+
+```typescript After. Unified Transaction (enrollment headless)
+const sdkPayments = await SdkPayments.initialize('your-public-api-key')
+
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'CO',
+    onStatus: (result) => {
+        if (result.status === 'ENROLLED') {
+            // Enrollment succeeded. Retrieve the vaulted token from your
+            // backend's list-customer-payment-methods endpoint.
+        }
+    },
+})
+
+await transaction.start({
+    paymentMethod: {
+        type: 'CARD',
+        data: {
+            card: {
+                holderName: 'John Doe',
+                number: '4111111111111111',
+                securityCode: '123',
+                expirationMonth: 12,
+                expirationYear: 28,
+            },
+        },
+    },
+})
+```
+
+</CodeGroup>
+
+## Ce qui change {#what-changes}
+
+Les changements sont regroupés dans l'ordre où vous modifiez le code. **Renommé** : même rôle, nouveau nom. **Déplacé** : même valeur, nouveau propriétaire. **Supprimé** : rien à appeler. La dernière colonne est la seule chose à faire en plus du renommage.
+
+### Initialisation et configuration {#initialization-and-config}
+
+| Inscription | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `window.Yuno.initialize(publicApiKey)` | `SdkPayments.initialize(publicApiKey)` | Renommé | Le global est `window.SdkPayments`. Comme avant, utilisez `await` : il renvoie l'instance `SdkPayments` à partir de laquelle vous créez les transactions. |
+| `customerSession` sur `mountEnrollmentLite` / argument `customer_session` de `apiClientEnroll` | `customerSession` dans la configuration de la transaction | Déplacé | Fabrique unique : la session que vous passez détermine le flux, `checkoutSession` pour un paiement, `customerSession` pour une inscription. `createPayment`, `showPayButton` et les autres champs de configuration réservés au paiement ne font pas partie de la configuration d'inscription, car il n'existe pas d'équivalent de `/v1/payments` pour l'inscription. |
+| `countryCode`, `language` sur `mountEnrollmentLite` | Les mêmes champs dans la configuration de la transaction | Déplacé | |
+| *(aucun : le SDK ajoutait son propre conteneur à `body`)* | `elementSelector` dans la configuration de la transaction | Nouveau | Facultatif : le formulaire d'inscription s'affiche dans cet élément. Sans lui, le SDK ajoute son propre conteneur à `body`, comme avant. L'inscription headless l'ignore. |
+| `showPaymentStatus: true` | `showStatusScreen: true` | Renommé | Même champ dans `TransactionConfig`. Vaut `true` par défaut pour l'inscription. |
+| `holder_name`, `number`, `security_code`, `expiration_month`, `expiration_year` sous `payment_method.card.detail` (argument de `continueEnrollment`) | `holderName`, `number`, `securityCode`, `expirationMonth`, `expirationYear` sous `paymentMethod.data.card` | Déplacé | Les données de carte déjà collectées se passent directement dans `start()` (voir Points d'entrée). |
+
+### Callbacks {#callbacks}
+
+| Inscription | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `yunoEnrollmentStatus({ status, vaultedToken })` | `onStatus(result)` | Renommé | `result` contient `status`, `substatus` et `message`, avec la même structure que les flux de paiement. `result.status` contient le statut d'inscription tel que l'API le renvoie (`CREATED`, `EXPIRED`, `REJECTED`, `READY_TO_ENROLL`, `ENROLL_IN_PROCESS`, `UNENROLL_IN_PROCESS`, `ENROLLED`, `DECLINED`, `CANCELED`, `ERROR`, `UNENROLLED`, `PENDING`) ainsi que deux valeurs du SDK : `INTERNAL_ERROR` (détails dans `result.message`) et `USER_CANCEL` (vous avez démonté avant d'obtenir un résultat). Une inscription réussie arrive sous la forme `status: 'ENROLLED'` avec `substatus: 'CREATED'` : vérifiez `result.status === 'ENROLLED'`. **`vaultedToken` n'est plus transmis au client** : récupérez-le depuis l'endpoint de votre backend qui liste les moyens de paiement du client et enregistrez-le pour votre client. Voir [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). |
+| `yunoError(message, data?)` | *(supprimé)* | Supprimé | Les erreurs passent par `onStatus` (un `TransactionStatus` avec `message` renseigné) ou par une Promise `start()` rejetée. |
+
+### Points d'entrée {#entry-points}
+
+| Inscription | Unifié | Changement | Quoi faire |
+|---|---|---|---|
+| `yuno.mountEnrollmentLite({ customerSession, … })` | `sdkPayments.transaction({ customerSession, elementSelector, … }).start()` | Renommé | `start()` sans argument est l'inscription via l'interface : avec `elementSelector` dans la configuration, le SDK affiche dans cet élément le formulaire du moyen de paiement pour lequel la session client a été créée. |
+| `yuno.apiClientEnroll({ customer_session, country_code })` + `.continueEnrollment({ payment_method })` | `sdkPayments.transaction({ customerSession }).start({ paymentMethod: { type: 'CARD', data: { card } } })` | Renommé | `start({ paymentMethod: { type, data } })` est l'inscription headless : même structure que le paiement headless, mais avec `customerSession` ; l'`elementSelector` de la configuration est ignoré. L'appel ne renvoie plus le jeton enregistré (voir Callbacks). |
+
+## Voir aussi {#related}
+
+- [Inscription](/fr/docs/yuno-sdk/features/enrollment). Guide complet de l'inscription.
+- [`TransactionConfig`](/fr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Référence complète des champs.
+- [`Status`](/fr/docs/yuno-sdk/reference/objects-you-receive#status). Structure du payload et valeurs de statut.

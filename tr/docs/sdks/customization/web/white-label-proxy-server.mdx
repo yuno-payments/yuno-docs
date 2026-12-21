@@ -1,0 +1,458 @@
+---
+title: White Label Proxy Server
+description: White-label yollarını doğrulamak için Yuno Web SDK’sını Yuno dışı bir origin’den yükleyen yerel bir Express test düzeneği.
+hidden: false
+metadata:
+  robots: noindex
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Yuno altyapısının önünde bir satıcının kendi origin’ini (veya alt yolunu) taklit eden küçük bir Express sunucusu. Bir iş ortağı tarafından barındırılan entegrasyon yayına alınmadan önce her iki white-label yüzeyinin de **Yuno dışı bir origin** üzerinden uçtan uca denenmesini sağlar:
+
+- **SDK white-label**: yabancı bir ana makineden yüklenen Yuno Web SDK’sı; yeniden adlandırılan global nesneleri, olayları ve DOM token’larını doğrular.
+- **Barındırılan checkout white-label (Payment Link)**: önünde satıcı origin’i/alt yolu bulunan `sdk-checkout` uygulaması (normalde `checkout.<env>.y.uno`); böylece `checkout.y.uno/payment?session=…` adresi `their.host/<base-path>/payment?session=…` adresine eşlenebilir.
+
+<Tip>
+  Bu sayfa, [White Label](/tr/docs/sdks/customization/web/white-label) sayfasının tamamlayıcısıdır. Bu düzeneğin doğrulamak üzere kurulduğu SDK tarafı geçersiz kılmalar için önce onu okuyun.
+</Tip>
+
+## Bu sunucu neden var {#why-this-server-exists}
+
+Yuno Web SDK’sı tarihsel olarak `yuno-` önekli bir yüzeyle gelir: `window.Yuno`, `yuno-sdk-ready` olayı ile `yuno-*` CSS sınıfları ve veri öznitelikleri. White-label sürümü paralel bir yüzey sunar:
+
+| Eski | White-label |
+| :--- | :--- |
+| `window.Yuno` | `window.SdkPayments` |
+| `yuno-sdk-ready` olayı | `sdk-payments-ready` olayı |
+| `yuno-*` DOM token’ları | `sdk-payments-*` DOM token’ları |
+
+Yeniden adlandırmanın gerçekten yayına alındığını doğrulamak için SDK’nın `*.y.uno` **olmayan** bir ana makineden yüklenmesi gerekir. Bir Yuno origin’inden yüklenirse markalı sızıntılar fark edilmeden geçer. Bu sunucu o düzenektir: SDK’yı `localhost:9090` (veya işaret ettiğiniz herhangi bir Yuno dışı ana makine adı) üzerinden sunar ve her isteği şeffaf biçimde gerçek Yuno yukarı akış sunucularına iletir.
+
+Aynı düzenek **barındırılan Payment Link checkout**’un da önünde yer alır: `sdk-checkout` SPA yollarını proxy origin’inden sunar, uygulamanın varlık origin’ini yeniden kendisine yazar ve checkout BFF ile durum WebSocket’ini yukarı akışa iletir. Bu sayede barındırılan checkout, sayfadan hiçbir `*.y.uno` isteği sızmadan bir satıcı origin’ine/alt yoluna white-label olarak taşınabilir. Bkz. [Hosted checkout white-label (Payment Link)](#hosted-checkout-white-label-payment-link).
+
+## Nasıl çalışır {#how-it-works}
+
+```text
+┌──────────────────┐     ┌────────────────────────────┐     ┌─────────────────────┐
+│  Partner page    │───▶ │   white-label-proxy        │───▶ │ Yuno upstreams      │
+│  (browser)       │     │   (Express :9090)          │     │  - checkout.*.y.uno │
+│                  │ ◀───│                            │ ◀───│  - sdk-web.*.y.uno  │
+│ <script src=     │     │   Routes by path:          │     │  - sdk-3ds.*.y.uno  │
+│  localhost:9090/ │     │  /payment,/enroll → CHECKOUT│     │  - sdk-web-card.*   │
+│  v1.7/main.js>   │     │  /checkout-bff/*  → BFF     │     │  - sdk.prod.y.uno   │
+│   ─ or ─         │     │    /v1/*         → BACKEND  │     │  - icons.prod.y.uno │
+│  /payment?       │     │    /v<n>/pages    → CARD    │     │  - <env>.y.uno (BFF)│
+│  session=…       │     │    /challenge     → 3DS     │     │  - api[-env].y.uno  │
+│                  │     │  /sdk-static-bundles-ms/*   │     │  - prod.y.uno       │
+│                  │     │                → BUNDLES    │     │   (fonts, fraud JS) │
+│                  │     │    /icons,/css    → STATIC  │     │                     │
+│                  │     │    /flags,/*.png  → ICONS   │     │                     │
+│                  │     │    else           → SDK     │     │                     │
+└──────────────────┘     └────────────────────────────┘     └─────────────────────┘
+```
+
+Üç değişmez kural düzeneği kullanışlı kılar:
+
+1. **Tarayıcı yalnızca proxy origin’iyle konuşur.** Sayfanın kendisinden hiçbir `*.y.uno` isteği çıkmaz; aksi halde SDK gerçekten yabancı bir ana makineye karşı test edilmiş olmaz.
+2. **Tüm yukarı akış alan adlarına proxy’den erişilebilir.** SDK varlıkları, kart formu mikro uygulaması, 3DS mikro uygulaması, REST API ve WebSocket hizmetinin her biri ayrı bir ana makine adıdır ve her biri yapılandırılabilir olmalıdır.
+3. **CORS’u yukarı akış değil proxy yönetir.** Yukarı akış CORS’u `api.y.uno` origin’leriyle yanıt verirdi; proxy bunları kaldırır ve çağıranı yansıtarak kendi başlıklarını yazar.
+
+## Mimari {#architecture}
+
+Üç kitaplık üzerine kurulu tek bir Node.js süreci:
+
+- `express`: HTTP için yönlendirme ve ara katman yazılımı.
+- `node-fetch`: yukarı akış sunucularına giden HTTP; gövde akışı ve başlık kontrolü için.
+- `http-proxy`: WebSocket yükseltmeleri; çünkü Express ara katman yazılımı `Upgrade` isteklerini hiç görmez.
+
+### İstek yaşam döngüsü {#request-lifecycle}
+
+0. **Temel yol kaldırma** her şeyden önce ve yalnızca `BASE_PATH` ayarlıysa çalışır. Yapılandırılmış alt yolu atmak için `req.url` / `req.originalUrl` değerlerini yeniden yazar; böylece sonraki tüm eşleştirme ve iletme kök göreli yolları görür. Kök bağlama için hiçbir işlem yapmaz (kaydedilmez bile). Bkz. [`BASE_PATH`: sub-path mounting](#base_path--sub-path-mounting).
+1. **CORS ara katman yazılımı** sonra çalışır. Çağıranın `Origin` değerini yansıtır, `OPTIONS` ön kontrolünü işler ve `Access-Control-Allow-Credentials: true` ayarlar. CORS yetkilisi proxy’dir.
+2. **Yerel yollar** diğer her şeyden önce eşleşir: `/`, `/static/*`, `/whitelabel-info`. Bunlar hiçbir zaman bir yukarı akış sunucusuna dokunmaz.
+3. **Backend geçişi** `/v1/*` ve `/v2/*` yollarını (SDK’nın kullandığı Yuno REST yüzeyi) eşleştirir ve `node-fetch` ile `BACKEND_URL` adresine iletir. Hop-by-hop başlıkları kaldırılır; yukarı akıştan gelen `access-control-*` başlıkları, proxy’nin kendi CORS’unu geçersiz kılamasın diye atılır. Tarayıcının `Cookie` başlığı da bu iletmelerde atılır. İş ortağı sayfasının localhost çerezleri (oturum, analitik, URL değerli olanlar, …) `api.y.uno` adresine yapılan çapraz origin çağrısına ait değildir ve yukarı akış WAF’ini `403` ile tetikleyebilir; API, herkese açık API anahtarıyla kimlik doğrular.
+4. **Checkout BFF geçişi** `/checkout-bff/*` yolunu eşleştirir ve `CHECKOUT_BFF_UPSTREAM` adresine iletir; backend ile aynı ileticiyi paylaşır (gövde yeniden serileştirilir, hop-by-hop, `access-control-*` ve `Cookie` kaldırılır). `sdk-checkout` uygulaması BFF’sini white-label `apiUrl` üzerinden (`host/<base-path>/checkout-bff/v1`) çağırır; bu nedenle temel yol kaldırıldıktan sonra proxy `/checkout-bff/*` yolunu görür (`GET /checkout-bff/v1/checkout-info/{session}`, `POST /checkout-bff/v1/checkout/payment`). Bkz. [Hosted checkout white-label (Payment Link)](#hosted-checkout-white-label-payment-link).
+5. **Checkout SPA yolları** `/payment`, `/payment/status` ve `/enroll` (`GET`) yollarını eşleştirir; SDK her şeyi yakalayan yolundan önce kaydedilir. Her biri `CHECKOUT_UPSTREAM/index.html` dosyasını getirir ve uygulamanın mutlak varlık origin’ini (`PUBLIC_URL`, örneğin `checkout.<env>.y.uno`) `BASE_PATH` ile değiştirir; böylece CRA paketi, favicon ve manifest Yuno ana makinesine sızmak yerine proxy üzerinden yüklenir. react-router asıl yolu istemci tarafında `window.location` üzerinden çözümler.
+6. **SDK/varlık her şeyi yakalayan yolu** kalan tüm `GET`/`HEAD` isteklerini eşleştirir. Küçük bir dağıtıcı (`pickSdkUpstream`) yola göre doğru yukarı akış sunucusunu seçer; yukarıdan aşağıya denetlenir ve her kural yolun başına (temel yoldan sonra) sabitlenir, böylece checkout/3DS/kart kuralları önce kazanır:
+   - Checkout uygulaması varlıkları: CRA paketi (`/static/(js|css|media)/*`) ve kök herkese açık dosyalar (`/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`) → `CHECKOUT_UPSTREAM`. SDK simge yukarı akışına düşmesinler diye **ilk olarak** denetlenir.
+   - 3DS mikro uygulama yolları (`/challenge.html`, `/redirect.html`, `/session-id.html` ve `/assets/(challenge|redirect|session-id|validate-url)*`) → `SDK_3DS_UPSTREAM`.
+   - Kart mikro uygulama yolları (`/v<semver>/pages/*`, `/v<semver>/assets/*`) → `SDK_CARD_UPSTREAM`.
+   - Statik paket yolları (`/sdk-static-bundles-ms/*`) → `SDK_STATIC_BUNDLES_UPSTREAM` (`prod.y.uno`). SDK 1.10.9’dan beri SDK, yazı tipi stil sayfasını `prod.y.uno/sdk-static-bundles-ms/v1/static/css/…` adresinden yükler ve stil sayfası `woff2` dosyalarını aynı önek altında göreli `../fonts/` URL’leriyle yükler. SDK 1.11.16’dan itibaren Forter betiği ve Riskified SRI beacon’ı da white-label ana makinesinde bu önekten istenir (önceki sürümler bunları proxy’yi atlayarak doğrudan `prod.y.uno` adresinden ister). Yolları `/static/css/`, `/static/js/` ve `/fonts/` da içerdiği için statik kuraldan önce denetlenir.
+   - Statik varlık yolları (`/icons/*`, `/css/*`, `/brands/*`, `/c2p/*`, `/wallets/*`, `/fonts/*`) → `SDK_STATIC_UPSTREAM` (`sdk.prod.y.uno`).
+   - Simge varlığı yolları (`/sdk-web/*`, `/flags/*` ve `/Visa.png`, `/boleto_logosimbolo.png` gibi kök marka görselleri) → `SDK_ICONS_UPSTREAM` (`icons.prod.y.uno`).
+   - Diğer her şey → `SDK_UPSTREAM`.
+
+   Statik / simge dalları vardır; çünkü SDK eskiden bunları white-label ana makinesini atlayarak doğrudan `icons.prod.y.uno` / `sdk.prod.y.uno` adresinden yüklerdi. Yeni SDK derlemeleri bunların ana makinesini proxy origin’ine değiştirir (yol korunur); bu nedenle proxy bunları yol önekine göre CDN’lere geri iletmelidir. `sdk.prod.y.uno` ve `icons.prod.y.uno` her ortamda aynıdır; `/sdk-static-bundles-ms/*` varsayılan olarak `prod.y.uno` kullanır (yalnızca Riskified SRI beacon’ı canlı ortam dışında `staging.y.uno` kullanır).
+7. **WebSocket yükseltmeleri** Express’te değil, alttaki `http.Server` üzerinde işlenir. `/checkout-websocket-notification-ms/ws/{payment,enrollment}` → `BACKEND_WS_URL` (barındırılan checkout durum akışı); diğer her şey HTTP ile aynı SDK / kart / 3DS ayrımını izler.
+
+### Sürüm normalleştirme {#version-normalization}
+
+Ana SDK paketi sürümlüdür (`/v1.7.4/main.js`). İki karmaşıklık vardır:
+
+- İş ortağı sayfaları, yukarı akışın artık yayımlamadığı bir sürümü sabit kodlamış olabilir.
+- “Güncel” sürüm zamanla değişir.
+
+Proxy, kanonik sürümü açılışta bir kez çözümler ve gelen her `/v<x>/*` SDK isteğini yukarı akışa göndermeden önce bu sürüme yeniden yazar. Kart uygulaması ve 3DS yolları yeniden yazılmaz; kendi yayın temposları vardır.
+
+## Hosted checkout white-label (Payment Link) {#hosted-checkout-white-label-payment-link}
+
+Bir satıcı, Yuno’nun barındırılan checkout’unu `checkout.<env>.y.uno/payment?session=…` adresini kendi `host/<BASE_PATH>/payment?session=…` adresine eşleyerek white-label hale getirir. Düzenek bunu yerelde iki yukarı akış sunucusuyla taklit eder: `CHECKOUT_UPSTREAM` (`sdk-checkout` uygulama kabuğu) ve `CHECKOUT_BFF_UPSTREAM` (kabuğun çağırdığı BFF):
+
+- **SPA yolları**: `/payment`, `/payment/status` ve `/enroll` her biri `CHECKOUT_UPSTREAM/index.html` dosyasını getirir. Sunulan HTML’nin varlık bağlantıları mutlaktır (`PUBLIC_URL` = `checkout.<env>.y.uno`); bu yüzden proxy bu origin’i `BASE_PATH` ile değiştirir ve CRA paketi, favicon ve manifest’i Yuno ana makinesine sızdırmadan proxy origin’inde tutar. react-router asıl yolu istemci tarafında `window.location` üzerinden çözümler.
+- **BFF çağrıları**: checkout uygulamasının axios `baseURL` değeri white-label `apiUrl` adresidir (`host/<BASE_PATH>/checkout-bff/v1`). Temel yol kaldırıldıktan sonra proxy `/checkout-bff/*` yolunu görür ve `CHECKOUT_BFF_UPSTREAM` adresine iletir (`GET /checkout-bff/v1/checkout-info/{session}`, `POST /checkout-bff/v1/checkout/payment`). [Promosyon](/docs/payment-features/promotions) teklifi BFF’ye gitmez: checkout içindeki SDK bunu backend geçişi üzerinden ister (`POST /v1/promotions/quote`); bu nedenle yalnızca açık yolları ileten bir proxy bunu da iletmelidir, aksi halde müşteri sessizce normal fiyatı görür.
+- **Durum WebSocket’i**: `/checkout-websocket-notification-ms/ws/{payment,enrollment}` yolu `BACKEND_WS_URL` adresine iletilir.
+
+<Note>
+  BFF ana makinesi doğrudan `<env>.y.uno` biçimindedir ve `api-` öneki **yoktur** (`sandbox.y.uno`, `prod.y.uno`); SDK’nın `api[-env].y.uno` üzerindeki REST yüzeyinden farklıdır. `CHECKOUT_UPSTREAM` ve `CHECKOUT_BFF_UPSTREAM` değerlerini ödeme oturumunuzla aynı ortama ayarlayın.
+</Note>
+
+<Warning>
+  `sdk-checkout` uygulaması white-label `apiUrl` / `assetUrl` değerlerini bir izin listesine (`REACT_APP_WHITE_LABEL_ALLOWED_HOSTS`) karşı denetler. Bunu proxy üzerinden denemek için `localhost`, hedef ortamda bu izin listesinde olmalıdır; aksi halde uygulama geçersiz kılmayı yok sayar ve doğrudan Yuno’yu çağırır.
+</Warning>
+
+Denemek için, oturumun ortamına uygun `CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM` ile `http://localhost:9090<BASE_PATH>/payment?session=<checkout-session>` adresini açın. Checkout, Yuno dışı origin altında görüntülenir ve BFF’yi proxy üzerinden geri çağırır.
+
+## `SDK_MAIN_JS`: SDK sürümünü sabitleme {#sdkmainjs--pinning-the-sdk-version}
+
+`SDK_MAIN_JS`, her tarayıcının SDK’nın hangi derlemesini yükleyeceğini belirler. İlişkili iki şey yapar:
+
+1. **Şablon enjeksiyonu.** Proxy, `pages/index.html` dosyasını literal `__SDK_MAIN_JS__` yer tutucusu bu yolla değiştirilmiş olarak sunar. Bir iş ortağı sayfası `<script src="__SDK_MAIN_JS__">` yazabilir ve örneğin `/v1.9.4/main.js` elde eder.
+2. **Sürüm normalleştirme hedefi.** Proxy, `SDK_MAIN_JS` içindeki `/v<x>/` bölümünü ayrıştırır ve gelen her `/v<other>/main.js` (ve bitişik `/v<other>/*.js`, `/v<other>/*.css`) isteğini aynı sürüme yeniden yazar. Yani `SDK_MAIN_JS=/v1.9.4/main.js` ise `/v1.5.0/main.js` isteği sessizce `SDK_UPSTREAM` üzerinden `/v1.9.4/main.js` olarak getirilir.
+
+### Açılışta çözümleme sırası {#resolution-order-at-boot}
+
+```text
+1. process.env.SDK_MAIN_JS                          (if set, used as-is, no upstream call)
+2. <SDK_UPSTREAM>/versions.json → latest.version    (auto-detect, 5s timeout)
+3. /v1.7/main.js                                    (hard-coded fallback)
+```
+
+1. ve 2. adımların ikisi de başarısız olursa yedek değeri alırsınız ve bir uyarı günlüğe yazılır. `SDK_MAIN_JS` değerini açıkça ayarlamak, yukarı akış getirmesini tamamen atlamanın tek yoludur. Bu, `versions.json` erişilemez olduğunda, deterministik bir başlangıç istediğinizde veya yukarı akışın `latest` değeri test etmek istediğiniz sürüm olmadığında yararlıdır.
+
+### Biçim {#format}
+
+```bash
+SDK_MAIN_JS=/v<semver>/main.js
+```
+
+`<semver>`, `[\d.]+(?:-[\w.]+)?` ifadesiyle eşleşir: nokta ayraçlı sayılar ve isteğe bağlı bir ön sürüm eki.
+
+| Değer | Ne zaman kullanılır |
+| :--- | :--- |
+| `/v1.9/main.js` | Bir alt sürüm hattına sabitleme (yukarı akışın orada yayımladığı sürüm ne ise) |
+| `/v1.9.4/main.js` | Tam bir yama sürümüne sabitleme (en yaygın) |
+
+Normalleştirmenin çalışması için yol `/v` ile başlamalı ve `/main.js` içermelidir. Düzenli ifade eşleşmezse yol şablon enjeksiyonu için kullanılır ancak sürüm yeniden yazma devre dışı kalır.
+
+### Yaygın kullanım senaryoları {#common-use-cases}
+
+**Belirli bir SDK sürümünü uçtan uca test etme:**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+Artık her sayfa `v1.9.4` sürümünü yükler ve iş ortağı sayfalarındaki sabit kodlanmış tüm `/v<other>/*.js` yolları `SDK_UPSTREAM` üzerinde sessizce `v1.9.4` olarak yeniden yazılır.
+
+**Sessiz başlangıç (yukarı akış `versions.json` çağrısı yok):**
+
+```shell
+SDK_MAIN_JS=/v1.9.4/main.js npm start
+```
+
+İnternete kapalı ortamlarda veya `SDK_UPSTREAM` değeri `versions.json` sunmayan yerel bir dosya sunucusu olduğunda yararlıdır.
+
+**Bir müşteri hatasını eski bir sürümde yeniden üretme:**
+
+```shell
+SDK_MAIN_JS=/v1.7.4/main.js npm start
+```
+
+`v1.7.4` hâlâ `SDK_UPSTREAM` üzerinde yayımlanıyorsa proxy’ye ulaşan her tarayıcı onu yükler; yeniden derleme gerekmez.
+
+### Dikkat edilecekler {#gotchas}
+
+- **Kart ve 3DS yukarı akış sunucuları etkilenmez.** `SDK_MAIN_JS` yalnızca ana SDK paketinin sürümünü sabitler. Kart mikro uygulaması (`/v<x>/pages/*`) ve 3DS mikro uygulaması kendi sürüm bölümlerini korur.
+- **Ayarlamak otomatik algılamayı devre dışı bırakır.** Yukarı akışta daha yeni bir SDK sürümü yayımlanırsa, ortam değişkenini değiştirip yeniden başlatana kadar sabitlenen sürümü yüklemeye devam edersiniz.
+- **Yeniden başlatma gerekir.** Değer açılışta bir kez okunur. Anlık yeniden yükleme yoktur.
+- **Yukarı akışla uyuşmazlık sessizdir.** Yukarı akışın yayımlamadığı bir sürüme sabitlemek `/v<your-pin>/main.js` için `404` ile sonuçlanır. Fark etmek için ağ sekmesine bakın.
+- **Sorgu dizesi veya hash yok.** Yalnızca yol.
+
+## `BASE_PATH`: alt yol bağlama {#basepath--sub-path-mounting}
+
+İş ortağı ağ geçidi çoğu zaman origin kökünde değil, bir **alt yol altında bağlanmıştır**. Örneğin Zuora, SDK’yı `https://host/` yerine `https://host/hosted-payment-methods/hosted-payment-form/orchestrator` adresinden sunar. Yeni SDK derlemeleri bu öneki **her** varlık, API ve WebSocket isteğinde korur (yapılandırılan `apiUrl` / `assetUrl` bunu taşır); dolayısıyla bir simge isteği `/sdk-web/foo.svg` olarak değil, `…/orchestrator/sdk-web/foo.svg` olarak gelir.
+
+Yardım olmadan bu önekli yollar proxy’nin kök düzeyindeki yönlendirmesiyle hiç eşleşmezdi. `BASE_PATH` bu boşluğu kapatır: proxy’nin altında “bağlandığı” alt yola ayarlayın; proxy yönlendirmeden **önce** gelen her istekten (yerel yollar, `/v1` ve `/v2` backend iletmesi, varlık her şeyi yakalayan yolu ve WebSocket yükseltmeleri) bu öneki kaldırır. Mevcut kök düzeyindeki kurallar böylece değişmeden eşleşir.
+
+Kök bağlama için boş bırakın (varsayılan: davranış, özelliğin olmamasıyla aynıdır).
+
+### Neyi değiştirir {#what-it-changes}
+
+1. **Önek kaldırma.** En üstteki bir ara katman yazılımı, sonraki her şeyin kök göreli yollar üzerinde çalışması için `BASE_PATH` değerini atmak üzere `req.url` / `req.originalUrl` değerlerini yeniden yazar. WebSocket yükseltmeleri de alttaki `http.Server` üzerinde aynı kaldırmayı alır.
+2. **Şablon enjeksiyonu.** `__SDK_MAIN_JS__` yer tutucusu önek **ile birlikte** üretilir; böylece sunulan açılış sayfası `<BASE_PATH>/v<x>/main.js` adresine işaret eder.
+3. **`/whitelabel-info`**, çözümlenen `basePath` değerini (kökte `null`) yukarı akış yapılandırmasıyla birlikte bildirir.
+
+### Biçim {#format-1}
+
+```bash
+BASE_PATH=/hosted-payment-methods/hosted-payment-form/orchestrator
+```
+
+Başında eğik çizgi var, sonunda yok (sondaki eğik çizgiler kaldırılır). Boş veya ayarlanmamış = kök bağlama.
+
+### İş ortağı sayfası kurulumu {#partner-page-setup}
+
+`BASE_PATH` ayarlandığında iş ortağı sayfası aynı öneki iki yerde taşımalıdır:
+
+- Paketi `http://localhost:9090<BASE_PATH>/v<ver>/main.js` adresinden **yükleyin**.
+- `apiUrl` / `assetUrl` = `http://localhost:9090<BASE_PATH>` ile **başlatın**.
+
+```text
+icon → http://localhost:9090/hosted-payment-methods/.../orchestrator/sdk-web/foo.svg
+     → strip BASE_PATH → /sdk-web/foo.svg → SDK_ICONS_UPSTREAM
+```
+
+<Note>
+  **Sürümlü `assetUrl`.** `assetUrl` üzerinde bir paket sürümü sabitleyebilirsiniz (`…/orchestrator/v1.0`). SDK bu yolu JS parçaları için kullanır, ancak ana makinesi değiştirilen CDN varlıklarını çözümlerken sondaki `/v<semver>` bölümünü **kaldırır** (simgeler ve yazı tipleri sürümlü değildir); böylece hem `assetUrl = …/orchestrator` hem de `assetUrl = …/orchestrator/v1.0` simgeleri doğru yönlendirir.
+</Note>
+
+### Dikkat edilecekler {#gotchas-1}
+
+- **Önek URL’de yaşar, başlıkta değil.** Hem paketin `<script src>` değeri hem de `apiUrl` / `assetUrl` `BASE_PATH` içermelidir; aksi halde istekler köke düşer ve kaldırma hiç denenmez.
+- **Kaldırma tam önek eşleşmesiyle çalışır.** Yalnızca `BASE_PATH`, `BASE_PATH/…` ve `BASE_PATH?…` yeniden yazılır. Öneke yalnızca benzeyen bir yola dokunulmaz.
+- **WebSocket yükseltmelerinden de önek kaldırılır**, `http.Server` `upgrade` işleyicisinde; çünkü Express ara katman yazılımı onları hiç görmez.
+
+## Bunun gibi bir sunucu kurma {#building-a-server-like-this}
+
+### 1. Projeyi başlatın {#1-bootstrap-the-project}
+
+```shell
+mkdir my-proxy && cd my-proxy
+npm init -y
+npm install express http-proxy node-fetch@2 dotenv
+```
+
+<Note>
+  Bir derleme adımınız yoksa `node-fetch@2` (CommonJS) kullanın; v3 yalnızca ESM’dir.
+</Note>
+
+### 2. Yukarı akış haritanızı tanımlayın {#2-define-your-upstream-map}
+
+<div className="nowrap-col1-table dense-table">
+
+| Yukarı akış değişkeni | Sahip olduğu yollar |
+| :--- | :--- |
+| `CHECKOUT_UPSTREAM` | `/payment`, `/payment/status`, `/enroll` (SPA `index.html`), CRA paketi `/static/(js\|css\|media)/*` ve kök herkese açık dosyalar (`/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`) |
+| `CHECKOUT_BFF_UPSTREAM` | `/checkout-bff/*` (checkout BFF; ana makine `<env>.y.uno`, `api-` öneki **yok**) |
+| `SDK_UPSTREAM` | `/v<x>/main.js` ve aşağıda eşleşmeyen her şey |
+| `SDK_CARD_UPSTREAM` | `/v<x>/pages/*`, `/v<x>/assets/*` |
+| `SDK_3DS_UPSTREAM` | `/challenge.html`, `/redirect.html`, `/session-id.html`, `/assets/(challenge\|redirect\|session-id\|validate-url)*` |
+| `SDK_STATIC_UPSTREAM` | `/icons/*`, `/css/*`, `/brands/*`, `/c2p/*`, `/wallets/*`, `/fonts/*` (ana makinesi değiştirilen CDN varlıkları) |
+| `SDK_ICONS_UPSTREAM` | `/sdk-web/*`, `/flags/*`, kök marka görselleri (`/Visa.png`, …) |
+| `SDK_STATIC_BUNDLES_UPSTREAM` | `/sdk-static-bundles-ms/*` (yazı tipi stil sayfası ve yazı tipi dosyaları, Forter betiği, Riskified SRI beacon’ı) |
+| `BACKEND_URL` | `/v1/*`, `/v2/*` (REST API) |
+| `BACKEND_WS_URL` | `/checkout-websocket-notification-ms/ws/{payment,enrollment}` (yalnızca WebSocket) |
+| `BASE_PATH` | _(isteğe bağlı)_ proxy’nin altında bağlandığı alt yol, yönlendirmeden önce kaldırılır; boş = kök |
+
+</div>
+
+`SDK_CARD_UPSTREAM` ve `SDK_3DS_UPSTREAM` ayarlanmadığında `SDK_UPSTREAM` değerini, `BACKEND_WS_URL` ise `BACKEND_URL` değerini varsayılan olarak alır. Bu yedek davranışı koruyun; tek ortamlı testi kolaylaştırır. `SDK_STATIC_UPSTREAM` / `SDK_ICONS_UPSTREAM` / `SDK_STATIC_BUNDLES_UPSTREAM` istisnadır: bunlar `SDK_UPSTREAM` değerini **değil**, sabit `sdk.prod.y.uno` / `icons.prod.y.uno` / `prod.y.uno` ana makinelerini varsayılan alır. İlk ikisi her ortamda aynıdır; Riskified SRI beacon’ını canlı ortam dışında test etmek için `SDK_STATIC_BUNDLES_UPSTREAM` değerini `staging.y.uno` olarak ayarlayın. `CHECKOUT_UPSTREAM` / `CHECKOUT_BFF_UPSTREAM` varsayılan olarak sandbox’ı kullanır (`checkout.sandbox.y.uno` / `sandbox.y.uno`); checkout varlık kuralı, CRA paketi ve kök dosyalar (`/favicon.ico`, …) `icons.prod.y.uno` adresine düşmesin diye SDK simge kurallarından **önce** denetlenir.
+
+<Note>
+  Bir alt yol altında bağlanmış bir iş ortağı ağ geçidini taklit etmeniz gerekiyorsa, `BASE_PATH` değerini atmak için `req.url` / `req.originalUrl` değerlerini yeniden yazan bir kaldırma ara katman yazılımını tüm yollardan **önce** kaydedin (aynı kaldırmayı `http.Server` `upgrade` işleyicisine de uygulayın). Aşağıdaki her yol böylece kök göreli yolları görür. `BASE_PATH` boşsa tamamen atlayın. Bkz. [`BASE_PATH`: sub-path mounting](#base_path--sub-path-mounting).
+</Note>
+
+### 3. CORS’u proxy’nin sorumluluğu olarak ayarlayın {#3-set-up-cors-as-the-proxys-responsibility}
+
+```javascript
+app.use((req, res, next) => {
+  const origin = req.headers.origin
+  if (origin) {
+    res.set('access-control-allow-origin', origin)
+    res.set('access-control-allow-credentials', 'true')
+    res.set('vary', 'origin')
+  } else {
+    res.set('access-control-allow-origin', '*')
+  }
+  res.set('access-control-allow-methods', req.headers['access-control-request-method'] || 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS')
+  res.set('access-control-allow-headers', req.headers['access-control-request-headers'] || '*')
+  res.set('access-control-expose-headers', '*')
+  res.set('access-control-max-age', '86400')
+  if (req.method === 'OPTIONS') return res.status(204).end()
+  next()
+})
+```
+
+Kimlik bilgili isteklerin çalışması için çağıranın origin’ini yansıtın (`*` değil) ve ön kontrolleri kısa devre yapın. Daha sonra yukarı akış yanıtlarını ilettiğinizde yukarı akıştaki her `access-control-*` başlığını kaldırın; aksi halde sizinkini geçersiz kılar.
+
+### 4. Hop-by-hop başlıklarını her iki yönde de filtreleyin {#4-filter-hop-by-hop-headers-in-both-directions}
+
+[RFC 7230 §6.1](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1) uyarınca:
+
+```javascript
+const HOP_BY_HOP = new Set([
+  'host', 'connection', 'keep-alive',
+  'proxy-authenticate', 'proxy-authorization',
+  'te', 'trailer', 'transfer-encoding', 'upgrade',
+  'content-length', // node-fetch sets this itself
+])
+```
+
+Bunları hem gelen (yukarı akışa istek) hem de giden (yukarı akıştan istemciye) başlıklardan çıkarın. `content-length` değerini unutmak klasik hatadır: node-fetch bunu ayarlar, ancak özgün değeri de kopyalarsanız yanıt kesilir.
+
+### 5. API yüzeyini iletin {#5-forward-the-api-surface}
+
+```javascript
+app.all('/v1/*', forwardToBackend)
+app.all('/v2/*', forwardToBackend)
+
+async function forwardToBackend(req, res) {
+  const targetUrl = `${BACKEND_URL}${req.originalUrl}`
+  const headers = pickRequestHeaders(req) // filters HOP_BY_HOP
+  delete headers.cookie                   // partner cookies don't belong on api.y.uno
+  const init = { method: req.method, headers }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    // express.json() consumed the original body; re-serialize it.
+    init.body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : undefined
+    if (init.body && !headers['content-type']) headers['content-type'] = 'application/json'
+  }
+  const upstream = await fetch(targetUrl, init)
+  res.status(upstream.status)
+  for (const [k, v] of upstream.headers.entries()) {
+    const lk = k.toLowerCase()
+    if (HOP_BY_HOP.has(lk)) continue
+    if (lk.startsWith('access-control-')) continue   // proxy owns CORS
+    res.set(k, v)
+  }
+  res.send(await upstream.text())
+}
+```
+
+`express.json()` istek gövdesini zaten tükettiği için GET dışındaki yöntemlerde `req.body` değerini yeniden serileştirirsiniz. Gövde tüketildikten sonra `req.pipe(upstream)` yapmaya çalışmayın.
+
+<Note>
+  İletmeden önce `Cookie` başlığını atın. İş ortağı sayfasının tarayıcı çerezleri proxy origin’ine aittir (oturum, analitik, `spage` gibi URL değerli olanlar) ve `api.y.uno` adresine yapılan gerçek bir çapraz origin çağrısı bunları hiç taşımaz. Bunları iletmek yalnızca yukarı akış WAF’inin isteği `403` ile reddetme riskini doğurur. API, çerezlerle değil herkese açık API anahtarıyla kimlik doğrular. (WebSocket yükseltmeleri istisnadır; bkz. adım 7.)
+</Note>
+
+### 6. SDK varlıkları için her şeyi yakalayan proxy {#6-catch-all-proxy-for-sdk-assets}
+
+```javascript
+app.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next()
+  proxyToUpstream(req, res, next)
+})
+
+async function proxyToUpstream(req, res, next) {
+  const upstreamBase = pickSdkUpstream(req.path)   // checkout / 3DS / card / static-bundles / static / icons / SDK
+  const targetUrl = `${upstreamBase}${normalizePath(req.originalUrl)}`
+  const upstream = await fetch(targetUrl, { redirect: 'follow', headers: { /* accept, user-agent */ } })
+  if (upstream.status === 404) return next()
+  res.status(upstream.status)
+  for (const h of ['content-type', 'cache-control', 'etag', 'last-modified']) {
+    const v = upstream.headers.get(h)
+    if (v) res.set(h, v)
+  }
+  upstream.body.pipe(res)   // stream — don't buffer, assets can be big
+}
+```
+
+<Warning>
+  Her şeyi yakalayan yolu en son kaydedin. Her şeyi eşleştirir; bu nedenle ondan sonra eklenen herhangi bir ara katman yazılımına, açıkça korumazsanız hiç ulaşılmaz.
+</Warning>
+
+### 7. http.Server üzerinde WebSocket yükseltmelerini işleyin {#7-handle-websocket-upgrades-on-the-httpserver}
+
+Express ara katman yazılımı `Upgrade` isteklerini görmez. Doğrudan http sunucusuna bağlanın:
+
+```javascript
+const wsProxy = httpProxy.createProxyServer({ changeOrigin: true, ws: true })
+const server = app.listen(PORT)
+server.on('upgrade', (req, socket, head) => {
+  const target = pickWsTarget(req.url)   // BACKEND_WS_URL or SDK_UPSTREAM
+  wsProxy.ws(req, socket, head, { target })
+})
+```
+
+`http-proxy`, `ws://` ile `wss://` seçimini hedef URL şemasından belirler.
+
+### 8. Ortam değişkenlerini bağlayın {#8-wire-up-environment-variables}
+
+`dotenv` kullanın. Yalnızca varsayılanları değil, **ortam başına** değerleri belgeleyin. Yuno için:
+
+- SDK hizmetleri `<service>[.<env>].y.uno` biçimini izler: `sdk-web.y.uno`, `sdk-web.staging.y.uno`, `sdk-web.dev.y.uno`.
+- API yüzeyi `api[-<env>].y.uno` kullanır: `api.y.uno`, `api-staging.y.uno`, `api-dev.y.uno`. **Nokta değil, tire olduğuna dikkat edin.**
+- WebSocket hizmetinde `api-` öneki **yoktur**; doğrudan `<env>.y.uno` kullanır (`y.uno`, `staging.y.uno`, `dev.y.uno`).
+
+Bu adlandırma tutarsızlıkları diğer tüm hata türlerinden daha fazla 404’e yol açar. Kullanıcılar tahmin etmesin diye bunları `.env.example` dosyanıza işleyin.
+
+### 9. Asgari bir açılış sayfası ekleyin {#9-ship-a-minimal-landing-page}
+
+`/` adresinde `index.html` ve çözümlenen yukarı akış yapılandırmasını döndüren bir `/whitelabel-info` JSON endpoint’i sunun. Açılış sayfası JSON endpoint’ini çağırır ve görüntüler; böylece proxy’yi hata ayıklayan herkes günlüklerde arama yapmadan neyin nereye yönlendirildiğini tam olarak görür.
+
+## Tuzaklar ve uç durumlar {#pitfalls-and-edge-cases}
+
+- **Yol sırası önemlidir.** SDK her şeyi yakalayan yolu en son kaydedilir. Ondan sonra `app.use` ile eklediğiniz hiçbir şey çalışmaz.
+- **CORS yetkilisi proxy olmalıdır.** Yukarı akıştaki `access-control-*` başlıklarının geçmesine izin vermek, yukarı akışın izin listesi `localhost` içermediğinde kimlik bilgili çapraz origin isteklerinin rastgele başarısız olmasına yol açar.
+- **Hop-by-hop başlıkları çift yönlüdür.** Her iki aşamada da kaldırın. `content-length` sorun çıkaran başlıktır.
+- **Gövde tüketimi tek seferliktir.** `express.json()` bir isteği ayrıştırdığında alttaki akış boşaltılır. Bir `POST` iletmeniz gerekiyorsa `req.body` değerinden yeniden serileştirin.
+- **Varlıklar için arabelleğe alma değil, akış.** `upstream.body.pipe(res)`, birkaç MB’lık paketlerde bile bellek kullanımını sabit tutar.
+- **Sürüm normalleştirme yalnızca `SDK_UPSTREAM` içindir.** Kart ve 3DS mikro uygulamalarının kendi sürüm bölümleri vardır; onları yeniden yazmak yukarı akış URL’sini bozar. Statik / simge CDN’leri sürümlü değildir, dolayısıyla onlar da normalleştirilmez.
+- **Statik CDN varlıklarının da ana makinesi değiştirilir.** Yeni SDK derlemeleri sabit kodlanmış `icons.prod.y.uno` / `sdk.prod.y.uno` varlık URL’lerini white-label ana makinesine yeniden yazar; bu nedenle proxy `/icons`, `/css`, `/brands`, `/c2p`, `/wallets`, `/fonts` → `sdk.prod.y.uno` ile `/sdk-web`, `/flags`, kök `/*.png` → `icons.prod.y.uno` yollarını iletmelidir. Eski SDK derlemeleri bunları doğrudan CDN’den yükler ve proxy’ye hiç ulaşmaz. Bunu uçtan uca denemek için yeni bir SDK derlemesi **ve** `{ apiUrl: '<proxy origin>' }` (veya `assetUrl`) ile başlatan bir iş ortağı sayfası gerekir.
+- **Yazı tipleri SDK 1.10.9’dan itibaren kendi yoluna ihtiyaç duyar.** SDK, yazı tipi stil sayfasını white-label ana makinesine değiştirilmiş `prod.y.uno/sdk-static-bundles-ms/…` adresinden yükler. `/sdk-static-bundles-ms/*` → `prod.y.uno` kuralı olmadan istek `SDK_UPSTREAM` adresine düşer ve `404` döndürür. SDK bunun üzerine hata vermeden sistem yazı tipiyle görüntülenir.
+- **İş ortağı sayfasının çerezlerini API’ye iletmeyin.** `/v1`/`/v2` iletmelerinde `Cookie` başlığını kaldırın. Tarayıcının localhost çerezleri (oturum, analitik, `spage` gibi URL değerli olanlar) `api.y.uno` adresine yapılan çapraz origin çağrısına ait değildir ve yukarı akış WAF’ini `403` ile tetikleyebilir. API, herkese açık API anahtarıyla kimlik doğrular.
+- **WebSocket kimlik doğrulaması, `http-proxy`’nin gördüğü başlıklardır.** WS yükseltmelerinden `cookie` veya `authorization` başlığını **kaldırmayın**; çerez kaldırma yalnızca HTTP `/v1`/`/v2` backend iletmeleri için geçerlidir.
+- `.env` gitignore’dadır. `.env.example` dosyasını her zaman senkron tutun; depoyu klonlayan herkes için belirtimdir.
+
+## İş ortağı proxy’sinin iletmesi gereken yollar {#routes-a-partner-proxy-must-forward}
+
+Canlı ortamdaki bir iş ortağı ağ geçidi, bu düzenekle aynı ayrıma ihtiyaç duyar (bu tablo başvurudur; yukarıdaki listeler düzeneği anlatır). Her yol, iş ortağının temel yolu altında, tam olarak `apiUrl` / `assetUrl` değerlerinin taşıdığı önekle gelir. SDK hattını yükseltmeden önce bu listeyi kontrol edin.
+
+**Kuralları bu sırayla eşleştirin; ilk eşleşme kazanır.** Birkaç biçim çakışır (`/v1/*`, `/v<major.minor>/*`, `/v<card-semver>/pages/*`); bu yüzden sırasız bir önek veya düzenli ifade kuralları kümesi kart sayfalarını veya API çağrılarını yanlış ana makineye gönderir.
+
+<div className="dense-table">
+
+| # | Yol | İletilecek yer | Gerektiği sürüm |
+| :--- | :--- | :--- | :--- |
+| 1 | `/v1/*`, `/v2/*` (HTTP ve WebSocket) | `api[-<env>].y.uno` | Her zaman |
+| 2 | `/checkout-websocket-notification-ms/ws/*` (WebSocket) | `<env>.y.uno` (canlı ortamda `prod.y.uno`) | Her zaman |
+| 3 | `/payment`, `/payment/status`, `/enroll`, `/static/(js\|css\|media)/*`, `/favicon.ico`, `/manifest.json`, `/robots.txt`, `/asset-manifest.json`, `/checkout-bff/*` | `checkout[.<env>].y.uno` / `<env>.y.uno` | Payment Link white-label |
+| 4 | `/challenge.html`, `/redirect.html`, `/session-id.html`, `/assets/(challenge\|redirect\|session-id\|validate-url)*` | `sdk-3ds[.<env>].y.uno` | 3DS |
+| 5 | `/v<card-semver>/pages/*`, `/v<card-semver>/assets/*` | `sdk-web-card[.<env>].y.uno` | Her zaman |
+| 6 | `/sdk-static-bundles-ms/*` (sorgu dizesini koruyun) | `prod.y.uno` (sandbox ve staging Riskified SRI için `staging.y.uno`) | **SDK 1.10.9+** (yazı tipi stil sayfası); **SDK 1.11.16+** (Forter betiği, Riskified SRI beacon’ı) |
+| 7 | `/icons/*`, `/css/*`, `/brands/*`, `/c2p/*` | `sdk.prod.y.uno` | SDK 1.9.32+ |
+| 8 | `/wallets/*` (Samsung Pay Portekizce düğmesi), `/fonts/*` (Checkout Builder özel yazı tipleri) | `sdk.prod.y.uno` | **SDK 1.11.16+** |
+
+**Gerektiği sürüm** sütunu, SDK’nın o isteği white-label ana makinesine göndermeye başladığı SDK sürümüdür. Varlıkların kendisi daha eskidir (Forter betiği SDK 1.5.19’dan beri `/sdk-static-bundles-ms/` altında, Riskified SRI beacon’ı 1.6.4’ten beri, Samsung Pay Portekizce düğmesi 1.10.9’dan beri `/wallets/` altında), ancak listelenen sürümden önce SDK bunları doğrudan `*.y.uno` adresinden isterdi; bu yüzden bir iş ortağı proxy’si onları hiç görmez ve kurala ihtiyaç duymazdı. Yükseltmeden önce kuralları eklemek zararsızdır.
+| 9 | `/sdk-web/*`, `/flags/*`, kök marka görselleri (`/Visa.png`, …) | `icons.prod.y.uno` | SDK 1.9.32+ |
+| 10 | `/v<major.minor>/*` (SDK paketi ve parçalar) ve diğer her şey | `sdk-web[.<env>].y.uno` | Her zaman |
+
+</div>
+
+- **CORS.** Yazı tipleri (`/sdk-static-bundles-ms/*`, `/fonts/*`) ve SRI dolandırıcılık betikleri satıcı sayfasından CORS modunda getirilir; bu nedenle ağ geçidi satıcı origin’i için `Access-Control-Allow-Origin` döndürmelidir. `sdk.prod.y.uno/fonts/*` hiç göndermez; dolayısıyla yanıtı olduğu gibi iletmek yeterli değildir.
+- **`.` ve `..` yol bölümlerini reddedin** (iletmeden önce). Aksi halde `/sdk-static-bundles-ms/../…`, canlı ortam API ağ geçidi dahil yukarı akış ana makinesindeki herhangi bir yola çözümlenir.
+- **Bölgeler.** Bir `apiUrl` geçersiz kılmasıyla SDK artık herkese açık API anahtarının bölgesini ana makinelere eklemez; bu nedenle MENA anahtarlarına hizmet veren bir ağ geçidi bunları bölgesel ana makinelere kendisi yönlendirmelidir.
+- **Sürümlü `assetUrl`** (örneğin `…/orchestrator/v1.0`). Parçalar bu sürüm bölümü altında istenir; bu nedenle ağ geçidi onu yayımlanmış bir `sdk-web` yoluna eşlemelidir (düzenek bunu en son yayımlanan sürüme normalleştirir).
+- **Payment Link.** Düzenekte olduğu gibi, sunulan `index.html` içindeki mutlak `checkout.<env>.y.uno` origin’ini temel yolunuzla değiştirin; aksi halde paket Yuno ana makinesinden yüklenir.
+- **Yedek.** SDK 1.11.16+, ağ geçidi sunamadığında dolandırıcılık betiklerini, Samsung Pay Portekizce düğmesini ve Checkout Builder yazı tiplerini yeniden Yuno’dan yükler; böylece eksik bir kural bozulma yerine kalite düşüşüne yol açar. Her isteği `*.y.uno` dışında tutmak için yine de yukarıdaki her kural gerekir.
+
+## Doğrulama kontrol listesi {#verification-checklist}
+
+Proxy’niz çalışmaya başladığında tarayıcı DevTools’ta şunları doğrulayın:
+
+1. **Network sekmesi**: satıcı sayfasından hiçbir `*.y.uno` ana makinesine istek çıkmaz. Tüm trafik proxy origin’inedir.
+2. `window.SdkPayments` tanımlıdır; `window.Yuno` ya tanımsızdır ya da eski bir takma addır.
+3. `sdk-payments-ready` olayı, SDK açıldıktan sonra `document` üzerinde tetiklenir.
+4. Oluşturulan çıktıda, güven işareti izin listesi (`yuno-badge`, `secure-by-yuno`, `yuno-typography-provider`, `yuno-c2p`, `yuno-redirect`, `yuno-debug`, `data-yuno-session-id`) dışında `yuno-*` DOM token’ı yoktur.
+
+## Referans uygulama {#reference-implementation}
+
+Tam kaynak kodu [`yuno-sdk-web/white-label-proxy-server`](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server) deposundadır. `server.js` içinde yaklaşık 350 satır; iş mantığı olmadığı, yalnızca yönlendirme ve başlık hijyeni bulunduğu için her şey tek bir dosyaya sığar.
+
+## Ayrıca bakın {#see-also}
+
+- [White Label (Web SDK)](/tr/docs/sdks/customization/web/white-label): bu düzeneğin doğruladığı SDK tarafı geçersiz kılmalar.
+- [yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server](https://github.com/yuno-payments/yuno-sdk-web/tree/main/white-label-proxy-server): tam kaynak kod.
+- [RFC 7230 §6.1: Connection-specific headers](https://datatracker.ietf.org/doc/html/rfc7230#section-6.1)
+- [http-proxy WebSocket docs](https://github.com/http-party/node-http-proxy#proxying-websockets)

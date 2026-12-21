@@ -1,0 +1,71 @@
+---
+title: "Mettre un abonnement en pause"
+openapi: "/openapi/fr/subscriptions/pause-subscription.json POST /subscriptions/{subscription_id}/pause"
+description: "Met en pause un abonnement actif, ce qui permet de le reprendre ou de l'annuler ultérieurement."
+---
+
+L'appel de cet endpoint change le `status` de l'abonnement en PAUSED. Ce statut peut ensuite passer à ACTIVE ou CANCELED.
+
+## Mettre en pause pour une durée définie {#pause-for-a-set-time}
+
+Une pause est sans fin par défaut : l'abonnement reste `PAUSED` jusqu'à ce que vous le repreniez. Envoyer un corps avec une durée programme la reprise à l'avance, et l'abonnement reprend de lui-même lorsque ce moment arrive.
+
+Indiquez la durée de l'une de ces deux façons, jamais des deux :
+
+- `pause_cycles` : un entier de 1 à 3, compté à partir de la pause dans la fréquence propre de l'abonnement.
+- `pause_until` : un instant RFC 3339. Il doit être dans le futur et précéder `availability.finish_at` lorsque l'abonnement en a un.
+
+`billing_cycle_behavior` est facultatif et détermine la date de facturation à la reprise de l'abonnement, avec les mêmes significations `KEEP`/`RESTART` que pour [Reprendre un abonnement](/fr/reference/subscriptions/resume-subscription#keep-and-restart-compared) : `KEEP` (par défaut) conserve la date de facturation d'origine, `RESTART` ré-ancre à partir de la reprise. L'envoyer sans `pause_cycles` ni `pause_until` est accepté : il s'agit d'une pause sans fin qui enregistre simplement le comportement pour le moment où l'abonnement sera repris.
+
+`reason` est une chaîne libre facultative, de 255 caractères au maximum, stockée dans le champ `reason` de l'abonnement. Un `GET` ultérieur sur l'abonnement la renvoie, et elle reste jusqu'à ce qu'autre chose l'écrase, par exemple une reprise qui envoie son propre `reason`.
+
+<CodeGroup>
+```json Pause for two cycles
+{ "pause_cycles": 2 }
+```
+
+```json Pause until a date
+{ "pause_until": "2026-09-22T15:47:04.964Z" }
+```
+
+```json Pause and re-anchor on resume
+{ "pause_cycles": 1, "billing_cycle_behavior": "RESTART" }
+```
+
+```json Pause with a reason
+{ "pause_cycles": 1, "reason": "customer requested a break" }
+```
+</CodeGroup>
+
+`pause_cycles` est résolu une seule fois, au moment de la pause : l'instant résolu est l'instant de la pause plus `pause_cycles` × la fréquence de l'abonnement. L'abonnement porte ensuite cet instant comme `pause_until` à chaque lecture ultérieure tant qu'il reste en pause : une pause donnée en cycles et une pause donnée sous forme de date sont ensuite indiscernables. Par exemple, `{ "pause_cycles": 1 }` sur un abonnement mensuel mis en pause à `2026-09-15T15:54:18Z` se résout en `pause_until: "2026-10-15T15:54:22.780166Z"`.
+
+### Ce qui se passe pendant la pause, et quand l'abonnement reprend {#what-happens-while-it-is-paused-and-when-it-returns}
+
+Aucun cycle n'est prélevé pendant la pause. Tant qu'une durée est en cours, l'abonnement porte `pause_until` à chaque lecture ; il revient de lui-même au statut sous lequel il était facturé, dans la minute qui suit cet instant, et un webhook `subscription.resume` arrive avec `resume_reason: SCHEDULED`. Une reprise manuelle avant cet instant annule la programmation : appelez vous-même [Reprendre un abonnement](/fr/reference/subscriptions/resume-subscription) à tout moment pour mettre fin à la pause plus tôt. Si la reprise automatique ne peut pas aboutir après ses nouvelles tentatives, l'abonnement reste `PAUSED` et un événement [`subscription.auto_resume_failed`](/fr/docs/webhooks/object-and-examples#subscription-auto_resume_failed) est envoyé à la place.
+
+<Note>
+**Disponibilité**
+
+La pause pour une durée définie et le champ `reason` sont disponibles pour les organisations qui y ont accès ; contactez Yuno.
+</Note>
+
+### Erreurs {#errors}
+
+<div className="code-nowrap-table dense-table">
+
+| HTTP | `code` | Quand |
+|---|---|---|
+| `400` | `BAD_REQUEST` | `pause_cycles` et `pause_until` sont tous deux envoyés : `"pause_cycles cannot be combined with pause_until."` |
+| `400` | `BAD_REQUEST` | `pause_until` n'est pas dans le futur : `"pause_until must be in the future."` |
+| `400` | `BAD_REQUEST` | `pause_until` tombe à la date de `availability.finish_at` ou après : le message nomme les deux instants. |
+| `400` | `BAD_REQUEST` | `pause_cycles` est envoyé sur un abonnement sans cadence de facturation récurrente. |
+| `400` | `BAD_REQUEST` | L'organisation n'a pas accès à `pause_cycles`/`pause_until` et l'un des deux est envoyé : le message nomme le champ. |
+| `400` | `BAD_REQUEST` | Un champ non reconnu est envoyé, refusé au niveau du gateway : `"Bad request"` |
+| `400` | `INVALID_PARAMETERS` | `billing_cycle_behavior` n'est ni `KEEP` ni `RESTART` : `"The field 'billing_cycle_behavior' has an invalid value."` |
+| `400` | `INVALID_PARAMETERS` | `pause_cycles` est en dehors de 1 à 3 : `"The field 'pause_cycles' has a value greater than allowed."` |
+| `400` | `BAD_REQUEST` | Le corps de la requête est un JSON mal formé, refusé au niveau du gateway : `"The field '' wrong data type."` |
+| `400` | `INVALID_STATE` | Le statut de l'abonnement ne permet pas la mise en pause. |
+
+</div>
+
+Ne pas envoyer de corps du tout correspond à une pause sans fin et n'est jamais rejeté par aucune des erreurs ci-dessus.

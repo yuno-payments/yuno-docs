@@ -1,0 +1,135 @@
+---
+title: "Kayıt"
+sidebarTitle: "Ödeme yöntemi kaydetme"
+description: "Bir müşterinin ödeme yöntemini ücret almadan ileride kullanmak üzere kaydedin."
+---
+
+Kayıt, bir müşterinin ödeme yöntemini ücret işlemeden tokenize edip kaydetmenizi sağlar. Müşterinin ileride ödemelerde kullanabileceği bir kartı veya başka bir yöntemi kaydetmek için kullanın.
+
+Kaydı da aynı `Transaction` sınıfı yönetir. Yalnızca oturum türü değişir. Web’de kayıt işlemi `start()`, `secureFields()` ve `unmount()` yöntemlerini sunar. Yalnızca ödemeye özgü yöntemler (`getPaymentMethodsViews`, `submit`, `updateCheckoutSession`) ve yalnızca ödemeye özgü yapılandırma alanları kullanılamaz.
+
+<Note>
+Modu belirleyen oturum türüdür: `checkoutSession` iletmek bir **ödeme**, `customerSession` iletmek ise bir **kayıt** çalıştırır. İkisinden tam olarak biri sağlanmalıdır. iOS’ta seçim derleme zamanında yapılır: `TransactionConfig` her oturum türü için bir başlatıcıya sahiptir; bu nedenle ikisini birden içeren veya hiçbirini içermeyen bir yapılandırma yazılamaz. Android ve Web’de ikisini birden ya da hiçbirini sağlamak, oluşturma sırasında bir doğrulama hatasıyla başarısız olur. Android’de hata `Exactly one of checkoutSession or customerSession must be provided` şeklindedir. Web’de `Provide either checkoutSession or customerSession, not both.` veya `A checkoutSession or customerSession is required.` şeklindedir. React Native’de `new Transaction(config)`, `Exactly one of checkoutSession or customerSession must be provided` hatasını fırlatır. Tam karar kılavuzu için bkz. [Nereden başlamalıyım?](/tr/docs/yuno-sdk/where-do-i-start)
+</Note>
+
+## Başlamadan önce {#before-you-start}
+
+Backend’iniz kayıt için gereken kaynakları oluşturmalıdır:
+
+- Müşteriyi oluşturun. Bkz. [`POST /v1/customers`](https://docs.y.uno/tr/reference/customers/the-customer-object).
+- Müşteri oturumunu oluşturun. Bkz. [`POST /v1/customers/sessions`](https://docs.y.uno/tr/reference/customer-sessions-enrollment/create-customer-session).
+- Ödeme yöntemini oluşturun. Bkz. [`POST /v1/customers/sessions/{customer_session}/payment-methods`](https://docs.y.uno/tr/reference/payment-methods-checkout/enroll-payment-method-checkout). Bu çağrı bir `X-Idempotency-Key` başlığı gerektirir; olmadan API `400 INVALID_PARAMETERS` döndürür.
+
+## Uygulama {#implementation}
+
+`TransactionConfig` içinde (`checkoutSession` yerine) `customerSession` iletin ve `start()` çağırın. Android’de müşterinin seçtiği yöntemi, ödemedeki gibi `paymentSelected` içinde iletin. iOS’ta `start(paymentSelected:)` aynı nesneyi alır, ancak kaydedilecek yöntem backend’inizin müşteri oturumunda oluşturduğu yöntemdir: SDK onu oturumdan okur ve seçmek için `paymentMethodType` kullanmaz. Web’de `start()`, backend’inizin müşteri oturumuna kaydettiği yöntem için SDK formunu gösterir ve `paymentMethod` yalnızca headless bir kayıt için gerekir (bkz. Formu atlama). React Native’de `start(paymentSelected)`, platformun yerel SDK’sının davrandığı gibi davranır. SDK, kayıt tamamlandığında nihai durumu `onStatus` controller’a iletir.
+
+Kaydedilecek ödeme yöntemini göstermek ve seçmek sizin sorumluluğunuzdadır. SDK, kaydedilebilir yöntemlerin bir listesini sunmaz. Kullanılabilir yöntemleri almak için [`GET /v1/customers/sessions/{customer_session}/payment-methods`](https://docs.y.uno/tr/reference/payment-methods-checkout/retrieve-payment-methods-to-enroll-checkout) çağırın. iOS ve Web’de seçim, Başlamadan önce bölümündeki `POST` çağrısıyla müşteri oturumu üzerinden SDK’ya ulaşır.
+
+<Tabs>
+  <Tab title="Web">
+
+```typescript
+const transaction = sdkPayments.transaction({
+    customerSession: 'session-from-backend',
+    countryCode: 'US',
+    language: 'en', // optional, falls back to browser language
+    elementSelector: '#enrollment-form',
+    onStatus: (result) => {
+        console.log('Enrollment status:', result.status)
+    },
+})
+
+await transaction.start()
+// For headless enrollment, call start({ paymentMethod: { type: 'CARD', data } })
+// instead. The config's elementSelector is ignored. See "Skip the form" below.
+```
+
+Web’de `elementSelector` isteğe bağlıdır. Olmadan SDK kendi kapsayıcısını `<body>` öğesinin sonuna ekler ve formu orada gösterir.
+
+  </Tab>
+
+  <Tab title="iOS">
+
+```swift
+let config = SdkPayments.TransactionConfig(
+    customerSession: "session-from-backend",
+    countryCode: "US",
+    language: "en",          // optional, falls back to device language
+    appearance: nil,         // optional
+    controller: self
+)
+
+let paymentSelected = SdkPayments.PaymentMethodSelected(
+    paymentMethodType: "CARD"  // The customer session decides the method to enroll.
+    // transactionData: ...   // optional. See "Skip the form" below.
+)
+
+SdkPayments.Transaction(config: config)
+    .start(paymentSelected: paymentSelected)
+```
+
+  </Tab>
+
+  <Tab title="Android">
+
+```kotlin
+val config = TransactionConfig(
+    customerSession = "session-from-backend",
+    countryCode = "US",
+    language = "en",          // optional, falls back to device language
+    appearance = null,        // optional
+    controller = this
+)
+
+val paymentSelected = PaymentMethodSelected(
+    type = "CARD",
+    // transactionData = ... // optional. See "Skip the form" below.
+)
+
+Transaction(config)
+    .start(activity = this, paymentSelected = paymentSelected)
+```
+
+  </Tab>
+
+  <Tab title="React Native">
+
+```tsx
+const enrollment = new Transaction({
+  customerSession: 'session-from-backend',
+  countryCode: 'US',
+  language: 'en', // optional, falls back to device language
+  controller: {
+    onStatus: (status) => console.log('Enrollment status:', status.status),
+  },
+});
+
+await enrollment.start({
+  type: 'CARD',
+  // transactionData: ... // optional. See "Skip the form" below.
+});
+```
+
+  </Tab>
+</Tabs>
+
+### Formu atlama {#skip-the-form}
+
+Müşterinin verilerini kendi arayüzünüzde topluyorsanız bunları `PaymentMethodSelected` üzerinde `transactionData` (Web’de `data`) ile iletin. SDK yerleşik formunu atlar ve doğrudan tokenize eder: işlem yapılandırmasındaki `elementSelector` değerini yok sayan bir headless akıştır (yalnızca form tabanlı akışlar için geçerlidir). Tam veri yapısı için bkz. [`TransactionData`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-data).
+
+<Note>
+`PaymentMethodSelected` üzerindeki `vaultedToken`, kayıt sırasında yok sayılır. Akışın amacı yeni bir vaulted token üretmektir; bu nedenle başvurulacak, henüz bağlı bir şey yoktur.
+</Note>
+
+## Notlar {#notes}
+
+- Kayıt sırasında bir 3DS doğrulaması gerçekleşebilir.
+- Oluşturulacak bir ödeme olmadığı için `createPayment` geçerli değildir. Web’de kayıt yapılandırması onu kabul etmez (TypeScript özelliği reddeder). iOS, Android ve React Native’de çağrılmaz.
+- Kayıt başarılı olduğunda `onStatus`, ödeme akışlarıyla aynı payload yapısıyla (`status`, `substatus`, `message`) nihai durumu iletir. Vaulted token istemciye gösterilmez: başarı durumu geldikten sonra bunu backend’inizin müşteri ödeme yöntemlerini listeleme endpoint’inden alın ve gelecekteki ödemelerde kullanmak üzere müşterinizle ilişkilendirerek saklayın.
+
+## İlgili sayfalar {#related}
+
+- [Oturumlar](/tr/docs/basic-concepts/sessions). Ödeme oturumları ve müşteri oturumları.
+- [`TransactionConfig`](/tr/docs/yuno-sdk/reference/objects-you-pass#transaction-config). Tam referans.
+- [`onStatus`](/tr/docs/yuno-sdk/controllers/on-status). Nihai durumu alır.

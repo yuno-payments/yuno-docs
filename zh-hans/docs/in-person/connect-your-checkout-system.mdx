@@ -1,0 +1,109 @@
+---
+hidden: true
+noindex: true
+title: "连接您的 checkout 系统"
+description: "在本地类型中，您的 checkout 系统如何与 POS 终端通信：配对、它发起的调用、崩溃后如何恢复交易、撤销、退款、批次关闭和小票。"
+---
+
+在本地类型中，您的 checkout 系统只在门店内部与 POS 终端通信。它从不与收单机构通信，也从不接触卡数据或 PIN。本页列出您的 checkout 系统发送的内容、收到的内容，以及防止持卡人被重复扣款的规则。
+
+以下调用可以直接从您的 checkout 软件发起，如果您更倾向于使用客户端库而不是原始 HTTP，也可以通过适用于您平台的 Yuno SDK 发起。如果您的 checkout 系统已经支持某种终端协议，Yuno Payment App 可以提供相同的接口，从而尽可能减少对您 checkout 软件的改动。以下接口是 Yuno 为新集成提供的接口。
+
+## 传输和配对 {#transport-and-pairing}
+
+- **门店网络**：通过 HTTPS 访问 POS 终端 IP 地址的 8443 端口，使用双向 TLS。
+- **线缆**：USB 或 RS-232，传输相同的消息，每条消息都使用 checkout 系统的密钥签名。
+
+每台 POS 终端只接受来自一个已配对 checkout 系统的命令。配对时，主管在终端上打开 **Settings › Pair checkout**，终端会显示一个六位数代码以及终端证书 fingerprint 的开头部分。您的 checkout 系统核对该 fingerprint，随证书请求一起发送该代码，并保存返回的客户端证书。此后每次调用都使用该证书。配对新的 checkout 系统会吊销之前的配对。
+
+## 调用 {#the-calls}
+
+| 调用 | 作用 |
+| --- | --- |
+| `POST /pairing` | 将此 checkout 系统与 POS 终端配对（每个收银通道一次） |
+| `GET /status` | 终端是否就绪？在交易过程中：终端处于哪一步，以及持卡人看到的内容 |
+| `POST /sales` | 发起一笔交易并等待结果 |
+| `POST /sales/abort` | 在终端仍在等待银行卡时取消交易 |
+| `POST /voids` | 在批次关闭之前取消一笔已批准的交易 |
+| `POST /refunds` | 对一笔交易进行全额或部分退款，需要出示银行卡 |
+| `POST /batches/close` | 关闭终端的批次（如果您的门店从 checkout 进行日结） |
+| `GET /transactions?pos_reference=` | 按您的参考号查找交易，例如在崩溃之后 |
+| `GET /transactions/{payment_id}/receipt` | 用于重新打印的小票行 |
+
+## 一笔交易 {#a-sale}
+
+```json Request · POST /sales
+{
+  "amount": { "value": 125.00, "currency": "USD" },
+  "pos_reference": "ORD-48213",
+  "cashier_id": "0457",
+  "installments": { "count": 6 }
+}
+```
+
+可选字段：当客户在 checkout 中选择了方案时使用 `installments`，使用 `subscription`（计划 ID）可通过这笔交易开始订阅；请参阅[支付和事件](/zh-hans/docs/in-person/payments-and-events#subscriptions-started-in-store)。
+
+在客户付款期间（等待银行卡最多 120 秒），调用保持打开，并在交易结束时返回。请将您的 checkout 系统的 HTTP 超时设置为高于该值，例如 150 秒。
+
+```json Response (approved)
+{
+  "payment_id": "4f8a2c6e-1b3d-4e5f-9a7c-2d4e6f8a0b13",
+  "pos_reference": "ORD-48213",
+  "status": "SUCCEEDED",
+  "sub_status": "APPROVED",
+  "response_code": "SUCCEEDED",
+  "amount": { "value": 125.00, "currency": "USD" },
+  "installments": { "count": 6 },
+  "card": { "brand": "VISA", "lfd": "4242", "entry_mode": "CHIP", "cardholder_verification": "ONLINE_PIN" },
+  "acquirer": { "code": "ACQUIRER_A", "acquirer_merchant_id": "8012345", "acquirer_terminal_id": "TA104512" },
+  "authorization_code": "004312",
+  "retrieval_reference_number": "627412003812",
+  "receipt": { "cardholder_copy": ["..."], "merchant_copy": ["..."] }
+}
+```
+
+`payment_id` 由 POS 终端在交易开始时创建，与您在 Payments API、webhooks 和报告中看到的 ID 相同。请将其与您的订单一起保存。
+
+| 结果（`status` / `sub_status`） | 发生了什么 | checkout 系统的操作 |
+| --- | --- | --- |
+| `SUCCEEDED` / `APPROVED` | 已批准 | 关闭订单，打印 |
+| `DECLINED` / `DECLINED` | 已拒绝；`response_code` 说明原因 | 显示原因，提供使用另一张卡或其他收款方式的选项 |
+| `CANCELED` / `ABORTED` | 在读卡之前取消，或未及时出示银行卡 | 未产生任何扣款；准备好后重新开始 |
+| `ERROR` / `REVERSED_BY_TIMEOUT` | 收单机构未响应；终端已通过同一个收单机构冲正 | 没有保留任何扣款；请重试，下一次尝试可以发往另一个收单机构 |
+
+已拒绝的交易是一个正常的 `200` 响应，而不是错误。错误（`TERMINAL_BUSY`、`NOT_PAIRED`、`NO_ACQUIRER_AVAILABLE`…）表示没有发起任何交易。
+
+## 绝不重复扣款 {#never-charge-twice}
+
+<Frame caption="checkout 系统在丢失交易响应时应如何处理。">
+  <img src="/images/in-person/recovery.svg" alt="收银台的恢复流程：如果您仍持有幂等键，请使用相同的幂等键重试；否则按您的参考号搜索并复用已批准的交易；只有在不存在交易时才发起新交易" />
+</Frame>
+
+- **发送幂等键**（`X-Idempotency-Key`），每笔交易都要发送，并将其与订单一起保存。如果连接中断，请使用相同的键重试：终端会返回已在运行或已完成的交易，而不会发起另一笔交易。
+- **在崩溃或丢失响应之后，先查询再扣款**。调用 `GET /transactions?pos_reference=ORD-48213`。如果存在已批准的交易，请使用该交易；只有在不存在交易或上一笔交易未获批准而结束时，才发起新交易。
+- **允许复用您的参考号**，前提是之前的交易已拒绝、已取消或超时（客户尝试使用另一张卡）。只有当该参考号已有一笔已批准的交易时，才会被拒绝。
+
+## 撤销和退款 {#voids-and-refunds}
+
+<Frame caption="交易何时可以撤销，何时只能退款。">
+  <img src="/images/in-person/void-refund-timeline.svg" alt="时间线：从交易获批到批次关闭之前可以撤销；从交易之后起，包括结算和入账期间，都可以退款" />
+</Frame>
+
+|  | 撤销 | 退款 |
+| --- | --- | --- |
+| 时间 | 在交易所属批次关闭之前 | 交易之后的任何时间 |
+| 地点 | 受理该交易的 POS 终端 | 该门店中使用同一收单机构的任何 POS 终端，或 Dashboard 和 API |
+| 银行卡 | 不需要 | 需要在终端上出示并与原始卡核对；通过 Dashboard 或 API 操作时不需要 |
+| 金额 | 整笔交易 | 全额或部分 |
+| 发往 | 始终发往交易的原始收单机构 | 始终发往交易的原始收单机构 |
+| 之后的支付状态 | `CANCELED` | `REFUNDED`，或 `SUCCEEDED` / `PARTIALLY_REFUNDED` |
+
+撤销和退款从不遵循路由规则：它们会发往批准该交易的收单机构。如果收单机构拒绝或未响应，交易将保持原状。
+
+## 批次关闭 {#batch-close}
+
+Yuno Cloud 为每台终端每个营业日保留一个打开的批次。默认情况下，批次会在每晚门店设置的截止时间关闭；您的 checkout 系统也可以通过 `POST /batches/close` 关闭批次，而在截止时间处于关机状态的终端，则由 Yuno 代为关闭批次。关闭之后，收单机构对该批次进行结算，交易将无法再撤销，只能退款。
+
+## 小票 {#receipts}
+
+终端返回小票行，由您的 checkout 系统打印；带打印机的终端也可以打印。持卡人联包含卡品牌和卡号后四位、应用标签和 AID、读卡方式、分期付款方案、授权码和参考号；不包含完整的商户 ID 或终端 ID。页眉和页脚文本来自门店的配置。

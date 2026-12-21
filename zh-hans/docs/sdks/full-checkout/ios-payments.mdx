@@ -1,0 +1,449 @@
+---
+title: iOS 支付
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "在 iOS 上集成 full-checkout 支付流程，从创建结账会话到处理支付结果"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+iOS SDK 让您可以轻松地将支付流程集成到 iOS 应用中。
+
+## 其他资源 {#additional-resources}
+
+* 访问[发布说明](/zh-hans/changelog/ios)或 [Yuno iOS SDK 代码库](https://github.com/yuno-payments/yuno-sdk-ios)，以确认可用的最新 SDK 版本。
+
+## 要求 {#requirements}
+
+* [Swift Package Manager](https://www.swift.org/package-manager/)
+* iOS 14.0 或更高版本
+* 有效的 Yuno 账户；API 凭证（从 [Yuno Dashboard](https://dashboard.y.uno/) → **Developers** > **Credentials** 获取）
+* 通过 API 创建 `checkout_session` 和支付；在创建支付之前，请使用[创建客户 endpoint](/zh-hans/reference/customers/create-customer) 创建客户
+
+第一步是在项目中引入库。YunoSDK 已不再发布到 CocoaPods，CocoaPods 上的最后一个版本是 2.30.0。使用 Swift Package Manager 添加 Yuno iOS SDK：
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/yuno-payments/yuno-sdk-ios.git", .upToNextMajor(from: "2.31.0"))
+]
+```
+
+将 `YunoSDK`（动态）或 `YunoSDK-Static`（静态，即 CocoaPods 提供的版本）添加到您的应用 target 中，不要两者都添加。
+
+完成第 1 步后，请继续进行 full-checkout 集成。
+
+## 参数 {#parameters}
+
+有关参数和 YunoConfig 的完整列表，请参阅 [iOS SDK 通用参考](/zh-hans/docs/sdks/resources/references/ios)。
+
+| 参数                  | 说明                                                                                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`          | 来自您的后端的结账会话 ID（创建结账会话 API）。必填。 |
+| `countryCode`              | ISO 国家/地区代码（例如 `BR`）。必填。 |
+| `language`                 | UI 的语言代码。可选。 |
+| `viewController`           | 用于展示支付流程的 UIViewController。使用 delegate 时必填。 |
+| `yunoCreatePayment(with:)` | Delegate：使用一次性令牌在您的后端创建支付。 |
+| `yunoPaymentResult(_:)`    | Delegate：支付已完成。接收 `Yuno.Result` 值（例如 `.succeeded`、`.fail`、`.processing`）。有关状态映射，请参阅[支付状态参考](/zh-hans/reference/getting-started/response-codes)。 |
+| `YunoConfig` (initialize)  | 可选：`appearance`、`saveCardEnabled`。请参阅通用参考。 |
+
+## full-checkout {#full-checkout}
+
+实现 Full iOS SDK：完整的支付解决方案，自动展示支付方式，UI 自定义程度较低。请参阅上方的[要求](#requirements)。
+
+### 第 1 步：在项目中引入库 {#step-1-include-the-library-in-your-project}
+
+请按照上方[在项目中引入库](#include-the-library-in-your-project)中的步骤操作。
+
+### 第 2 步：使用公钥初始化 SDK {#step-2-initialize-sdk-with-the-public-key}
+
+从 [Yuno Dashboard](https://dashboard.y.uno/) 获取您的公共 API 密钥。
+
+要开始运行 Yuno iOS Full checkout，请导入并初始化 Yuno：
+
+```swift
+import YunoSDK
+
+Yuno.initialize(
+    apiKey: "PUBLIC_API_KEY",
+    config: YunoConfig(),
+    callback: { print("Yuno SDK initialized") }
+)
+```
+
+Full checkout 允许您通过 `YunoConfig` 类配置外观和流程。可用选项如下：
+
+```swift
+struct YunoConfig {
+    var appearance: Appearance? = nil
+    var saveCardEnabled: Bool = false
+}
+```
+
+#### 选项 {#options}
+
+自定义选项：
+
+| 自定义选项    | 说明 |
+| :---------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `appearance`            | 启用 SDK 范围的 UI 自定义。可用于定义全局视觉样式，例如颜色、字体和按钮外观。有关更多信息，请查看 SDK 自定义页面。 |
+| `saveCardEnabled`       | 在卡流程中启用“保存银行卡”复选框。有关更多信息，请查看保存银行卡部分。 |
+| `language`              | 定义支付表单所使用的语言。您可以将其设置为以下可用语言选项之一：`ar`（阿拉伯语）、`en`（英语）、`es`（西班牙语）、`pt`（葡萄牙语）、`fil`（菲律宾语）、`id`（印度尼西亚语）、`ms`（马来语）、`th`（泰语）、`zh-TW`（繁体中文）、`zh-CN`（简体中文）、`vi`（越南语）、`fr`（法语）、`pl`（波兰语）、`it`（意大利语）、`de`（德语）、`ru`（俄语）、`tr`（土耳其语）、`nl`（荷兰语）、`sv`（瑞典语）、`ko`（韩语）、`ja`（日语）、`hi`（印地语）、`bn`（孟加拉语）、`ml`（马拉雅拉姆语）、`ur`（乌尔都语）。 |
+
+### 第 3 步：创建结账会话 {#step-3-create-the-checkout-session}
+
+每次支付都需要新的 `checkout_session`。使用[创建结账会话](/zh-hans/reference/checkout-sessions/create-checkout-session) endpoint 创建一个，并使用该会话发起支付。
+
+如果您的支付流程会将用户带到外部浏览器（例如用于 3DS 认证或银行跳转），请在创建结账会话时设置 `callback_url`。详情请参阅[处理外部浏览器返回](#step-6-handle-external-browser-return-optional)。
+
+#### 结账会话选项 {#checkout-session-options}
+
+| 参数            | 必填    | 说明                                                                                                      |
+| -------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `amount`             | 是         | 主要交易金额对象，包含 `currency`（ISO 4217 代码）和 `value`（数值金额）。 |
+| `alternative_amount` | 否          | 另一种货币的表示，结构与 `amount` 相同。适用于多币种场景。 |
+| `callback_url`       | 推荐 | 在外部浏览器流程（3DS、银行跳转）结束后，将用户重定向回您的应用的 URL。 |
+| `customer_id`        | 是         | 从创建客户 endpoint 获得的客户 ID。 |
+
+<Info>
+**授权与捕获**
+
+通过在结账会话中发送 `payment_method.detail.card.capture` 来控制授权与捕获：`false` = 仅授权，`true` = 立即捕获。
+</Info>
+
+### 第 4 步：实现支付 delegate {#step-4-implement-the-payment-delegate}
+
+创建一个遵循 `YunoPaymentDelegate` 协议的类：
+
+<Info>
+**Swift 6 并发要求**
+
+如果您使用 Swift 6，则需要在实现 `YunoPaymentDelegate` 协议时考虑特定的并发问题。有关详细的实现选项和最佳实践，请参阅 [Swift 6 并发](/zh-hans/docs/sdks/resources/swift-6-concurrency)指南。
+</Info>
+
+```swift
+protocol YunoPaymentDelegate: AnyObject {
+    var checkoutSession: String { get }
+    var countryCode: String { get }
+    var language: String? { get }
+    var viewController: UIViewController? { get }
+
+    func yunoCreatePayment(with token: String)
+    func yunoCreatePayment(with token: String, information: [String: Any])
+    func yunoPaymentResult(_ result: Yuno.Result)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoPaymentDelegate {
+    var checkoutSession: String { "438413b7-4921-41e4-b8f3-28a5a0141638" }
+    var countryCode: String { "BR" }
+    var language: String? { "en" }
+    var viewController: UIViewController? { self }
+
+    func yunoCreatePayment(with token: String) {
+        // Create payment on your backend
+    }
+
+    func yunoCreatePayment(with token: String, information: [String: Any]) {
+        // Create payment with additional information
+    }
+
+    func yunoPaymentResult(_ result: Yuno.Result) {
+        // Handle payment result
+    }
+}
+```
+
+#### 选项 {#options-1}
+
+| 参数                              | 说明                                                                                                                                     |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checkoutSession`                      | 结账会话的唯一标识符。 |
+| `countryCode`                          | 执行支付所在国家/地区的代码。有关支持的国家/地区，请参阅[国家/地区覆盖范围](/zh-hans/docs/sdks/resources/country-coverage)。 |
+| `language`                             | 支付表单的语言代码（例如 `"en"`、`"es"`、`"pt"`）。请参阅[支持的语言](/zh-hans/docs/sdks/resources/languages-supported)。 |
+| `viewController`                       | 用于展示支付流程的 `UIViewController`。正确展示 UI 所必需。 |
+| `yunoCreatePayment(with:)`             | 生成一次性令牌时调用。请在您的后端创建支付。 |
+| `yunoCreatePayment(with:information:)` | 包含附加令牌信息的替代 callback。只能使用其中一个版本。详情请参阅 [OTT 附加信息](#ott-additional-information)。 |
+| `yunoPaymentResult(_:)`                | 支付流程完成时调用。接收 `Yuno.Result` 枚举值。有关状态映射，请参阅[支付状态参考](/zh-hans/reference/getting-started/response-codes)。 |
+
+<Danger>
+**重要说明**
+
+请根据您的需要使用 `yunoCreatePayment(with:)` **或** `yunoCreatePayment(with:information:)`，不要同时使用。同时调用两者可能会导致问题。
+</Danger>
+
+#### OTT 附加信息 {#ott-additional-information}
+
+`yunoCreatePayment(with:information:)` callback 通过 `information` 字典提供一次性令牌的详细信息。这对于获取与银行卡相关的数据（例如 DPAN BIN）尤其有用。
+
+| 键 | 说明 |
+| :--- | :--- |
+| `token` | 一次性令牌（OTT）。 |
+| `vaulted_token` | 已存储的令牌（如适用）。 |
+| `vault_on_success` | 布尔值，指示成功后是否应存储该银行卡。 |
+| `type` | 支付方式类型（例如 `CARD`）。 |
+| `card_data` | 包含银行卡相关信息的字典。 |
+
+**Card Data 属性**
+
+`card_data` 字典包含以下属性：
+
+| 属性 | 说明 |
+| :--- | :--- |
+| `iin` | 发卡机构标识号（前 8 位数字），对于 Apple Pay/Google Pay 也称为 DPAN BIN。 |
+| `lfd` | 银行卡的后四位数字。 |
+| `brand` | 卡品牌（例如 `VISA`、`MASTERCARD`）。 |
+| `type` | 卡类型（例如 `CREDIT`、`DEBIT`）。 |
+| `issuer_name` | 发卡机构名称。 |
+| `country_code` | 发卡机构的 ISO 国家/地区代码。 |
+| `category` | 卡类别（例如 `CLASSIC`、`PLATINUM`）。 |
+
+### 第 5 步：挂载 SDK 并自动展示支付方式 {#step-5-mount-the-sdk-with-automatic-payment-method-display}
+
+使用 `getPaymentMethodViewAsync()` 自动展示所有可用的支付方式。实现 `YunoPaymentFullDelegate` 协议：
+
+```swift
+protocol YunoPaymentFullDelegate: YunoPaymentDelegate {
+    func yunoDidSelect(paymentMethod: YunoSDK.PaymentMethodSelected)
+    func yunoDidUnenrollSuccessfully(_ success: Bool)
+    func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat)
+}
+
+class ViewController: UIViewController, @preconcurrency YunoPaymentFullDelegate {
+    // ... YunoPaymentDelegate implementation ...
+
+    func yunoDidSelect(paymentMethod: YunoSDK.PaymentMethodSelected) {
+        print("Payment method selected: \(paymentMethod.paymentMethodType)")
+    }
+
+    func yunoDidUnenrollSuccessfully(_ success: Bool) {
+        if success {
+            print("Payment method removed successfully")
+        }
+    }
+
+    func yunoUpdatePaymentMethodsViewHeight(_ height: CGFloat) {
+        // Update container height if needed
+    }
+}
+```
+
+然后调用 `getPaymentMethodViewAsync()` 获取支付方式视图：
+
+```swift
+let paymentMethodsView: UIView = await Yuno.getPaymentMethodViewAsync(delegate: self)
+
+// Add the view to your UI
+// For UIKit:
+view.addSubview(paymentMethodsView)
+
+// For SwiftUI:
+// Annotate the result as `some View` instead of `UIView`
+```
+
+SDK 返回与类型注解相匹配的视图类型：
+
+* **UIKit**：返回 `UIView`
+* **SwiftUI**：返回 `some View`
+
+<Danger>
+**重要**
+
+请务必确保支付方式视图容器具有正确的约束或布局配置。如有需要，SDK 会通过 `yunoUpdatePaymentMethodsViewHeight(_:)` 通知您高度变化。
+</Danger>
+
+#### 展开式支付方式列表 {#unfolded-payment-method-list}
+
+在 Checkout Builder 中启用 **Unfolded display**（[支付方式列表样式](/zh-hans/docs/using-yuno/dashboard-overview/checkout-builder#payment-method-list-style)）后，所选支付方式的表单会在 `getPaymentMethodViewAsync()` 返回的列表中、其所在行的下方内联打开，而不是在单独的界面中打开。SDK 会从您的 checkout 配置中读取此设置，因此无需修改代码即可开启。
+
+| SDK 版本      | 内联表单                                                                                         |
+| :--------------- | :-------------------------------------------------------------------------------------------------- |
+| 2.22.0 之前    | 仅限银行卡。其他支付方式在单独的界面中打开其表单。 |
+| 2.22.0 及更高版本 | 银行卡和替代支付方式（例如 PIX、PSE 或 Boleto）。 |
+
+Apple Pay、Click to Pay 和 Revolut Pay 保留各自的支付界面，不收集数据的支付方式会跳过表单。
+
+使用展开式列表时，您的支付按钮会对每种支付方式调用 `startPayment()`。SDK 会验证内联表单，在数据缺失时就地显示字段错误，并在表单有效后继续流程（一次性令牌、重定向和 `continuePayment()`）。
+
+<Warning>
+请勿将 Full 支付方式列表与渲染流程（`startPaymentRenderFlow`）结合使用来显示该列表中所选支付方式的表单。开启展开式显示后，表单已在列表中内联显示，客户会看到两次。仅在您自行构建支付方式列表的 [Lite](/zh-hans/docs/sdks/lite-ios/checkout) 集成中使用渲染流程。有关渲染流程的工作方式，请参阅[Render 模式](/zh-hans/docs/yuno-sdk/migration/ios/payment/render)。
+</Warning>
+
+### 第 6 步：启动支付流程 {#step-6-start-the-payment-process}
+
+显示支付方式后，调用 `startPayment()`：
+
+```swift
+Yuno.startPayment(showPaymentStatus: true)
+```
+
+#### 选项 {#options-2}
+
+| 参数           | 说明                                                                                                                                                                                                         |
+| :------------------ | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `showPaymentStatus` | 布尔值，指定是否在 Yuno 界面中显示支付状态。为 `true` 时，SDK 显示默认的状态界面。为 `false` 时，由您通过 callback 处理状态显示。 |
+
+### 第 7 步：获取一次性令牌（OTT） {#step-7-get-the-one-time-token-ott}
+
+客户在 Yuno 的支付表单中填写所需数据后，您将获得一次性令牌，这是使用 Yuno API 创建支付的必需参数。
+
+一次性令牌将由 Yuno 通过您在第 4 步实现 delegate 时提供的 `yunoCreatePayment` 函数共享。一次性令牌可在 callback 中获取。
+
+在生成一次性令牌期间可以显示加载动画。可使用 Yuno 的默认动画，也可以按所需配置自行实现。
+
+### 第 8 步：创建支付 {#step-8-create-the-payment}
+
+从[第 7 步](#step-7-get-the-one-time-token-ott)收到一次性令牌后，使用[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 创建支付。使用[第 3 步](#step-3-create-the-checkout-session)中的 `checkout_session` 和一次性令牌来创建支付。
+
+```swift
+func yunoCreatePayment(with token: String) {
+    // Call your backend to create the payment
+    createPaymentOnBackend(token: token) { result in
+        switch result {
+        case .success:
+            // Payment created successfully
+            // Call continuePayment() if needed
+            Yuno.continuePayment()
+        case .failure(let error):
+            // Handle error
+            print("Payment creation failed: \(error)")
+        }
+    }
+}
+```
+
+在您的后端中，调用创建支付 endpoint：
+
+```http
+POST /v1/payments
+
+{
+  "payment_method": {
+    "token": "9ee44ac7-9134-4598-ae28-a26fec03099d"
+  },
+  "checkout_session": "438413b7-4921-41e4-b8f3-28a5a0141638"
+}
+```
+
+创建支付 endpoint 的响应将包含参数 `sdk_action_required`，它根据支付类型定义是否需要额外操作才能完成支付。
+
+<Warning>
+**必需：** 请在创建支付后集成 `continuePayment` 方法。某些异步支付方式需要客户执行额外操作。当 API 响应将 `sdk_action_required` 设为 `true` 时，请调用 `Yuno.continuePayment()` 显示必要的界面。
+</Warning>
+
+### 第 9 步：继续支付 {#step-9-continue-payment}
+
+Yuno 要求在创建支付后集成 SDK 的 `continuePayment` 方法，因为某些异步支付方式需要客户执行额外操作才能完成。第 8 步中[创建支付 endpoint](/zh-hans/reference/payments/create-payment) 的响应将包含 `sdk_action_required` 字段。如果返回 `TRUE`，您需要调用 `continuePayment()` 函数来显示额外的界面，让客户完成支付。否则，无需执行此步骤。
+
+```swift
+Yuno.continuePayment()
+```
+
+如需显示您自己的支付状态界面，请通过 `yunoPaymentResult(_:)` delegate 方法处理状态，而不是使用 SDK 的默认状态显示。
+
+### 第 10 步：处理外部浏览器返回（可选） {#step-10-handle-external-browser-return-optional}
+
+<Danger>
+**深度链接与 Mercado Pago Checkout Pro**
+
+仅当您使用依赖深度链接或 Mercado Pago Checkout Pro 的支付方式时，才需要此步骤。如果您的支付方式不使用深度链接，可以跳过此步骤。
+</Danger>
+
+某些支付方式会将用户带出您的应用以完成交易。支付完成后，用户会通过深度链接重定向回来。请更新您的 `AppDelegate`，将传入的 URL 传递给 Yuno SDK：
+
+```swift
+func application(_ app: UIApplication,
+                 open url: URL,
+                 options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+
+    guard url.scheme == "yunoexample" else { return false }
+
+    return Yuno.receiveDeeplink(url)
+}
+```
+
+请确保 `url.scheme` 与您在创建 `checkout_session` 时提供的 `callback_url` 一致。
+
+### 第 11 步：处理支付结果 {#step-11-handle-payment-result}
+
+SDK 通过 `yunoPaymentResult(_:)` delegate 方法返回支付结果：
+
+```swift
+func yunoPaymentResult(_ result: Yuno.Result) {
+    switch result.status {
+    case .succeeded:
+        print("Payment succeeded")
+        // Navigate to success screen
+    case .fail:
+        print("Payment failed")
+        // Show error message
+    case .processing:
+        print("Payment is processing")
+        // Show processing message
+    case .reject:
+        print("Payment was rejected")
+        // Show rejection message
+    case .userCancelled:
+        print("User canceled payment")
+        // Handle cancellation
+    case .internalError:
+        print("Internal error occurred")
+        // Show error message
+    @unknown default:
+        break
+    }
+}
+```
+
+#### 支付状态 {#payment-states}
+
+| 状态           | 说明                                                    | 所需操作                       |
+| --------------- | -------------------------------------------------------------- | ------------------------------------- |
+| `succeeded`     | 支付成功完成 | 否 |
+| `fail`          | 支付因验证、网络或技术问题而失败 | 是，请调查并重试 |
+| `processing`    | 支付正在进行中，等待批准 | 否 |
+| `reject`        | 支付被拒绝（资金不足、欺诈检测等） | 是，请告知用户并建议后续操作 |
+| `internalError` | 发生意外的内部错误 | 是，需要技术介入 |
+| `userCancelled` | 用户取消了支付 | 否 |
+
+#### 支付状态验证 {#payment-status-validation}
+
+本节说明用户取消或离开支付流程时 SDK 如何处理支付状态，以及在这些场景下 SDK 状态与后端支付状态之间的关系。
+
+##### 同步支付方式（Apple Pay） {#sync-payment-methods-apple-pay}
+
+对于 Apple Pay 等同步支付方式，当用户在收到 PSP 响应之前取消时：
+
+* **SDK 状态**：返回 `userCancelled`（CANCELLED_BY_USER）
+* **后端支付状态**：保持为 `PENDING`，直到 PSP 超时或商户取消
+* **重要**：在此场景下，SDK 不会返回 `reject` 或 `processing`
+
+这确保后端支付保持待处理状态，并可由商户的系统正确处理。
+
+##### 异步支付方式（PIX、二维码） {#async-payment-methods-pix-qr-codes}
+
+对于异步支付方式，当用户在完成支付前关闭支付窗口时：
+
+* **SDK 状态**：返回 `userCancelled`\*。
+* **后端支付状态**：保持为 `PENDING`，支付码在过期前仍然有效。
+* **结账会话复用**：重新打开同一结账会话可以显示同一个有效的支付码。
+* **不会自动取消**：用户关闭窗口时，支付不会在后端自动取消。
+* **确认状态**：`userCancelled` 表示购物者离开了该界面，并不表示支付失败。在显示取消信息之前，请通过 webhook 或 `GET /v1/payments/{payment_id}` 确认最终状态。
+
+<Note>
+\* 显示支付码或凭证的支付方式（PIX 二维码、boleto、OXXO 及类似方式）以及 Pix Parcelado，在用户关闭界面时返回带有子状态 `CLOSED_BY_USER` 的 `processing`，而不是 `userCancelled`。该支付在后端仍为 `PENDING`，仍可完成。
+</Note>
+
+##### 已过期的异步支付 {#expired-async-payments}
+
+如果 PIX 二维码自然过期：
+
+* **后端状态**：更新为 `EXPIRED`
+* **SDK 状态**：SDK callback 和轮询 endpoint 一致返回 `EXPIRED`
+
+这确保当支付方式过期时，商户能收到准确的状态信息。
+
+## 通用参考 {#common-reference}
+
+有关完整的参数和自定义详情，请参阅 [iOS SDK 通用参考](/zh-hans/docs/sdks/resources/references/ios)。

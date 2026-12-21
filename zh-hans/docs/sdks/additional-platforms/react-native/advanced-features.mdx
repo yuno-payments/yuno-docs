@@ -1,0 +1,186 @@
+---
+title: 高级功能
+sidebarTitle: 高级功能
+description: React Native 的性能优化、深度链接和特定平台配置。
+---
+
+import GenericOrientation from '/snippets/GenericOrientation.mdx'
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+<GenericOrientation />
+
+## 深度链接与外部浏览器返回 {#deep-linking--external-browser-return}
+
+某些支付流程会将用户重定向到外部浏览器，包括 3DS 认证挑战、银行转账重定向、PIX 支付以及其他替代支付方式。请按照以下步骤处理用户返回您应用的情况。
+
+### 1. 在结账会话中设置 callback_url {#1-set-callbackurl-in-checkout-session}
+
+在您的 backend 上创建结账会话时包含 `callback_url`：
+
+```json
+{
+  "callback_url": "myapp://return"
+}
+```
+
+### 2. 配置深度链接 {#2-configure-deep-links}
+
+**iOS：Info.plist：**
+
+```xml
+<key>CFBundleURLTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeRole</key>
+        <string>Editor</string>
+        <key>CFBundleURLName</key>
+        <string>com.yourapp</string>
+        <key>CFBundleURLSchemes</key>
+        <array>
+            <string>myapp</string>
+        </array>
+    </dict>
+</array>
+```
+
+**Android：AndroidManifest.xml：**
+
+```xml
+<activity android:name=".MainActivity">
+    <intent-filter android:autoVerify="true">
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="android.intent.category.BROWSABLE" />
+        <data
+            android:scheme="myapp"
+            android:host="return" />
+    </intent-filter>
+</activity>
+```
+
+### 3. 在 react-native 中处理深度链接 {#3-handle-deep-links-in-react-native}
+
+```typescript
+import { YunoSdk } from '@yuno-payments/yuno-sdk-react-native';
+import { Linking } from 'react-native';
+import { useEffect } from 'react';
+
+function App() {
+  useEffect(() => {
+    // Handle initial URL (app opened from closed state)
+    Linking.getInitialURL().then((url) => {
+      if (url) {
+        handleDeepLink(url);
+      }
+    });
+    
+    // Handle URL changes (app is running)
+    const subscription = Linking.addEventListener('url', (event) => {
+      handleDeepLink(event.url);
+    });
+    
+    return () => {
+      subscription.remove();
+    };
+  }, []);
+  
+  const handleDeepLink = async (url: string) => {
+    // Check if it's a payment return URL
+    if (url.startsWith('myapp://return')) {
+      try {
+        await YunoSdk.receiveDeeplink(url);
+      } catch (error) {
+        console.error('Error processing deep link:', error);
+      }
+    }
+  };
+}
+```
+
+### 4. 返回后继续支付 {#4-continue-payment-after-return}
+
+处理深度链接后，继续支付流程：
+
+```typescript
+const handleDeepLink = async (url: string) => {
+  if (url.startsWith('myapp://return')) {
+    try {
+      await YunoSdk.receiveDeeplink(url);
+      
+      // Continue payment flow
+      await YunoSdk.continuePayment(
+        checkoutSessionId,
+        'US',
+        true // show payment status
+      );
+    } catch (error) {
+      console.error('Error:', error);
+    }
+  }
+};
+```
+
+## 性能 {#performance}
+
+### 延迟加载 {#lazy-loading}
+
+仅在用户进入支付流程时初始化 SDK，以节省资源。
+
+```typescript
+const PaymentScreen = () => {
+  const [yunoLoaded, setYunoLoaded] = useState(false);
+  
+  useEffect(() => {
+    if (!yunoLoaded) {
+      YunoSdk.initialize({
+        apiKey: 'pk_test_key',
+        countryCode: 'US',
+      });
+      setYunoLoaded(true);
+    }
+  }, []);
+};
+```
+
+## 错误处理 {#error-handling}
+
+监听 `onPaymentStatus` 事件，以妥善处理失败情况。
+
+```typescript
+const subscription = YunoSdk.onPaymentStatus((state) => {
+  if (state.status === 'FAILED') {
+    Alert.alert('Error', 'Payment failed. Please try again.');
+  }
+});
+```
+
+## 特定平台配置 {#platform-specific-configuration}
+
+在您的 React Native 应用中处理 iOS 和 Android 之间的差异。
+
+### 条件配置 {#conditional-configuration}
+
+```typescript
+import { Platform } from 'react-native';
+
+await YunoSdk.initialize({
+  apiKey: 'your-api-key',
+  countryCode: 'US',
+  ...(Platform.OS === 'ios' && {
+    iosConfig: { /* iOS settings */ },
+  }),
+  ...(Platform.OS === 'android' && {
+    androidConfig: { /* Android settings */ },
+  }),
+});
+```
+
+### 平台差异 {#platform-differences}
+
+| 功能       | iOS                 | Android             |
+| ------------- | ------------------- | ------------------- |
+| 卡片扫描 | 不可用       | 可用           |
+| 深度链接    | Universal Links     | Intent Filters      |
+| 最低操作系统版本    | iOS 15.1+           | API 21 (5.0)+       |

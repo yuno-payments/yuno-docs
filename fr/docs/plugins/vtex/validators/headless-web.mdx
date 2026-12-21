@@ -1,0 +1,245 @@
+---
+title: "Validateur : VTEX headless Web"
+sidebarTitle: "Headless Web"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Une checklist en lecture seule pour les agents de codage IA qui audite une boutique headless VTEX ou une page WebView qui monte le Yuno SDK Web for VTEX."
+---
+
+Placez ce fichier à la racine du dépôt qui sert la page montant le Yuno SDK Web for VTEX (votre
+boutique headless, ou la page que votre application mobile charge dans une WebView) et demandez à Claude Code :
+
+> Validate my Yuno VTEX headless Web integration following this file.
+
+Cela fonctionne de la même manière avec n'importe quel agent de codage (Cursor, Codex, Copilot) : collez le fichier comme prompt. Il audite le
+code au regard du guide public *« Intégration du Headless SDK »* (docs.y.uno/docs/plugins/vtex/direct-sdk-integration)
+et signale ce qui ne va pas, avec le fichier et la ligne. Il ne fait que lire le code et ne modifie rien sauf si vous le demandez.
+
+## Le flux validé {#the-flow-being-validated}
+
+```
+VTEX headless checkout: orderForm -> POST .../transaction -> POST /api/payments/transactions/{id}/payments
+  -> VTEX calls the Yuno connector (authorize)        -> connector answers paymentAppData.payload
+  -> POST /api/checkout/pub/gatewayCallback/{orderGroup}
+       <- HTTP 428, body paymentAuthorizationAppCollection[].appPayload   (a JSON string: the payload)
+          (VTEX behaviour seen in support cases, not in the guide or in Yuno code)
+  -> await loadScript()                               -> injects https://sdk-web-vtex.y.uno/v1/main.js
+                                                         (script #yuno-vtex-script, event yuno-sdk-vtex-ready)
+  -> await yunoVTEX.mount({ elementRoot, payload, language, domainVTEX, callbacks })
+       the bundle loads sdk-web v1.6 (script #yuno-script), renders the form / wallet button / fraud step
+       -> POST {domainVTEX}{storeBasePath}/api/io/_v/yunopartnerbr.yuno/v4/payments/yuno  (the bundle, never you)
+  -> onPaymentDone({ success, payments[] }) or onError(message, error)   <- your code continues only here
+  -> Yuno webhook -> connector -> VTEX re-polls authorize -> order approved / denied
+```
+
+Le bundle ne communique jamais avec l'API de transaction VTEX. Votre page gère tout ce qui suit `onPaymentDone`.
+Les affirmations marquées « support cases » ou « public guide » sont du contexte : elles expliquent un symptôme mais ne constituent jamais
+une condition de FAIL à elles seules. Chaque FAIL ci-dessous est quelque chose que vous pouvez voir dans le code.
+
+## Vérifications {#checks}
+
+Indiquez chacune comme PASS / FAIL / N/A avec la preuve (file:line). Ne validez pas une vérification parce que le code
+« a l'air correct » : citez la ligne qui le prouve. Commencez par trouver chaque utilisation du SDK :
+`grep -rn "sdk-web-vtex\|YunoVTEX\|loadScript\|\.mount(\|unmount(\|domainVTEX\|proxyUrlVTEX" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .`
+
+### 1. Le montage n'a lieu qu'après l'existence du payload du connecteur {#1-mount-runs-only-after-the-connector-payload-exists}
+
+- Retracez l'origine de `payload`. Selon le guide public, c'est le payload que le connecteur Yuno renvoie pendant l'étape
+  d'autorisation de cette commande, et il doit exister avant `mount`. Les cas de support montrent VTEX le livrant comme
+  l'`appPayload` d'une réponse 428 à `gatewayCallback` (ou votre backend relayant `paymentAppData.payload`).
+- FAIL si `mount` peut s'exécuter avant que le code ait reçu ce payload (chargement de la page, `useEffect` sans garde sur le payload, un minuteur), avec un
+  payload codé en dur ou d'exemple (l'exemple du README/guide `"{\"isVTEXCard\":true,...}"`), ou avec un payload mis en cache
+  depuis une commande précédente.
+- Pourquoi : le bundle n'a pas de contexte de paiement propre. Un payload vide déclenche `payload = ... is not valid` ;
+  un payload périmé affiche une session de paiement qui appartient à une autre commande.
+
+### 2. Le payload est transmis sous forme de chaîne non analysée {#2-the-payload-is-passed-as-the-unparsed-string}
+
+- `MountProps.payload` est typé `string` ; le bundle appelle lui-même `JSON.parse(payload)`.
+- FAIL si le code transmet un objet, ou re-sérialise une copie modifiée. Transmettre un objet déclenche
+  `value.trim is not a function` depuis la validation du montage, avant que `onError` puisse s'exécuter.
+
+### 3. `elementRoot` est un id d'élément qui existe et qui reste {#3-elementroot-is-an-element-id-that-exists-and-stays}
+
+- `elementRoot` est transmis à `document.getElementById`, c'est donc un id nu : `'yuno-sdk-root'`, et non
+  `'#yuno-sdk-root'` (le README npm montre `'#payment-container'`, ce qui ne fonctionne pas).
+- L'élément doit être dans le DOM lorsque `mount` est attendu et ne doit pas être remplacé pendant que l'acheteur paie
+  (changement de `key` React, rendu conditionnel, changement de route SPA).
+- FAIL en cas de préfixe `#` ou `.`, de montage avant le rendu de l'élément, ou d'un conteneur qui se re-rend en plein paiement.
+- Pourquoi : un élément absent appelle `onError('Element with id <x> not found')` et lève une exception ; un élément remplacé laisse
+  le checkout détaché et l'acheteur devant une zone vide.
+
+### 4. Un seul montage par commande, et `unmount` au démontage {#4-one-mount-per-order-and-unmount-on-teardown}
+
+- `window.YunoVTEX` est une instance unique avec une seule racine React. Un second `mount` démonte silencieusement le premier,
+  quel que soit l'élément ciblé. Vérifiez que `mount` est appelé une fois par commande : pas dans le corps d'un rendu, pas dans un
+  effet sans garde d'exécution unique, pas dans un gestionnaire `window.addEventListener('message', ...)` qui accepte n'importe quel
+  message (la démo WebView de Yuno le fait ; filtrez sur un `type` du contrat de votre propre bridge et ignorez le reste).
+- `await yunoVTEX.unmount()` doit s'exécuter lorsque la page ou le composant est démonté (changement de route, destruction du composant,
+  WebView fermée). La Payment App le fait dans le nettoyage de l'effet.
+- FAIL si le montage peut s'exécuter deux fois pour une commande, ou si rien n'appelle `unmount`. `unmount` ne fait que supprimer la racine React :
+  `window.YunoVTEX`, `window.Yuno` et les deux balises script restent, ce qui est attendu.
+
+### 5. `domainVTEX` est l'origine exacte de la boutique : schéma et hôte, sans barre oblique finale, sans chemin {#5-domainvtex-is-the-exact-store-origin-scheme-and-host-no-trailing-slash-no-path}
+
+- Citez la valeur (et son origine : variable d'environnement, configuration, chaîne). Elle doit ressembler à
+  `https://<account>.myvtex.com` ou à l'hôte `https://` propre à la boutique, les minuscules conviennent (le code accepte aussi
+  `http://`, qu'une boutique en production ne devrait pas utiliser).
+- FAIL en cas de : barre oblique finale (`https://mystore.myvtex.com/`), chemin quelconque (`https://store.com/br`), schéma
+  manquant (`store.myvtex.com`), ou valeur construite par concaténation qui peut se terminer par `/`.
+- Pourquoi : le bundle met la valeur en minuscules et la préfixe telle quelle (`yuno-api.ts`), donc une barre oblique finale produit
+  `https://<host>//api/io/_v/yunopartnerbr.yuno/v4/payments/yuno`. Dans un incident signalé (un flux de
+  checkout WhatsApp), VTEX a répondu à la requête preflight CORS sur cette URL par un 405 et sans en-têtes CORS, le
+  navigateur a bloqué l'appel (`Network Error`, sans statut), aucun paiement n'a été créé et les commandes ont été annulées
+  après 24 h. Au moment de la rédaction, le bundle de production ne supprime pas la barre oblique.
+  Une valeur sans `http(s)://` déclenche `onError('Domain must be https.  It is <value>')`.
+- Les boutiques servies sous un sous-chemin utilisent le champ d'affiliation `Store Base Path` du connecteur, jamais un chemin dans
+  `domainVTEX`. Si la page est servie depuis l'origine même de la boutique, `domainVTEX` peut être omis.
+
+### 6. `proxyUrlVTEX`, s'il est utilisé, atteint la route de création de paiement {#6-proxyurlvtex-only-if-used-reaches-the-create-payment-route}
+
+- Lorsqu'il est défini, le bundle envoie le POST de création de paiement à cette valeur telle quelle : ni `domainVTEX`, ni chemin de base de la boutique, ni
+  suffixe `/api/io/...` ne sont ajoutés (`yuno-api.ts`). La valeur n'est pas validée.
+- Deux formes existent. Un hôte nu, comme dans l'exemple du guide public (`https://proxy.mystore.com`) : le POST
+  va à la racine du proxy, le proxy doit donc transférer sa racine vers
+  `/api/io/_v/yunopartnerbr.yuno/v4/payments/yuno` du compte de la boutique. Un chemin complet : le POST va à ce chemin,
+  que le proxy doit transférer de la même manière. Les deux fonctionnent quand le proxy les route ; indiquez quelle forme est utilisée.
+- FAIL seulement si la configuration du proxy se trouve dans ce dépôt et montre que la valeur n'atteint pas la
+  route de création de paiement. Sinon, indiquez « needs confirmation » avec la valeur.
+- À noter dans le rapport : `proxyUrlVTEX` ne s'applique pas aux paiements échelonnés des portefeuilles (`/installments/apm` utilise
+  `domainVTEX` uniquement), donc une boutique qui n'atteint VTEX qu'à travers un proxy n'obtient aucun sélecteur de paiements échelonnés pour les portefeuilles.
+
+### 7. Un seul hôte de compte VTEX par commande, et aucun appel direct au connecteur {#7-one-vtex-account-host-per-order-and-no-direct-connector-calls}
+
+- L'hôte utilisé pour les appels du checkout (`orderForm`, `transaction`, `gatewayCallback`) et l'hôte dans
+  `domainVTEX` doivent être le même compte VTEX, et ce compte doit avoir l'affiliation du connecteur Yuno
+  configurée. L'affiliation elle-même ne peut pas être vérifiée dans le code. FAIL seulement si les deux hôtes désignent visiblement des comptes
+  différents ; indiquez « needs confirmation » s'ils proviennent de clés de configuration distinctes qui peuvent diverger.
+- FAIL si votre code appelle `/payments/yuno`, `/payments/yuno/status` ou construit lui-même une URL `_v/yunopartnerbr.yuno`.
+  Le bundle crée le paiement avec le jeton à usage unique ; un second appel crée un second paiement ou échoue.
+- La vérification d'installation de la Payment App ne s'applique pas au headless.
+
+### 8. Un seul Yuno SDK sur la page {#8-only-one-yuno-sdk-on-the-page}
+
+- `grep -rn "sdk-web\.y\.uno\|sdk-web\.sandbox\.y\.uno\|@yuno-payments/sdk-web['\"]\|window\.Yuno\b\|yuno-script\|webpackChunksdk_web\|sdk-web-vtex\.y\.uno"`
+  sur le code source, les templates HTML et les extraits de gestionnaire de balises, et interrogez sur les scripts tiers (boutons express VTEX IO,
+  extraits de portefeuilles).
+- FAIL si la page charge aussi sdk-web directement, ou ajoute le bundle `sdk-web-vtex` avec sa propre balise `<script>`
+  à côté de `loadScript` (le chargeur ne dédoublonne que son propre `#yuno-vtex-script`).
+- Pourquoi : chaque build de sdk-web partage la variable globale `webpackChunksdk_web`. Une seconde version de sdk-web corrompt le registre
+  de chunks et `startCheckout` plante avec `Cannot read properties of undefined (reading 'call')` : indicateur de
+  chargement sans fin. Si un autre sdk-web a été chargé avec l'id `yuno-script`, le bundle réutilise ce `window.Yuno`
+  au lieu de sa propre v1.6. La Payment App contourne cela avec `resetForeignYunoSdk()` ; une page headless n'a
+  pas de réinitialisation de ce type. Dans un incident signalé, deux copies du bundle sur une même page ont perdu des confirmations de paiement.
+
+### 9. Options de `loadScript` {#9-loadscript-options}
+
+- `version` : laissez-la non définie (valeur par défaut `'v1'`, le dossier glissant que chaque version 1.x remplace). FAIL pour toute autre
+  valeur sauf si Yuno vous l'a donnée par écrit ; `v1.11`, `v2` et `v2.0` renvoient 404 aujourd'hui.
+- `env` : laissez-la non définie (valeur par défaut `'prod'`) en production, et aussi en sandbox : l'environnement du paiement vient
+  du préfixe de `publicApiKeys` dans le payload, pas de l'hôte du bundle. FAIL pour `'dev'` ou `'staging'`
+  dans une configuration livrée, et signalez tout `'sandbox'` : `sdk-web-vtex.sandbox.y.uno` n'a pas d'enregistrement DNS (au moment de la rédaction), donc `loadScript` est rejeté avec `Failed to load script`.
+- `sdkWebEnv` dans `MountProps` est une option différente : elle choisit l'hôte sdk-web que le bundle charge
+  (`'sandbox'` charge `https://sdk-web.sandbox.y.uno/v1.6/main.js`, qui se résout). Laissez-la non définie en production ;
+  FAIL pour `'dev'` ou `'staging'` dans une configuration livrée.
+- `sdkWebVersion` n'a aucun effet depuis le bundle 1.5.0 (sdk-web est figé sur la v1.6 par le bundle). Signalez-la comme bruit N/A.
+- Nouvelle tentative : si un premier `loadScript` a échoué, la balise `#yuno-vtex-script` reste dans `<head>` et un second appel attend
+  indéfiniment un événement déjà déclenché. FAIL si la logique de nouvelle tentative rappelle `loadScript` sans retirer cette
+  balise (ou recharger la page).
+
+### 10. Le résultat vient de `onPaymentDone`, et les erreurs sont gérées {#10-the-outcome-comes-from-onpaymentdone-and-errors-are-handled}
+
+- `onPaymentDone({ success, payments: [{ status, orderId, paymentId }] })` se déclenche une fois par montage : après la réussite de chaque
+  session de paiement, ou dès que l'une échoue. Toute erreur met aussi fin au flux : `onError` s'exécute puis est
+  suivi de `onPaymentDone({ success: false })` (`sdk.main.tsx`), éventuellement avant l'exécution des sessions suivantes d'une commande
+  fractionnée. C'est le seul signal pour continuer : page de confirmation, message du bridge natif, lecture de la commande VTEX.
+  FAIL si le résultat est déduit du DOM, d'une URL, d'un minuteur ou de `onLoading`, ou si le code suppose que `onError`
+  et `onPaymentDone` sont exclusifs (par exemple deux écrans d'échec, ou une nouvelle tentative lancée depuis `onError` que le
+  `onPaymentDone` suivant écrase).
+- `success` vaut `true` pour `SUCCEEDED`, `PENDING`, `READY_TO_PAY` et `VERIFIED`. FAIL si `success === true` est
+  présenté comme « approuvé » sans lire `payments[].status` ou le statut de la commande VTEX (les paiements en attente se résolvent
+  plus tard via le webhook).
+- `onError(message, error)` doit être transmis et doit présenter quelque chose à l'acheteur ou au bridge. FAIL s'il est absent
+  ou vide. `mount` doit être attendu dans un `try/catch` : les échecs de validation appellent `onError` et lèvent aussi une exception.
+- Recommandé dans une WebView : envoyer le résultat au bridge natif en premier, avant tout autre travail d'interface, et protéger
+  chaque `JSON.parse` des messages du bridge (cas de support : un chargeur qui n'attendait pas `mount` et
+  envoyait tardivement a perdu des confirmations).
+- À signaler, pas un FAIL : le bundle appelle `window.location.reload()` lorsque l'acheteur annule une feuille de portefeuille
+  (`CANCELED_BY_USER`) ou touche son bouton de fermeture, et reste silencieux (ni `onError`, ni `onLoading(false)`) si sdk-web
+  ne peut pas se charger. Un mécanisme de surveillance (watchdog) peut proposer une nouvelle tentative, mais ne doit jamais décider du résultat du paiement.
+
+### 11. `language` et `deviceFingerprints` {#11-language-and-devicefingerprints}
+
+- `language` est obligatoire. Le bundle a des chaînes pour `en`, `es`, `pt` (il accepte aussi les variantes régionales par leurs
+  deux premières lettres et se rabat sur `en`), et transmet la valeur inchangée à sdk-web, dont le type liste `pt`,
+  pas `pt-BR`. Recommandez `pt`, `es` ou `en`. FAIL si elle est vide ou calculée à `undefined`.
+- `deviceFingerprints` est un tableau de `{ provider_id, session_id }`, avec `provider_id` tel que configuré dans Yuno
+  (`RISKIFIED`, `SIGNIFYD`, `CYBERSOURCE`, `CIELO_CYBERSOURCE_FRAUD`). `session_id` doit être l'`orderFormId` de VTEX
+  sur chaque commande : le guide public indique que le connecteur envoie ce même id côté serveur, donc le
+  prestataire ne peut faire correspondre les données de l'appareil que si le navigateur l'utilise aussi (et les commandes fractionnées l'exigent). FAIL pour
+  un objet au lieu d'un tableau, d'autres noms de clés (`providerId`, `sessionId`), ou un `session_id` qui n'est pas
+  l'`orderFormId` pour un prestataire configuré.
+
+### 12. Paramètres de la WebView (seulement si la page s'exécute dans une application) {#12-webview-settings-only-if-the-page-runs-inside-an-app}
+
+Vérifiez le code natif (`WebView` Kotlin/Java, `WKWebView` Swift, `react-native-webview`, webview Flutter) :
+
+- JavaScript activé, stockage DOM activé, cookies tiers ou partagés activés, et un bridge bidirectionnel.
+- Google Pay sur Android : Payment Request API activée (`WebSettingsCompat.setPaymentRequestEnabled`), nouvelles fenêtres
+  autorisées à s'ouvrir dans la même WebView (`window.open` ; une fenêtre bloquée affiche `OR_BIBED_15`), et le
+  `<queries>` du manifeste avec `org.chromium.intent.action.PAY`, `IS_READY_TO_PAY` et `UPDATE_PAYMENT_DETAILS`.
+- Apple Pay sur iOS : la page doit être une URL hébergée sur un domaine vérifié dans Apple Developer et enregistré dans Yuno,
+  jamais un fichier local (`file://`, ressources embarquées).
+- FAIL pour chaque paramètre manquant qui s'applique aux moyens de paiement que propose la boutique.
+
+### 13. Aucun CSS ou JS personnalisé ne dépend des noms internes du SDK {#13-no-custom-css-or-js-depends-on-sdk-internal-names}
+
+- `grep -rn "[yY]uno-" --include=*.{css,scss,less,js,ts,jsx,tsx,html,vue}`, en excluant vos propres ids.
+- Les noms de classes et d'ids du SDK ne sont pas un contrat. Le bundle charge sdk-web v1.6, qui utilise `yuno-*` /
+  `Yuno-*` ; depuis sdk-web 1.9 ce sont `sdk-payments-*`, et le bundle `/v1/` est remplacé sans aucun déploiement de
+  votre côté. La couche VTEX garde ses propres noms, qui sont sûrs : `yuno-checkout-root`, `yuno-form-root`,
+  `yuno-external-button-root`, `yuno-vtex-script`, l'événement `yuno-sdk-vtex-ready`.
+- FAIL pour tout sélecteur ou `querySelector` sur un nom de sdk-web. Exécutez le scanner et la table de renommage de
+  [la vérification de mise à niveau 1.11](/fr/docs/plugins/vtex/validators/upgrade-check-1-6-to-1-11) (`node yuno-upgrade-check.mjs <dir>`) et joignez sa sortie.
+
+## Format du rapport {#report-format}
+
+```
+CHECK  1  Mount after payload          PASS  src/checkout/pay.tsx:88 (mount inside onGatewayCallback428)
+CHECK  5  domainVTEX origin            FAIL  src/config.ts:12 VTEX_HOST='https://mystore.myvtex.com/'
+                                             (trailing slash -> //api/io, CORS 405, no payment)
+CHECK  9  loadScript options           PASS  src/checkout/pay.tsx:80 loadScript() with defaults
+CHECK 12  WebView settings             N/A   no native code in this repository
+...
+Loader: @yuno-payments/sdk-web-vtex 0.6.1 (package-lock.json)
+```
+
+Terminez par les échecs classés par impact (aucun paiement créé, puis confirmation perdue, puis expérience dégradée), chacun
+avec la correction en une ligne.
+
+## Diagnostics à capturer lors d'une exécution en échec {#diagnostics-to-capture-from-a-failing-run}
+
+1. L'`orderId` / `orderGroup` VTEX et l'heure UTC de la tentative (les événements du bundle sont indexés par `orderId`).
+2. Le corps 428 de `gatewayCallback` (la chaîne `appPayload`), après suppression des données personnelles.
+3. L'entrée réseau du POST de création de paiement et sa requête preflight `OPTIONS` : URL complète, statut, en-têtes de réponse.
+   Une requête absente après l'envoi du formulaire, ou `Network Error` sans statut, renvoie aux vérifications 5 à 7.
+4. La console du navigateur : le bundle journalise les actions `SET_ERROR`, `SET_STATUS` et `SEND_STATUS`.
+5. Ce que `onPaymentDone` / `onError` ont reçu, l'origine de la page (ou le chemin `file://`), et pour les WebViews l'appareil,
+   l'OS et la version d'Android System WebView.
+
+## Versions {#versions}
+
+Le bundle `sdk-web-vtex` 1.11.1 est servi à `https://sdk-web-vtex.y.uno/v1/main.js` et charge sdk-web v1.6.
+Chargeur `@yuno-payments/sdk-web-vtex` 0.6.1. Encore en attente au moment de la rédaction : la suppression de la barre oblique finale pour
+`domainVTEX`. Tant qu'elle n'est pas livrée, la vérification 5 est la seule protection.
+
+Ce que ce validateur ne couvre pas : les portefeuilles via les endpoints preflight dans les applications natives (voir les validateurs Flutter et
+React Native de ce dossier), la VTEX Payment App elle-même, et la configuration du connecteur.
+
+Sources : le guide public [Intégration du Headless SDK](/fr/docs/plugins/vtex/direct-sdk-integration) et
+[Fonctionnalités avancées](/fr/docs/plugins/vtex/advanced-features), le chargeur `@yuno-payments/sdk-web-vtex` 0.6.1, le bundle SDK Web
+for VTEX 1.11.1, la Payment App, la démo WebView de Yuno et la
+[table de renommage 1.11](/files/validators/web-sdk-1.11-upgrade-check/rename-map.json) ; sondes CDN et DNS du 2026-10-29.
+Les détails de l'incident et le contrat 428 / `appPayload` proviennent de cas de support et n'ont pas été revérifiés dans le code.

@@ -1,0 +1,48 @@
+---
+title: "更新已支付交易的拆分"
+openapi: "/openapi/zh-hans/recipients-for-marketplace/update-split-marketplace.json PUT /payments/{payment_id}/transactions/{transaction_id}/split-marketplace"
+description: "在服务提供商结算之前，替换已支付交易的 split_marketplace"
+---
+
+在支付后重新分配订单的 marketplace（例如由其他卖家交付，或更换了某件商品）可以替换已支付交易的拆分，而无需先退款再重新收费。更新会替换**整个**拆分：您发送的各个分账项将成为新的拆分，未发送的分账项会被移除。支付和交易保持原有状态，也不会创建新交易。
+
+## 何时接受更新 {#when-an-update-is-accepted}
+
+- 交易是状态为 `SUCCEEDED` 的 `PURCHASE`。
+- 服务提供商仍然允许更新：在结算之前，且尚未达到服务提供商对每笔交易拆分变更次数的上限（每次更新会为每个分账项各消耗一次额度）。这两个条件均由服务提供商决定；当其中一个条件不满足时，您会收到 `409` 以及 `SPLIT_UPDATE_WINDOW_CLOSED` 或 `SPLIT_UPDATE_LIMIT_REACHED`，拆分不会被更改。Yuno 会统计已进行的变更次数，并在请求到达服务提供商之前拒绝会超出上限的更新。
+- 该支付没有退款（部分退款、全额退款或等待重试的退款）、没有拒付，也没有转账冲正。否则，您会收到 `409` 以及 `SPLIT_UPDATE_NOT_ALLOWED`。
+- 交易的服务提供商支持此功能。拆分更新仅适用于服务提供商支持的服务提供商与支付方式组合，并且 Yuno 会按环境逐个启用每个组合；请联系 Yuno 启用您的组合。对于未启用的组合，请求会在向服务提供商发送任何内容之前返回 `409` `SPLIT_UPDATE_NOT_ALLOWED`，消息为 "The split of this transaction cannot be updated: the provider and payment method of the transaction do not support it"。
+
+每个分账项都必须指明其收款方（`recipient_id` 或 `provider_recipient_id`，不可同时使用）及其金额。各金额之和不得超过交易金额，并须使用支付的币种。
+
+## 幂等性 {#idempotency}
+
+`X-Idempotency-Key` 为必填项。**超时并不代表失败**：即使您没有收到响应，更新也可能已在服务提供商处生效。使用**相同的键和相同的请求体**重复发送请求，您将获得第一次尝试的结果，且不会在服务提供商处产生第二次变更：返回相同的状态，以及该支付当前的状态（如果之后又有更新，显示的拆分为当前拆分）。使用相同的键但请求体不同时，请求会被拒绝并返回 `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT`。如果您在第一次尝试仍在运行时重复发送请求（例如在您自己的超时之后立即重试），响应为 `400` `OPERATION_IN_PROCESS`，且不会产生任何变更：请等待几秒钟，然后使用相同的键再次重复该请求。仅在进行新的变更时使用新的键。
+
+## 在何处读取拆分 {#where-to-read-the-split}
+
+响应内容为该支付，格式与[按 ID 检索支付](/zh-hans/reference/payments/retrieve-payment-by-id)相同。请在 `transactions.split_marketplace` 上读取拆分；支付层级的 `split_marketplace` 数组不包含该信息。之后的每次 `GET /payments/{payment_id}` 也是如此。
+
+## 当服务提供商未确认时 {#when-the-provider-does-not-confirm}
+
+如果服务提供商未确认结果（服务提供商处超时，或在替换规则时发生故障），响应为 `502` 以及 `PROVIDER_ERROR`，该更新将由 Yuno 进行**审核**。请勿为该交易发送新的更新：在审核完成之前，新的更新会被拒绝并返回 `409` `SPLIT_UPDATE_NOT_ALLOWED`。使用相同的键重试会返回相同的 `502`。在审核完成之前，该支付的退款也会被拒绝（见下一节）。
+
+## 更新未完成期间的退款 {#refunds-while-an-update-is-open}
+
+当某个支付的更新正在进行或处于审核中时，该支付的退款（包括取消或退款）会被拒绝并返回 `400` `OPERATION_IN_PROCESS`，与该支付上正在运行其他任何操作时的响应相同。处于审核中时，消息会注明这一点。被拒绝的退款不会留下任何记录：更新完成后，请使用**相同的幂等键**重新发送该退款。批量请求的退款不会自动重试；请重新请求。
+
+## 响应代码 {#response-codes}
+
+| HTTP | `code` | 含义 |
+|---|---|---|
+| 200 | — | 拆分已被替换。响应内容为该支付。 |
+| 400 | `INVALID_PARAMETERS` | 某个字段缺失或无效：缺少幂等键、拆分为空、某个分账项没有收款方或金额、某个分账项同时包含两种收款方 ID、金额超过交易金额、使用其他币种、描述短于 3 个或长于 255 个字符。 |
+| 400 | `PAYMENT_NOT_FOUND`、`TRANSACTION_NOT_FOUND` | 在您的账户中找不到该支付，或找不到该支付的该笔交易。 |
+| 400 | `OPERATION_IN_PROCESS` | 该支付上已有另一个操作正在运行。请在几秒钟后使用相同的键重试。 |
+| 404 | `RECIPIENT_NOT_FOUND` | 某个 `recipient_id` 未知，或该收款方尚未在该交易的服务提供商处完成 onboarding。 |
+| 409 | `SPLIT_UPDATE_NOT_ALLOWED` | 该交易不是成功的购买交易、服务提供商未启用、该支付存在退款（包括等待重试的退款）、拒付或转账冲正，或者之前的某次更新正在审核中。 |
+| 409 | `SPLIT_UPDATE_WINDOW_CLOSED` | 服务提供商不再接受对该交易的变更。拆分未被更改。 |
+| 409 | `SPLIT_UPDATE_LIMIT_REACHED` | 已达到服务提供商对该交易拆分变更次数的上限。拆分未被更改。 |
+| 409 | `SPLIT_UPDATE_IN_PROGRESS` | 该交易的另一次更新正在进行中。请在几秒钟后重试。 |
+| 409 | `SPLIT_UPDATE_IDEMPOTENCY_CONFLICT` | 该幂等键已用于不同的请求体。 |
+| 502 | `PROVIDER_ERROR` | 服务提供商未确认结果；该更新正在审核中。 |

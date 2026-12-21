@@ -1,0 +1,110 @@
+---
+title: "Jetons"
+description: "Compare les jetons à usage unique, les jetons du vault et les jetons de réseau, et explique comment la tokenisation de Yuno réduit le périmètre PCI."
+---
+
+Yuno fournit un service de tokenisation entièrement géré, certifié PCI DSS niveau 1. Quand un client fournit ses informations de paiement, Yuno remplace les données sensibles par un jeton, une chaîne non sensible qui représente les identifiants d'origine. Vos systèmes ne stockent et ne transmettent que des jetons, jamais les données brutes de la carte.
+
+Cette approche réduit fortement votre périmètre de conformité PCI. Au lieu d'un audit complet, la plupart des commerçants qui utilisent le SDK de Yuno n'ont qu'un court questionnaire d'auto-évaluation à remplir (SAQ A). Pour plus de détails, consultez [Conformité PCI](/fr/docs/security-and-compliance/pci-compliance).
+
+## Couverture de la tokenisation Yuno {#yuno-tokenization-coverage}
+
+La plateforme de tokenisation de Yuno ne se limite pas aux cartes. Des jetons sont émis pour tout moyen de paiement qui transite par Yuno, notamment :
+
+* **Cartes de crédit et de débit**
+* **Portefeuilles numériques** comme Apple Pay, Google Pay et Click to Pay
+* **Virements bancaires et moyens de paiement locaux** dont ACH, PIX et des alternatives régionales
+* **Moyens de paiement alternatifs** pour le paiement différé, les bons et plus encore
+
+Quel que soit le moyen de paiement, l'abstraction du jeton reste la même : votre intégration stocke un seul identifiant et le transmet à Yuno au moment du paiement.
+
+## Types de jetons {#token-types}
+
+Yuno émet trois types de jetons, chacun adapté à un scénario d'intégration différent.
+
+### Jeton à usage unique {#one-time-use-token}
+
+Avec le SDK de Yuno, toutes les informations de paiement nécessaires sont collectées et stockées dans un jeton à usage unique, lié à une seule [session de paiement](/fr/docs/basic-concepts/sessions). Ce jeton est utilisé une seule fois, à la création du paiement, et ne peut pas être réutilisé.
+
+Les jetons à usage unique conviennent pour :
+
+* Les checkouts en mode invité sans moyen de paiement enregistré
+* Les transactions uniques où l'enregistrement dans le vault n'est pas nécessaire
+
+<Note>
+**Vault on success**
+
+Définissez `vault_on_success: true` dans la requête de jeton, ou `payment_method.vault_on_success: true` sur le paiement, pour inscrire et enregistrer automatiquement le moyen de paiement dans le vault si le paiement réussit. Cela convertit un jeton à usage unique en jeton persistant du vault sans étape d'inscription distincte.
+</Note>
+
+### Jeton enregistré {#vaulted-token}
+
+Un jeton du vault est créé quand un moyen de paiement est [inscrit](/fr/docs/payment-features/enrollment/enroll-payment-methods) et stocké de façon sécurisée dans le vault centralisé de Yuno, avec les informations du client. Vous pouvez utiliser le jeton du vault pour autoriser des paiements futurs sans que le client ressaisisse ses informations.
+
+Les jetons du vault conviennent pour :
+
+* Les clients réguliers avec des moyens de paiement enregistrés
+* Les abonnements et la facturation récurrente
+* Les parcours de checkout en un clic
+
+Les jetons du vault persistent jusqu'à ce que le client désinscrive le moyen de paiement ou que le jeton soit explicitement supprimé. Comme ils résident dans un vault centralisé, les jetons du vault fonctionnent avec tous les processeurs connectés à votre compte Yuno. Aucune nouvelle tokenisation n'est nécessaire quand vous changez de prestataire ou en ajoutez un.
+
+### Jeton réseau {#network-token}
+
+Un jeton de réseau est une représentation numérisée du numéro de compte principal (PAN) d'une carte. Il est émis directement par les réseaux de cartes comme Visa, Mastercard ou American Express. Quand la tokenisation de réseau est activée, Yuno provisionne et gère automatiquement des jetons de réseau pour toutes les cartes inscrites. Ces jetons remplacent les données réelles de la carte pendant l'autorisation.
+
+Les jetons de réseau conviennent pour :
+
+* Les transactions récurrentes de montant élevé où maximiser les taux d'autorisation est important
+* Les scénarios qui exigent une protection renforcée contre la fraude au niveau du réseau
+
+Contrairement aux jetons du vault, les jetons de réseau sont gérés par le réseau de cartes et **mis à jour automatiquement** quand une carte est renouvelée ou réémise. Cela réduit les refus involontaires sans aucune action du commerçant ni du titulaire de la carte.
+
+<Note>
+**En savoir plus**
+
+Pour un aperçu complet des jetons de réseau, de leurs statuts de cycle de vie et des options d'intégration, consultez [Jetons de réseau](/fr/docs/security-and-compliance/network-tokens).
+</Note>
+
+### Jeton du prestataire {#provider-token}
+
+Certains moyens de paiement sont autorisés auprès du prestataire, comme une autorisation Pix Automático avec EBANX. Le prestataire identifie cette autorisation avec sa propre référence, le **jeton du prestataire**. Yuno le stocke dans le moyen de paiement enregistré du client, donc votre intégration ne le manipule jamais : vous débitez avec le `vaulted_token` et Yuno envoie le jeton du prestataire avec le paiement. Seul le prestataire qui l'a émis peut l'utiliser : routez donc les paiements effectués avec ce `vaulted_token` vers ce prestataire ; Yuno l'envoie au prestataire que votre routage sélectionne.
+
+### Enregistrer un moyen de paiement pendant le paiement {#saving-a-payment-method-while-paying}
+
+Pour Pix avec EBANX, l'autorisation est créée pendant le premier paiement : envoyez `payment_method.vault_on_success: true` sur ce paiement. Yuno stocke le jeton du prestataire et enregistre le moyen de paiement du client :
+
+1. **Premier paiement (initié par le client) :** créez le paiement avec le client (`customer_payer.id`), `payment_method.vault_on_success: true` et un bloc `subscription` qui décrit l'autorisation. Le client l'approuve en dehors de votre page.
+2. **Le jeton du vault :** le moyen de paiement enregistré apparaît dans [Retrieve Enrolled Payment Methods](/fr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) dès la création du paiement, et son jeton se trouve dans `transactions[].payment_method.vaulted_token` dans [Retrieve Payment](/fr/reference/payments/retrieve-payment-by-id-v2) une fois que le paiement atteint `SUCCEEDED`. Il n'est pas dans la réponse de création. Ne le débitez qu'après l'approbation du client : avant, les débits sont refusés.
+3. **Paiements suivants (initiés par le commerçant) :** envoyez `payment_method.vaulted_token`. Yuno débite l'autorisation stockée sans nouvelle approbation du client.
+4. **Checkout :** les clients réguliers voient le Pix enregistré dans le checkout du SDK et peuvent payer en un clic, quand vous créez la session de paiement avec leur `customer_id`.
+
+Si vous détenez déjà des jetons de prestataire de cartes créés en dehors de Yuno, [inscrivez chacun d'eux](/fr/reference/payment-methods-direct-workflow/enroll-payment-method-api) une fois avec `type: "CARD"`, `provider_data.token_source: "PROVIDER_TOKEN"`, le prestataire dans `provider_data.id`, la connexion dans `provider_data.connection_id` et la référence du prestataire dans `provider_data.payment_method_token`. Yuno renvoie un `vaulted_token` que vous utilisez de la même façon.
+
+Pour un exemple complet, consultez [Pix avec vault on success](/fr/docs/payment-features/subscriptions/pix-automatico#pix-with-vault-on-success).
+
+## Comparaison des jetons {#token-comparison}
+
+|                         | Jeton à usage unique            | Jeton du vault                     | Jeton de réseau                                |
+| :---------------------- | :------------------------------ | :--------------------------------- | :--------------------------------------------- |
+| **Créé par**            | SDK Yuno, par session de paiement | Yuno à l'inscription             | Réseaux de cartes (Visa, Mastercard, Amex)     |
+| **Validité**            | Une seule transaction           | Persistant jusqu'à la désinscription | Renouvelé automatiquement par le réseau de cartes |
+| **Cas d'usage**         | Checkout invité, paiements uniques | Clients réguliers, abonnements | Paiements récurrents, meilleurs taux d'autorisation |
+| **Multi-processeurs**   | Non                             | Oui                                | Oui                                            |
+| **Inscription requise** | Non                             | Oui                                | Oui (appliqué automatiquement aux cartes inscrites) |
+
+## Capacités de tokenisation supplémentaires {#additional-tokenization-capabilities}
+
+### Empreinte de carte {#card-fingerprinting}
+
+Chaque carte inscrite via Yuno reçoit un `fingerprint`, un identifiant cryptographique stable dérivé du PAN. Les empreintes restent identiques entre plusieurs inscriptions de la même carte. Cela vous permet de détecter les doublons et de dédupliquer votre vault sans jamais accéder aux numéros de carte bruts ni les stocker. Consultez [Empreinte de carte](/fr/docs/security-and-compliance/fingerprint).
+
+### Mises à jour automatiques des cartes {#automatic-card-updates}
+
+Le Card Account Updater de Yuno actualise automatiquement les cartes du vault quand les émetteurs mettent à jour les numéros de carte ou les dates d'expiration. Votre vault reste à jour sans aucune action du titulaire de la carte, ce qui réduit les refus causés par des données de carte périmées. Consultez [Card Account Updater](/fr/docs/additional-services/card-account-updater).
+
+### Migration de jetons {#token-migration}
+
+Si vous passez à Yuno depuis un autre prestataire, Yuno permet d'importer vos cartes tokenisées existantes directement dans le vault Yuno. Vos clients conservent leurs moyens de paiement enregistrés, et vous conservez tout leur historique, sans nouvelle inscription. Consultez [Processus de migration de jetons](/fr/docs/security-and-compliance/data-migration-processes/token-migration-process).
+
+Yuno permet aussi d'exporter des jetons si vous devez un jour déplacer les données de votre vault vers un autre prestataire. Consultez [Exporter des jetons depuis Yuno](/fr/docs/security-and-compliance/data-migration-processes/exporting-tokens-from-yuno).

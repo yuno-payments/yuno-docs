@@ -1,0 +1,509 @@
+---
+title: "İletişim kampanyaları"
+description: "Reddedilen ödemelerin geri kazanımına yönelik iletişimi WhatsApp veya telefon üzerinden otomatikleştiren Campaigns API’sini açıklar."
+---
+
+Reddedilen ödemelerin geri kazanımı için kişiselleştirilmiş iletişimi otomatikleştirmek üzere Yuno Campaigns API’si ile nasıl entegre olacağınızı öğrenin.
+
+## Endpoint’ler {#endpoints}
+
+**Base URL**: `https://api-sandbox.y.uno/v1`
+
+* [Kampanya oluşturun](/tr/reference/communications-campaigns/create-campaign)
+* [Kampanyayı alın](/tr/reference/communications-campaigns/get-campaign)
+* [Kampanyaları listeleyin](/tr/reference/communications-campaigns/list-campaigns)
+* [Kampanya durumunu güncelleyin](/tr/reference/communications-campaigns/update-campaign-status)
+* [Kurallar oluşturun](/tr/reference/communications-campaigns/create-rules)
+* [Kuralı alın](/tr/reference/communications-campaigns/get-rule)
+* [Kuralı güncelleyin](/tr/reference/communications-campaigns/update-rule)
+* [Kural durumunu güncelleyin](/tr/reference/communications-campaigns/update-rule-status)
+
+## Genel bakış {#overview}
+
+Campaigns API’si, bir müşterinin ödemesi reddedildiğinde tetiklenen otomatik iletişim kampanyaları oluşturmanızı sağlar. Bir ödeme olayı kampanyanızın hedefleme kurallarıyla eşleştiğinde Yuno, yapılandırılan kanal (WhatsApp veya telefon araması) üzerinden müşteriye otomatik olarak kişiselleştirilmiş bir mesaj gönderir ve başarısız işlemin geri kazanılmasına yardımcı olur.
+
+### Temel kavramlar {#key-concepts}
+
+* **Campaign (kampanya)**: Kimin hedefleneceğini, hangi kanaldan ve ne zaman iletişim gönderileceğini tanımlar.
+* **Rules (kurallar)**: Bir kampanyaya bağlı olan ve hangi reddedilen ödemelerin uygun olduğunu belirleyen koşullar. Bir ödemenin kampanyayı tetiklemesi için tüm etkin kuralların geçmesi gerekir (AND mantığı).
+* **Schedule (zamanlama)**: İletişim gönderimi için günlük zaman aralığını ve saat dilimini kontrol eder.
+* **Duration (süre)**: Kampanyanın aktif olduğu başlangıç ve bitiş tarihleri.
+
+## Nasıl çalışır {#how-it-works}
+
+```mermaid
+flowchart TD
+    1[Payment declined] --> 2[Evaluate against<br/>active campaigns]
+    2 --> 3[Check all rules<br/>using AND logic]
+    3 --> 4{Rules pass?}
+    4 -->|Yes| 5[Send communication<br/>via channel]
+    4 -->|No| 6[Skip]
+    5 --> 7[Customer receives<br/>message or call]
+```
+
+**Örnek**: Kolombiya’daki reddedilmiş ve tutarı 50.000 COP’un üzerinde olan ödemeleri hedefleyen bir kampanya oluşturursunuz. Kolombiyalı bir müşterinin 80.000 COP’luk ödemesi reddedildiğinde Yuno, ona kişiselleştirilmiş bir geri kazanım önerisi içeren bir WhatsApp mesajı gönderir.
+
+## Kimlik doğrulama {#authentication}
+
+Tüm API istekleri aşağıdaki başlıkları gerektirir:
+
+| Başlık                 | Açıklama                                           | Zorunlu  |
+| ---------------------- | -------------------------------------------------- | -------- |
+| `X-Public-Api-Key`     | Satıcınızın herkese açık API anahtarı              | Evet     |
+| `X-Private-Secret-Key` | Satıcınızın özel gizli anahtarı                   | Evet     |
+| `Content-Type`         | POST/PATCH istekleri için `application/json` olmalıdır | Evet |
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+## Veri modelleri {#data-models}
+
+### Campaign nesnesi {#campaign-object}
+
+<div className="code-nowrap-table dense-table">
+
+| Alan                | Tür    | Açıklama                                               |
+| ------------------- | ------ | ------------------------------------------------------ |
+| `id`                | UUID   | Benzersiz kampanya tanımlayıcısı                       |
+| `name`              | string | Kampanya adı                                           |
+| `account_id`        | UUID   | Yuno hesap kimliği                                     |
+| `organization_code` | UUID   | Kuruluş tanımlayıcısı                                  |
+| `country`           | string | ISO 3166-1 alfa-2 ülke kodu                            |
+| `channel`           | enum   | `WHATSAPP_MESSAGE` veya `PHONE_CALL`                   |
+| `focus`             | string | İsteğe bağlı kampanya odağı tanımlayıcısı              |
+| `schedule`          | object | Zamanlama yapılandırması                               |
+| `duration`          | object | Kampanyanın aktif olduğu dönem                         |
+| `status`            | string | `ACTIVE`, `PAUSED`, `COMPLETED` veya `CANCELLED`       |
+| `rules`             | array  | Kampanyaya bağlı kurallar (ID ile GET isteğinde dahildir) |
+| `created_at`        | string | ISO 8601 oluşturma zaman damgası                       |
+| `updated_at`        | string | ISO 8601 son güncelleme zaman damgası                  |
+
+</div>
+
+### Rule nesnesi {#rule-object}
+
+<div className="code-nowrap-table dense-table">
+
+| Alan           | Tür    | Açıklama                                        |
+| -------------- | ------ | ----------------------------------------------- |
+| `id`           | UUID   | Benzersiz kural tanımlayıcısı                   |
+| `campaign_id`  | UUID   | Bu kuralın ait olduğu kampanyanın kimliği       |
+| `rule_type`    | string | Kural türü (aşağıdaki referansa bakın)          |
+| `values`       | array  | Karşılaştırma için string değerler dizisi       |
+| `conditional`  | string | Karşılaştırma operatörü (aşağıdaki referansa bakın) |
+| `metadata_key` | string | Meta veri alanı adı (yalnızca `METADATA` kuralları için) |
+| `status`       | string | `ACTIVE` veya `INACTIVE`                        |
+| `created_at`   | string | ISO 8601 oluşturma zaman damgası                |
+| `updated_at`   | string | ISO 8601 son güncelleme zaman damgası           |
+
+</div>
+
+### Kural türleri referansı {#rule-types-reference}
+
+Kurallar, hangi reddedilen ödemelerin bir kampanyaya uygun olduğunu tanımlar. Bir iletişimin tetiklenmesi için bir kampanyadaki tüm etkin kuralların geçmesi gerekir (AND mantığı).
+
+#### Ödeme verisi kuralları {#payment-data-rules}
+
+Bu kurallar, doğrudan ödeme olayından edinilebilen verileri değerlendirir.
+
+<div className="code-nowrap-table dense-table">
+
+| Kural türü | Değer biçimi | Örnek |
+| --------------------- | ------------------------ | ------------------ |
+| `AMOUNT`<br />Ödeme tutarına göre filtreler | `["number"]` | `["50000"]` |
+| `CURRENCY`<br />Para birimi koduna göre filtreler | `["code"]` | `["COP"]` |
+| `AMOUNT_AND_CURRENCY`<br />Tutar ve para birimi birleşik kontrolü | `["amount", "currency"]` | `["50000", "COP"]` |
+| `PAYMENT_STATUS`<br />Ödeme durumuna göre filtreler | `["status"]` | `["DECLINED"]` |
+
+</div>
+
+#### Zenginleştirilmiş veri kuralları {#enriched-data-rules}
+
+Bu kurallar, zenginleştirilmiş işlem verilerini (ödeme yöntemi, sağlayıcı, kart ayrıntıları vb.) değerlendirir.
+
+<div className="code-nowrap-table dense-table">
+
+| Kural türü | Değer biçimi | Örnek |
+| ------------------- | ----------------- | ---------------------- |
+| `PAYMENT_METHOD`<br />Ödeme yöntemi türüne göre filtreler | `["method"]` | `["CARD"]` |
+| `PROVIDER`<br />Ödeme sağlayıcısı kimliğine göre filtreler | `["provider_id"]` | `["stripe"]` |
+| `CARD_BIN`<br />Kart BIN/IIN önekine göre filtreler | `["bin_prefix"]` | `["411111", "552345"]` |
+| `RESPONSE_CODE`<br />Sağlayıcı yanıt koduna göre filtreler | `["code"]` | `["05", "51"]` |
+| `ISO_RESPONSE_CODE`<br />ISO 8583 yanıt koduna göre filtreler | `["code"]` | `["51", "05"]` |
+| `CATEGORY`<br />İşlem kategorisine göre filtreler | `["category"]` | `["ecommerce"]` |
+
+</div>
+
+#### Meta veri kuralları {#metadata-rules}
+
+Ödemeye eklenen özel meta veri alanlarını değerlendirir.
+
+<div className="code-nowrap-table dense-table">
+
+| Kural türü | Değer biçimi | `metadata_key` gerektirir |
+| ---------- | ------------- | ----------------------- |
+| `METADATA`<br />Özel meta veri anahtar-değer çiftine göre filtreler | `["value"]` | Evet |
+
+</div>
+
+**Örnek**: Belirli bir iş dikeyinden gelen ödemeleri hedefleyin:
+
+```json
+{
+  "rule_type": "METADATA",
+  "metadata_key": "vertical",
+  "values": ["restaurant", "grocery"],
+  "conditional": "ONE_OF"
+}
+```
+
+#### Hız sınırlama kuralları {#rate-limiting-rules}
+
+Aynı kullanıcıya çok fazla mesaj gönderilmesini önlemek için iletişim sıklığını kontrol edin.
+
+<div className="code-nowrap-table dense-table">
+
+| Kural türü | Değer biçimi | Örnek |
+| -------------------- | -------------- | ------- |
+| `USER_COMMS_PER_DAY`<br />Kullanıcı başına günlük en fazla iletişim sayısı | `["limit"]` | `["3"]` |
+| `UNIQUE_BY_USER`<br />Kampanya başına kullanıcıya tek iletişim | Uygulanamaz | - |
+
+</div>
+
+**Hız sınırlama kurallarıyla ilgili önemli notlar**:
+
+* Hem `USER_COMMS_PER_DAY` hem de `UNIQUE_BY_USER`, ödeme meta verisinde bir `user_id` alanının bulunmasını gerektirir.
+* `USER_COMMS_PER_DAY` bir `conditional` alanı gerektirmez. Yalnızca günlük sınırı içeren `values` değerini sağlayın.
+* `UNIQUE_BY_USER` ne `values` ne de `conditional` gerektirir. Yalnızca `rule_type` değerini ekleyin.
+
+### Conditional operatörleri referansı {#conditional-operators-reference}
+
+<div className="code-nowrap-table dense-table">
+
+| Conditional | Uygulanabilir kural türleri | Değer sayısı |
+| ----------------------- | ------------------------------------------- | ---------------------------------- |
+| `EQUAL`<br />Tam eşleşme | Tümü | 1 |
+| `NOT_EQUAL`<br />Eşleşmez | Tümü | 1 |
+| `ONE_OF`<br />Listedeki herhangi bir değerle eşleşir | Tümü | 1+ |
+| `NOT_ONE_OF`<br />Değerlerin hiçbiriyle eşleşmez | Tümü | 1+ |
+| `IN`<br />`ONE_OF` ile aynıdır | Tümü | 1+ |
+| `GREATER_THAN`<br />Büyüktür (sayısal) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `GREATER_THAN_OR_EQUAL`<br />Büyük veya eşittir (sayısal) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN`<br />Küçüktür (sayısal) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `LESS_THAN_OR_EQUAL`<br />Küçük veya eşittir (sayısal) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 1 |
+| `BETWEEN`<br />İki değer arasında, uç değerler dahil (sayısal) | `AMOUNT`, `AMOUNT_AND_CURRENCY`, `METADATA` | 2 (`AMOUNT_AND_CURRENCY` için 3) |
+| `CONTAINS`<br />Alt dizeyi içerir (büyük/küçük harfe duyarsız) | `METADATA` | 1+ |
+| `STARTS_WITH`<br />Önekle başlar | `CARD_BIN`, `METADATA` | 1+ |
+
+</div>
+
+<Note>
+Bu operatörler Communications Campaigns’in kendi kural motoruna aittir. Bunlar yönlendirme operatörleri **değildir**:
+Yönlendirmenin `AMOUNT` ile `BETWEEN` kuralı **iki** değer ve ayrı bir
+`currency` alanı alır, üçüncü bir değeri reddeder. [Yönlendirme koşulları](/tr/reference/organizations/routing/routing-conditions) sayfasına bakın.
+</Note>
+
+> **`AMOUNT_AND_CURRENCY` ile `BETWEEN` hakkında not**: `BETWEEN` değerini `AMOUNT_AND_CURRENCY` ile kullanırken 3 değer sağlayın: `["min", "max", "currency"]`. Diğer kural türleri için 2 değer sağlayın: `["min", "max"]`.
+
+## Başlarken {#getting-started}
+
+### Adım 1: Kampanya oluşturun {#step-1-create-a-campaign}
+
+Kimin hedefleneceğini, hangi kanalın kullanılacağını ve iletişimin ne zaman gönderileceğini tanımlayın.
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Declined Payment Recovery - Colombia",
+    "account_id": "YOUR_ACCOUNT_ID",
+    "organization_code": "YOUR_ORGANIZATION_CODE",
+    "country": "CO",
+    "channel": "WHATSAPP_MESSAGE",
+    "schedule": {
+      "daily_start_time": "08:00",
+      "daily_end_time": "21:00",
+      "time_zone": "America/Bogota"
+    },
+    "duration": {
+      "start_at": "2025-07-01T00:00:00Z",
+      "end_at": "2026-07-01T00:00:00Z"
+    }
+  }'
+```
+
+> **Not**: Kampanya varsayılan olarak `ACTIVE` durumuyla oluşturulur. Sonraki adım için dönen `id` değerini kaydedin.
+
+### Adım 2: Hedefleme kuralları ekleyin {#step-2-add-targeting-rules}
+
+Hangi reddedilen ödemelerin bu kampanyayı tetikleyeceğini tanımlayın. 1. adımdaki kampanya `id` değerini kullanın.
+
+```bash
+curl -X POST https://api-sandbox.y.uno/v1/campaigns/{campaign_id}/rules \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key" \
+  -H "Content-Type: application/json" \
+  -d '[
+    {
+      "rule_type": "PAYMENT_STATUS",
+      "values": ["DECLINED"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "CURRENCY",
+      "values": ["COP"],
+      "conditional": "EQUAL"
+    },
+    {
+      "rule_type": "AMOUNT",
+      "values": ["50000"],
+      "conditional": "GREATER_THAN"
+    },
+    {
+      "rule_type": "USER_COMMS_PER_DAY",
+      "values": ["2"]
+    }
+  ]'
+```
+
+Bu kampanya artık şu koşullarda bir WhatsApp mesajı tetikler:
+
+* Ödeme durumu `DECLINED` **VE**
+* Para birimi `COP` **VE**
+* Tutar 50.000’den büyük **VE**
+* Kullanıcı bugün 2’den az iletişim almış
+
+### Adım 3: Kampanyanızı doğrulayın {#step-3-verify-your-campaign}
+
+Kampanyanın kurallarıyla birlikte doğru şekilde ayarlandığını teyit edin.
+
+```bash
+curl -X GET https://api-sandbox.y.uno/v1/campaigns/{campaign_id} \
+  -H "X-Public-Api-Key: your-public-api-key" \
+  -H "X-Private-Secret-Key: your-private-secret-key"
+```
+
+### Adım 4: İzleyin ve yönetin {#step-4-monitor-and-manage}
+
+* Bir kampanyayı geçici olarak **duraklatın**: `{"status": "PAUSED"}` ile `PATCH`
+* Duraklatılmış bir kampanyayı **sürdürün**: `{"status": "ACTIVE"}` ile `PATCH`
+* Belirli bir kuralı silmeden **devre dışı bırakın**: `{"status": "INACTIVE"}` ile `PATCH /rules/{rule_id}/status`
+* Bir kampanyayı kalıcı olarak **sonlandırın**: `{"status": "COMPLETED"}` ile `PATCH`
+
+## Kullanım örnekleri {#use-case-examples}
+
+### 1. Temel reddedilen ödeme geri kazanımı {#1-basic-declined-payment-recovery}
+
+Kart ödemeleri reddedilen Meksika’daki müşterilere bir WhatsApp mesajı gönderin.
+
+**[Kampanya](/tr/reference/communications-campaigns/create-campaign)**:
+
+```json
+{
+  "name": "Mexico Card Recovery",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "MX",
+  "channel": "WHATSAPP_MESSAGE",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "20:00",
+    "time_zone": "America/Mexico_City"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[Kurallar](/tr/reference/communications-campaigns/create-rules)**:
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PAYMENT_METHOD",
+    "values": ["CARD"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 2. Telefon araması ile yüksek tutarlı işlem geri kazanımı {#2-high-value-transaction-recovery-via-phone-call}
+
+İşlemleri 500 USD’nin üzerinde olup reddedilen müşterileri arayın.
+
+**[Kampanya](/tr/reference/communications-campaigns/create-campaign)**:
+
+```json
+{
+  "name": "High Value Recovery - Phone",
+  "account_id": "YOUR_ACCOUNT_ID",
+  "organization_code": "YOUR_ORGANIZATION_CODE",
+  "country": "CO",
+  "channel": "PHONE_CALL",
+  "focus": "payment_recovery",
+  "schedule": {
+    "daily_start_time": "09:00",
+    "daily_end_time": "18:00",
+    "time_zone": "America/Bogota"
+  },
+  "duration": {
+    "start_at": "2025-08-01T00:00:00Z",
+    "end_at": "2026-08-01T00:00:00Z"
+  }
+}
+```
+
+**[Kurallar](/tr/reference/communications-campaigns/create-rules)**:
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "AMOUNT_AND_CURRENCY",
+    "values": ["500", "USD"],
+    "conditional": "GREATER_THAN"
+  },
+  {
+    "rule_type": "USER_COMMS_PER_DAY",
+    "values": ["1"]
+  }
+]
+```
+
+### 3. Tutar aralığıyla sağlayıcıya özel geri kazanım {#3-provider-specific-recovery-with-amount-range}
+
+Belirli bir sağlayıcıdan gelen ve belirli bir tutar aralığındaki reddedilen ödemeleri hedefleyin.
+
+**[Kurallar](/tr/reference/communications-campaigns/create-rules)**:
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "PROVIDER",
+    "values": ["stripe", "adyen"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "AMOUNT",
+    "values": ["10000", "500000"],
+    "conditional": "BETWEEN"
+  },
+  {
+    "rule_type": "CURRENCY",
+    "values": ["COP"],
+    "conditional": "EQUAL"
+  }
+]
+```
+
+### 4. Meta veriye dayalı segmentasyon {#4-metadata-based-segmentation}
+
+Ödeme meta verilerini (ör. iş dikeyi veya müşteri kademesi) kullanarak belirli müşteri segmentlerini hedefleyin.
+
+**[Kurallar](/tr/reference/communications-campaigns/create-rules)**:
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "vertical",
+    "values": ["restaurant", "grocery"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "METADATA",
+    "metadata_key": "customer_tier",
+    "values": ["premium", "gold"],
+    "conditional": "ONE_OF"
+  },
+  {
+    "rule_type": "UNIQUE_BY_USER"
+  }
+]
+```
+
+### 5. Belirli yanıt kodlarını hariç tutma {#5-exclude-specific-response-codes}
+
+Dolandırıcılığı veya kalıcı sorunları gösteren belirli yanıt kodlarına sahip olanlar dışındaki tüm reddedilen ödemeler için geri kazanım mesajları gönderin.
+
+**[Kurallar](/tr/reference/communications-campaigns/create-rules)**:
+
+```json
+[
+  {
+    "rule_type": "PAYMENT_STATUS",
+    "values": ["DECLINED"],
+    "conditional": "EQUAL"
+  },
+  {
+    "rule_type": "ISO_RESPONSE_CODE",
+    "values": ["14", "43", "59"],
+    "conditional": "NOT_ONE_OF"
+  }
+]
+```
+
+> **Not**: `14` (geçersiz kart numarası), `43` (çalıntı kart) ve `59` (şüpheli dolandırıcılık) ISO kodları hariç tutulur, çünkü bu durumlardaki müşterilere geri kazanım iletişimi gönderilmemelidir.
+
+## Hata yönetimi {#error-handling}
+
+Tüm hata yanıtları tutarlı bir biçimi izler:
+
+```json
+{
+  "code": 400,
+  "message": "Descriptive error message",
+  "details": "Additional context (optional)"
+}
+```
+
+### HTTP durum kodları {#http-status-codes}
+
+| Kod   | Açıklama              | Yaygın nedenler                                                                                            |
+| ----- | --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `400` | Bad Request           | Geçersiz UUID, eksik zorunlu alanlar, geçersiz sorgu parametreleri                                         |
+| `404` | Not Found             | Kampanya veya kural mevcut değil                                                                           |
+| `422` | Unprocessable Entity  | Doğrulama başarısız oldu (ör. geçersiz kural türü, kural türü için geçersiz conditional, `end_at` değerinin `start_at` değerinden önce olması) |
+| `500` | Internal Server Error | Beklenmeyen sunucu hatası                                                                                  |
+
+### Yaygın doğrulama hataları {#common-validation-errors}
+
+<div className="code-nowrap-table dense-table">
+
+| Hata                      | Neden                                       | Çözüm                                                                                                     |
+| ------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Invalid campaign\_id      | UUID olmayan yol parametresi                | Kampanya oluşturma işleminden dönen UUID’yi kullanın                                                      |
+| Invalid rule\_type        | Tanınmayan kural türü değeri                | [Kural türleri referansı](#rule-types-reference) bölümüne bakın                                              |
+| Invalid conditional       | Conditional bu kural türü için geçerli değil | [Conditional operatörleri referansı](#conditional-operators-reference) bölümüne bakın                        |
+| BETWEEN requires 2 values | `values` dizisinde yanlış sayıda öğe var    | Tam olarak 2 değer sağlayın: `["min", "max"]` (`AMOUNT_AND_CURRENCY` için 3: `["min", "max", "currency"]`) |
+| metadata\_key required    | `metadata_key` olmadan `METADATA` kuralı    | `metadata_key` alanını ekleyin                                                                            |
+| Invalid status transition | Son durumdan başka bir duruma geçmeye çalışmak    | `COMPLETED` ve `CANCELLED` son durumlardır                                                                |
+
+</div>

@@ -1,0 +1,441 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "network-token-cryptogram",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://api-sandbox.y.uno/v1",
+      "description": "Sandbox"
+    },
+    {
+      "url": "https://api.y.uno/v1",
+      "description": "Production (US)"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "sec0": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "public-api-key",
+        "x-default": "<Your public-api-key>"
+      },
+      "sec1": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "private-secret-key",
+        "x-default": "<Your private-secret-key>"
+      }
+    }
+  },
+  "security": [
+    {
+      "sec0": [],
+      "sec1": []
+    }
+  ],
+  "paths": {
+    "/network-tokens/cryptograms": {
+      "post": {
+        "summary": "生成网络令牌加密凭证",
+        "description": "为已存入 vault 的卡生成全新的一次性网络令牌加密凭证，使其可在外部 PSP 上授权。默认情况下，响应还会包含该卡当前的网络令牌（DPAN），这需要 PCI 认证；如果设置 `include_network_token: false`，响应仅包含加密凭证，则无需 PCI 认证。",
+        "operationId": "generate-network-token-cryptogram",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "vaulted_token",
+                  "country"
+                ],
+                "properties": {
+                  "vaulted_token": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "该卡的存储令牌，与 [Create Payment](https://docs.y.uno/zh-hans/reference/payments/create-payment) 中用作 `payment_method.vaulted_token` 的标识符相同。该卡必须是您组织已注册的卡，并具有有效的网络令牌。",
+                    "examples": [
+                      "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70"
+                    ]
+                  },
+                  "country": {
+                    "type": "string",
+                    "description": "令牌将在其使用的国家的 ISO 3166-1 alpha-2 国家代码。用于确定网络令牌的入网配置（组织 + 品牌 + 国家），语义与 Create Payment 中的 `country` 相同。",
+                    "examples": [
+                      "US"
+                    ]
+                  },
+                  "amount": {
+                    "type": "object",
+                    "description": "可选。转发给卡组织；建议提供，因为某些卡组织流程会绑定金额。",
+                    "properties": {
+                      "currency": {
+                        "type": "string",
+                        "description": "ISO 4217 货币代码。",
+                        "examples": [
+                          "USD"
+                        ]
+                      },
+                      "value": {
+                        "type": "number",
+                        "description": "给定货币下的金额值。",
+                        "examples": [
+                          49.99
+                        ]
+                      }
+                    }
+                  },
+                  "include_network_token": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "可选。响应是否包含网络令牌中等同于 PAN 的部分：`network_token.number`（DPAN）和 `network_token.token_data`。默认为 `true`，这要求您的组织是通过 PCI 认证的商户。发送 `false` 则响应仅含加密凭证，不含等同于 PAN 的数据（`network_token` 对象保留 `network`、`status`、`par` 和 `network_token_id`）：无需 PCI 认证即可使用，设计上与 [Forward Proxy](https://docs.y.uno/zh-hans/docs/security-and-compliance/pci-proxy/forward-proxy) 搭配使用，后者在转发时通过 `network_token_number` 表达式解析 DPAN。未通过 PCI 认证的组织如果发送 `true` 或省略该字段，将收到 `403 NETWORK_TOKEN_RETURN_NOT_ALLOWED`。",
+                    "examples": [
+                      false
+                    ]
+                  }
+                }
+              },
+              "examples": {
+                "cryptogram_only": {
+                  "summary": "Cryptogram-only (no PCI certification required)",
+                  "value": {
+                    "vaulted_token": "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70",
+                    "country": "US",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 49.99
+                    },
+                    "include_network_token": false
+                  }
+                },
+                "default": {
+                  "summary": "With the network token (PCI certification required)",
+                  "value": {
+                    "vaulted_token": "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70",
+                    "country": "US",
+                    "amount": {
+                      "currency": "USD",
+                      "value": 49.99
+                    },
+                    "include_network_token": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "加密凭证已生成。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "vaulted_token": {
+                      "type": "string",
+                      "description": "回显请求中的存储令牌。"
+                    },
+                    "network_token": {
+                      "type": "object",
+                      "description": "该卡当前的网络令牌。结构与 PCI 网络令牌检索返回的相同。**当请求设置 `include_network_token: false` 时，`number`（DPAN）和 `token_data` 字段会被完全省略**，对象保留 `network`、`status`、`par` 和 `network_token_id`。",
+                      "properties": {
+                        "network": {
+                          "type": "string",
+                          "description": "卡组织。",
+                          "examples": [
+                            "VISA"
+                          ]
+                        },
+                        "number": {
+                          "type": "string",
+                          "description": "当前的 DPAN（设备/网络 PAN）。**请始终将该值与返回的 `cryptogram` 一起提交**，切勿使用之前存储的 DPAN。",
+                          "examples": [
+                            "4111111111111111"
+                          ]
+                        },
+                        "status": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "网络令牌状态。",
+                          "examples": [
+                            "ACTIVE"
+                          ]
+                        },
+                        "par": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "支付账户参考（Payment Account Reference）。"
+                        },
+                        "network_token_id": {
+                          "type": [
+                            "string",
+                            "null"
+                          ],
+                          "description": "网络令牌标识符。"
+                        },
+                        "token_data": {
+                          "type": "object",
+                          "properties": {
+                            "iin": {
+                              "type": "string"
+                            },
+                            "lfd": {
+                              "type": "string",
+                              "description": "DPAN 的后四位数字。"
+                            },
+                            "expiration_month": {
+                              "type": "integer",
+                              "examples": [
+                                7
+                              ]
+                            },
+                            "expiration_year": {
+                              "type": "integer",
+                              "examples": [
+                                2029
+                              ]
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "cryptogram": {
+                      "type": "string",
+                      "description": "卡组织生成的全新一次性加密凭证，每次调用都会生成。请将其与 `network_token.number`（DPAN）和 `eci` 一起提交给您的 PSP。",
+                      "examples": [
+                        "AgAAAAAABk4DWZ4C28yUQAAAAAA="
+                      ]
+                    },
+                    "eci": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "电子商务指示符（ECI）。对于某些 Mastercard DSRP 格式，可能为 `null`。",
+                      "examples": [
+                        "05"
+                      ]
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "description": "签发时间戳（UTC）。"
+                    },
+                    "expires_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "date-time",
+                      "description": "卡组织接受该加密凭证的最晚时间（UTC）。它是加密凭证的有效期，而非网络令牌或卡的有效期。当卡组织未公布加密凭证的有效期时为 `null`（目前为 Visa）。无论哪种情况，每次授权尝试都应请求新的加密凭证，且不要缓存。",
+                      "examples": [
+                        "2026-07-21T14:32:10Z"
+                      ]
+                    }
+                  }
+                },
+                "examples": {
+                  "default": {
+                    "summary": "Visa, with the network token (PCI certification required)",
+                    "value": {
+                      "vaulted_token": "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70",
+                      "network_token": {
+                        "network": "VISA",
+                        "number": "4111111111111111",
+                        "status": "ACTIVE",
+                        "par": "V0010013022280191",
+                        "network_token_id": "DNITHE302344816910968",
+                        "token_data": {
+                          "iin": "411111",
+                          "lfd": "1111",
+                          "expiration_month": 7,
+                          "expiration_year": 2029
+                        }
+                      },
+                      "cryptogram": "AgAAAAAABk4DWZ4C28yUQAAAAAA=",
+                      "eci": "05",
+                      "created_at": "2026-07-16T14:32:10Z",
+                      "expires_at": null
+                    }
+                  },
+                  "cryptogram_only": {
+                    "summary": "Visa, cryptogram-only (include_network_token: false)",
+                    "value": {
+                      "vaulted_token": "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70",
+                      "network_token": {
+                        "network": "VISA",
+                        "status": "ACTIVE",
+                        "par": "V0010013022280191",
+                        "network_token_id": "DNITHE302344816910968"
+                      },
+                      "cryptogram": "AgAAAAAABk4DWZ4C28yUQAAAAAA=",
+                      "eci": "05",
+                      "created_at": "2026-07-16T14:32:10Z",
+                      "expires_at": null
+                    }
+                  },
+                  "mastercard_cryptogram_only": {
+                    "summary": "Mastercard, cryptogram-only (include_network_token: false)",
+                    "value": {
+                      "vaulted_token": "9b2f4b1c-7f3a-4c2e-9b1a-2b3c4d5e6f70",
+                      "network_token": {
+                        "network": "MASTERCARD",
+                        "status": "ACTIVE",
+                        "par": "50010013022280191",
+                        "network_token_id": "MDNITHE302344816910968"
+                      },
+                      "cryptogram": "AgAAAAAABk4DWZ4C28yUQAAAAAA=",
+                      "eci": "02",
+                      "created_at": "2026-07-16T14:32:10Z",
+                      "expires_at": "2026-07-21T14:32:10Z"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求错误：`INVALID_REQUEST`、`INSTRUMENT_NOT_TOKENIZABLE`、`PAYMENT_METHOD_NOT_ENROLLED`、`NETWORK_TOKEN_NOT_FOUND`、`TOKEN_NOT_ACTIVE`、`NETWORK_NOT_SUPPORTED` 或 `COUNTRY_NOT_SUPPORTED`。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "network_token_not_found": {
+                    "value": {
+                      "code": "NETWORK_TOKEN_NOT_FOUND",
+                      "messages": [
+                        "Payment method has no network token."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "禁止访问：`NETWORK_TOKEN_RETURN_NOT_ALLOWED`（组织未通过 PCI 认证，且请求未设置 `include_network_token: false`）、`PCI_MERCHANT_REQUIRED`（组织不是通过 PCI 认证的商户）或 `PRODUCT_NOT_ENABLED`（该组织的产品开关已关闭）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "network_token_return_not_allowed": {
+                    "value": {
+                      "code": "NETWORK_TOKEN_RETURN_NOT_ALLOWED",
+                      "messages": [
+                        "Returning the network token requires PCI certification. Send include_network_token: false to receive the cryptogram only, or contact your Key Account Manager (KAM)."
+                      ]
+                    }
+                  },
+                  "pci_merchant_required": {
+                    "value": {
+                      "code": "PCI_MERCHANT_REQUIRED",
+                      "messages": [
+                        "This endpoint is only available to PCI-certified merchants."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到：`PAYMENT_METHOD_NOT_FOUND`。`vaulted_token` 不存在或不属于您的组织（响应相同，不会泄露是否存在）。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "payment_method_not_found": {
+                    "value": {
+                      "code": "PAYMENT_METHOD_NOT_FOUND",
+                      "messages": [
+                        "Payment method not found."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "服务提供商错误：`PROVIDER_ERROR`。无法连接卡组织（Visa VTS / Mastercard MDES），或其返回了错误。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "provider_error": {
+                    "value": {
+                      "code": "PROVIDER_ERROR",
+                      "messages": [
+                        "The network token cryptogram service is temporarily unavailable, please retry."
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

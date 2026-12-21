@@ -1,0 +1,119 @@
+---
+title: Swift 6 Concurrency
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Yuno’nun ödeme ve kayıt delegate protokollerini uygularken Swift 6 eşzamanlılık gereksinimlerini yönetin"
+---
+import LegacySdkNotice from '/snippets/LegacySdkNotice.mdx'
+
+<LegacySdkNotice />
+
+Swift 6, SDK delegate protokollerini (örneğin `YunoPaymentDelegate`, `YunoEnrollmentDelegate`) nasıl uyguladığınızı etkileyen daha katı eşzamanlılık gereksinimleri getirir. Bu bölüm karşılaşılan zorlukları açıklar ve farklı uygulama senaryoları için çözümler sunar.
+
+<Info>
+**Swift 6’da eşzamanlılığı anlama**
+
+Eşzamanlılık, uygulamanızın birden fazla görevi aynı anda yönetebilme yeteneğidir. Swift 6 ile birlikte eşzamanlılık kuralları, uygulama kararlılığını artırmak ve çökmeleri önlemek için daha katı hale gelmiştir.
+</Info>
+
+## Sorun {#the-problem}
+
+Swift 6 ile `Sendable` protokolünden türeyen protokoller, tüm uygulamalarının thread-safe olmasını gerektirir. Bu durum, delegate’i `@MainActor` olarak işaretlenmiş sınıflarda uyguladığınızda uyarılara yol açar.
+
+Thread-safe, kodunuzun çökmelere veya beklenmedik davranışlara neden olmadan birden fazla thread’den güvenle çağrılabileceği anlamına gelir. `@MainActor`, kodun ana thread’de (UI thread) çalışmasını sağlar.
+
+## Tasarım kararı {#design-decision}
+
+SDK, protokolleri `@MainActor` olarak işaretlemez çünkü:
+
+* Tüm uygulamaları `MainActor` ile uyumlu olmaya zorlar
+* `MainActor` kullanmayan satıcılar için esnekliği azaltır
+* Her uygulamanın eşzamanlılık ihtiyacı farklıdır
+
+## Satıcının sorumluluğu {#merchants-responsibility}
+
+Eşzamanlılığı kendi uygulamanıza göre yönetmek satıcının sorumluluğundadır. Aşağıda, ihtiyacınıza göre kullanabileceğiniz üç farklı yaklaşım bulunur.
+
+### Seçenek 1: Değiştirilemez özellikler {#option-1-immutable-properties}
+
+Bu yaklaşım, otomatik olarak thread-safe olan değiştirilemez özellikler kullanır. Çalışma süresince değişmeyen sabit yapılandırma değerlerine sahip basit uygulamalar için idealdir.
+
+```swift
+@MainActor
+class MyViewController: UIViewController, YunoPaymentDelegate {
+
+    private let _countryCode = "CO"
+    private let _language = "EN"
+    private let _checkoutSession = "session_id"
+
+    nonisolated var countryCode: String { _countryCode }
+    nonisolated var language: String? { _language }
+    nonisolated var checkoutSession: String { _checkoutSession }
+
+    nonisolated func yunoPaymentResult(_ result: Yuno.Result) {
+        Task { @MainActor in
+            // Handle result on main thread
+        }
+    }
+}
+```
+
+### Seçenek 2: `MainActor.assumeIsolated` ile değiştirilebilir özellikler {#option-2-mutable-properties-with-mainactorassumeisolated}
+
+Bu yaklaşım, `MainActor.assumeIsolated` kullanarak thread güvenliğini korurken değiştirilebilir özelliklere izin verir. Kullanıcı tercihleri gibi yapılandırma değerlerinin çalışma süresince değişebileceği uygulamalar için en uygunudur.
+
+```swift
+@MainActor
+class MyViewController: UIViewController, YunoPaymentDelegate {
+
+    @Published var configLanguage: String = "EN"
+    @Published var configCountryCode: String = "CO"
+
+    nonisolated var language: String? {
+        MainActor.assumeIsolated { configLanguage }
+    }
+
+    nonisolated var countryCode: String {
+        MainActor.assumeIsolated { configCountryCode }
+    }
+}
+```
+
+### Seçenek 3: `MainActor` olmayan sınıflar için {#option-3-for-non-mainactor-classes}
+
+Bu yaklaşım, `MainActor` izolasyonu gerektirmeyen servis sınıfları için uygundur. Arka plan servisleri veya kullanıcı arayüzüyle etkileşime girmeyen yardımcı sınıflar için en uygunudur.
+
+```swift
+class MyService: YunoPaymentDelegate {
+
+    let countryCode: String
+    let language: String?
+    let checkoutSession: String
+    let viewController: UIViewController?
+
+    init(countryCode: String, language: String?, checkoutSession: String, viewController: UIViewController?) {
+        self.countryCode = countryCode
+        self.language = language
+        self.checkoutSession = checkoutSession
+        self.viewController = viewController
+    }
+
+    func yunoPaymentResult(_ result: Yuno.Result) {
+        // Handle result
+    }
+}
+```
+
+<Note>
+Yukarıdaki örnekler `YunoPaymentDelegate` kullanır, ancak aynı ilkeler `YunoEnrollmentDelegate` için de geçerlidir. Kayıt delegate’ini uygularken `checkoutSession` yerine `customerSession` kullanmalısınız.
+</Note>
+
+## Önemli noktalar {#important-considerations}
+
+Delegate’inizde eşzamanlılığı uygularken şu temel noktaları aklınızda tutun:
+
+* `MainActor.assumeIsolated`: Yalnızca `MainActor` üzerinden çağrıldığını garanti ettiğinizde kullanın. Bu, Swift’e “bana güven, bunun ana thread’de çalıştığını biliyorum” diyen bir güvenlik mekanizmasıdır.
+* `nonisolated`: Herhangi bir thread’den erişilebileceği anlamına gelir, bu nedenle thread-safe olmalıdır. Özellikleriniz veya metotlarınız UI durumuna bağlı değilse bunu kullanın.
+* `viewController`: Delegate protokolü bu özelliği `@MainActor` olarak tanımlar çünkü her zaman ana thread’den erişilmelidir. Çökmeleri önlemek için UI bileşenleri her zaman ana thread’de çalışmalıdır.

@@ -1,0 +1,335 @@
+---
+title: "Doğrulayıcı: Web SDK v1’den v2’ye geçiş"
+sidebarTitle: "Web SDK v1’den v2’ye geçiş"
+deprecated: false
+hidden: false
+metadata:
+  robots: index
+description: "Bir Yuno Web SDK 1.11 entegrasyonunun v2’ye geçmek için nelerin değişmesi gerektiğini ve hangi akışların henüz v2 karşılığı olmadığını listeleyen, yapay zeka kodlama ajanları için salt okunur bir kontrol listesi."
+---
+
+Bu dosyayı projenizin köküne bırakın ve kodlama ajanınıza şunu söyleyin:
+
+> Bu dosyayı izleyerek Yuno Web SDK entegrasyonumu v2’ye taşımak için nelerin değişmesi gerektiğini listeleyin.
+
+Bu dosya Claude Code, Cursor, Codex veya Copilot ile `CLAUDE.md`, `AGENTS.md` veya yapıştırılmış bir prompt olarak çalışır.
+Salt okunurdur: kodunuzu tarar ve raporlar, siz istemedikçe hiçbir şeyi değiştirmez.
+
+**Hedef.** v2, sdk-web 2.x hattıdır (“Yuno SDK 2.x”, birleşik Transaction API). Güncel sürüm için
+[Web SDK changelog](https://docs.y.uno/tr/changelog/yuno-sdk/web) sayfasına bakın. Güncel 2.x sürümünde kalmak için
+`https://sdk-web.y.uno/v2/main.js` dosyasını yükleyin. Bu URL yalnızca giriş dosyasını sunar. SDK, derlemenin geri kalanını içine gömülü tam sürüm yolundan yükler. Tek bir sürümde kalmak için tam bir sürüm sabitleyin, örneğin
+`https://sdk-web.y.uno/v2.7.2/main.js`. `v2.0.0`, `v2.1.0`, `v2.1.2` ve `v2.2.0` gibi eski sabitlemeler yayımlanmış olarak kalır. `/v2.0/` veya `/v2.2/` gibi yalnızca minor içeren bir yol yayımlanmaz ve 404 döndürür. Subresource Integrity, `sdk-web.y.uno` yolunu değil, `versions-sri.json` içinde hash ile eşleştirilmiş statik paket URL’sini kullanır. Güncel sürüm için bu
+`https://prod.y.uno/sdk-static-bundles-ms/sdk-web/v2.7.2/main.js` adresidir. Herkese açık dokümantasyon: “SDK” sekmesi
+(`docs/yuno-sdk/*`, geçiş serisi `docs/yuno-sdk/migration/web/*` içinde). “SDKs” sekmesi 1.x hattıdır.
+v1.x, 2027’ye kadar yan yana desteklenmeye devam eder.
+
+**Kaynak.** v1.11 (`window.Yuno`, kayan `/v1.11/main.js`), güncel 1.x hattı.
+
+```
+v1.11                                              v2
+<script .../v1.11/main.js>                         <script .../v2/main.js>
+yuno = await Yuno.initialize(key)                  sdk = await SdkPayments.initialize(key)
+yuno.startCheckout(cfg)        (or Seamless)       tx = sdk.transaction(cfg)   (session, country, onStatus,
+yuno.mountCheckoutLite({...})                           createPayment present = manual, absent = managed)
+yuno.mountCheckout()                               tx.start({ paymentMethod })          form or headless
+yunoCreatePayment(ott, info, cs)                   tx.getPaymentMethodsViews({...}).paymentMethodList.mount()
+yuno.continuePayment()                             createPayment(token)  -> SDK continues by itself
+yunoPaymentResult(status) / yunoError(...)         onStatus({ status, substatus, message })
+yuno.unmountSdk()                                  await tx.unmount()
+```
+
+## v2’nin koruduğu şeyler (bunları engelleyici olarak raporlamayın) {#what-v2-keeps-do-not-report-these-as-blocking}
+
+- **v2 hiçbir v1 takma adını korumaz.** Yalnızca `window.SdkPayments` ayarlar ve yalnızca `sdk-payments-ready` olayını gönderir.
+  `window.Yuno` ayarlamaz ve `yuno-sdk-ready` olayını hiç tetiklemez. Her `window.Yuno` ve `yuno-sdk-ready` kullanımı değişmelidir.
+- **v1.11 zaten v2 adlarını sunar.** Her iki globali de ayarlar ve her iki olayı da tetikler. Bu yüzden bir v1.11 deposunda
+  `window.SdkPayments` ve `sdk-payments-ready` zaten doğrudur. Bu yeniden adlandırma, script değişikliğinden önce
+  1.11 üzerinde yayımlanabilir.
+- **v2’de değişmeyenler:** `sdk-payments-*` CSS öneki; `initialize` seçenek anahtarları (`cookies`, `sdkType`,
+  `apiUrl`, `assetUrl`, `plugin`); örnek üzerindeki `clearApiCache()` ve `setCanaryMode()`; `onChange(state)`;
+  `onPromotionQuoteUpdated`, `externalButtons`, `texts`, `issuersFormEnable`, `showPayButton`,
+  `deviceFingerprints`, `paymentListConfig`, `savePaymentMethodEnabled` seçenekleri; `card` anahtarları `styles`, `type`
+  (`'step'` hariç), `vaultOnSuccess`, `texts`, `documentEnable`, `isCreditCardProcessingOnly`, `fonts`,
+  `onChange`, `onGetInstallments`, `onInstallmentSelected`.
+- **Sessiz anahtarlar.** v2, bilinmeyen veya yalnızca v1’e ait yapılandırma anahtarlarını hata vermeden iletir. Çoğu hiç okunmaz: kontrol
+  ettikleri özellik sadece kaybolur. Bu satırları SILENT olarak işaretleyin. Üç v1 anahtarı 2.2.0 sürümünde hâlâ okunur:
+  `showLoading` fonksiyonu ayarlanmamışsa `onLoading` hâlâ çağrılır; `paymentMethodSelected` ve
+  `yunoPaymentMethodSelected` her liste seçiminde hâlâ tetiklenir, bu yüzden birini `onPaymentSelected` yanında tutmak
+  seçim başına iki çağrı demektir; `yunoCreatePayment`, durumda `createPayment` içine birleştirilir. Yine de bunları yeniden adlandırın.
+- **CSS.** v2, `yuno-container-spinner-content` ve `yuno-container-spinner-ring` (her bağlamanın yükleme göstergesi)
+  öğelerini oluşturur ve `data-yuno-placeholder` ayarlar. Bunlar v2 adlarıdır: bunlar üzerindeki seçicileri asla raporlamayın.
+
+## Nasıl kullanılır {#how-to-use}
+
+1. **v1 yüzeyini bulun.** Kaynak kodu, sunucu şablonları, tag-manager parçacıkları ve `package.json` üzerinde çalıştırın:
+
+```
+grep -rnE "window\.Yuno\b|\bYuno\.initialize|yuno-sdk-ready|YunoSDK|sdk-web\.[a-z.]*y\.uno/v[0-9.]+/main\.js|sdk-static-bundles-ms/sdk-web/|loadScript\(|@yuno-payments/sdk-web(-types)?" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "\.(startCheckout|startSeamlessCheckout|mountCheckout|mountCheckoutLite|mountSeamlessCheckout|mountSeamlessCheckoutLite|mountSeamlessExternalButtons|mountExternalButtons|unmountExternalButton|unmountAllExternalButtons|unmountSeamlessExternalButtons?|mountEnrollmentLite|mountFraud|mountStatusPayment|startPayment|continuePayment|submitOneTimeTokenForm|unmountSdk|showLoader|hideLoader|notifyError|apiClientPayment|apiClientEnroll|continueEnrollment|clickToPay|executeFraudCheck|generateToken\w*|getThreeDSecureChallenge|getContinuePaymentAction|isPaymentMethodAvailable|updateCheckoutSession|refreshPromotionQuote)\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "yunoPaymentResult|paymentResult|yunoError|yunoEnrollmentStatus|enrollmentStatus|yunoCreatePayment|createPayment|yunoPaymentMethodSelected|paymentMethodSelected|onLoading|showLoading|showPaymentStatus|renderMode|viewContainer|onlyExpressPaymentMethods|stickyPayButton|__internal|cardSaveEnable|requiredFieldsOrderedEnabled|topLevelDomain|isRetrying|newCheckoutSession|payment_method\.card\.detail|holder_name|enableV2|enableMultiplesCard|\.render\(" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+grep -rnE "'(FAIL|REJECT|PROCESSING|READY)'|\"(FAIL|REJECT|PROCESSING|READY)\"|type:\s*['\"]step['\"]|checkout/sessions|workflow" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=dist --exclude-dir=build .
+```
+
+2. **Zaten mevcut olan v2 yüzeyini bulun:** `grep -rnE "SdkPayments\.initialize|\.transaction\(|\.start\(\{|getPaymentMethodsViews|transactionStatus|\.antifraud\(|onStatus|saveCardEnabled|showStatusScreen|sdk-web\.[a-z.]*y\.uno/v2"`.
+   İkisine de sahip bir depo geçiş sürecindedir: v2 scriptini yükleyen her sayfadaki v1 kalıntılarını raporlayın. Çalışma
+   zamanında `typeof sdk.transaction === 'function'` v2 demektir; bir v1 örneğinde `startCheckout` vardır ve `transaction` yoktur.
+3. **Her akışı sınıflandırın** (Lite, Full, Seamless, Seamless Lite, harici düğmeler, headless, Secure Fields,
+   kayıt, dolandırıcılık, durum ekranı) manuel (satıcı ödemeyi oluşturur) veya yönetilen (SDK oluşturur) olarak.
+4. **Her eşleşmeyi aşağıdaki tabloyla eşleştirin**, M1 ile M25 arasındaki kontrolleri çalıştırın ve raporu yazın.
+
+## Eşleme {#mapping}
+
+Bölümler araştırma tablosu 3.A ile 3.H’yi izler. Tür: KEEP, RENAME, MOVE, BEHAVIOUR, NEW REQUIRED,
+REMOVED (karşılığı yok), SILENT (v2 eski anahtarı kabul eder ve yok sayar), BLOCKED (eşitlik açığı: “blocked: parity gap, do not migrate this flow yet” olarak raporlayın, bir değişiklik olarak değil).
+
+### 3.A Başlatma ve globaller {#3a-bootstrap-and-globals}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `window.Yuno`, `new Yuno`, `YunoSDK` | `window.SdkPayments` | RENAME | Her referansı değiştirin | 1.11 ve 2.2.0 üzerinde `src/main.ts` |
+| `yuno-sdk-ready` olayı | `sdk-payments-ready` | RENAME | Yeni olayı dinleyin; önce `window.SdkPayments` değerini de kontrol edin | aynı |
+| `<script .../v1.11/main.js>` | `<script .../v2/main.js>` | BEHAVIOUR | Kayan 2.x girişi. Tek bir derlemede kalmak için `/v2.<m>.<p>/main.js` sabitleyin. `/v2.0/` ve `/v2.2/` yayımlanmaz | CDN, 2026-11-26 |
+| 9.x üzerinde npm `loadScript()` | `@yuno-payments/sdk-web@^10` ve `loadScript({ baseUrl: 'https://sdk-web.y.uno/v2' })` | BEHAVIOUR | `baseUrl` olmadan 10.x tam olarak bir 2.x derlemesi yükler. Bir `/v2` `baseUrl`, script etiketiyle aynı dosya olan `/v2/main.js` dosyasını yükler ancak `sri: true` ile birleştirilemez. 9.x üzerinde `sri: true` değerini bırakın: bu hash’ler v1.11 paketine aittir | npm paketi 10.2.0 README |
+| `@yuno-payments/sdk-web-types` | yayımlanmış yok | REMOVED | Herkese açık v2 geçiş sayfalarından yerel bir bildirim yazın | `@yuno-payments/sdk-web-types` `startCheckout` bildirir, `transaction` yoktur |
+| `await Yuno.initialize(key, appSession?, opts?)` | `await SdkPayments.initialize(...)` | RENAME + BEHAVIOUR | Aynı argümanlar; aynı argümanlar aynı örneği döndürür, yeni argümanlar eskinin yerine geçer | `sdk-payments.ts` |
+
+### 3.B Giriş noktaları ve akış modları {#3b-entry-points-and-flow-modes}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `startCheckout(cfg)` + `mountCheckoutLite({paymentMethodType, vaultedToken})` | `sdk.transaction(cfg)` + `tx.start({paymentMethod:{type, vaultedToken}})` | RENAME | Yapılandırmayı `transaction()` içine taşıyın | dokümantasyon `migration/web/lite` |
+| `startCheckout(cfg)` + `mountCheckout()` | `transaction(cfg)` + `getPaymentMethodsViews({types:['paymentMethodList'], onPaymentSelected})` + `views.paymentMethodList.mount({elementSelector})` | RENAME + NEW REQUIRED | Öde düğmeniz `tx.start({paymentMethod: selected})` çağırır | dokümantasyon `full` |
+| `startSeamlessCheckout` + `mountSeamlessCheckout()` + `startPayment()` | `createPayment` olmadan Full akışı; `startPayment()`, `start({paymentMethod})` olur | RENAME | `workflow: SDK_SEAMLESS` değerini koruyun | dokümantasyon `seamless` |
+| `startSeamlessCheckout` + `mountSeamlessCheckoutLite` + `startPayment()` | `transaction({...showPayButton:false})` + `start({paymentMethod})` + `tx.submit()` | RENAME | | dokümantasyon `seamless-lite` |
+| `mountSeamlessExternalButtons([{elementSelector, paymentMethodType}])` | `getPaymentMethodsViews({types:[wallets]})` + `views.<wallet>.mount({elementSelector})` | RENAME | Anahtarlar `applePay googlePay samsungPay paypal paypalBraintree revolutPay` | dokümantasyon `seamless` |
+| `apiClientPayment(...).generateToken(card)` + backend çağrısı + `continuePayment()` | `createPayment` ile `start({paymentMethod:{type:'CARD', data:{card}}})` | RENAME | | dokümantasyon `headless` |
+| `getThreeDSecureChallenge`, `getContinuePaymentAction`, `generateHeadlessToken` | yok (3DS dahilidir) | REMOVED | Özel 3DS kodunu silin | dokümantasyon `headless` |
+| `secureFields(args)` | `await tx.secureFields({installmentEnable?})` | MOVE | Oturum, ülke, dil, parmak izleri `transaction()` içine gider; `enableV2`, `enableMultiplesCard` değerlerini bırakın | dokümantasyon `secure-fields` |
+| `mountEnrollmentLite({customerSession,...})` | `transaction({customerSession,...}).start()` | RENAME | | dokümantasyon `enrollment` |
+| `apiClientEnroll(...).continueEnrollment(...)` | `transaction({customerSession}).start({paymentMethod:{type, data}})` | RENAME | | dokümantasyon `enrollment` |
+| `mountStatusPayment({checkoutSession, language, countryCode})` | `await sdk.transactionStatus({checkoutSession, elementSelector, ...})` | RENAME + NEW REQUIRED | `elementSelector` artık zorunludur | dokümantasyon `status` |
+| `executeFraudCheck(args)` | `await sdk.antifraud(args)` | RENAME + BEHAVIOUR | Asla reddetmez; `result.status` üzerinden dallanın | dokümantasyon `fraud` |
+| `mountFraud({checkoutSession, language, type, yunoCreatePayment, ...})`: ödemeyi oluşturan bir kart arayüzü | `sdk.transaction({checkoutSession, countryCode, deviceFingerprints?, createPayment?, onStatus})` + `tx.start({paymentMethod:{type:'CARD'}})` | RENAME + BEHAVIOUR | Silmeyin: bu bir ödeme akışıdır. `yunoCreatePayment(ott, info)`, `createPayment(token)` olur; `yunoError`, `onStatus` içine gider. Deponun `docs/NEW_PUBLIC_API.md` 16. satırı bunu `sdk.antifraud` ile eşleştirir ve uyuşmaz; herkese açık sayfayı izleyin | v1 `sdk/fraud/mount-fraud.ts`; dokümantasyon `migration/web/fraud.mdx` |
+| `submitOneTimeTokenForm()` | `tx.submit()` | RENAME | Yalnızca `start()` çözümlendikten sonra | dokümantasyon `lite` |
+| `unmountSdk()` | `await tx.unmount()` | RENAME + BEHAVIOUR | Asenkron; `USER_CANCEL` iletebilir; cüzdanlar kalır | `transaction.ts` |
+| `updateCheckoutSession(cs)` | `tx.updateCheckoutSession(cs)` | MOVE | Yalnızca ödeme | SDK kaynak kodu |
+| `isPaymentMethodAvailable({paymentMethodType, checkoutSession?})` | `tx.isPaymentMethodAvailable({paymentMethodType})` | MOVE | Oturum yapılandırmadan gelir | SDK kaynak kodu |
+| `refreshPromotionQuote()` | `tx.refreshPromotionQuote()` | MOVE | @alpha, bugün etkisiz | SDK kaynak kodu |
+| `continuePayment(options?)` | yok | REMOVED | Silin; SDK, `createPayment` çözümlendikten sonra devam eder | dokümantasyon `lite` |
+| `notifyError()` | `createPayment` promise’ini reddedin | RENAME | Yalnızca v1’e ait bir özellik olarak listelenir, ancak reddetme bunu kapsar | SDK kaynak kodu |
+
+### 3.C Seçenek ve callback adları {#3c-option-and-callback-names}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `yunoPaymentResult` / `paymentResult(status, subStatus, details)` | `onStatus({status, substatus, message})` | RENAME + SILENT | Eski anahtar yok sayılır: hiçbir sonuç gelmez | dokümantasyon `lite` |
+| `'FAIL' 'REJECT' 'PROCESSING' 'READY'` durumları | backend durumları + `INTERNAL_ERROR` + `USER_CANCEL` | BEHAVIOUR | Her karşılaştırmayı yeniden yazın | v1 SDK kaynak kodu |
+| `details.isRetrying`, `details.newCheckoutSession` | `createPayment` içinde `token.checkout_session` | REMOVED | | dokümantasyon `create-payment` |
+| `yunoError` / `error(message, data)` | `onStatus` `INTERNAL_ERROR` veya reddedilen bir `start()` | REMOVED + SILENT | | v2 `yunoError` değerini okumaz |
+| `yunoEnrollmentStatus` / `enrollmentStatus({status, vaultedToken})` | `onStatus`; `vaultedToken` yok | RENAME + BEHAVIOUR | Vaulted token’ı sunucu tarafında alın | dokümantasyon `enrollment` |
+| `yunoCreatePayment` / `createPayment(ott, info, checkoutSession)` | `createPayment(token)`, bir Promise döndürür | RENAME + BEHAVIOUR | `token.token` = eski `ott`; `token.checkout_session` = eski üçüncü argüman. Tek başına bir `yunoCreatePayment` `createPayment` içine birleştirilir, ancak yine de yeniden adlandırın | çekirdek `types/handlers.ts` `CreatePaymentCallback`; `lib/callback-aliases.ts` |
+| `yunoPaymentMethodSelected` / `paymentMethodSelected({type,name})` | `getPaymentMethodsViews` içinde `onPaymentSelected` | RENAME + BEHAVIOUR | Saklayın ve `start()` çağrısına iletin. Eski anahtarı kaldırın: liste seçimlerinde hâlâ tetiklenir, bu yüzden ikisi iki çağrı verir | dokümantasyon `full`; SDK kaynak kodu |
+| `onLoading({isLoading, type})` | `showLoading(isLoading)` | RENAME | Sessiz değildir: `showLoading` fonksiyonu ayarlanmamışsa v2 hâlâ `onLoading` çağırır. SDK yükleyicisinin yerini alan `showLoading` değerine geçin | dokümantasyon `show-loading`; SDK kaynak kodu |
+| `showLoading: true/false` | `showLoading` bir fonksiyon olmalıdır | BEHAVIOUR | `true`, `showLoading` değil, küçültülmüş bir fonksiyonun adını veren bir TypeError fırlatır; `false` işleyici yokmuş gibi ele alınır ve SDK yükleyicisini sessizce geri getirir | SDK kaynak kodu |
+| `showPaymentStatus` | `showStatusScreen` | RENAME + SILENT | | v2 SDK kaynak kodu |
+| `startCheckout` üzerinde `elementSelector` | `transaction()` üzerinde, `string \| HTMLElement` | MOVE | Form için zorunlu, headless tarafından yok sayılır | `view-bridge.ts` |
+| `language`, `countryCode`, `checkoutSession` | `transaction()` üzerinde aynı anahtarlar | MOVE | `countryCode` zorunludur; TypeScript ayrıca `language`, `showStatusScreen` değerlerini de zorunlu kılar | `transaction-config.ts` |
+| yok | `autoContinuePayment`, `cardFormUnfoldedEnable` | yeni, isteğe bağlı | İşlem gerekmez | SDK kaynak kodu |
+| `enableRedesign`, `isDynamicViewEnabled`, `enabledRequiredFields` | herkese açık v2 tipinde yok | REMOVED (tip) | TypeScript için kaldırın | `PaymentOnlyConfigFields` |
+
+### 3.D Zorunlu veya yeni davranış {#3d-required-or-new-behaviour}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| yok | `checkoutSession` / `customerSession` değerlerinden tam olarak biri | NEW REQUIRED | İkisi birden veya hiçbiri hata fırlatır | `transaction.utils.ts` |
+| secure field `.render('#sel')` | `.mount('#sel')` | RENAME | | çekirdek 9.4.1 `SecureFieldV2Instance.mount` |
+| `generateTokenWithInformation` + POST + `continuePayment()` | `tx.start({paymentMethod:{type:'CARD', data:{card:{holderName}}}})` | RENAME | `data.card` içinde PCI anahtarı yok (hata fırlatır) | `transaction.utils.ts` |
+| `payment_method.card.detail.{holder_name,number,security_code,expiration_month,expiration_year}` | `paymentMethod.data.card.{holderName,number,securityCode,expirationMonth,expirationYear}` | RENAME | camelCase zarf | dokümantasyon `headless` |
+| ödemeyi kim oluşturur: Seamless = SDK, `startCheckout` + `yunoCreatePayment` = satıcı | `createPayment` varlığı belirler; yönetilen mod için oturumda `workflow: "SDK_SEAMLESS"` gerekir | NEW REQUIRED | Her akışı oturum workflow’uyla eşleştirin | dokümantasyon `create-payment.mdx` |
+| nihai bir sonuçtan sonra aynı oturumda yeni ödeme | `The payment on this checkout session already finished...` | BEHAVIOUR | Nihai bir sonuçtan sonra her yeniden deneme için yeni oturum ve yeni işlem | `settled-checkout-session.ts` |
+
+### 3.E CSS, DOM ve white label {#3e-css-dom-and-white-label}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| sınıf öneki `sdk-payments-*` | `sdk-payments-*` | KEEP | Seçicileri koruyun; geçersiz kılmaları görsel olarak yeniden kontrol edin (yalnızca üç sınıf karşılaştırıldı) | SDK çekirdeği `STYLE_CLASS_PREFIX` |
+| 1.11’de `yuno-*` sınıfı yok | `yuno-container-spinner-content`, `yuno-container-spinner-ring`, `<style id="yuno-container-spinner-style">`, `data-yuno-placeholder` | KEEP (v2 bunları oluşturur) | Bunlar üzerindeki seçicileri asla raporlamayın. v2 üzerindeki bir white-label sayfa her zaman bu `yuno` dizelerini içerir | SDK kaynak kodu |
+| `id` olmayan `HTMLElement` kapsayıcı | `yuno-view-<random>` alır | BEHAVIOUR | White-label sayfalarda ona bir `id` verin | SDK kaynak kodu |
+| `apiUrl`, `assetUrl` | aynı anahtarlar | KEEP | Birlikte ayarlayın; `/sdk-static-bundles-ms/*` yolunu proxy’leyin | `sdk-payments.ts`, white-label dokümantasyonu |
+
+### 3.F `card` seçeneği ve iç içe yapılandırma {#3f-card-option-and-nested-config}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `card.cardSaveEnable` | `card.saveCardEnabled` | RENAME + SILENT | Eski anahtar kartı kaydet onay kutusunu gizler | SDK kaynak kodu |
+| `card.requiredFieldsOrderedEnabled` | yok | REMOVED | Silin (her iki hatta da okunmaz) | çekirdek `CardStore` |
+| `externalButtons.applePay.topLevelDomain` | herkese açık tipte yok | REMOVED + SILENT | Yok sayılır: v2 her zaman `setApplePayTopLevelDomain({ option: undefined })` çağırır ve üst çerçeveyi otomatik algılar. Silin | `ApplePayButtonConfig`; SDK kaynak kodu |
+
+### 3.G Farklılaşan ve gözden kaçması kolay davranışlar {#3g-behaviour-that-differs-and-is-easy-to-miss}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `createPayment` ilk argümanı bir dizedir | bir nesnedir; dize `token.token` değeridir | BEHAVIOUR | Nesneyi token olarak göndermek Create Payment çağrısını başarısız kılar (çıkarım) | çekirdek `types/handlers.ts` `CreatePaymentCallback` |
+| oturum `createPayment` üçüncü argümanıdır | `token.checkout_session`; yeniden denenebilir bir retten sonra yapılandırmadaki oturum eskir | BEHAVIOUR | Oturumu token’dan okuyun | SDK kaynak kodu |
+| sonuç callback’i nihai sonuçlarda tetiklenir | `onStatus` manuel modda nihai olmayan yeniden denenebilir sonuçlarda da tetiklenir | BEHAVIOUR | Her çağrıda yönlendirme yapmayın | SDK kaynak kodu |
+| modal checkout | ana sayfada satır içi form | BEHAVIOUR | Kapsayıcıyı boyutlandırın | SDK kaynak kodu |
+| bağlama gösterildiğinde çözümlenir | `start()` çözümlenmesi formun bağlandığı anlamına gelir, ödendiği değil | BEHAVIOUR | `await start()` sonrasında asla başarı göstermeyin | `transaction.ts` |
+
+### 3.H v1’de olup v2’de bulunmayan özellikler (BLOCKED: eşitlik açığı) {#3h-features-in-v1-and-absent-from-v2-blocked-parity-gap}
+
+| v1.11 | v2 | Tür | Ne yapılmalı | Kanıt |
+|---|---|---|---|---|
+| `unmountSeamlessExternalButtons()`, `unmountSeamlessExternalButton(t)` | yok | akış cüzdan başına kaldırma gerektiriyorsa BLOCKED | Aksi hâlde silin; cüzdanlar kapsayıcı kaldırılana kadar kalır | dokümantasyon `seamless` “Removed” |
+| `mountExternalButtons`, `unmountExternalButton`, `unmountAllExternalButtons` | yok | BLOCKED | Seamless olmayan cüzdan düğmelerinin v2 formu yoktur | SDK kaynak kodu |
+| `showLoader()`, `hideLoader()` | yok | satıcı yükleyiciyi elle yönetiyorsa BLOCKED | `showLoading(handler)` tek kancadır | SDK kaynak kodu |
+| `clickToPay(args)` bağımsız | yok | BLOCKED | Form içi Click to Pay yalnızca `c2p` yapılandırması ile | SDK kaynak kodu |
+| `renderMode: {type:'modal'\|'element'}` | yok; formlar `elementSelector` konumunda satır içi oluşturulur | SILENT; modal gerekiyorsa BLOCKED | | SDK kaynak kodu |
+| `card.type: 'step'` (adım adım form) | yok | BLOCKED | Kaldırıldı; SDK çekirdeği `CardDisplayMode` yalnızca `extends` içerir. Başıboş bir `'step'` değerinin ne oluşturduğunu çalışma zamanında doğrulayın | çekirdek `CardDisplayMode` tipi |
+| `onlyExpressPaymentMethods` | yok | BLOCKED | | v2’de sıfır okuma |
+| `stickyPayButton`, tek veya yapışkan Yuno Öde düğmesi | yok | BLOCKED | | v2’den kaldırıldı |
+| `__internal` | yok | BLOCKED | | SDK kaynak kodu |
+| kart kayıt formunda `onChange`, kayıt için `submit()` | hiç bildirmez; hata fırlatır | BLOCKED | | SDK kaynak kodu |
+| yönlendirme dönüşü işleme, `PaymentStatus` kayıt defteri | yok (`sdk.handleRedirect` yayımlanmadan önce kaldırıldı) | BLOCKED | Satıcının hangi v1 çağrısına dayandığını çalışma zamanında doğrulayın | SDK kaynak kodu |
+
+## Kontroller {#checks}
+
+Her birini PASS / FAIL / N/A olarak dosya:satır ile raporlayın ve satırı alıntılayın. Her başlık, araştırma kontrol kimliği
+ve bir önem derecesi ile biter: B engelleyici (ödeme veya sonuç yok), H yüksek (özellik sessizce kayboldu veya yanlış sonuç), M orta
+(kötüleşen kullanıcı deneyimi), L düşük (hijyen), P eşitlik açığı (engellenmiş olarak raporlayın, asla yapılacak bir değişiklik olarak değil).
+
+### 1. Global ve hazır olayı (M1, B) {#1-global-and-ready-event-m1-b}
+
+Bakılacak: `window.Yuno`, `Yuno.initialize`, `yuno-sdk-ready`. Hâlâ v1: herhangi bir eşleşme. Değişiklik: `window.SdkPayments`, `sdk-payments-ready`, dinlemeden önce globali kontrol edin. Belirti: `Yuno is not defined`, başlatma hiç çalışmaz.
+
+### 2. Script URL’si ve yükleyici (M2, B) {#2-script-url-and-loader-m2-b}
+
+Bakılacak: script etiketleri, `loadScript`, `sdk-static-bundles-ms`. Hâlâ v1: `/v1.11/`, `baseUrl` olmadan 9.x üzerinde `loadScript()`, 9.x üzerinde `sri: true`. Ayrıca yanlış: `/v2.0/` veya `/v2.2/` gibi yalnızca minor içeren bir yol. `/v2/main.js` güncel 2.x girişidir ve AB ana makinesi dahil geçerlidir. Tam bir `v2.x.y` URL’si tek bir sürümü sabitler. Entegrasyon o sürümle test edildiyse `v2.0.0` gibi eski v2 sabitlemeleri geçerlidir. Belirti: `sdk.transaction is not a function` veya 404.
+
+### 3. v1 giriş noktaları (M3, B) {#3-v1-entry-points-m3-b}
+
+Bakılacak: ikinci grep. Hâlâ v1: herhangi bir çağrı. Değişiklik: Eşleme’ye göre; REMOVED satırları “karşılığı yok” der. Belirti: `yuno.startCheckout is not a function`.
+
+### 4. Mod ve oturum workflow’u (M4, B) {#4-mode-and-session-workflow-m4-b}
+
+Bakılacak: v1 modu (Seamless = yönetilen; `yunoCreatePayment` ile `startCheckout` = manuel) ve backend `POST /v1/checkout/sessions` gövdesi. Değişiklik: yönetilen modda `createPayment` yoktur ve `workflow: "SDK_SEAMLESS"` kullanılır; manuel modda `createPayment` vardır ve varsayılan workflow kullanılır. Belirti: `onStatus` `INTERNAL_ERROR`.
+
+### 5. `createPayment` imzası (M5, B) {#5-createpayment-signature-m5-b}
+
+Bakılacak: `(yuno)?[cC]reatePayment`, `continuePayment`. Hâlâ v1: iki veya üç parametre, ilkinin dize olarak kullanılması, yapılandırmadaki oturumun kullanılması, `continuePayment()`, `notifyError()`. Değişiklik: tek bir `token`; `token.token` ve `token.checkout_session` değerlerini gönderin; her yolda sonuçlanan bir Promise döndürün; hatada reddedin. `yunoCreatePayment` adını değiştirin: 2.2.0 kodu bir takma ad tutar, ancak mod seçimi yalnızca `createPayment` değerini okur (çalışma zamanında doğrulayın). Belirti: Create Payment 4xx, eski oturumlu ödeme, takılı form.
+
+### 6. Sonuç callback’leri ve durumlar (M6, B) {#6-result-callbacks-and-statuses-m6-b}
+
+Bakılacak: `yunoPaymentResult`, `paymentResult`, `yunoError`, `enrollmentStatus`, v1 durum dizeleri. Değişiklik: backend durumları artı `INTERNAL_ERROR` ve `USER_CANCEL` üzerinde tek bir `onStatus(result)`; SDK hata kodları (`FORM_INVALID`, `MERCHANT_CREATE_PAYMENT_FAILED`, `ELEMENT_NOT_FOUND`) `message.code` içindedir ve `substatus` değeri `null` olur, bu yüzden bunlar için asla `substatus` üzerinden dallanmayın; `FORM_INVALID` ve yeniden denenebilir retler nihai değildir. Belirti: hiçbir sonuç işlenmez, konsol `...created without an onStatus function...` uyarısı verir.
+
+### 7. Oluşturma modeli (M7, H) {#7-rendering-model-m7-h}
+
+Bakılacak: `renderMode`, `viewContainer`, katman CSS’i. Değişiklik: boyutlandırılmış bir kapsayıcı ve `transaction()` üzerinde `elementSelector`. Belirti: modal yerine satır içi form; `Wrong element selector`. Satıcı bir modal gerektiriyorsa BLOCKED.
+
+### 8. Durum ekranı seçeneği (M8, H) {#8-status-screen-option-m8-h}
+
+Bakılacak: `showPaymentStatus`. Değişiklik: `showStatusScreen`. Belirti: SDK sonuç ekranı yine de görünür ve `onStatus`, müşterinin onu kapatmasını bekler. Herkese açık v2.1.0 changelog’u hâlâ `showPaymentStatus` der (dokümantasyon kayması).
+
+### 9. Yükleme (M9, M) {#9-loading-m9-m}
+
+Bakılacak: `onLoading`, `showLoading`, `showLoader`, `hideLoader`. Değişiklik: `showLoading: (isLoading) => void`, `type` alanını bırakın; boolean değer gitmelidir. Belirti: korunan bir `onLoading` hâlâ çalışır, bu yüzden ikisi de ayarlanana kadar hiçbir şey bozulmaz; `showLoading: true` küçültülmüş bir TypeError fırlatır; `showLoading: false` SDK yükleyicisini sessizce gösterir. Yükleyici `showLoader`/`hideLoader` ile elle yönetiliyorsa BLOCKED.
+
+### 10. Liste seçimi ve Öde (M10, B) {#10-list-selection-and-pay-m10-b}
+
+Bakılacak: `paymentMethodSelected`, `startPayment`, `mountCheckout`. Değişiklik: `getPaymentMethodsViews`, `onPaymentSelected` değerini saklayın, Öde `start({paymentMethod: selected})` çağırır, `selectionSource: 'auto'` değerini yok sayın. Belirti: liste görünür ve hiçbir şey ödenmez.
+
+### 11. Harici düğmeler (M11, H) {#11-external-buttons-m11-h}
+
+Bakılacak: `mount(Seamless)?ExternalButtons`, `unmount*ExternalButton*`. Değişiklik: cüzdan başına bir görünüm `mount`, beklenir veya yakalanır. Belirti: eksik cüzdan, yakalanmamış reddedilme. Seamless olmayan aile BLOCKED.
+
+### 12. `card` anahtarları (M12, H) {#12-card-keys-m12-h}
+
+Bakılacak: `cardSaveEnable`, `requiredFieldsOrderedEnabled`, `type: 'step'`. Değişiklik: `saveCardEnabled`; diğerini bırakın. Belirti: kartı kaydet onay kutusu sessizce kayboldu. `'step'` BLOCKED.
+
+### 13. Kaldırılan seçenekler (M13, H) {#13-removed-options-m13-h}
+
+Bakılacak: `onlyExpressPaymentMethods`, `stickyPayButton`, `__internal`, `renderMode`. Değişiklik: her birini raporlayın; satıcıyla birlikte karar verin. Belirti: davranış sessizce eksik. `onLoading` bu listede değildir: hâlâ çağrılır (M9). Eşitlik açığı öğeleri BLOCKED.
+
+### 14. Secure Fields (M14, B) {#14-secure-fields-m14-b}
+
+Bakılacak: `secureFields(`, `.render(`, `generateToken*`, `enableV2`, `enableMultiplesCard`. Değişiklik: `tx.secureFields()`, `.mount`, `start` ile ödeme ve `data.card` içinde yalnızca PCI olmayan anahtarlar (`holderName`, `type`, `installment`, `customer`, `vaultOnSuccess`); Öde düğmesini `!error && isDirty` ile kapılayın. Belirti: `render is not a function`, PCI anahtarları hatası.
+
+### 15. Headless (M15, B) {#15-headless-m15-b}
+
+Bakılacak: `apiClientPayment`, `generateToken`, `getThreeDSecureChallenge`, `payment_method.card.detail`, `holder_name`. Değişiklik: camelCase `data.card` artı `createPayment`; 3DS kodunu silin; işlem başına bir headless `start()`. Belirti: tokenizasyon hatası, boş alanlar.
+
+### 16. Kayıt (M16, B) {#16-enrollment-m16-b}
+
+Bakılacak: `mountEnrollmentLite`, `apiClientEnroll`, `continueEnrollment`, callback’lerde `vaultedToken`. Değişiklik: `transaction({customerSession}).start(...)`; başarı `ENROLLED` (arayüz) veya `CREATED` (headless); vaulted token backend’den. Belirti: `undefined` token saklanır.
+
+### 17. Dolandırıcılık ve durum ekranı (M17, H) {#17-fraud-and-status-screen-m17-h}
+
+Bakılacak: `executeFraudCheck`, `mountFraud`, `mountStatusPayment`. Değişiklik: `executeFraudCheck`, `sdk.antifraud` olur ve `status === 'success'` ile kontrol edilir; `mountFraud` bir kart ödeme arayüzüdür, bu yüzden herkese açık dolandırıcılık geçiş sayfasına göre `yunoCreatePayment` değeri `createPayment(token)` içine taşınarak normal bir `transaction({...})` artı `start({paymentMethod:{type:'CARD'}})` olur; `elementSelector` ile `transactionStatus`. Belirti: tanımsız parmak izleri gönderilir; `not a function`; silinen bir `mountFraud` bir ödeme akışını kaldırır.
+
+### 18. Yardımcı çağrılar (M18, H) {#18-utility-calls-m18-h}
+
+Bakılacak: örnek üzerinde `isPaymentMethodAvailable`, `updateCheckoutSession`, `refreshPromotionQuote`, `unmountSdk`. Değişiklik: bunları işleme taşıyın; `clearApiCache`, `setCanaryMode` değerlerini koruyun. Belirti: `... is not a function`.
+
+### 19. `initialize` yaşam döngüsü (M19, H) {#19-initialize-lifecycle-m19-h}
+
+Bakılacak: `initialize` nerede ve ne sıklıkla çalışır (render gövdeleri, effect’ler, checkout başına, değişen `applicationSession`). Değişiklik: sayfa başına kararlı argümanlarla bir örnek, checkout başına bir işlem. Belirti: `This SdkPayments instance is no longer active: a later initialize() replaced it...` ve form kaybolur. Yerine geçilmiş bir örnek üzerindeki iki çağrı hata fırlatmaz: `antifraud()` `{status:'error'}` döndürür ve `isPaymentMethodAvailable()` `false` döndürür.
+
+### 20. Kaldırma (M20, M) {#20-unmount-m20-m}
+
+Bakılacak: `unmountSdk(`, effect temizlikleri. Değişiklik: `await tx.unmount()`; ilettiği `USER_CANCEL` değerini terk etme değil, temizlik olarak ele alın. Belirti: gezinmede hata ekranı. React StrictMode yeniden bağlamaları v2’de test edilmemiştir: çalışma zamanında doğrulayın.
+
+### 21. Yeniden deneme (M21, H) {#21-retry-m21-h}
+
+Bakılacak: `isRetrying`, `newCheckoutSession`, özel yeniden deneme kodu. Değişiklik: manuel mod, yeniden denenebilir bir retten sonra formu korur (oturum `token.checkout_session` içinde); nihai bir sonuçtan sonra yeni oturum ve yeni işlem. Belirti: yeniden deneme bozuk; `The payment on this checkout session already finished...`.
+
+### 22. CSS, DOM, white label (M22, M) {#22-css-dom-white-label-m22-m}
+
+Bakılacak: SDK sınıf adları ve öznitelikleri üzerindeki CSS ve JS seçicileri. Hâlâ v1: v2’nin oluşturmadığı bir v1.11 adı üzerindeki seçici. Muaf: v2’nin oluşturduğu `yuno-container-spinner-content`, `yuno-container-spinner-ring` ve `data-yuno-placeholder`. Değişiklik: `sdk-payments-` önekini koruyun; her geçersiz kılmayı görsel olarak yeniden kontrol edin (yalnızca üç sınıf karşılaştırıldı); bir `HTMLElement` kapsayıcıya `id` verin, yoksa v2 `yuno-view-<random>` ekler. v2 üzerindeki bir white-label sayfa her zaman spinner `yuno` adlarını içerir; bunu bir başarısızlık değil, bir not olarak raporlayın. Belirti: kaybolan stil.
+
+### 23. TypeScript tipleri (M23, L) {#23-typescript-types-m23-l}
+
+Bakılacak: `@yuno-payments/sdk-web-types`, `YunoSDK` tipleri. Değişiklik: herkese açık v2 geçiş sayfalarından yazılmış yerel bir v2 bildirimi. Belirti: derleme hataları veya sessiz `any`.
+
+### 24. Eşitlik açığı incelemesi (M24, P) {#24-parity-gap-review-m24-p}
+
+Bakılacak: her BLOCKED satırı. Akışı “blocked: parity gap, do not migrate this flow yet” olarak raporlayın ve v1.11 üzerinde tutun. Güncel eşitlik açığı listesi için Yuno iletişim kişinize sorun ve çapraz kontrol yapın.
+
+### 25. Yayın ve geri alma (M25, M) {#25-rollout-and-rollback-m25-m}
+
+Bakılacak: script URL’si için bir bayrak veya ortam başına anahtar. Değişiklik: v1.11 yolunu koruyun, v2’yi bayrakla devreye alın, önce sandbox’ta test edin. Belirti: geri dönüş yolu yok.
+
+## Rapor biçimi {#report-format}
+
+```
+PART 1  Migration list (B first, then H, M, L)
+B  M5   src/checkout/pay.ts:41    yunoCreatePayment(ott, info, cs) -> createPayment(token), send token.token
+B  M6   src/checkout/pay.ts:58    yunoPaymentResult -> onStatus; 'FAIL' -> DECLINED/REJECTED/INTERNAL_ERROR
+H  M12  src/checkout/config.ts:9  card.cardSaveEnable -> card.saveCardEnabled
+KEEP    src/index.html:12         window.SdkPayments / sdk-payments-ready already v2-compatible
+
+PART 2  Parity gaps (flows that cannot migrate yet)
+P  M11  src/wallets.ts:20  mountExternalButtons (non-seamless wallets): blocked: parity gap, do not migrate this flow yet
+P  M13  src/cart.ts:77     stickyPayButton: blocked: parity gap, do not migrate this flow yet
+```
+
+Bulgu başına bir satır: önem derecesi, kontrol, dosya:satır, tek satırlık değişiklik.
+Bulunan v1 ve v2 script sürümleriyle ve deponun yalnızca v1 mi yoksa karma mı olduğuyla bitirin.
+
+## Yakalanacak tanılama bilgileri {#diagnostics-to-capture}
+
+1. Gerçekte yüklenen script URL’si (Network sekmesi) ve `typeof sdk.transaction` değeri (yalnızca v2’de `function`).
+2. Ödeme oturumu kimliği, `workflow` değeri ve denemenin UTC saati.
+3. Alınan her `onStatus` yükü (`status`, `substatus`, `message.code`, `message.reason`).
+4. `SdkPayments` ile başlayan konsol satırları ve `transaction()`, `start()` veya `mount()` tarafından fırlatılan her mesaj.
+5. Backend’inizin gönderdiği `createPayment` isteği (token alanı ve oturum, kişisel veriler çıkarılmış).
+
+## Çalışma zamanında doğrulayın {#verify-at-runtime}
+
+Bunlar kod okunarak doğrulanamadı; güvenmeden önce test edin:
+`createPayment` içine birleştirildiğinde tek başına bir `yunoCreatePayment` (v1 imzası) ne yapar; `card.type: 'step'` değerinin
+ne oluşturduğu; bir React StrictMode yeniden bağlaması altında `transaction.unmount()`; tam CSS sınıf listesi;
+`v2.2.0` sürümünün AB’deki kullanılabilirliği. Bunun bir kısmı yayımlanmamış v2 kodundan okundu, bu yüzden bazı davranışlar
+henüz 2.2.0 paketinde olmayabilir.
+
+Kaynaklar: Web SDK 1.11.47 ve 2.2.0 kaynak kodu, v2 API raporu, npm yükleyicisi
+`@yuno-payments/sdk-web`, `@yuno-payments/sdk-web-types` ve herkese açık Yuno dokümantasyonu (“SDK” sekmesi, geçiş
+kılavuzları ve changelog ile white-label sayfası); CDN yoklamaları (kayan `/v2/main.js` girişi 2026-11-26 tarihinde kontrol edildi). Araştırma tarihi 2026-10-29.

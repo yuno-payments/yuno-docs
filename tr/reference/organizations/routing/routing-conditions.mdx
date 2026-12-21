@@ -1,0 +1,352 @@
+---
+title: "Yönlendirme koşulları"
+description: "Bir koşul, gelen ödemenin bir özniteliğiyle eşleşir."
+---
+
+Bir koşul, gelen ödemenin bir özniteliğiyle eşleşir.
+
+```jsonc
+{
+  "condition_type": "<ENUM>",
+  "conditional":    "<OPERATOR>",
+  "values":         ["..."],
+
+  // Required only on specific condition_types — see "Special cases" below
+  "key":      "<string>",   // METADATA, ADDITIONAL_FIELD and ORDER_ITEMS_AMOUNT only
+  "currency": "<ISO 4217>", // AMOUNT, ORDER_ITEMS_AMOUNT, and VOLUME_PAYMENTS_LIMIT with limit_by = VOLUME; not sent on CURRENCY
+  "item_values": ["..."],   // ORDER_ITEMS_AMOUNT only
+
+  // TIME_PERIOD and VOLUME_PAYMENTS_LIMIT only — see "Schedules" and "Volume and count limits" below
+  "time_period_repeat_amount":    1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days":  ["MONDAY", "FRIDAY"],
+  "time_period_start_time":       "09:00:00",
+  "time_period_end_time":         "18:00:00",
+  "timezone":                     "-03:00",
+  "limit_by":                     "VOLUME",
+  "payments_count":               "ALL"
+}
+```
+
+Aynı `condition_sets[].conditions[]` içindeki koşullar **mantıksal AND** ile birleştirilir. OR anlamı için, `sort_number` değerine göre sıralanmış birden fazla koşul kümesine bölün.
+
+#### `condition_type` kataloğu {#conditiontype-catalog}
+
+| `condition_type` | Neyle eşleşir | Değer biçimi | Uygulanabilir `conditional` değerleri | Yalnızca kart? |
+|---|---|---|---|---|
+| `COUNTRY` | İşlem ülkesi: `POST /v1/payments` isteğinde gönderdiğiniz üst düzey `country` alanı (asla kart değil) | ISO 3166-1 alpha-2 (örneğin `"US"`, `"BR"`) | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | hayır |
+| `CARD_ISSUER_COUNTRY` | Kartı çıkaran bankanın ülkesi, işleme sırasında Yuno’nun BIN sorgusuyla çözümlenir | ISO 3166-1 alpha-2 | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | evet |
+| `AMOUNT` | İşlem tutarı. Yanında bir `currency` alanıyla `AMOUNT` olarak gönderilir; Yuno bunu dahili olarak `CURRENCY_AND_AMOUNT` olarak saklar. `currency` ile ve **boş** bir `values` ile o para birimindeki her tutarla eşleşir (bkz. [Özel durumlar](#special-cases)); bir para birimini başka bir operatörle veya birden fazla para birimiyle eşleştirmek için `CURRENCY` kullanın | **String** olarak ondalık sayı (örneğin `"100.00"`); yanında `currency` gerekir | `EQUAL`, `GREATER_THAN`, `LESS_THAN`, `BETWEEN`; `values` boşken yalnızca `EQUAL` | hayır |
+| `CURRENCY` | Tutardan bağımsız olarak işlem para birimi (bkz. [Özel durumlar](#special-cases)) | Büyük harfli ISO 4217 kodları (örneğin `"USD"`, `"EUR"`); yanında `currency` olmaz | `EQUAL`, `NOT_EQUAL` (tam olarak 1 değer), `ONE_OF`, `NOT_ONE_OF` (1 veya daha fazla değer) | hayır |
+| `CARD_TYPE` | Kartın finansman kaynağı | `CREDIT`, `DEBIT`, `PREPAID` | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | evet |
+| `CARD_BRAND` | Kart şeması | [Kart markaları](#card-brands) bölümündeki değerlerden biri | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | evet |
+| `CARD_BIN` | PAN’ın ilk 6 ila 8 hanesi | 6 ila 8 haneli sayısal string | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `BETWEEN` (bkz. [Özel durumlar](#special-cases)) | evet |
+| `TRANSACTION_TYPE` | Ödeme niyeti türü | `PURCHASE`, `AUTHORIZATION`, `RECURRING`, `MIT`, `CIT` | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF` | hayır |
+| `METADATA` | `payment.metadata[<key>]` | Satıcının belirlediği herhangi bir string; yanında `key` gerekir | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `IS`, `IS_NOT`, `GREATER_THAN`, `LESS_THAN`, `BETWEEN`, `CONTAINS` | hayır |
+| `ADDITIONAL_FIELD` | `key` ile adlandırılan, ödeme isteğinin bir alanı: müşteri, adres, sipariş, havayolu veya kart verisi. Bkz. [Ek alanlar](#additional-fields-additional_field) | Herhangi bir string; desteklenen listeden yanında `key` gerekir | `EQUAL`, `NOT_EQUAL`, `ONE_OF`, `NOT_ONE_OF`, `CONTAINS` | hayır |
+| `ORDER_ITEMS_AMOUNT` | `key` alanı `item_values` içinde olan sipariş kalemlerinin `quantity × unit_amount` toplamı. Bkz. [Sipariş kalemleri tutarı](#order-items-amount-order_items_amount) | **String** olarak ondalık sayı: bir eşik, `BETWEEN` için iki; yanında `currency` ve `item_values` gerekir | `GREATER_THAN`, `LESS_THAN`, `GREATER_OR_EQUAL_THAN`, `BETWEEN` | hayır |
+| `TIME_PERIOD` | Ödemenin oluşturulduğu an, bir zaman çizelgesine göre. Bkz. [Zaman çizelgeleri](#schedules-time_period) | **Offset ile** bir veya iki ISO-8601 tarih-saat: başlangıç ve isteğe bağlı olarak bitiş | `EQUAL` | hayır |
+| `VOLUME_PAYMENTS_LIMIT` | Bu ödeme dahil, hesabın mevcut dönemdeki birikmiş hacmi veya ödeme sayısı. Bkz. [Hacim ve sayı limitleri](#volume-and-count-limits-volume_payments_limit) | **String** olarak tam olarak bir pozitif sayı: limit | `LESS_OR_EQUAL_THAN` | hayır |
+| `SUBSCRIPTION_RETRY` | Ödemenin, Yuno tarafından yönetilen bir aboneliğin zamanlanmış otomatik yeniden denemesi olup olmadığı (`subscription_context.retry_count > 0`); her denemede Yuno tarafından ayarlanır, sizin tarafınızdan asla gönderilmez | `"true"` veya `"false"` | `EQUAL` | hayır |
+| `SUBSCRIPTION_RETRY_COUNT` | Denemenin abonelik yeniden deneme basamağındaki konumu: bir faturalama döngüsünün ilk denemesinde `0`, zamanlanmış her yeniden denemede `1..n` | **String** olarak negatif olmayan tam sayı (örneğin `"3"`) | `EQUAL`, `GREATER_THAN`, `GREATER_OR_EQUAL_THAN`, `LESS_THAN`, `LESS_OR_EQUAL_THAN`, `BETWEEN`, `ONE_OF` | hayır |
+
+<Warning>
+`INSTALLMENTS`, geçerli bir bağımsız `condition_type` değeri **değildir**. Göndermek tüm yönlendirmeyi `400 INVALID_ROUTE_CONFIGURATION` ile reddeder.
+</Warning>
+
+#### `conditional` operatörleri {#conditional-operators}
+
+| Operatör | `values[]` kardinalitesi | Anlamı | Kayıt sırasında reddedilir |
+|---|---|---|---|
+| `EQUAL` | tam olarak 1 | `attribute == values[0]` | hayır |
+| `NOT_EQUAL` | tam olarak 1 | `attribute != values[0]` | hayır |
+| `ONE_OF` | ≥ 1 | `attribute ∈ values` | hayır |
+| `NOT_ONE_OF` | ≥ 1 | `attribute ∉ values` | hayır |
+| `GREATER_THAN` | tam olarak 1 | sayısal `attribute > values[0]` | evet |
+| `LESS_THAN` | tam olarak 1 | sayısal `attribute < values[0]` | hayır |
+| `LESS_OR_EQUAL_THAN` | tam olarak 1 | `VOLUME_PAYMENTS_LIMIT`: bu ödeme dahil dönem toplamı `<= values[0]` olur; `SUBSCRIPTION_RETRY_COUNT`: sayısal `attribute <= values[0]` | evet |
+| `GREATER_OR_EQUAL_THAN` | tam olarak 1 | sayısal `attribute >= values[0]` | evet |
+| `BETWEEN` | tam olarak 2 | her iki uç dahil | evet |
+| `CONTAINS` | tam olarak 1 | `attribute`, `values[0]` değerini alt string olarak içerir | evet |
+
+<Warning>
+`NOT_BETWEEN` operatörü yoktur. `conditional` enum’unun üyesi değildir; bu yüzden göndermek
+tüm yönlendirmeyi seri durumdan çıkarma sırasında reddeder: bunun yerine tamamlayıcı aralıklarda `BETWEEN` kullanın.
+</Warning>
+
+`LESS_OR_EQUAL_THAN`, `VOLUME_PAYMENTS_LIMIT` operatörüdür; orada tek bir özniteliğin genel bir karşılaştırması
+yerine limitin kendi eşik anlamını (bir dönemdeki hesap toplamı, aşağıya bakın) taşır ve
+`SUBSCRIPTION_RETRY_COUNT` için düz bir sayısal `<=` olarak çalışır. Tablodaki diğer
+türler için tasarlanmamıştır.
+
+`SUBSCRIPTION_RETRY` ve `SUBSCRIPTION_RETRY_COUNT`, Yuno’nun abonelik motorunun oluşturduğu ödemelere
+eklediği `subscription_context.retry_count` değerini okur. Bu değer yoksa (tek seferlik ödemeler veya
+`POST /v1/payments` ile kendinizin tetiklediği yeniden denemeler) `SUBSCRIPTION_RETRY EQUAL "false"` **eşleşir**
+(ödeme ilk deneme sayılır), buna karşın her pozitif `SUBSCRIPTION_RETRY_COUNT` operatörü
+eşleşmez. Yeniden deneme dalını (`SUBSCRIPTION_RETRY EQUAL "true"`) varsayılan yönlendirmenizin üstünde tutun ve
+ilk denemelerin varsayılana düşmesine izin verin; varsayılanın üstündeki bir `EQUAL "false"` kümesi, hesabın her tek seferlik
+ödemesini de yakalar. `POST /v1/subscriptions/{code}/retry` ile zorladığınız bir yeniden deneme, son
+saklanan sayıyı taşır; zamanlanmış bir yeniden deneme çalışana kadar bu `0` olur. Bu türleri kullanan kurallar yalnızca
+ödeme sırasında değerlendirilir: checkout ve taksit listeleri yalnızca bu türleri içeren bir kümeyi atlar ve
+böyle bir küme, o hesap ve ödeme yöntemi için çoklu sağlayıcılı taksit çözümlemesini devre dışı bırakır;
+yönlendirme simülatörü bunları her zaman ilk deneme olarak değerlendirir.
+
+`CONTAINS`, `METADATA` için bir alt string testidir. `ADDITIONAL_FIELD` için, alanın çözümlendiği
+değerlerle eşitlik karşılaştırması yapar: `order_fee_item_sku_code` gibi çok değerli bir alanda, **herhangi bir**
+kalem `values[0]` değerine eşit olduğunda eşleşir; "sipariş bu SKU’yu içeriyor mu" testini böyle yaparsınız.
+
+**Kayıt sırasında reddedilir** sütunu yalnızca değer sayısıdır. `yes` (evet),
+sayı eşleşmediğinde `POST`/`PUT` isteğinin koşul türünü ve operatörü belirterek `400` döndürdüğü anlamına gelir.
+`no` (hayır), sayının kayıt sırasında kontrol edilmediği anlamına gelir ve yanlış bir sayının değerlendirmede ne yapacağı
+operatöre bağlıdır: zararsız olmasına güvenmeyin. `TIME_PERIOD` (bir veya iki değer),
+`VOLUME_PAYMENTS_LIMIT` (tam olarak bir) ve `CURRENCY` (`EQUAL` veya `NOT_EQUAL` ile tam olarak bir, `ONE_OF` veya `NOT_ONE_OF` ile
+bir veya daha fazla) operatörden bağımsız olarak her zaman kontrol edilir.
+
+Uygulamanın geçerli olduğu yerde bu **kesindir**, asgari değil: fazla bir değer, eksik bir değer
+gibi reddedilir. `["0", "60", "EUR"]` ile `BETWEEN` bir `400` olur, sessizce kısaltılmış bir aralık değil.
+
+<Note>
+Bir yönlendirme sürümünde zaten saklanan değer sayısı korunur. Bir sürüm, sayısı bu kontrolden önceye ait
+bir koşul içeriyorsa, o sürümü yeniden kaydetmek bunun yüzünden başarısız olmaz: yalnızca yeni eklenen
+yanlış bir sayı reddedilir. Bu, böyle bir kaynaktan çoğaltılan bir sürüm için de geçerlidir.
+</Note>
+
+#### Kart markaları {#card-brands}
+
+`CARD_BRAND` aşağıdaki değerleri kabul eder. Listenin dışındaki bir değer, kayıt sırasında
+hatalı değer belirtilerek `400 INVALID_CARD_BRAND` ile reddedilir. Liste, kayıt sırasında iki dahili
+kaynağa karşı doğrulanır; bu yüzden yeni desteklenen bir şema burada görünmeden önce kabul edilebilir.
+
+```
+ALELO                 AMERICAN_EXPRESS      ARGENCARD             ATM_CARD
+AURA                  BANKCARD_INACTIVE     BELKART               BP_FUEL_CARD
+CABAL                 CARNET                CARTES_BANCAIRES      CHINA_UNION_PAY
+CHJONES_FUEL_CARD     CIRRUS                CMI                   CODENSA
+DANKORT               DINACARD              DINERS                DISCOVER
+DUET                  EBT                   EDENRED               EFTPOS
+ELO                   EUROSHELL_FUEL_CARD   FUEL_CARD             GE_CAPITAL
+GLOBAL_BC             HIPERCARD             HRG_STORE_CARD        HUMOCARD
+JCB                   LOCAL_BRAND           LOYALTY_CARD          LUKOIL_FUEL_CARD
+MAESTRO               MASTERCARD            MEEZA                 NEWDAY
+NSPK_MIR              OUROCARD              PAGOBANCOMAT          PAYPAK
+PAYPAL                PHH_FUEL_CARD         PRIVADAS              PRIVATE_LABEL
+PROSTIR               RBS_GIFT_CARD         RED_FUEL_CARD         RED_LIQUID_FUEL_CARD
+RUPAY                 SBERCARD              SODEXO                STAR_REWARDS
+TARJETA_CENCOSUD      TARJETA_NARANJA       TROY                  UATP
+UK_FUEL_CARD          UZCARD                VERVE                 VISA
+VOYAGER               VPAY                  VR_VALE_REFEICAO      WEXCARD
+YUNO                  YUNO_TEST
+```
+
+<Warning>
+Bu değerler yukarıdaki listede yoktur; bu yüzden birini taşıyan bir kural hiçbir ödemeyle eşleşmez:
+
+| Geçersiz değer | Bunun yerine kullanın |
+|---|---|
+| `AMEX` | `AMERICAN_EXPRESS` |
+| `AMERICAN EXPRESS` (boşlukla) | `AMERICAN_EXPRESS` |
+| `UNIONPAY` | `CHINA_UNION_PAY` |
+| `CB` | `CARTES_BANCAIRES` |
+| `DINERS_CLUB` | `DINERS` |
+| `DINERS CLUB INTERNATIONAL` | `DINERS` |
+
+`AMEX`, `UNIONPAY` ve `CB`, bu sayfanın önceki sürümlerinde yer alıyordu. Diğerleri, kayıt sırasında doğrulama
+yokken API’ye gönderilmiş ve kabul edilmiş değerlerdir.
+
+Bunlardan herhangi birini içeren mevcut kurallar sonraki bir kayıtta reddedilmez: olduğu gibi
+korunurlar; ancak hiçbir ödemeyle eşleşmezler, bu yüzden bunları düzeltin.
+</Warning>
+
+#### Zaman çizelgeleri: `TIME_PERIOD` {#schedules-timeperiod}
+
+`TIME_PERIOD`, ödeme bir çizelge içinde oluşturulduğunda eşleşir. `values[0]` çizelgenin başladığı andır, isteğe bağlı `values[1]` bittiği andır ve yineleme alanları bunu daha da daraltır:
+
+```json
+{
+  "condition_type": "TIME_PERIOD",
+  "conditional": "EQUAL",
+  "values": ["2026-10-01T00:00:00-03:00"],
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "WEEKLY",
+  "time_period_repetition_days": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+  "time_period_start_time": "09:00:00",
+  "time_period_end_time": "18:00:00",
+  "timezone": "-03:00"
+}
+```
+
+Bu küme, 1 Ekim 2026’dan itibaren hafta içi günlerde 09:00 ile 18:00 (UTC−3) arasında oluşturulan ödemelerle eşleşir.
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Anlamı |
+|---|---|---|---|
+| `values` | string[] | evet | **Offset ile** bir veya iki ISO-8601 tarih-saat (`2026-10-01T00:00:00-03:00`, `2026-12-31T23:59:59Z`): başlangıç ve isteğe bağlı olarak bitiş. Başlangıçtan önceki veya bitişten sonraki bir ödeme asla eşleşmez. |
+| `timezone` | string | hayır | Ödeme zamanını ve zaman aralığını okumak için kullanılan, `-03:00` veya `+00:00` gibi UTC offset’i. Varsayılan olarak `values[0]` değerinin offset’idir. Adlandırılmış bölgeler (`America/Bogota`) reddedilir. |
+| `time_period_repeat_frequency` | enum | `time_period_repeat_amount` ile | `DAILY`, `WEEKLY`, `MONTHLY`, `QUARTERLY`, `YEARLY`. Yineleme birimi. |
+| `time_period_repeat_amount` | int | `time_period_repeat_frequency` ile | Başlangıç tarihinden itibaren kaç birimde bir: `WEEKLY` ile `2`, iki haftada bir eşleşir. Sıfırdan büyük olmalıdır. |
+| `time_period_repetition_days` | enum[] | hayır | Haftanın günleri (`MONDAY` … `SUNDAY`). Yalnızca bir yineleme sıklığıyla. |
+| `time_period_start_time`, `time_period_end_time` | `HH:mm:ss` | birlikte | Eşleşen her gün içindeki zaman aralığı, her iki uç dahil, `timezone` içinde okunur. Yalnızca bir yineleme sıklığıyla. |
+
+</div>
+
+Yineleme alanları olmadan koşul düz bir tarih aralığıdır: başlangıç ile bitiş arasındaki her ödemeyle eşleşir. Bir yineleme sıklığıyla, başlangıçtan beri geçen tam birimler `time_period_repeat_amount` değerinin katı olduğunda, haftanın günü `time_period_repetition_days` içinde olduğunda (ayarlanmışsa) ve saati aralığın içinde olduğunda (ayarlanmışsa) bir ödeme eşleşir. `YEARLY` ek olarak başlangıçla aynı ay ve günü gerektirir.
+
+Kayıt sırasında kontrol edilen kurallar, her biri alanı belirten bir `400`: offset’li bir ISO-8601 tarih-saat olmayan bir değer, üç veya daha fazla değer, tutarı olmayan bir yineleme sıklığı veya tersi, sıfır bir tutar, bitişten sonra bir başlangıç saati, bitişten sonra bir başlangıç tarihi, zaman aralığının yalnızca bir ucu, yineleme sıklığı olmadan yineleme günleri veya zaman aralığı, offset olmayan bir `timezone` ve bir çizelgede `limit_by` veya `payments_count`. Enum dışı bir değer veya sıfır tutar, API sınırında `INVALID_PARAMETERS` olarak yakalanır; geri kalanı `INVALID_ROUTE_CONFIGURATION` olur.
+
+#### Hacim ve sayı limitleri: `VOLUME_PAYMENTS_LIMIT` {#volume-and-count-limits-volumepaymentslimit}
+
+`VOLUME_PAYMENTS_LIMIT`, hesap bir dönem boyunca yönlendirilen ödeme dahil **bir limitin altında** kaldığı sürece eşleşir. Bir günün veya ayın ilk N ödemesini ya da ilk X hacmini bir yönlendirmeden, geri kalanını başka yerden geçirmek için kullanın:
+
+```json
+{
+  "condition_type": "VOLUME_PAYMENTS_LIMIT",
+  "conditional": "LESS_OR_EQUAL_THAN",
+  "values": ["50000"],
+  "currency": "USD",
+  "limit_by": "VOLUME",
+  "payments_count": "ALL",
+  "time_period_repeat_amount": 1,
+  "time_period_repeat_frequency": "MONTHLY",
+  "timezone": "-03:00"
+}
+```
+
+Bu küme, hesabın mevcut takvim ayındaki USD cinsinden ödemeleri, şimdikiler dahil, toplamda 50.000 veya daha az olduğu sürece eşleşir.
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Anlamı |
+|---|---|---|---|
+| `values` | string[] | evet | Tam olarak bir pozitif sayı: limit; `VOLUME` için `currency` birimiyle, `PAYMENTS` için ödeme sayısıyla. |
+| `conditional` | enum | evet | `LESS_OR_EQUAL_THAN`: **mevcut ödeme dahil** dönem toplamı limite eşit veya ondan küçük olmalıdır. |
+| `limit_by` | enum | hayır | `PAYMENTS` (ödemeleri say, varsayılan) veya `VOLUME` (tutarları topla). |
+| `payments_count` | enum | hayır | Hangi ödemelerin sayıldığı: `ALL` (varsayılan) veya yalnızca `SUCCEEDED`. |
+| `currency` | ISO 4217 | `limit_by = VOLUME` ile | Yalnızca bu para birimindeki ödemeler toplanır ve başka para birimindeki bir ödeme sıfır ekler. `VOLUME` için zorunludur ve doğrulanır. |
+| `time_period_repeat_frequency` | enum | hayır | `DAILY` (varsayılan), `MONTHLY` veya `QUARTERLY`. |
+| `time_period_repeat_amount` | int | hayır | `DAILY` ile pencerenin gün cinsinden uzunluğu, `1` ile `90` arası; pencere, ilk günün başından itibaren bugün biten o kadar günü kapsar. Mevcut takvim ayını veya çeyreğini kapsayan `MONTHLY` ve `QUARTERLY` ile `1` olmalıdır. Varsayılan `1`. |
+| `timezone` | string | hayır | Günlerin, ayların ve çeyreklerin nerede başladığını tanımlayan, tam saatlik UTC offset’i (`-03:00`, `+00:00`). Varsayılan `+00:00`. |
+
+</div>
+
+Kayıt sırasında kontrol edilen kurallar: sıfırdan büyük tam olarak bir sayısal değer; `time_period_repetition_days`, `time_period_start_time` veya `time_period_end_time` yok; `limit_by` `VOLUME` olduğunda geçerli bir para birimi (`400 INVALID_VOLUME_LIMIT_CURRENCY`); desteklenen bir dönem (`400 INVALID_VOLUME_LIMIT_PERIOD`); tam saatlik bir `timezone` (`400 UNSUPPORTED_VOLUME_LIMIT_TIMEZONE`).
+
+<Note>
+Limit kümesini, taşan ödemeleri alacak yönlendirmeden önce yerleştirin. Limite ulaşıldığında küme eşleşmeyi bırakır; böylece sonraki kümeler ve `default_route`, dönemin kalan ödemelerini alır.
+</Note>
+
+#### Ek alanlar: `ADDITIONAL_FIELD` {#additional-fields-additionalfield}
+
+`ADDITIONAL_FIELD`, kendi koşul türü olmayan bir ödeme isteği alanıyla eşleşir. `key` alanı adlandırır ve kayıt sırasında doğrulanır; bilinmeyen bir anahtar `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir.
+
+```json
+{ "condition_type": "ADDITIONAL_FIELD", "key": "installments", "conditional": "ONE_OF", "values": ["3", "6", "12"] }
+```
+
+<div className="code-nowrap-table dense-table">
+
+| Alan grubu | `key` değerleri |
+|---|---|
+| Taksitler | `installments`, `installments_source` |
+| Müşteri | `customer_first_name`, `customer_last_name`, `email`, `gender`, `customer_date_of_birth`, `customer_nationality`, `customer_document_type`, `customer_document_number`, `phone_number`, `phone_country_code` |
+| Fatura adresi | `billing_address_line_1`, `billing_address_line_2`, `billing_address_country`, `billing_address_state`, `billing_address_city`, `billing_address_zip_code` |
+| Teslimat adresi | `shipping_address_line_1`, `shipping_address_line_2`, `shipping_address_country`, `shipping_address_state`, `shipping_address_city`, `shipping_address_zip_code` |
+| Sipariş | `order_shipping_amount`, `order_fee_amount`, `order_sales_channel` ve kalem başına `order_fee_item_id`, `order_fee_item_name`, `order_fee_item_quantity`, `order_fee_item_unit_amount`, `order_fee_item_category`, `order_fee_item_brand`, `order_fee_item_sku_code`, `order_fee_item_manufacture_part_number` |
+| Havayolu | `airline_pnr` ve bacak başına `airline_departure_airport`, `airline_departure_datetime`, `airline_departure_airport_timezone`, `airline_arrival_airport`, `airline_carrier_code`, `airline_flight_number`, `airline_fare_basis_code`, `airline_fare_class_code`, `airline_base_fare`, `airline_base_fare_currency`, `airline_stopover_code` |
+| Havayolu yolcuları | `passenger_first_name`, `passenger_last_name`, `passenger_middle_name`, `passenger_type`, `passenger_date_of_birth`, `passenger_nationality`, `passenger_loyalty_number`, `passenger_loyalty_tier`, `passenger_document_number`, `passenger_document_type`, `passenger_country` |
+| Havayolu bileti | `airline_ticket_number`, `airline_ticket_restricted`, `airline_ticket_total_fee_amount`, `airline_ticker_total_tax_amount` (değerlendiricinin beklediği anahtar olan `ticker` ile yazılır), `airline_ticket_total_fare_amount`, `airline_ticket_e_ticket` |
+| Kart | `card_scheme`, `card_issuer_name`, `card_type`, `card_category`, `card_points_mode` |
+
+</div>
+
+Tüm değerler string olarak karşılaştırılır; `email` büyük/küçük harf ayrımı olmadan karşılaştırılır. Çok değerli bir alanda (sipariş kalemleri, havayolu bacakları, yolcular), herhangi bir kalem `values[0]` değerine eşit olduğunda eşleşen `CONTAINS` dışında her kalem operatörü karşılamalıdır. Ödemede bulunmayan bir alan, tek bir istisna dışında asla eşleşmez: sayısal anahtarlar (`installments`, tutarlar ve miktarlar) yokken `"null"` string’i olarak çözümlenir; bu yüzden bunlar üzerindeki bir `NOT_EQUAL` veya `NOT_ONE_OF`, alanı taşımayan ödemelerle eşleşir.
+
+`order_sales_channel`, [Ödeme oluşturma](/tr/reference/payments/create-payment) içindeki `additional_data.order.sales_channel` değerini okur; sizin tanımladığınız, 3 ila 255 karakterlik serbest metin bir string’dir. Her satış kanalını (örneğin otel, e-ticaret veya çağrı merkezi) farklı bir sağlayıcıya göndermek için kullanın. Eşleşme kesin ve büyük/küçük harfe duyarlıdır; bu yüzden `HOTEL`, `hotel` ile eşleşmez ve alanı taşımayan bir ödeme, `NOT_EQUAL` veya `NOT_ONE_OF` ile bile asla eşleşmez: diğer tüm ödemeler için bunun altında bir koşul kümesi tutun.
+
+```json
+{ "condition_type": "ADDITIONAL_FIELD", "key": "order_sales_channel", "conditional": "ONE_OF", "values": ["HOTEL", "CONTACT_CENTER"] }
+```
+
+#### Sipariş kalemleri tutarı: `ORDER_ITEMS_AMOUNT` {#order-items-amount-orderitemsamount}
+
+`ORDER_ITEMS_AMOUNT`, `additional_data.order.items[]` içindeki, `key` alanı `item_values` içinde olan kalemlerin `quantity × unit_amount` değerini toplar ve toplamı `currency` cinsinden `values` ile karşılaştırır. Sepetin ne kadarının bir ürün listesine ait olduğuna göre yönlendirmek için kullanın:
+
+```json
+{
+  "condition_type": "ORDER_ITEMS_AMOUNT",
+  "key": "sku_code",
+  "item_values": ["GC-50", "GC-100", "GC-200"],
+  "currency": "BRL",
+  "conditional": "GREATER_THAN",
+  "values": ["500"]
+}
+```
+
+Bu koşul, SKU’su `GC-50`, `GC-100` veya `GC-200` olan kalemleri 500’den fazla tutan bir BRL ödemesiyle eşleşir. `GC-50` ×1 (50), `GC-100` ×1 (100), `GC-200` ×2 (birim tutar 200) ve başka bir SKU’ya sahip 1.950’lik bir kalemden oluşan bir sepet toplamda 550 eder ve eşleşir; bu 1.950’lik kalem ile `GC-50` kaleminden oluşan bir sepet toplamda 50 eder ve eşleşmez.
+
+<div className="code-nowrap-table dense-table">
+
+| Alan | Tür | Zorunlu | Anlamı |
+|---|---|---|---|
+| `key` | string | hayır | `item_values` ile karşılaştırılan kalem alanı: `sku_code` (varsayılan), `category` veya `brand`. Başka bir değer reddedilir. |
+| `item_values` | string[] | evet | O alanın bir veya daha fazla değeri. Eşleşme kesin ve büyük/küçük harfe duyarlıdır. `item_values` değerini başka bir `condition_type` üzerinde göndermek reddedilir. |
+| `currency` | ISO 4217 | evet | Eşiğin para birimi. Başka bir para birimindeki veya para birimi olmayan bir ödeme asla eşleşmez. |
+| `conditional` | enum | evet | `GREATER_THAN`, `LESS_THAN`, `GREATER_OR_EQUAL_THAN` veya `BETWEEN`. |
+| `values` | string[] | evet | Sayısal eşik: tam olarak bir değer, `BETWEEN` için iki. |
+
+</div>
+
+`unit_amount`, ödeme para biriminde bir birimin fiyatı olarak okunur; toplam 2 ondalığa yuvarlanır. Sipariş kalemi olmayan, listede kalemi olmayan veya kalemleri `key` alanını taşımayan bir ödemenin toplamı `0` olur; bu yüzden `LESS_THAN` ve `GREATER_OR_EQUAL_THAN 0` böyle bir ödemeyle eşleşir. Yanıtlar koşulu aynı yapıda, `key` her zaman ayarlı olarak döndürür; böylece güncellemede değiştirilmeden geri gönderilebilir.
+
+Kayıt sırasında kontrol edilen kurallar, her biri bir `400 INVALID_ROUTE_CONFIGURATION`: eksik veya ISO 4217 olmayan bir `currency`, eksik veya boş bir `item_values`, desteklenmeyen bir `key`, başka bir operatör, yukarıdakinden farklı bir değer sayısı, sayısal olmayan bir değer ve çizelge veya limit alanları.
+
+Koşul yalnızca ödeme sırasında değerlendirilir: checkout ödeme yöntemlerini listelerken sipariş kalemleri bilinmez; bu yüzden o liste ve taksit listesi bunu yok sayar ve ödeme onu değerlendirir.
+
+#### Özel durumlar {#special-cases}
+
+- **`AMOUNT` için `currency` gerekir.** Karşılaştırmalar döviz kurundan bağımsızdır; yalnızca para birimi kuralın `currency` değeriyle eşleşen ödemeler değerlendirilir.
+- **Boş bir `values` listesiyle `AMOUNT`, yalnızca para birimine bağlı bir koşuldur**: `{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "BRL" }`, tutardan bağımsız olarak BRL cinsindeki her ödemeyle eşleşir. Bu biçimde yalnızca `EQUAL` kabul edilir; başka bir operatör `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. Yanıtlar bunu aynı yapıda döndürür. Bir para birimini hariç tutmak veya birden fazlasını eşleştirmek için `CURRENCY` kullanın.
+- **`CURRENCY` yalnızca ödeme para birimiyle eşleşir**: `{ "condition_type": "CURRENCY", "conditional": "NOT_EQUAL", "values": ["USD"] }` USD olmayan her ödemeyle, `{ "condition_type": "CURRENCY", "conditional": "ONE_OF", "values": ["EUR", "GBP"] }` ise EUR veya GBP cinsindeki her ödemeyle eşleşir. Para birimleri `values` içine gider: `EQUAL` ve `NOT_EQUAL` tam olarak 1, `ONE_OF` ve `NOT_ONE_OF` 1 veya daha fazla değer alır. Her değer `XXX` dışında büyük harfli bir ISO 4217 kodudur ve hiçbir kod tekrar edemez; bu türde `currency` veya `key` göndermeyin. `AMOUNT` gibi, her ödeme yöntemi için geçerlidir. Başka her şey `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir. Yanıtlar `NOT_EQUAL`, `ONE_OF` ve `NOT_ONE_OF` değerlerini gönderildiği gibi döndürür; böylece alınan koşul güncellemede değiştirilmeden geri gönderilebilir. `EQUAL` ile `CURRENCY`, yukarıdaki yalnızca para birimine bağlı `AMOUNT` olarak saklanır ve bu biçimde geri gelir, `{ "condition_type": "AMOUNT", "conditional": "EQUAL", "values": [], "currency": "USD" }`; her iki biçim de oluşturma ve güncellemede kabul edilir.
+- **`METADATA` için `key` gerekir.** `payment.metadata[key]` değerini karşılaştırır. Anahtar ödemede yoksa (veya ödemenin `metadata` alanı yoksa), operatör ne olursa olsun koşul **eşleşmez**. Buna olumsuz operatörler de dahildir: anahtarı olmayan bir ödeme `NOT_EQUAL` veya `NOT_ONE_OF` ile de eşleşmez. Anahtarı taşımayan ödemelerin nasıl yönlendirileceği için aşağıdaki nota bakın.
+- **`ADDITIONAL_FIELD` için** [desteklenen listeden](#additional-fields-additional_field) bir **`key` gerekir**; `METADATA` anahtarları serbest biçimlidir, `ADDITIONAL_FIELD` anahtarları değildir.
+- **`ORDER_ITEMS_AMOUNT` için `currency` ve boş olmayan bir `item_values` gerekir** ve `item_values` başka hiçbir `condition_type` üzerinde kabul edilmez. Bkz. [Sipariş kalemleri tutarı](#order-items-amount-order_items_amount).
+- **Yalnızca kartlara özgü koşul türleri** (`CARD_ISSUER_COUNTRY`, `CARD_TYPE`, `CARD_BRAND`, `CARD_BIN`) yalnızca `payment_method = "CARD"` olduğunda geçerlidir.
+- **`COUNTRY` ile `CARD_ISSUER_COUNTRY` karşılaştırması.** İkisi birbirinden bağımsız kaynaklardan gelir: `COUNTRY`, backend’inizin ödeme isteğinde gönderdiği işlem ülkesiyle eşleşirken, `CARD_ISSUER_COUNTRY`, Yuno’nun kendi BIN sorgusunun kart numarasından türettiği kartı çıkaran banka ülkesiyle eşleşir. Aynı ödeme aynı anda `COUNTRY = US` ve `CARD_ISSUER_COUNTRY = GB` olabilir. BIN sorgusu bir sağlayıcı seçilmeden önce çalışır, sandbox ve canlı ortamda aynıdır ve gerçek dünyadaki BIN kayıt verilerini yansıtır; işlemcinin karta bakışını asla.
+- **Communications Campaigns ile karıştırılmamalıdır.** Bu ürünün kendi kural motoru vardır ve orada `BETWEEN` ile `AMOUNT_AND_CURRENCY`, `["min", "max", "currency"]` olmak üzere üç değer alır. Yönlendirmenin `AMOUNT` koşulu **iki** değer artı yanında bir `currency` alır ve üçüncü bir değer reddedilir.
+- **`BETWEEN` ile `CARD_BIN`**, bir kartı çıkaran banka aralığını ifade eder ve genel iki değer kuralından daha sıkı doğrulanır: tam olarak iki değer, ikisi de aynı uzunlukta, bu uzunluk 6 veya 8, hepsi rakam ve birincisi ikinciye eşit veya ondan küçük. Başka her şey `400 INVALID_ROUTE_CONFIGURATION` olur; bu yüzden `["411111", "41111111"]` (uyumsuz uzunluklar) ve `["500000", "400000"]` (azalan) ikisi de reddedilir. Diğer tüm koşul türlerinin aksine, saklanan bir `CARD_BIN BETWEEN` için eski kayıt koruması **yoktur**: hatalı biçimli birini içeren bir sürüm, düzeltilene kadar sonraki her kayıtta reddedilir.
+- **Çizelge ve limit alanları yalnızca `TIME_PERIOD` ve `VOLUME_PAYMENTS_LIMIT` için geçerlidir.** Bunlardan herhangi biri başka bir `condition_type` üzerinde `400 INVALID_ROUTE_CONFIGURATION` ile reddedilir.
+- **Sayısal değerler string olarak gönderilir**, `values: string[]` şemasıyla uyumlu olması için. Yuno bunları `condition_type` değerine göre ayrıştırır.
+
+<Note>
+**Metadata anahtarı taşımayan ödemeleri yönlendirme**
+
+Eksik bir anahtar asla eşleşmediği için, `METADATA` `QA` `NOT_EQUAL` `"true"` gibi bir kural, `QA` anahtarı olmayan her ödemeyi atlar. Trafiği bir anahtarın varlığına göre bölmek için, onu **taşıyan** ödemeleri eşleştirin ve geri kalan her şeyin sonraki kümeye geçmesine izin verin:
+
+1. `METADATA` `QA` `EQUAL` `"true"` içeren bir koşul kümesini en başa koyun (daha düşük `sort_number`).
+2. Diğer tüm ödemeler için koşul kümesini ondan sonra koyun, `QA` üzerinde bir `METADATA` koşulu **olmadan**.
+
+`QA = "true"` olan ödemeler ilk kümeyle eşleşir; anahtarı olmayan veya başka bir değere sahip ödemeler ikinciye ulaşır.
+</Note>
+
+#### Sandbox’ta `CARD_ISSUER_COUNTRY` kurallarını test etme {#testing-cardissuercountry-rules-in-sandbox}
+
+<Warning>
+**Sağlayıcı test kartı ülkeleri simülatör metadata’sıdır**
+
+Bir ödeme sağlayıcısının test kartları için belgelediği "ülke" yalnızca o sağlayıcının kendi test ortamında vardır: PAN’a eklenmiş simülatör metadata’sıdır, numaranın kendi özelliği değildir. Yuno’nun BIN sorgusu bunun yerine gerçek dünyadaki kayıt girdisini çözümler; bu yüzden bir test kartının belgelenmiş ülkesi ile Yuno’daki çözümlenmiş `card_data.country_code` değeri genellikle farklıdır.
+</Warning>
+
+Stripe test kartlarıyla iki örnek:
+
+| Test kartı | Sağlayıcı tarafından belgelenen | Yuno’da çözümlenen | Neden |
+|---|---|---|---|
+| `4242 4242 4242 4242` | US | `GB` (kartı çıkaran: Stripe Payments UK) | BIN `424242`, gerçek Visa kaydında Stripe Payments UK Ltd adına kayıtlıdır |
+| `4000 0019 6000 0008` | Kıbrıs | `US` | Herhangi bir `4000 00...` Stripe test kartı aynı `400000` kayıt girdisini çözümler; bu, son hanelerin kodladığı ülkeden bağımsız olarak ABD’de kayıtlı bir aralıktır |
+
+Bir `CARD_ISSUER_COUNTRY` kuralını uçtan uca bugün doğrulamak için belgelenmiş değerlerle değil, çözümlenmiş değerlerle çalışın: sorgu deterministiktir:
+
+1. Aday bir test kartıyla bir sandbox ödemesi çalıştırın.
+2. Ödemeden `card_data.country_code` değerini okuyun (dashboard’daki ödeme ayrıntıları veya [Ödemeyi ID ile getirin](/tr/reference/payments/retrieve-payment-by-id) yanıtı).
+3. Kuralı bu değere göre oluşturun. Örneğin `4242 4242 4242 4242`, uçtan uca güvenilir bir `GB` kartıdır.
+
+Aynı uyarı, BIN’den türetilen her koşul için geçerlidir (`CARD_TYPE`, `CARD_BRAND`); ancak sağlayıcı test kartı dokümantasyonunun en sık ayrıştığı yer ülkedir.

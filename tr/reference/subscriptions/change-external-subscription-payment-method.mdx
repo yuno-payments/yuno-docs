@@ -1,0 +1,63 @@
+---
+title: "Harici abonelik ödeme yöntemini ayarlayın"
+openapi: "/openapi/tr/subscriptions/change-external-subscription-payment-method.json POST /external-subscriptions/{external_subscription_id}/payment-method"
+description: "Bir Stripe Billing aboneliğini müşterinin Yuno’da zaten doğruladığı bir karta bağlar veya bağlı bir aboneliği ödeme yapmadan başka bir kayıtlı ödeme yöntemine taşır."
+---
+
+Bu endpoint’i [Stripe Billing abonelikleriyle](/tr/docs/payment-features/subscriptions/stripe-billing) iki durumda kullanın:
+
+- **Abonelik henüz Yuno’ya bağlı değil.** Örneğin, Yuno’yu entegre etmeden önce Stripe’ta oluşturulmuş ve müşterisi Yuno’da zaten bir kart kaydedip doğrulamış bir abonelik. Yuno, aboneliği o karta bağlar ve sonraki yenilemeleri Yuno tahsil eder.
+- **Abonelik zaten bağlı.** Yuno, aboneliği aynı müşterinin vault’ta saklanan başka bir ödeme yöntemine taşır.
+
+<Note>
+**Ödeme yapılmaz**
+
+Yuno müşteriden tahsilat yapmaz ve $0 doğrulama veya 3DS çalıştırmaz. Yuno, ödeme yöntemini Stripe’ta aboneliğin varsayılanı olarak ayarlar ve sonraki yenilemeler bu yöntemden tahsil edilir.
+</Note>
+
+## İstek {#request}
+
+| Alan | Açıklama |
+|---|---|
+| `external_subscription_id` (path) | Stripe abonelik ID’si (`sub_...`), 3 ile 255 karakter arasında. |
+| `account_id` | Faturalama köprüsüne onboard edilmiş Yuno hesabı (UUID). |
+| `customer_payer.id` | Aboneliğin sahibi olan **Yuno müşteri ID’si** (UUID). Stripe müşteri ID’si (`cus_...`) değildir. |
+| `vaulted_token` | O müşterinin kayıtlı ödeme yöntemlerinden birinin vaulted token’ı (UUID). |
+| `external_customer_id` | Aboneliğin **Stripe müşteri ID’si** (`cus_...`), 3 ile 255 karakter arasında. Henüz bağlı olmayan bir aboneliği bağlamak için zorunludur. Bağlı bir aboneliği taşımak için isteğe bağlıdır: gönderdiğinizde Yuno, bunun aboneliğin Stripe müşterisi olduğunu kontrol eder. Boş bir değer gönderilmemiş sayılır. |
+
+`X-Idempotency-Key` başlığı zorunludur. Aynı anahtarı aynı istekle yeniden göndermek ilk sonucu döndürür.
+
+Yanıt, istek alanlarını döndürür. İstek `external_customer_id` gönderdiğinde ayrıca `external_customer_id` ve `result` döndürür:
+
+| `result` | Anlamı |
+|---|---|
+| `LINKED` | Abonelik Yuno’ya bağlı değildi. Yuno onu ödeme yöntemine bağladı. |
+| `PAYMENT_METHOD_CHANGED` | Abonelik bağlıydı. Yuno onu ödeme yöntemine taşıdı. |
+| `NO_CHANGE` | Abonelik zaten bu ödeme yönteminden tahsilat yapıyor. Hiçbir şey değişmedi. |
+
+Henüz bağlı olmayan bir aboneliği bağlamak için:
+
+- İstek `external_customer_id` göndermelidir. Bu olmadan, bağlı olmayan bir abonelik `EXTERNAL_SUBSCRIPTION_NOT_FOUND` döndürür.
+- Stripe aboneliği `active` veya `trialing` olmalı ve otomatik olarak tahsil edilmelidir (`collection_method: charge_automatically`) ve müşterisi `external_customer_id` olmalıdır.
+- Kart daha önce Yuno’da doğrulanmış olmalıdır, örneğin kaydedilirken yapılan bir $0 doğrulama ile. Yuno, yenilemeleri satıcı tarafından başlatılan işlem olarak tahsil etmek için bu doğrulamayı kullanır.
+
+Bu API hesap başına etkinleştirilir. Erişim talep etmek için Key Account Manager’ınızla iletişime geçin.
+
+## Hatalar {#errors}
+
+| Durum | Kod | Anlamı | Ne yapmalı |
+|---|---|---|---|
+| `400` | `INVALID_PARAMETERS` | Bir alan veya `X-Idempotency-Key` başlığı eksik ya da hatalı biçimde, ya da anahtar başka bir abonelik veya ödeme yöntemi için zaten kullanılmış. | İsteği düzeltin. Farklı bir değişiklik için yeni bir anahtar kullanın. |
+| `400` | `CUSTOMER_NOT_FOUND` | Müşteri hesapta yok. | `customer_payer.id` değerinin Stripe `cus_` ID’si değil, Yuno müşteri ID’si olduğunu kontrol edin. |
+| `400` | `VAULTED_TOKEN_NOT_FOUND` | `vaulted_token`, müşterinin ödeme yöntemlerinden biri değil. | Müşterinin [kayıtlı ödeme yöntemlerinden](/tr/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) bir token kullanın. |
+| `400` | `VAULTED_TOKEN_NOT_ENROLLED` | Ödeme yöntemi kayıtlı değil. Yalnızca istek `external_customer_id` gönderdiğinde. | Durumu `ENROLLED` olan bir ödeme yöntemi kullanın. |
+| `400` | `VAULTED_TOKEN_WITHOUT_COUNTRY` | Ödeme yönteminin ülkesi yok ve bir aboneliği bağlamak bunu gerektirir. | Müşterinin başka bir ödeme yöntemini kullanın veya kartı yeniden kaydedin. |
+| `400` | `VAULTED_TOKEN_WITHOUT_NETWORK_TRANSACTION_ID` | Kart hiç doğrulanmadı, bu yüzden Yuno yenilemeleri satıcı tarafından başlatılan işlem olarak tahsil edemez. | Önce kartı doğrulayın: [ücretsiz deneme](/tr/docs/payment-features/subscriptions/stripe-billing#free-trials) için olduğu gibi `external_subscription` nesnesiyle bir $0 doğrulama çalıştırın. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_FOUND` | Stripe’ta bu ID’ye sahip, hesaba ait bir abonelik yok veya istek `external_customer_id` göndermedi ve abonelik Yuno’ya bağlı değil. | Stripe abonelik ID’sini ve hesabı kontrol edin. Aboneliği bağlamak için `external_customer_id` gönderin. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_ACTIVE` | Stripe aboneliği ne `active` ne de `trialing`. | Yalnızca etkin veya deneme sürecindeki abonelikler bağlanabilir. |
+| `400` | `EXTERNAL_SUBSCRIPTION_NOT_CHARGED_AUTOMATICALLY` | Stripe aboneliği otomatik tahsilat yapmak yerine fatura gönderiyor. | Stripe’ta `collection_method` değerini `charge_automatically` olarak ayarlayın. |
+| `400` | `CUSTOMER_MISMATCH` | Abonelik başka bir müşteriye ait veya `external_customer_id` aboneliğin Stripe müşterisi değil. | Aboneliğin sahibi olan müşterileri gönderin. |
+| `403` | `PRODUCT_NOT_ENABLED` | Hesap faturalama köprüsü için etkinleştirilmemiş. | Key Account Manager’ınızla iletişime geçin. |
+| `409` | `CONCURRENT_CHANGE` | Bu abonelik için başka bir ödeme yöntemi değişikliği önce tamamlandı. | Başka bir değişiklik göndermeden önce Stripe’ta aboneliği kontrol edin. |
+| `409` | `EXTERNAL_SUBSCRIPTION_PENDING_ACTIVATION` | Abonelik Yuno’ya taşınıyor. Yalnızca istek `external_customer_id` gönderdiğinde; onsuz yanıt `EXTERNAL_SUBSCRIPTION_NOT_FOUND` olur. | Taşıma bittikten sonra yeniden deneyin. |
+| `502` | `BILLING_PLATFORM_ERROR` | Faturalama platformu değişikliği doğrulayamadı. Önceki ödeme yöntemi kalır veya abonelik bağlanmamış kalır. | Yeni bir `X-Idempotency-Key` ile yeniden deneyin. |
