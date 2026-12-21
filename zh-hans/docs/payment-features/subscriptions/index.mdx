@@ -14,14 +14,20 @@ Yuno 的订阅服务可帮助您管理定期支付，并为您的客户自动执
 
 ## Yuno 订阅 {#yuno-subscriptions}
 
-在 Yuno 环境中，订阅会经历多个阶段，首先是创建状态。订阅创建后会自动获得 **CREATED** 状态。不过，这是一个过渡状态，仅在支付尚未处理时有效。之后，根据支付确认结果，订阅将变为 **ACTIVE** 或 **CANCELED**。
+在 Yuno 环境中，订阅会经历多个阶段，首先是创建状态。订阅创建后会自动获得 **CREATED** 状态。不过，这是一个过渡状态，仅在支付尚未处理时有效。接下来会发生什么，取决于您创建订阅的方式：
+
+| 创建方式 | 首次支付成功 | 首次支付被拒绝 |
+| :--- | :--- | :--- |
+| [创建订阅](/zh-hans/reference/subscriptions/create-subscription)，默认（`initial_payment_validation` 为 `false`） | 订阅变为 **ACTIVE**；如果从试用阶段开始，则变为 **TRIALING**。 | 订阅保持其计划，后续扣款仍会尝试。请参阅下文的已拒绝的支付。 |
+| 使用 `initial_payment_validation: true` 创建订阅 | 订阅在 **CREATED** 状态下等待首次支付，然后变为 **ACTIVE**（或 **TRIALING**）。 | 订阅变为 **CANCELED**。 |
+| [一次调用完成首次支付](/zh-hans/docs/payment-features/subscriptions/start-with-payment)（创建支付时携带 `subscription` 块） | Yuno 基于该笔扣款创建订阅。 | 不会创建订阅。 |
 
 与订阅相关的支付确认后，订阅状态会变为 **ACTIVE**；如果订阅在计划的试用阶段内开始，则变为 **TRIALING**，试用结束后会自动变为 **ACTIVE**。只要订阅处于可用日期范围内且客户按时支付账单，订阅就会保持有效。之后，它可以变为以下四种状态：
 
-* **COMPLETED**：已到达订阅结束日期。在这种情况下，当前订阅会终止，且无法重新激活。如果您的客户希望继续通过定期支付使用您的产品/服务，您需要创建新的订阅。
+* **COMPLETED**：已到达订阅结束日期，计费停止。除非您调用[重新激活订阅](/zh-hans/reference/subscriptions/reactivate-subscription)，否则此状态为终止状态。重新激活按组织启用，且已完成的订阅需要仍有剩余的计费周期。否则，如果您的客户希望继续使用定期支付，请创建新的订阅。
 * **PAUSED**：您可以随时暂停订阅。例如，当您的客户延迟支付时，可以使用此选项。已暂停的订阅随时可以重新激活。
 * **PAST_DUE**：某次定期扣款失败，订阅正在等待恢复。订阅会继续计费，下一次成功扣款会使其恢复到之前的状态。此状态按账户启用：未启用时，扣款失败后订阅在重试期间仍保持有效。
-* **CANCELED**：如果您的客户决定取消定期支付，您可以取消订阅。取消后，订阅会终止，且无法重新激活。
+* **CANCELED**：如果您的客户决定取消定期支付，您可以取消订阅。取消后，计费停止。除非您调用[重新激活订阅](/zh-hans/reference/subscriptions/reactivate-subscription)，否则此状态为终止状态，该功能按组织启用。
 
 <Frame>
   <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="订阅生命周期：从 CREATED 到 TRIALING 或 ACTIVE，包括 PAUSED、PAST_DUE、COMPLETED 和 CANCELED，以及一个贯穿各阶段的 ERROR 状态" />
@@ -46,12 +52,12 @@ Yuno 的订阅服务可帮助您管理定期支付，并为您的客户自动执
 
 ## 新概念 {#new-concepts}
 
-* **订阅**：订阅涉及与客户和特定支付方式直接关联的定期扣款。停止或更新时，影响仅限于该订阅本身。
+* **订阅**：订阅涉及与客户和特定支付方式直接关联的定期扣款。暂停、更新或取消订阅时，影响仅限于该订阅本身。
 * **可用的支付方式**
-  * **已注册**：客户可以使用之前注册的支付方式付款。创建订阅时只需提供存储令牌，即可将其与扣款关联。
+  * **已注册**：客户可以使用之前注册的支付方式（卡、PayPal 账户或 Pix Automático 委托协议）付款。创建订阅时只需提供存储令牌，即可将其与扣款关联。
 * **功能**：
   * **频率**：定义订阅扣款的频率（每天、每周、每月或每年，各 endpoint 接受的值请参阅[创建订阅](/zh-hans/reference/subscriptions/create-subscription)），并指定下一个计费周期需要扣取的金额。
-  * **计费周期**：为完成订阅而需要执行的计费周期数（遵循频率规则）。如果既未发送也未定义 `end_date`，我们会持续尝试扣款，直到订阅被停止。
+  * **计费周期**：为完成订阅而需要执行的计费周期数（遵循频率规则）。如果既未设置计费周期数，也未设置 `availability.finish_at`，我们会持续尝试扣款，直到订阅被停止。
   * **计费日期**：通过指定 `billing_date` 对象，商户可以定义订阅确切计费日期的逻辑。它与频率对象互斥。
   * **可用期**：订阅的开始和结束日期。如果未定义这两个日期，也未定义计费周期，扣款将持续进行，直到订阅被停止。
     * 字段 `billing_cycles` 和 `availability.finish_at` 会相互影响。如果在创建订阅时同时填写了这两个字段，订阅会在到达其中最先发生的事件（计费周期或对应的 `finish_at`）时转为 COMPLETED 状态。
@@ -67,8 +73,8 @@ Yuno 通过其 API 提供订阅管理功能。您可以使用此 API 创建、�
 要使用订阅解决方案，通常需要按照以下步骤操作：
 
 1. 首先，[创建客户](/zh-hans/reference/customers/create-customer)。您需要提供客户的个人信息和 `merchant_customer_id`，即您系统中用于标识该客户的唯一标识符。完成客户创建后，您会收到一个 `id`，用于在 Yuno 系统中标识该用户。此 `id` 将用于创建订阅。
-2. 创建客户后，您需要[注册信用卡](/zh-hans/docs/payment-features/enrollment/enroll-payment-methods)，以生成用于创建订阅的 `vaulted_token`。
-3. 为您的客户和已注册的卡[创建订阅](/zh-hans/reference/subscriptions/create-subscription)。在此步骤中，您将配置订阅并定义支付方式。创建订阅时，您可以自定义：
+2. 创建客户后，您需要[注册支付方式](/zh-hans/docs/payment-features/enrollment/enroll-payment-methods)（例如卡或 PayPal 账户），以生成用于创建订阅的 `vaulted_token`。对于 Pix Automático，请按照 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico) 页面中的委托协议流程操作。
+3. 为您的客户和已注册的支付方式[创建订阅](/zh-hans/reference/subscriptions/create-subscription)。在此步骤中，您将配置订阅并定义支付方式。创建订阅时，您可以自定义：
    * 订阅扣款的金额。
    * 计费频率：每天、每周、每月或每年（各 endpoint 接受的值请参阅[创建订阅](/zh-hans/reference/subscriptions/create-subscription)）。
    * 计费周期总数。
@@ -88,13 +94,15 @@ Yuno 通过其 API 提供订阅管理功能。您可以使用此 API 创建、�
 `PIX_AUTOMATIC` 用于对巴西 Pix Automático 委托协议计费。该支付网络仅允许每周、每月、每季度、每半年或每年计费，且频率值为 `1`；Yuno 会在扣款日期前四天将每条扣款指令提交给支付网络，因此其计费方式与卡不同。请参阅 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico)。
 </Note>
 
-<Danger>
+<Note>
 **已拒绝的支付**
 
-如果通过[创建订阅](/zh-hans/reference/subscriptions/create-subscription)创建的订阅中某笔支付被拒绝（包括首次支付尝试），订阅将按计划继续后续的支付尝试，使商户可以通过其他流程向客户收取待处理金额，并继续当前订阅。如果您想取消订阅，可以使用[取消订阅 endpoint](/zh-hans/reference/subscriptions/cancel-subscription)。
+如果通过[创建订阅](/zh-hans/reference/subscriptions/create-subscription)创建的订阅中某笔支付被拒绝（包括首次支付尝试），订阅将按计划继续后续的支付尝试，使商户可以通过其他流程向客户收取待处理金额，并继续当前订阅。例外情况是 `initial_payment_validation: true`，此时首次支付失败会取消订阅。如果您想取消订阅，可以使用[取消订阅 endpoint](/zh-hans/reference/subscriptions/cancel-subscription)。
 
-在一次调用的路由中，首笔扣款被拒绝时根本不会创建订阅，请参阅[随首次支付开始订阅](/zh-hans/docs/payment-features/subscriptions/start-with-payment)。
-</Danger>
+如需自动重试被拒绝的卡扣款，请使用[智能重试](/zh-hans/docs/payment-features/subscriptions/retries)。重试默认关闭（`retry_on_decline` 默认为 `false`），且适用于卡支付。Pix Automático 订阅使用其自己的重试阶梯，详见 [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico) 页面。
+
+在一次调用的路由中，首笔扣款被拒绝时根本不会创建订阅。请参阅[随首次支付开始订阅](/zh-hans/docs/payment-features/subscriptions/start-with-payment)。
+</Note>
 
 在[创建订阅](/zh-hans/reference/subscriptions/create-subscription) endpoint 的响应中，您会收到一个用于标识所创建订阅的 `id`。如果您决定暂停、恢复或取消订阅，将使用此 `id`。如果您是随首次支付创建的订阅，同一标识符会在支付响应中以 `subscription_code` 返回。
 
@@ -102,10 +110,21 @@ Yuno 通过其 API 提供订阅管理功能。您可以使用此 API 创建、�
 
 `subscription.active` 在订阅首次变为有效时发送（此时 `billing_cycles.current` = 2），后续续订时不会重复发送。请通过每个周期的 `payment.purchase` webhook 跟踪每次续订（结果见 `status`/`sub_status`）。`$0`/试用周期按设计不会生成支付 webhook；对于基于计划的订阅，这些周期会改为通过 `subscription.cycle_executed` 报告。
 
-续订扣款失败时，如果账户已启用该状态，还会发出 `subscription.past_due`；之后某次扣款使订阅恢复时，会再次发出 `subscription.active`（或 `subscription.trialing`）。完整事件列表请参阅 [Webhooks](/zh-hans/docs/webhooks#subscription-events)。
+续订扣款失败时，如果账户已启用该状态，还会发出 `subscription.past_due`；之后某次扣款使订阅恢复时，会再次发出 `subscription.active`（或 `subscription.trialing`）。完整事件列表请参阅 [Webhooks](/zh-hans/docs/webhooks/events#subscription)。
 
 <Note>
 **`code` 与 `id` 的映射**
 
 订阅 webhook 的 payload 使用 `code`，而 API 使用 `id`，两者的值相同：`subscription.code` 等于 `POST /v1/subscriptions` 返回的 `id`，`customer_payer.code` 等于客户 `id`。
 </Note>
+
+## 深入了解 {#go-deeper}
+
+* [计划](/zh-hans/docs/payment-features/subscriptions/plans)：定义可复用的定价目录，并让客户订阅该目录。
+* [促销](/zh-hans/docs/payment-features/subscriptions/promotions)：为计划附加折扣，适用于指定次数的扣款。
+* [按用量计费](/zh-hans/docs/payment-features/subscriptions/usage-based-billing)：计量用量，并在每次续订时计费。
+* [智能重试](/zh-hans/docs/payment-features/subscriptions/retries)：挽回被拒绝的定期卡扣款。
+* [账单描述符](/zh-hans/docs/payment-features/subscriptions/soft-descriptor)：控制银行对账单上显示的内容。
+* [随首次支付开始](/zh-hans/docs/payment-features/subscriptions/start-with-payment)：在一次调用中创建支付和订阅。
+* [Pix Automático](/zh-hans/docs/payment-features/subscriptions/pix-automatico)：对巴西 Pix Automático 委托协议计费。
+* Stripe Billing：[指南](/zh-hans/docs/payment-features/subscriptions/stripe-billing)、[所有流程一览](/zh-hans/docs/payment-features/subscriptions/stripe-billing-flows)、[支付 Stripe 发票](/zh-hans/docs/payment-features/subscriptions/stripe-billing-top-ups)和[本地价格和税费](/zh-hans/docs/payment-features/subscriptions/local-price-and-taxes)。

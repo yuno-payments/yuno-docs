@@ -19,7 +19,7 @@ Yuno is not the right fit for: a single fixed payment processor integration with
 
 ## Installation
 
-Web SDK v1 (npm, recommended). Pin the major version: `@yuno-payments/sdk-web` 9.x loads Web SDK 1.11, which the Usage section below describes. The `latest` tag (10.x) loads Web SDK v2, which has no `continuePayment()`; for v2, follow the [Web SDK v2 validator](https://docs.y.uno/docs/sdks/validators/web-sdk-v2.md) instead.
+Web SDK v1 (npm, recommended). Pin the major version: `@yuno-payments/sdk-web` 9.x loads Web SDK 1.11, which the Usage section below describes. The `latest` tag (10.x) loads Web SDK v2, which has no `yuno.continuePayment()` and continues the payment by itself; for v2, follow the [Web SDK v2 validator](https://docs.y.uno/docs/sdks/validators/web-sdk-v2.md) instead.
 
 ```bash
 npm install @yuno-payments/sdk-web@^9

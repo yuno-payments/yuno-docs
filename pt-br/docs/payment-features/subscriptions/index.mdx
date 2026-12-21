@@ -14,14 +14,20 @@ O serviço de assinaturas da Yuno permite que você gerencie pagamentos recorren
 
 ## Assinaturas da Yuno {#yuno-subscriptions}
 
-Uma assinatura no ambiente da Yuno pode passar por várias etapas, começando pelo status de criação. Quando uma assinatura é criada, ela recebe automaticamente o status **CREATED**. No entanto, esse é um status transitório, ativo enquanto o pagamento não é processado. Depois disso, a assinatura fica **ACTIVE** ou **CANCELED**, dependendo da confirmação do pagamento.
+Uma assinatura no ambiente da Yuno pode passar por várias etapas, começando pelo status de criação. Quando uma assinatura é criada, ela recebe automaticamente o status **CREATED**. No entanto, esse é um status transitório, ativo enquanto o pagamento não é processado. O que acontece depois depende de como você cria a assinatura:
+
+| Como você cria | O primeiro pagamento é bem-sucedido | O primeiro pagamento é recusado |
+| :--- | :--- | :--- |
+| [Criar assinatura](/pt-br/reference/subscriptions/create-subscription), padrão (`initial_payment_validation` é `false`) | A assinatura passa para **ACTIVE**, ou **TRIALING** se começar em uma fase de teste. | A assinatura mantém o seu agendamento e as cobranças futuras continuam sendo tentadas. Veja Pagamentos recusados abaixo. |
+| Criar assinatura com `initial_payment_validation: true` | A assinatura aguarda em **CREATED** o primeiro pagamento e depois passa para **ACTIVE** (ou **TRIALING**). | A assinatura passa para **CANCELED**. |
+| [Primeiro pagamento em uma única chamada](/pt-br/docs/payment-features/subscriptions/start-with-payment) (bloco `subscription` em Criar pagamento) | A Yuno cria a assinatura a partir dessa cobrança. | Nenhuma assinatura é criada. |
 
 Quando o pagamento relacionado à assinatura é confirmado, o status da assinatura muda para **ACTIVE** (ou para **TRIALING**, se ela começar dentro da fase de teste de um plano, que passa a **ACTIVE** sozinha quando o teste termina). Ela permanece ativa enquanto a assinatura estiver dentro do seu intervalo de datas de disponibilidade e o cliente pagar as cobranças. A partir daí, ela pode mudar para quatro status diferentes:
 
-* **COMPLETED**: a data de término da assinatura foi atingida. Nesse caso, a assinatura atual é encerrada e não é possível reativá-la. Se o seu cliente quiser continuar usando o seu produto/serviço com pagamentos recorrentes, você precisa criar uma nova assinatura.
+* **COMPLETED**: a data de término da assinatura foi atingida e as cobranças param. Esse status é terminal, a menos que você chame [Reativar assinatura](/pt-br/reference/subscriptions/reactivate-subscription). A reativação é habilitada por organização, e uma assinatura concluída precisa ter ciclos de cobrança restantes. Caso contrário, crie uma nova assinatura se o seu cliente quiser continuar com pagamentos recorrentes.
 * **PAUSED**: a qualquer momento, você pode pausar a assinatura. Use essa opção caso o seu cliente tenha atrasado um pagamento, por exemplo. Você sempre pode ativar uma assinatura pausada.
 * **PAST_DUE**: uma cobrança recorrente falhou e a assinatura está aguardando recuperação. Ela continua cobrando, e a próxima cobrança bem-sucedida a devolve ao status de onde veio. Esse status é habilitado por conta; onde ele não está habilitado, uma cobrança com falha mantém a assinatura ativa enquanto as novas tentativas são executadas.
-* **CANCELED**: se o seu cliente decidir cancelar o pagamento recorrente, você pode cancelar a assinatura. Depois do cancelamento, a assinatura é encerrada e não é possível reativá-la.
+* **CANCELED**: se o seu cliente decidir cancelar o pagamento recorrente, você pode cancelar a assinatura. Depois do cancelamento, as cobranças param. Esse status é terminal, a menos que você chame [Reativar assinatura](/pt-br/reference/subscriptions/reactivate-subscription), que é habilitada por organização.
 
 <Frame>
   <img src="/images/reference/status-subscriptions/subscription-lifecycle.svg" alt="Ciclo de vida da assinatura: de CREATED para TRIALING ou ACTIVE, com PAUSED, PAST_DUE, COMPLETED e CANCELED, além de um estado transversal ERROR" />
@@ -46,12 +52,12 @@ Para começar a usar o recurso de assinaturas, você precisa de uma conta na Yun
 
 ## Novos conceitos {#new-concepts}
 
-* **Assinaturas**: uma assinatura envolve cobranças recorrentes vinculadas diretamente a um cliente e a um meio de pagamento específico. Ao interromper ou atualizar, o impacto recai somente sobre eles.
+* **Assinaturas**: uma assinatura envolve cobranças recorrentes vinculadas diretamente a um cliente e a um meio de pagamento específico. Pausar, atualizar ou cancelar uma assinatura afeta somente essa assinatura.
 * **Meios de pagamento disponíveis**
-  * **Cadastrados**: os clientes podem pagar com um meio de pagamento cadastrado anteriormente. Apenas o vaulted token é necessário ao criar a assinatura para associá-lo às cobranças.
+  * **Cadastrados**: os clientes podem pagar com um meio de pagamento cadastrado anteriormente (um cartão, uma conta PayPal ou uma autorização do Pix Automático). Apenas o vaulted token é necessário ao criar a assinatura para associá-lo às cobranças.
 * **Funcionalidades**:
   * **Frequência**: defina a frequência com que as cobranças da assinatura vão ocorrer (diária, semanal, mensal ou anual; veja [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) para os valores que cada endpoint aceita), especificando o valor que precisa ser cobrado no próximo ciclo de cobrança.
-  * **Ciclos de cobrança**: o número de ciclos de cobrança (seguindo o critério de frequência) que serão concluídos para cumprir a assinatura. Se nenhum `end_date` for enviado nem definido, continuaremos tentando as cobranças até que ela seja interrompida.
+  * **Ciclos de cobrança**: o número de ciclos de cobrança (seguindo o critério de frequência) que serão concluídos para cumprir a assinatura. Se nem o número de ciclos de cobrança nem `availability.finish_at` forem definidos, continuaremos tentando as cobranças até que a assinatura seja interrompida.
   * **Data de cobrança**: ao especificar o objeto `billing_date`, o lojista pode definir a lógica da data exata de cobrança da assinatura. Isso é mutuamente exclusivo com o objeto de frequência.
   * **Disponibilidade**: as datas de início e término da assinatura. Se elas não forem definidas, nem os ciclos de cobrança, as cobranças continuarão até que ela seja interrompida.
     * Os campos `billing_cycles` e `availability.finish_at` influenciam um ao outro. Se ambos forem preenchidos na criação da assinatura, ela passará para o estado COMPLETED ao atingir o evento mais próximo definido nesses campos, seja o ciclo de cobrança ou o `finish_at` correspondente.
@@ -67,8 +73,8 @@ A Yuno oferece funcionalidades de gerenciamento de assinaturas por meio da sua A
 Para usar a solução de assinaturas, normalmente você seguirá os passos descritos abaixo:
 
 1. Para começar, [crie um cliente](/pt-br/reference/customers/create-customer). Você precisará fornecer os dados pessoais do cliente e o `merchant_customer_id`, um identificador único do cliente usado no seu sistema. Ao concluir o processo de criação do cliente, você receberá um `id` que identifica o usuário dentro do sistema da Yuno. Esse `id` será usado para criar a assinatura.
-2. Depois de criar o cliente, você precisará [cadastrar um cartão de crédito](/pt-br/docs/payment-features/enrollment/enroll-payment-methods) para gerar um `vaulted_token` a ser usado na criação da assinatura.
-3. [Crie uma assinatura](/pt-br/reference/subscriptions/create-subscription) para o seu cliente e o cartão cadastrado. Nesta etapa, você vai configurar a assinatura e definir o meio de pagamento. Ao criar a assinatura, você pode personalizar:
+2. Depois de criar o cliente, você precisará [cadastrar um meio de pagamento](/pt-br/docs/payment-features/enrollment/enroll-payment-methods), como um cartão ou uma conta PayPal, para gerar um `vaulted_token` a ser usado na criação da assinatura. No Pix Automático, siga o fluxo de autorização na página [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico).
+3. [Crie uma assinatura](/pt-br/reference/subscriptions/create-subscription) para o seu cliente e o meio de pagamento cadastrado. Nesta etapa, você vai configurar a assinatura e definir o meio de pagamento. Ao criar a assinatura, você pode personalizar:
    * O valor que a assinatura cobra.
    * A frequência de cobrança: diária, semanal, mensal ou anual (veja [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) para os valores que cada endpoint aceita).
    * O número total de ciclos de cobrança.
@@ -88,13 +94,15 @@ As assinaturas aceitam `CARD`, `PAYPAL_ENROLLMENT` e `PIX_AUTOMATIC` como meios 
 `PIX_AUTOMATIC` cobra uma autorização do Pix Automático brasileiro. O arranjo o restringe a cobranças semanais, mensais, trimestrais, semestrais ou anuais com valor de frequência `1`, e a Yuno entrega cada instrução de débito ao arranjo quatro dias antes da data do débito, então ele não cobra como um cartão. Veja [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico).
 </Note>
 
-<Danger>
+<Note>
 **Pagamentos recusados**
 
-Se um pagamento de uma assinatura criada com [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) for recusado (incluindo a primeira tentativa de pagamento), a assinatura continuará seu agendamento para as próximas tentativas de pagamento, dando ao lojista a possibilidade de cobrar do cliente o valor pendente por outro processo e continuar com a assinatura em andamento. Se você quiser cancelar uma assinatura, fique à vontade para usar o [endpoint de cancelamento de assinatura](/pt-br/reference/subscriptions/cancel-subscription).
+Se um pagamento de uma assinatura criada com [Criar assinatura](/pt-br/reference/subscriptions/create-subscription) for recusado (incluindo a primeira tentativa de pagamento), a assinatura continuará seu agendamento para as próximas tentativas de pagamento, dando ao lojista a possibilidade de cobrar do cliente o valor pendente por outro processo e continuar com a assinatura em andamento. A exceção é `initial_payment_validation: true`, que cancela a assinatura quando o primeiro pagamento falha. Se você quiser cancelar uma assinatura, fique à vontade para usar o [endpoint de cancelamento de assinatura](/pt-br/reference/subscriptions/cancel-subscription).
 
-Na rota de chamada única, uma primeira cobrança recusada não cria nenhuma assinatura; veja [Iniciar uma assinatura com o primeiro pagamento](/pt-br/docs/payment-features/subscriptions/start-with-payment).
-</Danger>
+Para tentar novamente de forma automática as cobranças de cartão recusadas, use o [Smart Retries](/pt-br/docs/payment-features/subscriptions/retries). As novas tentativas vêm desativadas por padrão (`retry_on_decline` é `false` por padrão) e valem para pagamentos com cartão. As assinaturas do Pix Automático usam a sua própria escada de novas tentativas, descrita na página [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico).
+
+Na rota de chamada única, uma primeira cobrança recusada não cria nenhuma assinatura. Veja [Iniciar uma assinatura com o primeiro pagamento](/pt-br/docs/payment-features/subscriptions/start-with-payment).
+</Note>
 
 Na resposta do endpoint [Criar assinatura](/pt-br/reference/subscriptions/create-subscription), você recebe um `id` que é usado para identificar a assinatura criada. Você usará o `id` se decidir pausar, retomar ou cancelar a assinatura. Se você criou a assinatura com o primeiro pagamento, o mesmo identificador volta como `subscription_code` na resposta do pagamento.
 
@@ -102,10 +110,21 @@ Na resposta do endpoint [Criar assinatura](/pt-br/reference/subscriptions/create
 
 `subscription.active` é enviado quando a assinatura fica ativa pela primeira vez (em `billing_cycles.current` = 2); ele não é reenviado nas renovações seguintes. Acompanhe cada renovação pelo webhook `payment.purchase` de cada ciclo (resultado em `status`/`sub_status`). Ciclos de `$0`/teste não geram webhook de pagamento intencionalmente; em assinaturas baseadas em plano, eles são informados como `subscription.cycle_executed`.
 
-Uma cobrança de renovação com falha também emite `subscription.past_due` onde esse status está habilitado para a conta, e `subscription.active` (ou `subscription.trialing`) novamente quando uma cobrança posterior recupera a assinatura. Veja [Webhooks](/pt-br/docs/webhooks#subscription-events) para a lista completa de eventos.
+Uma cobrança de renovação com falha também emite `subscription.past_due` onde esse status está habilitado para a conta, e `subscription.active` (ou `subscription.trialing`) novamente quando uma cobrança posterior recupera a assinatura. Veja [Webhooks](/pt-br/docs/webhooks/events#subscription) para a lista completa de eventos.
 
 <Note>
 **Mapeamento entre `code` e `id`**
 
 Os payloads de webhook de assinatura usam `code`, enquanto a API usa `id`, e eles têm os mesmos valores: `subscription.code` é igual ao `id` retornado por `POST /v1/subscriptions`, e `customer_payer.code` é igual ao `id` do cliente.
 </Note>
+
+## Aprofunde-se {#go-deeper}
+
+* [Planos](/pt-br/docs/payment-features/subscriptions/plans): defina um catálogo de preços reutilizável e inscreva clientes nele.
+* [Promoções](/pt-br/docs/payment-features/subscriptions/promotions): aplique um desconto a um plano por um número definido de cobranças.
+* [Cobrança baseada em uso](/pt-br/docs/payment-features/subscriptions/usage-based-billing): meça o uso e cobre-o a cada renovação.
+* [Smart Retries](/pt-br/docs/payment-features/subscriptions/retries): recupere cobranças recorrentes de cartão recusadas.
+* [Descritor da fatura](/pt-br/docs/payment-features/subscriptions/soft-descriptor): controle o que aparece na fatura do cartão ou no extrato bancário.
+* [Iniciar com o primeiro pagamento](/pt-br/docs/payment-features/subscriptions/start-with-payment): crie o pagamento e a assinatura em uma única chamada.
+* [Pix Automático](/pt-br/docs/payment-features/subscriptions/pix-automatico): cobre uma autorização do Pix Automático brasileiro.
+* Stripe Billing: [guia](/pt-br/docs/payment-features/subscriptions/stripe-billing), [todos os fluxos em resumo](/pt-br/docs/payment-features/subscriptions/stripe-billing-flows), [pagar uma fatura do Stripe](/pt-br/docs/payment-features/subscriptions/stripe-billing-top-ups) e [preço local e impostos](/pt-br/docs/payment-features/subscriptions/local-price-and-taxes).
