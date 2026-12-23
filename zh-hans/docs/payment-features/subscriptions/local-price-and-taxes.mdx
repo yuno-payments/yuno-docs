@@ -103,6 +103,59 @@ description: "通过托管的支付链接或 Lite SDK，以客户的币种并按
 
 当 `source` 为 `YUNO_FX_QUOTE` 时，`fx_quote_id` 为必填项，其他情况下不允许使用。如果发送本地金额时没有这些字段，则会按该币种的普通支付收款，且不会创建订阅。Stripe 仍使用价格所在的币种：客户支付本地金额，首张发票按报价总额支付。
 
+## 折扣 {#discounts}
+
+将 Stripe 优惠券或促销代码应用于首笔支付以及 Yuno 创建的订阅。请在结账会话的 `external_subscription.discounts` 中发送，并且只能包含以下两项之一：
+
+- `coupon`：Stripe 中的优惠券标识符。
+- `promotion_code`：Stripe 中的促销代码标识符（`promo_...`），而不是客户输入的代码。
+
+```json
+"external_subscription": {
+  "provider": "STRIPE_BILLING",
+  "customer_id": "cus_RplXYZ",
+  "items": [{ "price": "price_1QwAbc", "quantity": 1 }],
+  "discounts": [{ "coupon": "Z4OV52SU" }]
+}
+```
+
+会话的 `amount.value` 应保持为折扣前的小计。税费报价会应用折扣：`discount` 是减免金额，`total` 是客户实际支付的金额，`discounts` 描述优惠券。
+
+```json
+{
+  "tax_quote_id": "txq_d2948a790a9a42e6bcd4751d9fa5e80d",
+  "status": "NO_TAX",
+  "no_tax_reason": "EXEMPT",
+  "currency": "USD",
+  "subtotal": 19.00,
+  "discount": 3.80,
+  "tax": 0.00,
+  "total": 15.20,
+  "lines": [],
+  "discounts": [
+    {
+      "coupon": "Z4OV52SU",
+      "name": "WELCOME20",
+      "duration": "repeating",
+      "duration_in_months": 3,
+      "percent_off": 20.0
+    }
+  ]
+}
+```
+
+按最后一次报价的 `total` 创建支付，如[选项 2](#option-2-lite-sdk) 所示。支付获批后，Yuno 会在 Stripe 中创建带有该折扣的订阅，首张账单会显示该折扣。
+
+- **必须启用税费收取。** 折扣由税费报价应用，因此需要为您的组织启用税费收取（请参阅本页顶部的警告）。
+- **仅适用于 `items`。** 当会话发送现有订阅的 `id` 而不是 `items` 时，`discounts` 会以 `400` `INVALID_REQUEST` 被拒绝。
+- **每次购买限一个折扣。** 创建会话时，第二个条目会以 `400` `INVALID_REQUEST` 被拒绝。同时包含 `coupon` 和 `promotion_code`，或两者都不包含的条目也会被拒绝。
+- `coupon` 和 `promotion_code` **最多 200 个字符**。超出长度的值会被税费报价以 `400` `INVALID_REQUEST` 拒绝。
+- **总额不能为零。** 100% 的优惠券，或等于及超过小计的固定金额，会被税费报价以 `400` `INVALID_REQUEST` 拒绝（"A discount that brings the total to zero is not supported in the pay-first flow"）。
+- **报价会在 Stripe 中校验代码。** 不存在、已删除或已过期的优惠券，或未启用的促销代码，在会话中会被接受，但会被税费报价以 `400` `TAX_QUOTE_INVALID_REQUEST` 拒绝。
+- **优惠券名称。** `name` 和 `duration` 来自 Stripe，因此您的受限密钥需要 [Coupons 和 Promotion Codes 读取权限](/zh-hans/docs/payment-features/subscriptions/stripe-billing#restricted-key-permissions)。缺少这些权限，或 Stripe 未及时响应时，报价仍返回 `200`，折扣已应用，但只返回 `coupon` 或 `promotion_code` 标识符。没有名称的优惠券不返回 `name`；优惠券没有名称的促销代码会将代码作为 `name` 返回。
+- **更新会话。** [更新结账会话](/zh-hans/reference/checkout-sessions/update-checkout-session)会替换整个 `external_subscription`，因此请一并重新发送 `discounts`。
+- **使用私有密钥报价。** 在报价的 `external_subscription` 中以相同结构发送 `discounts`。
+
 ## 在 sandbox 中测试 {#testing-in-sandbox}
 
 - 使用已启用 Stripe Tax 且至少有一个税务登记的 Stripe 测试账户，例如纽约：邮政编码为 `10001` 的买家需缴纳 8.875% 的销售税。
