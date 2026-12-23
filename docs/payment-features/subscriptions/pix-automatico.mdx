@@ -42,7 +42,8 @@ mandate, exactly as you would for a card:
 `payment_method.type` is matched case-insensitively, so `pix_automatic` resolves to the same payment
 method — and to the same cadence rules — as `PIX_AUTOMATIC`.
 
-Except for [Pix with vault on success](#pix-with-vault-on-success), everything on this page
+Except for [Pix with vault on success](#pix-with-vault-on-success) and
+[Charging a mandate on your own schedule](#charging-a-mandate-on-your-own-schedule), everything on this page
 describes subscriptions **Yuno executes**: `frequency.execution` is `YUNO`,
 so Yuno generates each debit instruction on schedule. On the one-call route with inline terms,
 `frequency.execution` is sent explicitly and has no default; with a `plan_id` it defaults to `YUNO` — see
@@ -230,6 +231,105 @@ progress, and the final status arrives by webhook.
 
 **Authorizations created before Yuno.** If you already hold Pix Automático authorizations created
 with EBANX, contact your Yuno representative before charging them through Yuno.
+
+## Charging a mandate on your own schedule
+
+When your system decides when to debit an enrolled `PIX_AUTOMATIC` mandate, send
+[Create Payment](/reference/payments/create-payment) with `payment_method.type` `PIX_AUTOMATIC`,
+the mandate's `payment_method.vaulted_token`, and a `subscription` that carries only
+`billing_date.date`: the date, in `YYYY-MM-DD` format, on which the customer is debited.
+
+```json Charge a Pix Automático mandate on a date you choose
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-2027-03",
+  "description": "Monthly plan — March",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 29.90
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a15783f1-94e1-4ec0-ab8b-306f8517bcff"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vaulted_token": "296dff7f-a6cb-4ce2-bf42-c51f1b356a2d"
+  },
+  "subscription": {
+    "billing_date": {
+      "date": "2027-03-10"
+    }
+  }
+}
+```
+
+* `subscription.billing_date.date` is required in this shape. `billing_date.type` accepts only
+  `DAY`, and `billing_date.day` is rejected: send the debit date in `date`.
+* A `subscription` with only `billing_date` is accepted only for a `PIX_AUTOMATIC` payment charged
+  by `vaulted_token`. Any other payment method, or a missing `vaulted_token`, is rejected with
+  `400 INVALID_REQUEST`.
+* Yuno does not schedule these charges: send one Create Payment per debit.
+
+### Retrying a failed debit
+
+When the provider reports that a debit failed, charge it again with the **same
+`merchant_order_id`** as the failed debit and `subscription.retry` set to the retry number:
+
+```json Retry a failed Pix Automático debit
+{
+  "account_id": "493e9374-510a-4201-9e09-de669d75f256",
+  "merchant_order_id": "order-2027-03",
+  "description": "Monthly plan — March, retry 1",
+  "country": "BR",
+  "amount": {
+    "currency": "BRL",
+    "value": 29.90
+  },
+  "workflow": "DIRECT",
+  "customer_payer": {
+    "id": "a15783f1-94e1-4ec0-ab8b-306f8517bcff"
+  },
+  "payment_method": {
+    "type": "PIX_AUTOMATIC",
+    "vaulted_token": "296dff7f-a6cb-4ce2-bf42-c51f1b356a2d"
+  },
+  "subscription": {
+    "billing_date": {
+      "date": "2027-03-13"
+    },
+    "retry": 1
+  }
+}
+```
+
+The retry is linked to the failed debit by `merchant_order_id`, not by `retry`. It must reuse the
+exact `merchant_order_id` of the failed debit. A retry sent with a new `merchant_order_id`, or while
+the previous debit of that cycle is still pending, is sent to the provider as a retry without the
+reference to the failed debit, and the provider rejects it. Retry only debits the provider already
+reported as failed.
+
+The retry follows the provider's rules for a new attempt:
+
+* `subscription.billing_date.date` is a **new date**, not the date of the failed debit. It must be at
+  least 24 hours after the moment you send the retry, and within 7 days of the `billing_date` of the
+  failed debit. In the example, the debit that failed on `2027-03-10` is retried for `2027-03-13`.
+  Yuno sends the date to the provider as is.
+* `amount` is the same as the failed debit.
+* A failed debit can be retried up to 3 times, all within that 7-day window. The provider rejects a
+  retry that falls outside it or exceeds the limit.
+
+About the `retry` field:
+
+* `retry` is an integer greater than or equal to `0`: `1` or more for a retry, `0` or absent for a
+  regular charge. A negative or non-integer value is rejected with `400 INVALID_PARAMETERS`.
+* `retry` is read only in this shape (`PIX_AUTOMATIC`, `vaulted_token` and a `subscription` with
+  only `billing_date`). It is ignored with `subscription.id`, `plan_id` or inline terms.
+* `retry` is not the `retries` object: `retries` configures the retries Yuno runs for a
+  subscription it bills, and does not apply here.
+* Yuno does not schedule the retry or detect the failed debit for you: your system decides when to
+  retry, after the failure arrives by webhook.
 
 ## Accepted billing cadences
 
