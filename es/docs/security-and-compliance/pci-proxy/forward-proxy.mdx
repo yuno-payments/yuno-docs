@@ -35,7 +35,7 @@ Las solicitudes al proxy destokenizan en reversa los datos de tarjeta y solo deb
     }
     ```
 
-    Los campos de tarjeta que puedes referenciar son `number`, `expiration_month`, `expiration_year` y `holder_name`, y se resuelven a los **datos de la tarjeta (PAN)** almacenados. Si la tarjeta se inscribió con un código de seguridad, también puedes referenciar `security_code`, dentro de una ventana limitada (ver más abajo). Si la tarjeta tiene un **token de red**, también puedes referenciar `network_token_number` (el DPAN), `network_token_expiration_month` y `network_token_expiration_year`. Y `network_transaction_id` se resuelve al NTID de la tarjeta, la referencia de la red de tarjetas para su transacción original, requerida por muchos procesadores para transacciones iniciadas por el comercio. Todos los campos se pueden combinar en la misma solicitud: envía a tu procesador lo que necesite, ya sea PAN, DPAN + NTID o una combinación. Los tokens de proveedor no se resuelven, y los criptogramas tampoco: un criptograma se genera por transacción, así que si tu destino requiere uno, obtenlo de [Generar criptograma de token de red](/es/reference/network-tokens/generate-network-token-cryptogram) justo antes del reenvío e incluye el valor directamente en el cuerpo. Solicítalo con `include_network_token: false` si tu organización no está certificada PCI: la respuesta que contiene solo el criptograma no incluye datos equivalentes al PAN, y la expresión `network_token_number` resuelve el DPAN por ti en el momento del reenvío.
+    Los campos de tarjeta que puedes referenciar son `number`, `expiration_month`, `expiration_year` y `holder_name`, y se resuelven a los **datos de la tarjeta (PAN)** almacenados. Si la tarjeta se inscribió con un código de seguridad, también puedes referenciar `security_code`, dentro de una ventana limitada (ver más abajo). Si la tarjeta tiene un **token de red**, también puedes referenciar `network_token_number` (el DPAN), `network_token_expiration_month` y `network_token_expiration_year`. Y `network_transaction_id` se resuelve al NTID de la tarjeta, la referencia de la red de tarjetas para su transacción original, requerida por muchos procesadores para transacciones iniciadas por el comercio. Si la tarjeta todavía no tiene NTID, el proxy lo captura de un reenvío aprobado (ver [Captura del ID de transacción de red](#network-transaction-id-capture)). Todos los campos se pueden combinar en la misma solicitud: envía a tu procesador lo que necesite, ya sea PAN, DPAN + NTID o una combinación. Los tokens de proveedor no se resuelven, y los criptogramas tampoco: un criptograma se genera por transacción, así que si tu destino requiere uno, obtenlo de [Generar criptograma de token de red](/es/reference/network-tokens/generate-network-token-cryptogram) justo antes del reenvío e incluye el valor directamente en el cuerpo. Solicítalo con `include_network_token: false` si tu organización no está certificada PCI: la respuesta que contiene solo el criptograma no incluye datos equivalentes al PAN, y la expresión `network_token_number` resuelve el DPAN por ti en el momento del reenvío.
 
     Las expresiones funcionan en el cuerpo de la solicitud y en los valores de los encabezados. Todo lo que no sea una expresión se reenvía sin cambios.
 
@@ -250,6 +250,35 @@ yuno-proxy-response-redactions: 1
 ```
 
 Un `yuno-proxy-response-redactions` distinto de cero es una señal de que tu destino está devolviendo datos de tarjeta que no deberías recibir. El enmascaramiento es el comportamiento por defecto. Yuno se puede configurar opcionalmente, como un ajuste a nivel de servicio y no por cuenta, para **rechazar** en su lugar cualquier respuesta que contenga datos de tarjeta con `502 RESPONSE_BLOCKED`.
+
+## Captura del ID de transacción de red {#network-transaction-id-capture}
+
+Cuando un reenvío cobra una tarjeta almacenada y el procesador lo aprueba, el proxy lee el ID de transacción de red (NTID) de la respuesta del procesador y lo guarda en la tarjeta. Un reenvío posterior puede enviarlo con `{{vaulted_token.<TOKEN>.network_transaction_id}}`, por ejemplo, para cobrar una transacción iniciada por el comercio con cualquier procesador. La respuesta que recibes no cambia.
+
+El NTID se captura solo cuando se cumple todo lo siguiente:
+
+* La captura está habilitada para tu organización. Viene desactivada por defecto; contacta a Yuno para habilitarla.
+* El destino es uno de los procesadores de la tabla y respondió con un estado `2xx`.
+* El procesador aprobó el pago, según su propio campo de estado.
+* La solicitud referencia exactamente un `vaulted_token`, y su expresión `number` es el valor completo del campo de número de tarjeta del procesador (indicado en la tabla). Los reenvíos que usan campos de token de red no se capturan.
+* La tarjeta todavía no tiene NTID. Un NTID ya guardado en la tarjeta nunca se sobrescribe.
+
+| Procesador | Hosts de destino | Campo del número de tarjeta en tu solicitud | NTID leído de | Aprobado cuando |
+|---|---|---|---|---|
+| Adyen | `*.adyen.com`, `*.adyenpayments.com` | `paymentMethod.number` o `card.number` | `additionalData.networkTxReference` | `resultCode` es `Authorised` |
+| Stripe | `api.stripe.com` | `payment_method_data[card][number]`, `card[number]` o `source[number]` (form-encoded) | `payment_method_details.card.network_transaction_id` en un charge, o `latest_charge.payment_method_details.card.network_transaction_id` en un PaymentIntent | el `status` del charge es `succeeded` y, en un PaymentIntent, su `status` es `succeeded` o `requires_capture` |
+| dLocal | `*.dlocal.com`, `*.dlocal-sbox.com` | `card.number` | `card.network_tx_reference` | `status` es `PAID` o `AUTHORIZED` |
+| Shift4 | `api.shift4.com` | `card.number` o `card[number]` | `schemeTransactionId` | `status` es `successful` |
+
+<Note>
+* Adyen devuelve `networkTxReference` solo cuando está habilitado en tu cuenta de Adyen. Stripe incluye el charge en la respuesta de un PaymentIntent solo cuando solicitas `expand[]=latest_charge`.
+* Los pagos aprobados después de una redirección (por ejemplo, 3D Secure) o de forma asíncrona no se capturan, porque la respuesta que los aprueba no pasa por el reenvío.
+* Las respuestas de más de 64 KB no se leen para buscar el NTID, así que de ellas no se captura.
+* Un valor con forma de número de tarjeta (de 13 a 19 dígitos que pasa el chequeo de Luhn, o que contiene el número de tarjeta inyectado) nunca se guarda.
+* La captura nunca hace fallar el reenvío. Si el NTID no se puede guardar, el siguiente reenvío aprobado de esa tarjeta lo intenta de nuevo.
+* Guardar el NTID puede sumar hasta 1,5 segundos después de que responde el procesador. Envía un `X-Idempotency-Key` para que un reintento tras un tiempo de espera devuelva la respuesta guardada en lugar de cobrar de nuevo.
+* Los pagos de Yuno hechos con el mismo `vaulted_token` también usan el NTID guardado como credencial almacenada de la tarjeta.
+</Note>
 
 ## Autenticación en el destino {#authenticating-to-the-destination}
 
