@@ -47,7 +47,7 @@
     "/checkouts/{checkout_code}": {
       "put": {
         "summary": "Checkout yapılandırmasını yayınlayın",
-        "description": "Checkout için yapılandırmayı ve/veya stili tek bir çağrıda yazar. Gövde bir `config` nesnesi, bir `styling` nesnesi veya her ikisini içerebilir; en az biri zorunludur. Gövdede `config` varsa `name` de zorunludur. Her bölüm uygulanmadan önce bağımsız olarak doğrulanır; herhangi bir kural başarısız olursa istek tek bir toplu 400 ile reddedilir ve hiçbir şey uygulanmaz. Yapılandırma seyrek bir upsert işlemidir (atlanan ödeme yöntemleri önceki durumunu korur; yeni yöntemler oluşturulamaz). Stil kısmi bir birleştirmedir (atlanan veya null alanlar korunur).",
+        "description": "Checkout için yapılandırmayı ve/veya stili tek bir çağrıda yazar. Gövde bir `config` nesnesi, bir `styling` nesnesi veya her ikisini içerebilir; en az biri zorunludur. Gövdede `config` varsa `name` de zorunludur. Her bölüm uygulanmadan önce bağımsız olarak doğrulanır; herhangi bir kural başarısız olursa istek bir 400 ile reddedilir ve hiçbir şey uygulanmaz. `config` başarısız olduğunda, `config` düzeltilene kadar `styling` hataları listelenmeyebilir. Yapılandırma seyrek bir upsert işlemidir (atlanan ödeme yöntemleri önceki durumunu korur; yeni yöntemler oluşturulamaz). Stil kısmi bir birleştirmedir (atlanan veya null alanlar korunur).",
         "operationId": "publish-checkout-configuration",
         "parameters": [
           {
@@ -189,10 +189,14 @@
                   },
                   "config": {
                     "type": "object",
-                    "description": "Checkout yapılandırması: ödeme yöntemleri ve genel ayarlar. Seyrek upsert; atlanan ödeme yöntemleri önceki durumunu korur.",
+                    "description": "Checkout yapılandırması: ödeme yöntemleri ve genel ayarlar. Seyrek upsert; atlanan ödeme yöntemleri önceki durumunu korur. `general_settings`, `payment_methods` olmadan gönderilemez.",
+                    "required": [
+                      "payment_methods"
+                    ],
                     "properties": {
                       "payment_methods": {
                         "type": "array",
+                        "minItems": 1,
                         "description": "Güncellenecek ödeme yöntemleri. Sıra `order_to_show` ile belirlenir (düşük değer = önce).",
                         "items": {
                           "type": "object",
@@ -445,7 +449,7 @@
         },
         "responses": {
           "200": {
-            "description": "Güncellenen checkout özeti. Yapılandırma ve stil bu yanıtta döndürülmez; [Checkout yapılandırmasını getirin](/tr/reference/checkout-builder/fetch-checkout-configuration) ile okuyun. Tanımlayıcısı üst düzey `id` alanında sunulur.",
+            "description": "`config` ile (`styling` olsun ya da olmasın): güncellenen checkout’un özeti. Yalnızca `styling` ile: kaydedilen stil nesnesi; `id` veya `name` içermez. Yapılandırma ve stil bu yanıtta döndürülmez; [Checkout yapılandırmasını getirin](/tr/reference/checkout-builder/fetch-checkout-configuration) ile okuyun. Tanımlayıcısı üst düzey `id` alanında sunulur.",
             "content": {
               "application/json": {
                 "examples": {
@@ -461,39 +465,49 @@
                   }
                 },
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "title": "Checkout özeti",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                        },
+                        "name": {
+                          "type": "string",
+                          "example": "Main Checkout"
+                        },
+                        "description": {
+                          "type": "string",
+                          "example": "Default checkout"
+                        },
+                        "is_default": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "is_active": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "example": "2026-10-22T03:16:36Z"
+                        }
+                      }
                     },
-                    "name": {
-                      "type": "string",
-                      "example": "Main Checkout"
-                    },
-                    "description": {
-                      "type": "string",
-                      "example": "Default checkout"
-                    },
-                    "is_default": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "is_active": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "created_at": {
-                      "type": "string",
-                      "example": "2026-10-22T03:16:36Z"
+                    {
+                      "type": "object",
+                      "title": "Yalnızca stil",
+                      "description": "Kaydedilen stil: styles, settings, external_fonts ve diğer stil anahtarları."
                     }
-                  }
+                  ]
                 }
               }
             }
           },
           "400": {
-            "description": "Doğrulama başarısız oldu. Tüm ihlaller tek bir yanıtta toplanır. Hatalı biçimlendirilmiş JSON gövdesi de 400 döndürür.",
+            "description": "Doğrulama başarısız oldu. Hatalı biçimlendirilmiş JSON gövdesi de 400 döndürür. `config` ve `styling` hataları ayrı ayrı bildirilebilir.",
             "content": {
               "application/json": {
                 "examples": {
@@ -501,8 +515,7 @@
                     "value": {
                       "code": "INVALID_PARAMETERS",
                       "messages": [
-                        "payment_methods[0].order_to_show must be >= 0",
-                        "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+                        "payment_methods[0].order_to_show must be >= 0"
                       ]
                     }
                   }
@@ -561,6 +574,37 @@
             "description": "Bu hesap için checkout bulunamadı.",
             "content": {
               "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Hesaptaki başka bir checkout zaten bu ada sahip.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  }
+                },
                 "schema": {
                   "type": "object",
                   "properties": {

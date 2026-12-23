@@ -47,7 +47,7 @@
     "/checkouts/{checkout_code}": {
       "put": {
         "summary": "Publier la configuration d'un checkout",
-        "description": "Écrit la configuration et/ou le style du checkout en un seul appel. Le corps peut contenir un objet `config`, un objet `styling`, ou les deux ; au moins un est obligatoire. Lorsque le corps inclut `config`, `name` est également obligatoire. Chaque partie est validée indépendamment avant d'être appliquée ; si une règle échoue, la requête est rejetée avec une seule erreur 400 agrégée et rien n'est appliqué. La configuration est un upsert partiel (les moyens de paiement omis conservent leur état précédent ; de nouveaux moyens ne peuvent pas être créés). Le style est une fusion partielle (les champs omis ou null sont conservés).",
+        "description": "Écrit la configuration et/ou le style du checkout en un seul appel. Le corps peut contenir un objet `config`, un objet `styling`, ou les deux ; au moins un est obligatoire. Lorsque le corps inclut `config`, `name` est également obligatoire. Chaque partie est validée indépendamment avant d'être appliquée ; si une règle échoue, la requête est rejetée avec une erreur 400 et rien n'est appliqué. Lorsque `config` échoue, les erreurs de `styling` peuvent ne pas être listées tant que `config` n'est pas corrigé. La configuration est un upsert partiel (les moyens de paiement omis conservent leur état précédent ; de nouveaux moyens ne peuvent pas être créés). Le style est une fusion partielle (les champs omis ou null sont conservés).",
         "operationId": "publish-checkout-configuration",
         "parameters": [
           {
@@ -189,10 +189,14 @@
                   },
                   "config": {
                     "type": "object",
-                    "description": "Configuration du checkout : moyens de paiement et paramètres généraux. Upsert partiel ; les moyens de paiement omis conservent leur état précédent.",
+                    "description": "Configuration du checkout : moyens de paiement et paramètres généraux. Upsert partiel ; les moyens de paiement omis conservent leur état précédent. `general_settings` ne peut pas être envoyé sans `payment_methods`.",
+                    "required": [
+                      "payment_methods"
+                    ],
                     "properties": {
                       "payment_methods": {
                         "type": "array",
+                        "minItems": 1,
                         "description": "Moyens de paiement à mettre à jour. L'ordre est déterminé par `order_to_show` (plus petit = premier).",
                         "items": {
                           "type": "object",
@@ -445,7 +449,7 @@
         },
         "responses": {
           "200": {
-            "description": "Résumé du checkout mis à jour. La configuration et le style ne sont pas renvoyés dans cette réponse ; lisez-les avec [Récupérer la configuration d'un checkout](/fr/reference/checkout-builder/fetch-checkout-configuration). Son identifiant est exposé dans le champ `id` de premier niveau.",
+            "description": "Avec `config` (avec ou sans `styling`) : un résumé du checkout mis à jour. Avec `styling` uniquement : l'objet de style enregistré, qui n'a ni `id` ni `name`. La configuration et le style ne sont pas renvoyés dans cette réponse ; lisez-les avec [Récupérer la configuration d'un checkout](/fr/reference/checkout-builder/fetch-checkout-configuration). Son identifiant est exposé dans le champ `id` de premier niveau.",
             "content": {
               "application/json": {
                 "examples": {
@@ -461,39 +465,49 @@
                   }
                 },
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "title": "Résumé du checkout",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                        },
+                        "name": {
+                          "type": "string",
+                          "example": "Main Checkout"
+                        },
+                        "description": {
+                          "type": "string",
+                          "example": "Default checkout"
+                        },
+                        "is_default": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "is_active": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "example": "2026-10-22T03:16:36Z"
+                        }
+                      }
                     },
-                    "name": {
-                      "type": "string",
-                      "example": "Main Checkout"
-                    },
-                    "description": {
-                      "type": "string",
-                      "example": "Default checkout"
-                    },
-                    "is_default": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "is_active": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "created_at": {
-                      "type": "string",
-                      "example": "2026-10-22T03:16:36Z"
+                    {
+                      "type": "object",
+                      "title": "Style uniquement",
+                      "description": "Le style enregistré : styles, settings, external_fonts et les autres clés de style."
                     }
-                  }
+                  ]
                 }
               }
             }
           },
           "400": {
-            "description": "Échec de la validation. Toutes les violations sont regroupées dans une seule réponse. Un corps JSON mal formé renvoie aussi une erreur 400.",
+            "description": "Échec de la validation. Un corps JSON mal formé renvoie aussi une erreur 400. Les erreurs de `config` et de `styling` peuvent être signalées séparément.",
             "content": {
               "application/json": {
                 "examples": {
@@ -501,8 +515,7 @@
                     "value": {
                       "code": "INVALID_PARAMETERS",
                       "messages": [
-                        "payment_methods[0].order_to_show must be >= 0",
-                        "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+                        "payment_methods[0].order_to_show must be >= 0"
                       ]
                     }
                   }
@@ -561,6 +574,37 @@
             "description": "Le checkout est introuvable pour ce compte.",
             "content": {
               "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Un autre checkout du compte porte déjà ce nom.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  }
+                },
                 "schema": {
                   "type": "object",
                   "properties": {

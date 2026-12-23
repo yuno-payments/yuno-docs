@@ -47,7 +47,7 @@
     "/checkouts/{checkout_code}": {
       "put": {
         "summary": "Publicar configuração do checkout",
-        "description": "Grava a configuração e/ou o estilo do checkout em uma única chamada. O corpo pode conter um objeto `config`, um objeto `styling` ou ambos; pelo menos um é obrigatório. Quando o corpo inclui `config`, `name` também é obrigatório. Cada parte é validada de forma independente antes de ser aplicada; se alguma regra falhar, a requisição é rejeitada com um único 400 agregado e nada é aplicado. A configuração é um upsert parcial (os meios de pagamento omitidos mantêm o estado anterior; não é possível criar novos meios). O estilo é um merge parcial (campos omitidos ou nulos são preservados).",
+        "description": "Grava a configuração e/ou o estilo do checkout em uma única chamada. O corpo pode conter um objeto `config`, um objeto `styling` ou ambos; pelo menos um é obrigatório. Quando o corpo inclui `config`, `name` também é obrigatório. Cada parte é validada de forma independente antes de ser aplicada; se alguma regra falhar, a requisição é rejeitada com um 400 e nada é aplicado. Quando `config` falha, os erros de `styling` podem não ser listados até que `config` seja corrigido. A configuração é um upsert parcial (os meios de pagamento omitidos mantêm o estado anterior; não é possível criar novos meios). O estilo é um merge parcial (campos omitidos ou nulos são preservados).",
         "operationId": "publish-checkout-configuration",
         "parameters": [
           {
@@ -189,10 +189,14 @@
                   },
                   "config": {
                     "type": "object",
-                    "description": "Configuração do checkout: meios de pagamento e configurações gerais. Upsert parcial; os meios de pagamento omitidos mantêm o estado anterior.",
+                    "description": "Configuração do checkout: meios de pagamento e configurações gerais. Upsert parcial; os meios de pagamento omitidos mantêm o estado anterior. `general_settings` não pode ser enviado sem `payment_methods`.",
+                    "required": [
+                      "payment_methods"
+                    ],
                     "properties": {
                       "payment_methods": {
                         "type": "array",
+                        "minItems": 1,
                         "description": "Meios de pagamento a atualizar. A ordem é definida por `order_to_show` (menor = primeiro).",
                         "items": {
                           "type": "object",
@@ -445,7 +449,7 @@
         },
         "responses": {
           "200": {
-            "description": "Resumo do checkout atualizado. A configuração e o estilo não são retornados nesta resposta; leia-os com [Consultar configuração do checkout](/pt-br/reference/checkout-builder/fetch-checkout-configuration). O identificador é exposto como o `id` de nível superior.",
+            "description": "Com `config` (com ou sem `styling`): um resumo do checkout atualizado. Somente com `styling`: o objeto de estilo salvo, que não tem `id` nem `name`. A configuração e o estilo não são retornados nesta resposta; leia-os com [Consultar configuração do checkout](/pt-br/reference/checkout-builder/fetch-checkout-configuration). O identificador é exposto como o `id` de nível superior.",
             "content": {
               "application/json": {
                 "examples": {
@@ -461,39 +465,49 @@
                   }
                 },
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": {
-                      "type": "string",
-                      "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "title": "Resumo do checkout",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474"
+                        },
+                        "name": {
+                          "type": "string",
+                          "example": "Main Checkout"
+                        },
+                        "description": {
+                          "type": "string",
+                          "example": "Default checkout"
+                        },
+                        "is_default": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "is_active": {
+                          "type": "boolean",
+                          "example": true
+                        },
+                        "created_at": {
+                          "type": "string",
+                          "example": "2026-10-22T03:16:36Z"
+                        }
+                      }
                     },
-                    "name": {
-                      "type": "string",
-                      "example": "Main Checkout"
-                    },
-                    "description": {
-                      "type": "string",
-                      "example": "Default checkout"
-                    },
-                    "is_default": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "is_active": {
-                      "type": "boolean",
-                      "example": true
-                    },
-                    "created_at": {
-                      "type": "string",
-                      "example": "2026-10-22T03:16:36Z"
+                    {
+                      "type": "object",
+                      "title": "Somente estilo",
+                      "description": "O estilo salvo: styles, settings, external_fonts e as demais chaves de estilo."
                     }
-                  }
+                  ]
                 }
               }
             }
           },
           "400": {
-            "description": "Falha na validação. Todas as violações são agregadas em uma única resposta. Um corpo JSON malformado também retorna 400.",
+            "description": "Falha na validação. Um corpo JSON malformado também retorna 400. Os erros de `config` e de `styling` podem ser informados separadamente.",
             "content": {
               "application/json": {
                 "examples": {
@@ -501,8 +515,7 @@
                     "value": {
                       "code": "INVALID_PARAMETERS",
                       "messages": [
-                        "payment_methods[0].order_to_show must be >= 0",
-                        "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+                        "payment_methods[0].order_to_show must be >= 0"
                       ]
                     }
                   }
@@ -561,6 +574,37 @@
             "description": "O checkout não foi encontrado para esta conta.",
             "content": {
               "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Outro checkout da conta já tem este nome.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": {
+                      "code": "DUPLICATE_CHECKOUT_NAME",
+                      "messages": [
+                        "A Custom Checkout with name 'Promo Checkout' already exists for this account"
+                      ]
+                    }
+                  }
+                },
                 "schema": {
                   "type": "object",
                   "properties": {
