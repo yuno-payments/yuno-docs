@@ -7555,9 +7555,9 @@ paths:
       summary: List Checkouts
       description: >-
         Lists the account's custom checkouts as summaries (no configuration or styling), sorted default-first and then
-        most recently updated. Includes ARCHIVED checkouts. All filters are optional and combinable (ANDed). Without
-        page or size the response is a bare array with every matching checkout; sending either switches to a paginated
-        envelope.
+        most recently updated. ARCHIVED checkouts are left out unless `status` includes `ARCHIVED`. All filters are
+        optional and combinable (ANDed). Without page or size the response is a bare array with every matching checkout;
+        sending either switches to a paginated envelope.
       operationId: list-checkouts
       parameters:
         - name: name
@@ -7576,7 +7576,8 @@ paths:
           in: query
           description: >-
             Filter by status. Accepts one or several values (ORed): repeat the parameter or send a comma-separated list
-            (status=PUBLISHED,ARCHIVED). Invalid values are rejected with 400. Absent: all statuses.
+            (status=PUBLISHED,ARCHIVED). Invalid values are rejected with 400. Absent: `PUBLISHED` and `NOT_PUBLISHED`.
+            The `name` and `id` filters also leave out ARCHIVED checkouts unless `status` includes it.
           schema:
             type: string
             enum:
@@ -7616,7 +7617,7 @@ paths:
           in: query
           description: >-
             Page number (1-based). Opt-in pagination: sending page or size switches the response to the paginated
-            envelope. Default 1. Non-numeric values are rejected with 400.
+            envelope. Default 1. Non-numeric values are rejected with 400. 0 and negative values return page 1.
           schema:
             type: integer
             minimum: 1
@@ -7626,7 +7627,7 @@ paths:
           in: query
           description: >-
             Page size. Opt-in pagination: sending page or size switches the response to the paginated envelope. Default
-            25, capped at 100. Non-numeric values are rejected with 400.
+            25, capped at 100. Non-numeric values are rejected with 400. 0 returns 1 item.
           schema:
             type: integer
             minimum: 1
@@ -7700,7 +7701,7 @@ paths:
                       size: 25
                       total: 3
         '400':
-          description: Invalid page/size values or an invalid status value.
+          description: Non-numeric page or size, or an invalid status value.
           content:
             application/json:
               examples:
@@ -7708,7 +7709,7 @@ paths:
                   value:
                     code: ILLEGAL_ARGUMENT
                     messages:
-                      - page must be a positive integer
+                      - Illegal Argument
         '401':
           description: Missing or invalid credentials, or the account is not in the beta allowlist.
       tags:
@@ -7745,7 +7746,8 @@ paths:
               properties:
                 name:
                   type: string
-                  description: Checkout name. Required, non-blank, and unique per account (a duplicate name is rejected with 409).
+                  maxLength: 50
+                  description: Required, non-blank, 1 to 50 characters, unique per account (a duplicate name is rejected with 409).
                 description:
                   type: string
                   description: Optional free-text description.
@@ -7776,7 +7778,7 @@ paths:
                     is_active: true
                     created_at: '2026-07-17T10:02:33.000Z'
         '400':
-          description: Missing or blank `name`, or a malformed JSON body.
+          description: Missing, blank or too long `name`, or a malformed JSON body.
           content:
             application/json:
               schema:
@@ -7794,6 +7796,11 @@ paths:
                     code: INVALID_PARAMETERS
                     messages:
                       - name is required
+                Name too long:
+                  value:
+                    code: VALIDATION_ERROR
+                    messages:
+                      - name size must be between 0 and 50
         '401':
           description: Not authenticated, or the account is not in the beta allowlist.
           content:
@@ -7984,6 +7991,12 @@ paths:
                   updated_at:
                     type: string
                     description: Last updated timestamp (ISO 8601).
+                  last_used_at:
+                    type:
+                      - string
+                      - 'null'
+                    format: date-time
+                    description: When the checkout was last used; null if it has no recorded use.
                   config:
                     type: object
                     description: Checkout configuration.
@@ -8066,10 +8079,10 @@ paths:
       description: >-
         Writes configuration and/or styling for the checkout in a single call. The body may contain a `config` object, a
         `styling` object, or both; at least one is required. When the body includes `config`, `name` is also required.
-        Each part is validated independently before being applied; if any rule fails, the request is rejected with a
-        single aggregated 400 and nothing is applied. Configuration is a sparse upsert (omitted payment methods keep
-        their previous state; new methods cannot be created). Styling is a partial merge (omitted or null fields are
-        preserved).
+        Each part is validated independently before being applied; if any rule fails, the request is rejected with a 400
+        and nothing is applied. When `config` fails, `styling` errors may not be listed until `config` is fixed.
+        Configuration is a sparse upsert (omitted payment methods keep their previous state; new methods cannot be
+        created). Styling is a partial merge (omitted or null fields are preserved).
       operationId: publish-checkout-configuration
       parameters:
         - name: checkout_code
@@ -8171,10 +8184,13 @@ paths:
                   type: object
                   description: >-
                     Checkout configuration: payment methods and general settings. Sparse upsert; omitted payment methods
-                    keep their previous state.
+                    keep their previous state. `general_settings` cannot be sent without `payment_methods`.
+                  required:
+                    - payment_methods
                   properties:
                     payment_methods:
                       type: array
+                      minItems: 1
                       description: Payment methods to update. Order is driven by `order_to_show` (lower = first).
                       items:
                         type: object
@@ -8387,9 +8403,10 @@ paths:
       responses:
         '200':
           description: >-
-            Summary of the updated checkout. The configuration and styling are not returned in this response; read them
-            with [Fetch checkout configuration](/reference/checkout-builder/fetch-checkout-configuration). Its
-            identifier is exposed as the top-level `id`.
+            With `config` (with or without `styling`): a summary of the updated checkout, with its identifier as the
+            top-level `id`. The configuration and styling are not returned; read them with [Fetch checkout
+            configuration](/reference/checkout-builder/fetch-checkout-configuration). With `styling` only: the saved
+            styling object, which has no `id` or `name`.
           content:
             application/json:
               examples:
@@ -8402,30 +8419,35 @@ paths:
                     is_active: true
                     created_at: '2026-10-22T03:16:36Z'
               schema:
-                type: object
-                properties:
-                  id:
-                    type: string
-                    example: 8005ca91-dcfb-4428-b9f6-49c6e3446474
-                  name:
-                    type: string
-                    example: Main Checkout
-                  description:
-                    type: string
-                    example: Default checkout
-                  is_default:
-                    type: boolean
-                    example: true
-                  is_active:
-                    type: boolean
-                    example: true
-                  created_at:
-                    type: string
-                    example: '2026-10-22T03:16:36Z'
+                oneOf:
+                  - type: object
+                    title: Checkout summary
+                    properties:
+                      id:
+                        type: string
+                        example: 8005ca91-dcfb-4428-b9f6-49c6e3446474
+                      name:
+                        type: string
+                        example: Main Checkout
+                      description:
+                        type: string
+                        example: Default checkout
+                      is_default:
+                        type: boolean
+                        example: true
+                      is_active:
+                        type: boolean
+                        example: true
+                      created_at:
+                        type: string
+                        example: '2026-10-22T03:16:36Z'
+                  - type: object
+                    title: Styling only
+                    description: 'The saved styling: styles, settings, external_fonts and the other styling keys.'
         '400':
           description: >-
-            Validation failed. All violations are aggregated into a single response. A malformed JSON body also returns
-            400.
+            Validation failed. A malformed JSON body also returns 400. Errors in `config` and in `styling` may be
+            reported separately.
           content:
             application/json:
               examples:
@@ -8434,7 +8456,6 @@ paths:
                     code: INVALID_PARAMETERS
                     messages:
                       - payment_methods[0].order_to_show must be >= 0
-                      - 'styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)'
               schema:
                 type: object
                 properties:
@@ -8469,6 +8490,25 @@ paths:
           description: The checkout was not found for this account.
           content:
             application/json:
+              schema:
+                type: object
+                properties:
+                  code:
+                    type: string
+                  messages:
+                    type: array
+                    items:
+                      type: string
+        '409':
+          description: Another checkout of the account already has this name.
+          content:
+            application/json:
+              examples:
+                Duplicate name:
+                  value:
+                    code: DUPLICATE_CHECKOUT_NAME
+                    messages:
+                      - A Custom Checkout with name 'Promo Checkout' already exists for this account
               schema:
                 type: object
                 properties:
@@ -115772,8 +115812,8 @@ paths:
       parameters:
         - name: account_id
           in: query
-          required: true
-          description: The unique identifier of the account the webhooks belong to.
+          required: false
+          description: The unique identifier of the account. Required unless the X-Account-Code header is sent.
           schema:
             type: string
             format: uuid
@@ -115789,6 +115829,13 @@ paths:
               - ACTIVE
               - INACTIVE
             example: ACTIVE
+        - name: X-Account-Code
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: The account to use. Send this header or the account_id query parameter. If you send both, they must match.
       responses:
         '200':
           description: The webhooks configured on the account, or an empty array if it has none.
@@ -115953,13 +116000,20 @@ paths:
             example: '12345'
         - name: account_id
           in: query
-          required: true
-          description: The unique identifier of the account the webhook belongs to.
+          required: false
+          description: The unique identifier of the account. Required unless the X-Account-Code header is sent.
           schema:
             type: string
             format: uuid
             example: 493e9374-510a-4201-9e09-de669d75f256
             x-default: 493e9374-510a-4201-9e09-de669d75f256
+        - name: X-Account-Code
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: The account to use. Send this header or the account_id query parameter. If you send both, they must match.
       responses:
         '200':
           description: The webhook.
@@ -116094,29 +116148,48 @@ paths:
             example: '12345'
         - name: account_id
           in: query
-          required: true
-          description: The unique identifier of the account the webhook belongs to.
+          required: false
+          description: The unique identifier of the account. Required unless the X-Account-Code header is sent.
           schema:
             type: string
             format: uuid
             example: 493e9374-510a-4201-9e09-de669d75f256
             x-default: 493e9374-510a-4201-9e09-de669d75f256
+        - name: X-Account-Code
+          in: header
+          required: false
+          schema:
+            type: string
+            format: uuid
+          description: The account to use. Send this header or the account_id query parameter. If you send both, they must match.
       responses:
         '200':
           description: The webhook you deleted.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Webhook'
+                allOf:
+                  - $ref: '#/components/schemas/Webhook'
+                  - type: object
+                    properties:
+                      api_key:
+                        type: 'null'
+                        description: Always null in the delete response.
+                      secret:
+                        type: 'null'
+                        description: Always null in the delete response.
+                      hmac_client_secret:
+                        type: 'null'
+                        description: Always null in the delete response.
               example:
                 id: '12345'
                 account_id: 493e9374-510a-4201-9e09-de669d75f256
                 name: Production payments listener
                 state: ACTIVE
                 url: https://api.acme.com/yuno/webhooks
-                api_key: '***'
-                secret: '***'
-                hmac_client_secret: '***'
+                api_key: null
+                secret: null
+                hmac_client_secret: null
                 oauth2_authentication_url: null
                 oauth2_client_secret: null
                 oauth2_client_id: null
@@ -117679,6 +117752,12 @@ components:
           type: string
           format: date-time
           description: Last update timestamp (ISO-8601).
+        last_used_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+          description: When the checkout was last used; null if it has no recorded use.
     Customer:
       type: object
       required:

@@ -47,7 +47,7 @@
     "/checkouts/{checkout_code}": {
       "put": {
         "summary": "Publish Checkout Configuration",
-        "description": "Writes configuration and/or styling for the checkout in a single call. The body may contain a `config` object, a `styling` object, or both; at least one is required. When the body includes `config`, `name` is also required. Each part is validated independently before being applied; if any rule fails, the request is rejected with a single aggregated 400 and nothing is applied. Configuration is a sparse upsert (omitted payment methods keep their previous state; new methods cannot be created). Styling is a partial merge (omitted or null fields are preserved).",
+        "description": "Writes configuration and/or styling for the checkout in a single call. The body may contain a `config` object, a `styling` object, or both; at least one is required. When the body includes `config`, `name` is also required. Each part is validated independently before being applied; if any rule fails, the request is rejected with a 400 and nothing is applied. When `config` fails, `styling` errors may not be listed until `config` is fixed. Configuration is a sparse upsert (omitted payment methods keep their previous state; new methods cannot be created). Styling is a partial merge (omitted or null fields are preserved).",
         "operationId": "publish-checkout-configuration",
         "parameters": [
           {
@@ -158,10 +158,12 @@
                   },
                   "config": {
                     "type": "object",
-                    "description": "Checkout configuration: payment methods and general settings. Sparse upsert; omitted payment methods keep their previous state.",
+                    "description": "Checkout configuration: payment methods and general settings. Sparse upsert; omitted payment methods keep their previous state. `general_settings` cannot be sent without `payment_methods`.",
+                    "required": ["payment_methods"],
                     "properties": {
                       "payment_methods": {
                         "type": "array",
+                        "minItems": 1,
                         "description": "Payment methods to update. Order is driven by `order_to_show` (lower = first).",
                         "items": {
                           "type": "object",
@@ -271,7 +273,7 @@
         },
         "responses": {
           "200": {
-            "description": "Summary of the updated checkout. The configuration and styling are not returned in this response; read them with [Fetch checkout configuration](/reference/checkout-builder/fetch-checkout-configuration). Its identifier is exposed as the top-level `id`.",
+            "description": "With `config` (with or without `styling`): a summary of the updated checkout, with its identifier as the top-level `id`. The configuration and styling are not returned; read them with [Fetch checkout configuration](/reference/checkout-builder/fetch-checkout-configuration). With `styling` only: the saved styling object, which has no `id` or `name`.",
             "content": {
               "application/json": {
                 "examples": {
@@ -287,21 +289,31 @@
                   }
                 },
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "id": { "type": "string", "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474" },
-                    "name": { "type": "string", "example": "Main Checkout" },
-                    "description": { "type": "string", "example": "Default checkout" },
-                    "is_default": { "type": "boolean", "example": true },
-                    "is_active": { "type": "boolean", "example": true },
-                    "created_at": { "type": "string", "example": "2026-10-22T03:16:36Z" }
-                  }
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "title": "Checkout summary",
+                      "properties": {
+                        "id": { "type": "string", "example": "8005ca91-dcfb-4428-b9f6-49c6e3446474" },
+                        "name": { "type": "string", "example": "Main Checkout" },
+                        "description": { "type": "string", "example": "Default checkout" },
+                        "is_default": { "type": "boolean", "example": true },
+                        "is_active": { "type": "boolean", "example": true },
+                        "created_at": { "type": "string", "example": "2026-10-22T03:16:36Z" }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "title": "Styling only",
+                      "description": "The saved styling: styles, settings, external_fonts and the other styling keys."
+                    }
+                  ]
                 }
               }
             }
           },
           "400": {
-            "description": "Validation failed. All violations are aggregated into a single response. A malformed JSON body also returns 400.",
+            "description": "Validation failed. A malformed JSON body also returns 400. Errors in `config` and in `styling` may be reported separately.",
             "content": {
               "application/json": {
                 "examples": {
@@ -309,8 +321,7 @@
                     "value": {
                       "code": "INVALID_PARAMETERS",
                       "messages": [
-                        "payment_methods[0].order_to_show must be >= 0",
-                        "styles.global.accent_color must be a 6- or 8-digit hex color (#RRGGBB or #RRGGBBAA)"
+                        "payment_methods[0].order_to_show must be >= 0"
                       ]
                     }
                   }
@@ -338,6 +349,25 @@
                   "type": "object",
                   "properties": {
                     "code": { "type": "string", "example": "NOT_AUTHENTICATED" },
+                    "messages": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another checkout of the account already has this name.",
+            "content": {
+              "application/json": {
+                "examples": {
+                  "Duplicate name": {
+                    "value": { "code": "DUPLICATE_CHECKOUT_NAME", "messages": ["A Custom Checkout with name 'Promo Checkout' already exists for this account"] }
+                  }
+                },
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "code": { "type": "string" },
                     "messages": { "type": "array", "items": { "type": "string" } }
                   }
                 }
