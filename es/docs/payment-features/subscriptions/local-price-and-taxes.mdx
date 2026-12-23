@@ -103,6 +103,59 @@ Para cobrar un precio local desde tu propia página, cotiza primero el impuesto 
 
 `fx_quote_id` es obligatorio cuando `source` es `YUNO_FX_QUOTE` y no se permite en otro caso. Un monto local enviado sin ellos se cobra como un pago simple en esa moneda, y no se crea ninguna suscripción. Stripe se mantiene en la moneda del precio: el cliente paga el monto local y la primera factura se paga por el total cotizado.
 
+## Descuentos {#discounts}
+
+Aplica un cupón o un código promocional de Stripe al primer pago y a la suscripción que crea Yuno. Envíalo en la sesión de checkout, en `external_subscription.discounts`, con exactamente uno de estos campos:
+
+- `coupon`: el identificador del cupón en Stripe.
+- `promotion_code`: el identificador del código promocional en Stripe (`promo_...`), no el código que escribe el cliente.
+
+```json
+"external_subscription": {
+  "provider": "STRIPE_BILLING",
+  "customer_id": "cus_RplXYZ",
+  "items": [{ "price": "price_1QwAbc", "quantity": 1 }],
+  "discounts": [{ "coupon": "Z4OV52SU" }]
+}
+```
+
+Mantén `amount.value` de la sesión en el subtotal antes del descuento. La cotización de impuestos aplica el descuento: `discount` es el monto descontado, `total` es lo que paga el cliente y `discounts` describe el cupón.
+
+```json
+{
+  "tax_quote_id": "txq_d2948a790a9a42e6bcd4751d9fa5e80d",
+  "status": "NO_TAX",
+  "no_tax_reason": "EXEMPT",
+  "currency": "USD",
+  "subtotal": 19.00,
+  "discount": 3.80,
+  "tax": 0.00,
+  "total": 15.20,
+  "lines": [],
+  "discounts": [
+    {
+      "coupon": "Z4OV52SU",
+      "name": "WELCOME20",
+      "duration": "repeating",
+      "duration_in_months": 3,
+      "percent_off": 20.0
+    }
+  ]
+}
+```
+
+Crea el pago por el `total` de la última cotización, como en la [Opción 2](#option-2-lite-sdk). Cuando el pago se aprueba, Yuno crea la suscripción en Stripe con el descuento, y la primera factura lo muestra.
+
+- **El cobro de impuestos es obligatorio.** La cotización de impuestos aplica el descuento, así que los descuentos necesitan el cobro de impuestos habilitado para tu organización (consulta la advertencia al inicio de esta página).
+- **Solo con `items`.** `discounts` se rechaza con `400` `INVALID_REQUEST` cuando la sesión envía el `id` de una suscripción existente en lugar de `items`.
+- **Un descuento por compra.** Una segunda entrada se rechaza al crear la sesión, con `400` `INVALID_REQUEST`. También se rechaza una entrada con `coupon` y `promotion_code` a la vez, o sin ninguno de los dos.
+- **Hasta 200 caracteres** para `coupon` y `promotion_code`. La cotización de impuestos rechaza un valor más largo con `400` `INVALID_REQUEST`.
+- **El total no puede llegar a cero.** La cotización de impuestos rechaza un cupón del 100%, o un monto fijo igual o mayor que el subtotal, con `400` `INVALID_REQUEST` ("A discount that brings the total to zero is not supported in the pay-first flow").
+- **La cotización verifica el código en Stripe.** Un cupón que no existe, fue eliminado o venció, o un código promocional inactivo, se acepta en la sesión y la cotización de impuestos lo rechaza con `400` `TAX_QUOTE_INVALID_REQUEST`.
+- **Nombres de cupones.** `name` y `duration` vienen de Stripe, así que tu clave restringida necesita los [permisos de lectura de Coupons y Promotion Codes](/es/docs/payment-features/subscriptions/stripe-billing#restricted-key-permissions). Sin ellos, o cuando Stripe no responde a tiempo, la cotización igual devuelve `200` con el descuento aplicado y solo el identificador `coupon` o `promotion_code`. Un cupón sin nombre no devuelve `name`; un código promocional cuyo cupón no tiene nombre devuelve el código como `name`.
+- **Actualizar la sesión.** [Actualizar sesión de checkout](/es/reference/checkout-sessions/update-checkout-session) reemplaza todo `external_subscription`, así que envía `discounts` de nuevo.
+- **Cotizaciones con la clave secreta.** Envía `discounts` dentro del `external_subscription` de la cotización, con la misma estructura.
+
 ## Pruebas en sandbox {#testing-in-sandbox}
 
 - Usa tu cuenta de prueba de Stripe con Stripe Tax activo y al menos un registro, por ejemplo Nueva York: un comprador con código postal `10001` recibe un impuesto sobre las ventas de 8.875%.

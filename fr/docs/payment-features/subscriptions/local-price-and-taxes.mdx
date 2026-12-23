@@ -103,6 +103,59 @@ Pour débiter un prix local depuis votre propre page, cotez d'abord la taxe, pui
 
 `fx_quote_id` est obligatoire lorsque `source` vaut `YUNO_FX_QUOTE` et n'est pas autorisé dans les autres cas. Un montant local envoyé sans eux est débité comme un simple paiement dans cette devise, et aucun abonnement n'est créé. Stripe reste dans la devise du prix : le client paie le montant local et la première facture est payée pour le total coté.
 
+## Remises {#discounts}
+
+Appliquez un coupon ou un code promotionnel Stripe au premier paiement et à l'abonnement que Yuno crée. Envoyez-le dans la session de checkout, dans `external_subscription.discounts`, avec exactement l'un des champs suivants :
+
+- `coupon` : l'identifiant du coupon dans Stripe.
+- `promotion_code` : l'identifiant du code promotionnel dans Stripe (`promo_...`), et non le code que saisit le client.
+
+```json
+"external_subscription": {
+  "provider": "STRIPE_BILLING",
+  "customer_id": "cus_RplXYZ",
+  "items": [{ "price": "price_1QwAbc", "quantity": 1 }],
+  "discounts": [{ "coupon": "Z4OV52SU" }]
+}
+```
+
+Laissez `amount.value` de la session au sous-total avant remise. Le devis de taxe applique la remise : `discount` est le montant déduit, `total` est ce que paie le client et `discounts` décrit le coupon.
+
+```json
+{
+  "tax_quote_id": "txq_d2948a790a9a42e6bcd4751d9fa5e80d",
+  "status": "NO_TAX",
+  "no_tax_reason": "EXEMPT",
+  "currency": "USD",
+  "subtotal": 19.00,
+  "discount": 3.80,
+  "tax": 0.00,
+  "total": 15.20,
+  "lines": [],
+  "discounts": [
+    {
+      "coupon": "Z4OV52SU",
+      "name": "WELCOME20",
+      "duration": "repeating",
+      "duration_in_months": 3,
+      "percent_off": 20.0
+    }
+  ]
+}
+```
+
+Créez le paiement pour le `total` du dernier devis, comme dans l'[Option 2](#option-2-lite-sdk). Lorsque le paiement est approuvé, Yuno crée l'abonnement dans Stripe avec la remise, et la première facture l'affiche.
+
+- **La collecte de la taxe est obligatoire.** Le devis de taxe applique la remise : les remises nécessitent donc que la collecte de la taxe soit activée pour votre organisation (voir l'avertissement en haut de cette page).
+- **Uniquement avec `items`.** `discounts` est refusé avec `400` `INVALID_REQUEST` lorsque la session envoie l'`id` d'un abonnement existant au lieu de `items`.
+- **Une remise par achat.** Une deuxième entrée est refusée à la création de la session, avec `400` `INVALID_REQUEST`. Il en va de même pour une entrée contenant à la fois `coupon` et `promotion_code`, ou aucun des deux.
+- **200 caractères maximum** pour `coupon` et `promotion_code`. Une valeur plus longue est refusée par le devis de taxe avec `400` `INVALID_REQUEST`.
+- **Le total ne peut pas atteindre zéro.** Un coupon de 100 %, ou un montant fixe égal ou supérieur au sous-total, est refusé par le devis de taxe avec `400` `INVALID_REQUEST` ("A discount that brings the total to zero is not supported in the pay-first flow").
+- **Le devis vérifie le code dans Stripe.** Un coupon inexistant, supprimé ou expiré, ou un code promotionnel inactif, est accepté sur la session puis refusé par le devis de taxe avec `400` `TAX_QUOTE_INVALID_REQUEST`.
+- **Noms des coupons.** `name` et `duration` proviennent de Stripe : votre clé restreinte a donc besoin des [autorisations de lecture Coupons et Promotion Codes](/fr/docs/payment-features/subscriptions/stripe-billing#restricted-key-permissions). Sans elles, ou lorsque Stripe ne répond pas à temps, le devis renvoie tout de même `200` avec la remise appliquée et uniquement l'identifiant `coupon` ou `promotion_code`. Un coupon sans nom ne renvoie pas de `name` ; un code promotionnel dont le coupon n'a pas de nom renvoie le code comme `name`.
+- **Mise à jour de la session.** [Mettre à jour la session de checkout](/fr/reference/checkout-sessions/update-checkout-session) remplace l'intégralité de `external_subscription` : renvoyez donc `discounts` avec.
+- **Devis avec la clé secrète.** Envoyez `discounts` dans l'`external_subscription` du devis, avec la même structure.
+
 ## Tester dans le sandbox {#testing-in-sandbox}
 
 - Utilisez votre compte de test Stripe avec Stripe Tax actif et au moins un enregistrement, par exemple New York : un acheteur avec le code postal `10001` obtient une taxe de vente de 8,875 %.

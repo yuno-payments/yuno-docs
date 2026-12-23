@@ -100,8 +100,10 @@ sequenceDiagram
 | Invoices | Write | `invoice_write` | 读取发票并将每笔支付关联到该发票。 |
 | Payment Records | Write | `payment_records_write` | 回报支付、重试和退款。 |
 | Credit Notes | Write | `credit_note_write` | 为每笔退款创建贷项通知单。 |
+| Coupons | Read | `coupon_read` | 读取[折扣](/zh-hans/docs/payment-features/subscriptions/local-price-and-taxes#discounts)所用的优惠券名称。 |
+| Promotion Codes | Read | `promotion_code_read` | 读取[折扣](/zh-hans/docs/payment-features/subscriptions/local-price-and-taxes#discounts)所用的促销代码。 |
 
-Onboarding 只使用前三项。其他权限在 Yuno 首次回报支付或退款时才会用到，因此缺少某项权限只会在那时显现，表现为回报失败。请在提供密钥之前设置所有权限。
+入驻流程只使用前三项权限。从 Subscriptions 到 Credit Notes 的权限要到 Yuno 上报支付或退款时才首次使用，因此缺失的权限只会在那时以上报失败的形式出现。当 Yuno 为带折扣的结账计算税费报价时会使用 Coupons 和 Promotion Codes 权限：缺少它们时，报价仍会应用折扣，但返回的优惠券不带名称。请在共享密钥之前设置好所有权限。
 
 ### Webhook 事件 {#webhook-events}
 
@@ -157,6 +159,7 @@ Yuno 会忽略任何其他事件。请勿删除该 endpoint 或移除这些事�
   "description": "Pro plan, first month",
   "country": "US",
   "amount": { "currency": "USD", "value": 99.00 },
+  "checkout": { "session": "<checkout_session_id>" },
   "customer_payer": { "id": "<yuno_customer_id>" },
   "payment_method": {
     "type": "CARD",
@@ -169,6 +172,69 @@ Yuno 会忽略任何其他事件。请勿删除该 endpoint 或移除这些事�
   }
 }
 ```
+
+### 示例：使用 Node.js 创建支付 {#example-create-the-payment-in-nodejs}
+
+此服务器端示例使用 Node.js 18 或更高版本，发送与上面 JSON 相同的请求体。请将密钥保存在服务器上。在浏览器中使用公钥启动 SDK，切勿将私钥发送给它。
+
+```javascript
+const YUNO_BASE_URL = "https://api-sandbox.y.uno/v1";
+
+// subscription: the Stripe subscription you created in step 1.
+// amountDue: the invoice's amount_due, already converted to a Yuno decimal value.
+// idempotencyKey: a UUID you create once per order and store with it. Reuse it on every retry.
+async function createFirstPayment({ subscription, order, amountDue, currency, checkoutSessionId, oneTimeToken, idempotencyKey }) {
+  const response = await fetch(`${YUNO_BASE_URL}/payments`, {
+    method: "POST",
+    headers: {
+      "public-api-key": "YOUR_PUBLIC_API_KEY",
+      "private-secret-key": "YOUR_PRIVATE_SECRET_KEY",
+      "X-Idempotency-Key": idempotencyKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      account_id: "YOUR_ACCOUNT_ID",
+      merchant_order_id: order.id,
+      description: "Pro plan, first month",
+      country: "US",
+      amount: { currency, value: amountDue },
+      checkout: { session: checkoutSessionId },
+      customer_payer: { id: order.yunoCustomerId },
+      payment_method: {
+        type: "CARD",
+        token: oneTimeToken,
+        vault_on_success: true,
+      },
+      external_subscription: {
+        id: subscription.id,
+        customer_id: subscription.customer,
+      },
+    }),
+  });
+
+  const payment = await response.json();
+  if (!response.ok) {
+    throw new Error(`Create payment failed: HTTP ${response.status} ${JSON.stringify(payment)}`);
+  }
+
+  // Persist the Yuno payment id and your order id before you do anything else.
+  await savePayment({ yunoPaymentId: payment.id, merchantOrderId: order.id, stripeSubscriptionId: subscription.id });
+
+  // The HTTP success only means Yuno created the payment. Do not fulfil here.
+  // Read payment.status and payment.sub_status, and wait for the payment webhook if it is not final.
+  // If checkout.sdk_action_required is true, the customer must finish a step such as 3DS in the SDK.
+  return {
+    id: payment.id,
+    status: payment.status,
+    subStatus: payment.sub_status,
+    sdkActionRequired: payment.checkout?.sdk_action_required === true,
+  };
+}
+```
+
+每个订单使用 `crypto.randomUUID()` 生成一次幂等键并保存。每次重试都发送同一个键，以免重试产生第二笔支付。
+
+`201` 响应表示 Yuno 已创建支付，并不表示客户已付款。如果 `sdkActionRequired` 为 true，请恢复 SDK，以便客户完成该步骤，例如在 Web 上调用 `yuno.continuePayment()`。请根据响应或支付 webhook 中的 `status` 和 `sub_status` 履行订单。对于订阅，请等到收到 Stripe 的 `invoice.paid` webhook 后再授予访问权限。
 
 ### 使金额与发票一致 {#match-the-amount-to-the-invoice}
 
@@ -186,6 +252,7 @@ Stripe 和 Yuno 的金额格式不同，因此请转换以下两个字段：
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
+| `checkout.session` | 是，使用 SDK 令牌时 | 生成一次性令牌的结账会话。直接集成则改为发送 `"workflow": "DIRECT"`。 |
 | `external_subscription.id` | 是 | 订阅在 Stripe 中的 ID（`sub_...`）。3 到 255 个字符。 |
 | `external_subscription.customer_id` | 否 | 拥有该订阅的 Stripe 客户（`cus_...`）。 |
 | `payment_method.vault_on_success` | 续订时需要 | 只有当支付已批准**并且**卡片已存储时，Yuno 才会接管定期扣款。 |
@@ -466,6 +533,18 @@ Stripe 会将 Yuno 处理的交易量计入您的 Stripe Billing 总交易量，
 * **注册订阅和续订**：在 Stripe [测试时钟](https://docs.stripe.com/billing/testing/test-clocks)上创建订阅，通过您的 Yuno sandbox checkout 支付首张发票，然后将时钟推进到续订日期之后。确认 Yuno 中出现了一笔新支付，并且该发票在 Stripe 中已支付。
 * **重试**：使用会被拒绝的 Yuno 测试卡，然后将时钟推进到 `next_payment_attempt` 之后。如果重试事件没有到达，请再将时钟推进约 1 分钟。
 * **实时催款**：如需按生产环境的运行方式验证催款，请创建一个不使用测试时钟、采用较短自定义重试计划的订阅，并让其运行。
+
+### 安全地推进测试时钟 {#advance-test-clocks-safely}
+
+Stripe 测试时钟在后台推进。请遵循以下规则，使每次运行可重复：
+
+1. **等待时钟变为 `ready`。** 推进时钟后，其状态为 `advancing`。到达新时间后会恢复为 `ready`。请[查询测试时钟](https://docs.stripe.com/api/test_clocks/retrieve)直到状态为 `ready`，或监听 `test_helpers.test_clock.ready` webhook 事件。
+2. **让处理程序执行完毕。** Yuno 会将每笔支付上报给 Stripe，之后您的 webhook 处理程序会更新账单和订阅。请等它们完成后再次推进。如果在测试时钟上连续多次修改订阅，Stripe 可能返回速率限制错误。遇到这种情况，请先将时钟推进几分钟，再发送下一个请求。
+3. **分步推进。** Stripe 每次最多允许将时钟推进两个计费周期。对于按月订阅，即两个月。
+4. **每一步之后检查重试。** 如果推进超过了 `next_payment_attempt`，但没有重试请求到达 Yuno，请再推进一小步，例如一分钟。
+5. **清理。** 完成后删除时钟。删除时钟也会删除其客户和订阅。Stripe 会在 30 天后自动删除时钟。
+
+更多信息请参阅 Stripe 的[测试时钟](https://docs.stripe.com/billing/testing/test-clocks)指南及其[高级用法](https://docs.stripe.com/billing/testing/test-clocks/api-advanced-usage)。
 
 ## 集成检查清单 {#integration-checklist}
 

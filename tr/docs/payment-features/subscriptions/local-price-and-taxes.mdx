@@ -103,6 +103,59 @@ Kendi sayfanızdan yerel fiyat tahsil etmek için önce vergiyi teklif alın, ar
 
 `source` değeri `YUNO_FX_QUOTE` olduğunda `fx_quote_id` zorunludur, aksi halde kullanılamaz. Bunlar olmadan gönderilen yerel tutar, o para biriminde düz bir ödeme olarak tahsil edilir ve abonelik oluşturulmaz. Stripe fiyatın para biriminde kalır: müşteri yerel tutarı öder ve ilk fatura teklif edilen toplam için ödenmiş olur.
 
+## İndirimler {#discounts}
+
+İlk ödemeye ve Yuno’nun oluşturduğu aboneliğe bir Stripe kuponu veya promosyon kodu uygulayın. Bunu checkout session içinde, `external_subscription.discounts` alanında, aşağıdakilerden yalnızca biriyle gönderin:
+
+- `coupon`: Stripe’taki kupon tanımlayıcısı.
+- `promotion_code`: müşterinin yazdığı kod değil, Stripe’taki promosyon kodu tanımlayıcısı (`promo_...`).
+
+```json
+"external_subscription": {
+  "provider": "STRIPE_BILLING",
+  "customer_id": "cus_RplXYZ",
+  "items": [{ "price": "price_1QwAbc", "quantity": 1 }],
+  "discounts": [{ "coupon": "Z4OV52SU" }]
+}
+```
+
+Session’ın `amount.value` değerini indirimden önceki ara toplam olarak bırakın. Vergi teklifi indirimi uygular: `discount` düşülen tutardır, `total` müşterinin ödediği tutardır ve `discounts` kuponu açıklar.
+
+```json
+{
+  "tax_quote_id": "txq_d2948a790a9a42e6bcd4751d9fa5e80d",
+  "status": "NO_TAX",
+  "no_tax_reason": "EXEMPT",
+  "currency": "USD",
+  "subtotal": 19.00,
+  "discount": 3.80,
+  "tax": 0.00,
+  "total": 15.20,
+  "lines": [],
+  "discounts": [
+    {
+      "coupon": "Z4OV52SU",
+      "name": "WELCOME20",
+      "duration": "repeating",
+      "duration_in_months": 3,
+      "percent_off": 20.0
+    }
+  ]
+}
+```
+
+[Seçenek 2](#option-2-lite-sdk)’de olduğu gibi, ödemeyi son teklifin `total` değeriyle oluşturun. Ödeme onaylandığında Yuno, aboneliği Stripe’ta indirimle oluşturur ve ilk faturada indirim görünür.
+
+- **Vergi tahsilatı zorunludur.** İndirimi vergi teklifi uygular; bu nedenle indirimler için kuruluşunuzda vergi tahsilatının etkin olması gerekir (bu sayfanın başındaki uyarıya bakın).
+- **Yalnızca `items` ile.** Session, `items` yerine mevcut bir aboneliğin `id` değerini gönderdiğinde `discounts`, `400` `INVALID_REQUEST` ile reddedilir.
+- **Satın alma başına tek indirim.** İkinci bir giriş, session oluşturulurken `400` `INVALID_REQUEST` ile reddedilir. Hem `coupon` hem `promotion_code` içeren veya ikisini de içermeyen bir giriş de reddedilir.
+- `coupon` ve `promotion_code` için **en fazla 200 karakter**. Daha uzun bir değer, vergi teklifi tarafından `400` `INVALID_REQUEST` ile reddedilir.
+- **Toplam sıfıra inemez.** %100 kupon veya ara toplama eşit ya da ondan yüksek sabit bir tutar, vergi teklifi tarafından `400` `INVALID_REQUEST` ile reddedilir ("A discount that brings the total to zero is not supported in the pay-first flow").
+- **Teklif, kodu Stripe’ta kontrol eder.** Var olmayan, silinmiş veya süresi dolmuş bir kupon ya da etkin olmayan bir promosyon kodu session’da kabul edilir, ancak vergi teklifi tarafından `400` `TAX_QUOTE_INVALID_REQUEST` ile reddedilir.
+- **Kupon adları.** `name` ve `duration` Stripe’tan gelir; bu nedenle restricted key’inizin [Coupons ve Promotion Codes okuma izinlerine](/tr/docs/payment-features/subscriptions/stripe-billing#restricted-key-permissions) ihtiyacı vardır. Bu izinler yoksa veya Stripe zamanında yanıt vermezse teklif yine indirim uygulanmış olarak `200` döndürür, ancak yalnızca `coupon` veya `promotion_code` tanımlayıcısını içerir. Adı olmayan bir kupon `name` döndürmez; kuponunun adı olmayan bir promosyon kodu, kodu `name` olarak döndürür.
+- **Session’ı güncelleme.** [Checkout session güncelleme](/tr/reference/checkout-sessions/update-checkout-session), `external_subscription` alanının tamamını değiştirir; bu nedenle `discounts` alanını yeniden gönderin.
+- **Secret key ile teklifler.** `discounts` alanını teklifin `external_subscription` alanı içinde aynı yapıyla gönderin.
+
 ## Sandbox’ta test etme {#testing-in-sandbox}
 
 - Stripe Tax’in etkin olduğu ve en az bir kaydın bulunduğu Stripe test hesabınızı kullanın, örneğin New York: posta kodu `10001` olan bir alıcıdan 8.875% satış vergisi alınır.

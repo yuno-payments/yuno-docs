@@ -103,6 +103,59 @@ Para cobrar um preço local a partir da sua própria página, cote o imposto pri
 
 `fx_quote_id` é obrigatório quando `source` é `YUNO_FX_QUOTE` e não é permitido nos outros casos. Um valor local enviado sem eles é cobrado como um pagamento simples nessa moeda, e nenhuma assinatura é criada. O Stripe permanece na moeda do preço: o cliente paga o valor local e a primeira fatura é paga pelo total cotado.
 
+## Descontos {#discounts}
+
+Aplique um cupom ou código promocional do Stripe ao primeiro pagamento e à assinatura que a Yuno cria. Envie-o na sessão de checkout, em `external_subscription.discounts`, com exatamente um dos campos:
+
+- `coupon`: o identificador do cupom no Stripe.
+- `promotion_code`: o identificador do código promocional no Stripe (`promo_...`), não o código que o cliente digita.
+
+```json
+"external_subscription": {
+  "provider": "STRIPE_BILLING",
+  "customer_id": "cus_RplXYZ",
+  "items": [{ "price": "price_1QwAbc", "quantity": 1 }],
+  "discounts": [{ "coupon": "Z4OV52SU" }]
+}
+```
+
+Mantenha `amount.value` da sessão no subtotal antes do desconto. A cotação de imposto aplica o desconto: `discount` é o valor abatido, `total` é o que o cliente paga e `discounts` descreve o cupom.
+
+```json
+{
+  "tax_quote_id": "txq_d2948a790a9a42e6bcd4751d9fa5e80d",
+  "status": "NO_TAX",
+  "no_tax_reason": "EXEMPT",
+  "currency": "USD",
+  "subtotal": 19.00,
+  "discount": 3.80,
+  "tax": 0.00,
+  "total": 15.20,
+  "lines": [],
+  "discounts": [
+    {
+      "coupon": "Z4OV52SU",
+      "name": "WELCOME20",
+      "duration": "repeating",
+      "duration_in_months": 3,
+      "percent_off": 20.0
+    }
+  ]
+}
+```
+
+Crie o pagamento com o `total` da última cotação, como na [Opção 2](#option-2-lite-sdk). Quando o pagamento é aprovado, a Yuno cria a assinatura no Stripe com o desconto, e a primeira fatura o mostra.
+
+- **A cobrança de impostos é obrigatória.** A cotação de imposto aplica o desconto, portanto os descontos precisam da cobrança de impostos ativada na sua organização (veja o aviso no início desta página).
+- **Somente com `items`.** `discounts` é recusado com `400` `INVALID_REQUEST` quando a sessão envia o `id` de uma assinatura existente em vez de `items`.
+- **Um desconto por compra.** Uma segunda entrada é recusada na criação da sessão, com `400` `INVALID_REQUEST`. O mesmo vale para uma entrada com `coupon` e `promotion_code` juntos, ou sem nenhum dos dois.
+- **Até 200 caracteres** para `coupon` e `promotion_code`. Um valor mais longo é recusado pela cotação de imposto com `400` `INVALID_REQUEST`.
+- **O total não pode chegar a zero.** Um cupom de 100%, ou um valor fixo igual ou maior que o subtotal, é recusado pela cotação de imposto com `400` `INVALID_REQUEST` ("A discount that brings the total to zero is not supported in the pay-first flow").
+- **A cotação verifica o código no Stripe.** Um cupom que não existe, foi excluído ou expirou, ou um código promocional inativo, é aceito na sessão e recusado pela cotação de imposto com `400` `TAX_QUOTE_INVALID_REQUEST`.
+- **Nomes de cupons.** `name` e `duration` vêm do Stripe, portanto a sua chave restrita precisa das [permissões de leitura de Coupons e Promotion Codes](/pt-br/docs/payment-features/subscriptions/stripe-billing#restricted-key-permissions). Sem elas, ou quando o Stripe não responde a tempo, a cotação ainda retorna `200` com o desconto aplicado e apenas o identificador `coupon` ou `promotion_code`. Um cupom sem nome não retorna `name`; um código promocional cujo cupom não tem nome retorna o código como `name`.
+- **Atualização da sessão.** [Atualizar sessão de checkout](/pt-br/reference/checkout-sessions/update-checkout-session) substitui todo o `external_subscription`, então envie `discounts` novamente.
+- **Cotações com a chave secreta.** Envie `discounts` dentro do `external_subscription` da cotação, com o mesmo formato.
+
 ## Teste no sandbox {#testing-in-sandbox}
 
 - Use a sua conta de teste do Stripe com o Stripe Tax ativo e pelo menos um registro, por exemplo Nova York: um comprador com código postal `10001` recebe 8.875% de imposto sobre vendas.

@@ -100,8 +100,10 @@ Dê à chave restrita estas permissões para pagamentos de assinatura, renovaç�
 | Invoices | Write | `invoice_write` | Lê a fatura e vincula cada pagamento a ela. |
 | Payment Records | Write | `payment_records_write` | Informa pagamentos, novas tentativas e reembolsos. |
 | Credit Notes | Write | `credit_note_write` | Cria a nota de crédito de cada reembolso. |
+| Coupons | Read | `coupon_read` | Lê o nome do cupom para os [descontos](/pt-br/docs/payment-features/subscriptions/local-price-and-taxes#discounts). |
+| Promotion Codes | Read | `promotion_code_read` | Lê o código promocional para os [descontos](/pt-br/docs/payment-features/subscriptions/local-price-and-taxes#discounts). |
 
-O onboarding usa apenas as três primeiras. As demais são usadas pela primeira vez quando a Yuno informa um pagamento ou um reembolso, então uma permissão ausente só aparece nesse momento, como um informe que falha. Defina todas antes de compartilhar a chave.
+O onboarding usa apenas os três primeiros. As permissões de Subscriptions até Credit Notes são usadas pela primeira vez quando a Yuno informa um pagamento ou um reembolso, então uma permissão ausente só aparece nesse momento, como um relatório que falha. Coupons e Promotion Codes são usadas quando a Yuno cota o imposto de um checkout com desconto: sem elas a cotação ainda aplica o desconto, mas retorna o cupom sem o nome. Configure todas antes de compartilhar a chave.
 
 ### Eventos de webhook {#webhook-events}
 
@@ -157,6 +159,7 @@ Execute o seu checkout normal da Yuno e crie o pagamento a partir do seu backend
   "description": "Pro plan, first month",
   "country": "US",
   "amount": { "currency": "USD", "value": 99.00 },
+  "checkout": { "session": "<checkout_session_id>" },
   "customer_payer": { "id": "<yuno_customer_id>" },
   "payment_method": {
     "type": "CARD",
@@ -169,6 +172,69 @@ Execute o seu checkout normal da Yuno e crie o pagamento a partir do seu backend
   }
 }
 ```
+
+### Exemplo: criar o pagamento em Node.js {#example-create-the-payment-in-nodejs}
+
+Este exemplo do lado do servidor usa Node.js 18 ou superior e envia o mesmo corpo do JSON acima. Mantenha as chaves no servidor. Use a chave pública para iniciar o SDK no navegador e nunca envie a chave privada para ele.
+
+```javascript
+const YUNO_BASE_URL = "https://api-sandbox.y.uno/v1";
+
+// subscription: the Stripe subscription you created in step 1.
+// amountDue: the invoice's amount_due, already converted to a Yuno decimal value.
+// idempotencyKey: a UUID you create once per order and store with it. Reuse it on every retry.
+async function createFirstPayment({ subscription, order, amountDue, currency, checkoutSessionId, oneTimeToken, idempotencyKey }) {
+  const response = await fetch(`${YUNO_BASE_URL}/payments`, {
+    method: "POST",
+    headers: {
+      "public-api-key": "YOUR_PUBLIC_API_KEY",
+      "private-secret-key": "YOUR_PRIVATE_SECRET_KEY",
+      "X-Idempotency-Key": idempotencyKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      account_id: "YOUR_ACCOUNT_ID",
+      merchant_order_id: order.id,
+      description: "Pro plan, first month",
+      country: "US",
+      amount: { currency, value: amountDue },
+      checkout: { session: checkoutSessionId },
+      customer_payer: { id: order.yunoCustomerId },
+      payment_method: {
+        type: "CARD",
+        token: oneTimeToken,
+        vault_on_success: true,
+      },
+      external_subscription: {
+        id: subscription.id,
+        customer_id: subscription.customer,
+      },
+    }),
+  });
+
+  const payment = await response.json();
+  if (!response.ok) {
+    throw new Error(`Create payment failed: HTTP ${response.status} ${JSON.stringify(payment)}`);
+  }
+
+  // Persist the Yuno payment id and your order id before you do anything else.
+  await savePayment({ yunoPaymentId: payment.id, merchantOrderId: order.id, stripeSubscriptionId: subscription.id });
+
+  // The HTTP success only means Yuno created the payment. Do not fulfil here.
+  // Read payment.status and payment.sub_status, and wait for the payment webhook if it is not final.
+  // If checkout.sdk_action_required is true, the customer must finish a step such as 3DS in the SDK.
+  return {
+    id: payment.id,
+    status: payment.status,
+    subStatus: payment.sub_status,
+    sdkActionRequired: payment.checkout?.sdk_action_required === true,
+  };
+}
+```
+
+Crie a chave de idempotência uma vez por pedido com `crypto.randomUUID()` e armazene-a. Envie a mesma chave em cada nova tentativa, para que uma nova tentativa não crie um segundo pagamento.
+
+A resposta `201` significa que a Yuno criou o pagamento, não que o cliente pagou. Se `sdkActionRequired` for true, retome o SDK para que o cliente conclua a etapa, por exemplo com `yuno.continuePayment()` na Web. Libere o pedido com base em `status` e `sub_status` da resposta ou do webhook de pagamento. Para a assinatura, aguarde o webhook `invoice.paid` do Stripe antes de conceder o acesso.
 
 ### Faça o valor corresponder à fatura {#match-the-amount-to-the-invoice}
 
@@ -186,6 +252,7 @@ O Stripe e a Yuno formatam os valores de maneira diferente, então converta os d
 
 | Campo | Obrigatório | Notas |
 | --- | --- | --- |
+| `checkout.session` | Sim, com um token do SDK | A sessão de checkout que gerou o token de uso único. Integrações diretas enviam `"workflow": "DIRECT"` no lugar. |
 | `external_subscription.id` | Sim | O ID da assinatura no Stripe (`sub_...`). De 3 a 255 caracteres. |
 | `external_subscription.customer_id` | Não | O cliente do Stripe dono da assinatura (`cus_...`). |
 | `payment_method.vault_on_success` | Para renovações | A Yuno assume as cobranças recorrentes somente quando o pagamento é aprovado **e** o cartão é salvo. |
@@ -466,6 +533,18 @@ O Stripe contabiliza o volume que a Yuno processa no seu volume total do Stripe 
 * **Cadastro e renovações.** Crie a assinatura em um [test clock](https://docs.stripe.com/billing/testing/test-clocks) do Stripe, pague a primeira fatura pelo checkout do seu sandbox da Yuno e depois avance o relógio para além da data de renovação. Confira se um novo pagamento aparece na Yuno e se a fatura está paga no Stripe.
 * **Novas tentativas.** Use um cartão de teste da Yuno que recusa e depois avance o relógio para além de `next_payment_attempt`. Se o evento de nova tentativa não chegar, avance o relógio novamente em cerca de um minuto.
 * **Cobrança em tempo real.** Para validar a cobrança como ela funciona em produção, crie uma assinatura sem test clock em um cronograma personalizado curto de novas tentativas e deixe rodar.
+
+### Avance os relógios de teste com segurança {#advance-test-clocks-safely}
+
+Um relógio de teste do Stripe avança em segundo plano. Siga estas regras para que cada execução seja repetível:
+
+1. **Aguarde o relógio ficar `ready`.** Depois de avançar um relógio, o status é `advancing`. Ele volta para `ready` quando chega à nova data. [Consulte o relógio de teste](https://docs.stripe.com/api/test_clocks/retrieve) até o status ser `ready`, ou escute o evento de webhook `test_helpers.test_clock.ready`.
+2. **Deixe seus handlers terminarem.** A Yuno informa cada pagamento ao Stripe, e então seus handlers de webhook atualizam faturas e assinaturas. Aguarde que terminem antes de avançar de novo. O Stripe pode retornar um erro de limite de requisições quando você altera uma assinatura em um relógio de teste várias vezes seguidas. Se isso acontecer, avance o relógio alguns minutos antes da próxima requisição.
+3. **Avance em etapas.** O Stripe permite avançar um relógio em até dois intervalos de faturamento por vez. Em uma assinatura mensal, são dois meses.
+4. **Confira a nova tentativa após cada etapa.** Se você avançar além de `next_payment_attempt` e nenhuma requisição de nova tentativa chegar à Yuno, avance novamente em uma etapa pequena, como um minuto.
+5. **Limpe.** Exclua o relógio ao terminar. A exclusão também remove os clientes e assinaturas dele. O Stripe exclui os relógios automaticamente após 30 dias.
+
+Para saber mais, consulte o guia do Stripe sobre [relógios de teste](https://docs.stripe.com/billing/testing/test-clocks) e o [uso avançado](https://docs.stripe.com/billing/testing/test-clocks/api-advanced-usage).
 
 ## Checklist de integração {#integration-checklist}
 
