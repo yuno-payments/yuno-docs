@@ -1,0 +1,136 @@
+---
+title: "Revolut Pay"
+description: "Accept Revolut Pay with the Web SDK, save the buyer's Revolut Pay for merchant-initiated payments, and charge the saved method from your backend"
+keywords: ["REVOLUT_PAY", "REVOLUT_PAY_ENROLLMENT", "Revolut Pay", "Revolut", "MIT", "merchant-initiated", "saved wallet", "vaulted_token", "stored_credentials", "subscription", "recurring"]
+---
+
+Revolut Pay lets the buyer pay with their Revolut account. In the Yuno API the payment method type is `REVOLUT_PAY`.
+
+You can use Revolut Pay in two ways:
+
+| Use | Who starts the payment | How |
+| :--- | :--- | :--- |
+| One-off payment | The buyer, in your checkout | Revolut Pay button in the Web SDK |
+| Save and charge later | The buyer saves it once, then you charge it | Revolut Pay button with `vault_on_success`, then merchant-initiated payments (MIT) from your backend |
+
+## One-off payment
+
+Render the Revolut Pay button with the Web SDK and create the payment from the one-time token. See [Revolut Pay in the Web SDK](/docs/sdks/seamless-sdk/web-payments#revolut-pay) for the button setup and its configuration options.
+
+## Save Revolut Pay for merchant-initiated payments
+
+### Requirements
+
+* A Revolut [connection](/docs/using-yuno/dashboard-overview/connections) and a [route](/docs/using-yuno/dashboard-overview/routing) for `REVOLUT_PAY`.
+* Saving Revolut Pay activated on your account. Activation is not self-serve: ask your Yuno contact to enable it.
+* Web SDK v1.11. Earlier versions do not show Revolut's consent to save, so the saved method cannot be charged later.
+* A [customer](/reference/customers/create-customer) in Yuno for the buyer.
+* Your backend creates the payment from the one-time token, so it can set `vault_on_success`.
+
+<Warning>
+  Only the Revolut Pay button saves the method. The Yuno hosted payment page and payment links charge Revolut Pay as a one-off payment and save nothing.
+</Warning>
+
+### 1. Create the checkout session with the customer
+
+Create a [checkout session](/reference/checkout-sessions/create-checkout-session) with the buyer's `customer_id`, then start the Web SDK and mount the Revolut Pay button as described in [Revolut Pay in the Web SDK](/docs/sdks/seamless-sdk/web-payments#revolut-pay).
+
+When the account has saving enabled, Revolut shows the buyer a consent to save Revolut Pay for future payments from your business. The consent is part of the payment confirmation: the buyer cannot pay without accepting it.
+
+### 2. Create the first payment with `vault_on_success`
+
+When the SDK returns the one-time token, create the payment from your backend with the customer and `vault_on_success: true`:
+
+```bash Create the first Revolut Pay payment and save the method
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "description": "Pro plan - first month",
+       "account_id": "<account_id>",
+       "merchant_order_id": "order-001",
+       "country": "GB",
+       "amount": {
+         "currency": "GBP",
+         "value": 9.99
+       },
+       "checkout": {
+         "session": "<checkout_session>"
+       },
+       "customer_payer": {
+         "id": "<customer_id>"
+       },
+       "workflow": "SDK_CHECKOUT",
+       "payment_method": {
+         "token": "<one_time_token>",
+         "vault_on_success": true
+       }
+     }'
+```
+
+Then call `continuePayment()` in the SDK so the buyer completes the payment in the Revolut widget.
+
+### 3. Get the `vaulted_token`
+
+When the first payment is `SUCCEEDED`, the saved Revolut Pay appears on the customer with status `ENROLLED`. Read its `vaulted_token` from the payment, or from [Retrieve enrolled payment methods](/reference/payment-methods-direct-workflow/retrieve-enrolled-payment-methods-api) for the customer.
+
+Charge the `vaulted_token` only after the first payment is `SUCCEEDED`. If the buyer abandons the first payment, there is nothing saved at Revolut to charge.
+
+### 4. Charge the saved Revolut Pay
+
+Create a payment with the `vaulted_token` and the stored credentials of a merchant-initiated payment in `payment_method.detail.bank_transfer.stored_credentials`:
+
+```bash Charge a saved Revolut Pay (MIT)
+curl --request POST \
+     --url https://api-sandbox.y.uno/v1/payments \
+     --header 'X-Idempotency-Key: <your-X-idempotency-key>' \
+     --header 'accept: application/json' \
+     --header 'content-type: application/json' \
+     --header 'private-secret-key: <your-private-secret-key>' \
+     --header 'public-api-key: <your-public-api-key>' \
+     --data '{
+       "description": "Pro plan - month 2",
+       "account_id": "<account_id>",
+       "merchant_order_id": "order-002",
+       "country": "GB",
+       "amount": {
+         "currency": "GBP",
+         "value": 9.99
+       },
+       "customer_payer": {
+         "id": "<customer_id>"
+       },
+       "workflow": "DIRECT",
+       "payment_method": {
+         "type": "REVOLUT_PAY",
+         "vaulted_token": "<vaulted_token>",
+         "detail": {
+           "bank_transfer": {
+             "stored_credentials": {
+               "reason": "SUBSCRIPTION",
+               "usage": "USED"
+             }
+           }
+         }
+       }
+     }'
+```
+
+| `reason` | Use it for |
+| :--- | :--- |
+| `SUBSCRIPTION` | Recurring charges on a fixed schedule |
+| `UNSCHEDULED_CARD_ON_FILE` | Charges at variable times or amounts, such as top-ups or usage billing |
+
+The buyer is not involved: the payment completes without opening Revolut. See [Stored credentials](/docs/payment-features/stored-credentials) for how CIT and MIT differ.
+
+<Warning>
+  A saved Revolut Pay can only be charged by you, without the buyer present. A request with `reason` `CARD_ON_FILE` ends with status `ERROR` and `PROVIDER_INVALID_REQUEST`, and Revolut is not called. When the buyer comes back to pay in your checkout, show the Revolut Pay button again.
+</Warning>
+
+### Authorize now, capture later
+
+To authorize the saved Revolut Pay without capturing, add `"wallet": { "capture": false }` to `payment_method.detail`. Then [capture the authorization](/reference/payments/capture-authorization) within 7 days, the longest Revolut keeps the authorization.
